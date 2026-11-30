@@ -1,0 +1,146 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "fc683520b0d102bc7e038353f29d3ff76b4b5dbcba9227ab5d98963043866a1e",
+  "mir_after_sha256": "a3bc193566b875c92d174ce395abe25483b1ac47cc4c8035be58b526bd450b40",
+  "functions_visited": 5,
+  "rewrites_applied": 4,
+  "total_cost_before": 8,
+  "total_cost_after": 0,
+  "verified": true,
+  "steps": [
+    {
+      "function": "compute_priority_bps",
+      "block_id": 1,
+      "stmt_index": 0,
+      "dest_local": 5,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 0
+          },
+          "field_name": "license_class"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 2,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 0
+              },
+              "field_name": "license_class"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "compute_priority_bps",
+      "block_id": 8,
+      "stmt_index": 0,
+      "dest_local": 12,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 0
+          },
+          "field_name": "dist_pulls"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 0
+              },
+              "field_name": "dist_pulls"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "main",
+      "block_id": 6,
+      "stmt_index": 10,
+      "dest_local": 20,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 9
+          },
+          "field_name": "pilot_usd"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 13,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 9
+              },
+              "field_name": "pilot_usd"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "main",
+      "block_id": 6,
+      "stmt_index": 11,
+      "dest_local": 21,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 9
+          },
+          "field_name": "annual_usd"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 15,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 9
+              },
+              "field_name": "annual_usd"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "b22d7b347d10ead08a92b41fafc9b3c30ec77cdb271ce4e5ae5a59d875b055e7"
+}

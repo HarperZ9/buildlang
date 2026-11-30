@@ -1,0 +1,80 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "e3ee070206c4555b2ea04ccddfd5fe24434acc7d220625569a6bbd81befb6ca2",
+  "mir_after_sha256": "b54f289519a553e09fd1c0dedec4ca9928eac9e7c530c543850e2fbfd01a284e",
+  "functions_visited": 27,
+  "rewrites_applied": 2,
+  "total_cost_before": 4,
+  "total_cost_after": 0,
+  "verified": true,
+  "steps": [
+    {
+      "function": "col_str",
+      "block_id": 1,
+      "stmt_index": 3,
+      "dest_local": 10,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 6
+          },
+          "field_name": "start"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 8,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 6
+              },
+              "field_name": "start"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "row_str",
+      "block_id": 0,
+      "stmt_index": 2,
+      "dest_local": 5,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 1
+          },
+          "field_name": "start"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 3,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 1
+              },
+              "field_name": "start"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "68fe4eb904bbb5c43ba18b0dac2afcb7425187cf40d4e6a05a288fa323c8bb81"
+}

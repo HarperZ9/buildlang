@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 194/195: Build-Finance + Build-Oracle + Delta Sovereign Quant Trading & Greeks Kernel.
+struct OptionQuoteGreeks {
+    call_px_q16: i64, put_px_q16: i64, delta_q16: i64,
+    gamma_q16: i64, vega_q16: i64, theta_q16: i64, parity_err_q16: i64,
+}
+struct RiskReport {
+    final_equity_cents: i64, max_drawdown_bps: i64, cvar_95_bps: i64,
+    regime_breaks: i64, fills_count: i64, live_blocked: i64, ledger_seal: u32,
+}
+fn abs_i64(x: i64) -> i64 { if x < 0 { -x } else { x } }
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n; let mut y = (x + 1) / 2;
+    while y < x { x = y; y = (x + n / x) / 2; }
+    x
+}
+fn fnv_step_u32(seal: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seal ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+fn norm_cdf_q16(z_q16: i64) -> i64 {
+    if z_q16 <= -262144 { return 0; }
+    if z_q16 >= 262144 { return 65536; }
+    let az = abs_i64(z_q16);
+    let denom = 65536 + (az * 23170) / 65536 + (az * az) / (65536 * 6);
+    let tail = (32768 * 65536) / denom;
+    if z_q16 >= 0 { 65536 - tail } else { tail }
+}
+fn norm_pdf_q16(z_q16: i64) -> i64 {
+    let az = abs_i64(z_q16);
+    if az >= 262144 { return 0; }
+    let z2 = (az * az) / 65536;
+    let denom = 65536 + z2 / 2 + (z2 * z2) / (65536 * 8);
+    (26144 * 65536) / denom
+}
+fn compute_option_greeks_q16(spot_q16: i64, strike_q16: i64, vol_q16: i64, t_yr_q16: i64, rate_q16: i64) -> OptionQuoteGreeks {
+    let sqrt_t_q16 = isqrt_i64(t_yr_q16) * 256;
+    let vol_sqrt_t = if sqrt_t_q16 > 64 { (vol_q16 * sqrt_t_q16) / 65536 } else { 1024 };
+    let moneyness_q16 = ((spot_q16 - strike_q16) * 65536) / strike_q16;
+    let carry_q16 = ((rate_q16 + (vol_q16 * vol_q16) / (2 * 65536)) * t_yr_q16) / 65536;
+    let d1_q16 = ((moneyness_q16 + carry_q16) * 65536) / vol_sqrt_t;
+    let d2_q16 = d1_q16 - vol_sqrt_t;
+    let nd1 = norm_cdf_q16(d1_q16); let nd2 = norm_cdf_q16(d2_q16); let pdf1 = norm_pdf_q16(d1_q16);
+    let pv_strike = (strike_q16 * (65536 - (rate_q16 * t_yr_q16) / 65536)) / 65536;
+    let mut call_px = (spot_q16 * nd1 - pv_strike * nd2) / 65536;
+    if call_px < 0 { call_px = 0; }
+    let put_px = call_px + pv_strike - spot_q16;
+    let denom_g = (spot_q16 * vol_sqrt_t) / 65536;
+    let gamma_v = if denom_g > 0 { (pdf1 * 65536) / denom_g } else { 0 };
+    let vega_v = (((spot_q16 * pdf1) / 65536) * sqrt_t_q16) / 65536;
+    let theta_v = -(((spot_q16 * pdf1) / 65536) * vol_q16) / (2 * sqrt_t_q16 + 1);
+    OptionQuoteGreeks {
+        call_px_q16: call_px, put_px_q16: put_px, delta_q16: nd1,
+        gamma_q16: gamma_v, vega_q16: vega_v, theta_q16: theta_v,
+        parity_err_q16: abs_i64((call_px - put_px) - (spot_q16 - pv_strike)),
+    }
+}
+fn detect_pelt_breaks(prices: &Vec<i64>, pen_bps: i64) -> i64 {
+    if prices.len() < 6 { return 0; }
+    let mut brk: i64 = 0;
+    let mut mean = (prices[0] + prices[1] + prices[2]) / 3;
+    let mut i: usize = 3;
+    while i < prices.len() {
+        let px = prices[i];
+        let s_bps = if mean > 0 { (abs_i64(px - mean) * 10000) / mean } else { 0 };
+        if s_bps >= pen_bps { brk = brk + 1; mean = px; } else { mean = (mean * 3 + px) / 4; }
+        i = i + 1;
+    }
+    brk
+}
+fn half_kelly_inv_vol_bps(win_bps: i64, payoff_q10: i64, atr_bps: i64, is_brk: bool) -> i64 {
+    let rk = win_bps - ((10000 - win_bps) * 1024) / payoff_q10;
+    if rk <= 0 { return 0; }
+    let vs = if atr_bps > 100 { (200 * 1024) / atr_bps } else { 1024 };
+    let mut sz = ((rk / 2) * vs) / 1024;
+    if is_brk { sz = sz / 3; }
+    if sz > 2500 { 2500 } else { sz }
+}
+fn simulate_strategy_and_risk(prices: &Vec<i64>, live_req: i64, live_opt_in: i64) -> RiskReport {
+    let mut eq: i64 = 10000000; let mut peak: i64 = eq; let mut max_dd: i64 = 0;
+    let mut w1: i64 = 0; let mut w2: i64 = 0; let mut fills: i64 = 0; let mut seal: u32 = 2166136261;
+    if (live_req == 1 && live_opt_in == 0) || prices.len() < 4 {
+        return RiskReport { final_equity_cents: eq, max_drawdown_bps: 0, cvar_95_bps: 0, regime_breaks: 0, fills_count: 0, live_blocked: if live_req == 1 && live_opt_in == 0 { 1 } else { 0 }, ledger_seal: seal };
+    }
+    let brk = detect_pelt_breaks(prices, 600);
+    let mut fast = prices[0]; let mut slow = prices[0]; let mut i: usize = 1;
+    while i < prices.len() {
+        let px = prices[i];
+        fast = (px * 2 + fast * 3) / 5; slow = (px + slow * 5) / 6;
+        let atr = if prices[i - 1] > 0 { (abs_i64(px - prices[i - 1]) * 10000) / prices[i - 1] } else { 100 };
+        let alloc = if fast > slow { half_kelly_inv_vol_bps(5800, 1400, atr, atr >= 600) } else { 0 };
+        if alloc > 0 && i + 1 < prices.len() {
+            let nret = ((prices[i + 1] - px) * 10000) / px - 12;
+            eq = eq + (((eq * alloc) / 10000) * nret) / 10000;
+            fills = fills + 1;
+            let sl = if nret < 0 { (-nret * alloc) / 10000 } else { 0 };
+            if sl > w1 { w2 = w1; w1 = sl; } else if sl > w2 { w2 = sl; }
+            seal = fnv_step_u32(seal, eq);
+        }
+        if eq > peak { peak = eq; }
+        let dd = ((peak - eq) * 10000) / peak;
+        if dd > max_dd { max_dd = dd; }
+        i = i + 1;
+    }
+    RiskReport { final_equity_cents: eq, max_drawdown_bps: max_dd, cvar_95_bps: (w1 + w2) / 2, regime_breaks: brk, fills_count: fills, live_blocked: 0, ledger_seal: seal }
+}
+fn run_self_test() -> i64 ~ Console {
+    let g = compute_option_greeks_q16(100 * 65536, 100 * 65536, 13107, 65536, 3277);
+    if g.delta_q16 <= 32768 || g.delta_q16 >= 52000 || g.gamma_q16 <= 0 || g.parity_err_q16 > 4 { return 1; }
+    let mut px: Vec<i64> = Vec::new();
+    px.push(10000); px.push(10120); px.push(10280); px.push(10450); px.push(10610);
+    px.push(9150); px.push(9950); px.push(10180); px.push(10420); px.push(10700);
+    let blk = simulate_strategy_and_risk(&px, 1, 0);
+    let pap = simulate_strategy_and_risk(&px, 0, 0);
+    if blk.live_blocked != 1 || pap.regime_breaks < 1 || pap.fills_count < 2 || pap.ledger_seal == 2166136261 { return 2; }
+    println!("PASS	BUILD_FINANCE_QUANT_TRADER	delta_q16={}	parity_err={}	pelt_breaks={}	fills={}	live_blocked={}	seal={}",
+        g.delta_q16, g.parity_err_q16, pap.regime_breaks, pap.fills_count, blk.live_blocked, pap.ledger_seal);
+    0
+}
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:	QUANT_TRADER_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 195A (K13): Build-Finance + Build-Oracle Black-Litterman, HRP & Multivariate VAR(1) Kernel.
+// 100% self-made BuildLang 2.0.0: equilibrium returns, BL posterior, HRP bisection, VAR(1), FNV-1a seal.
+
+struct PortfolioPlan {
+    bl_ret_bps: Vec<i64>,
+    hrp_weights_bps: Vec<i64>,
+    var1_next_bps: Vec<i64>,
+    weight_sum_bps: i64,
+    expected_port_ret_bps: i64,
+    receipt_seal: u32,
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+fn fnv1a_i64(seed: u32, val: i64) -> u32 {
+    let b0: u32 = (val & 255) as u32;
+    let b1: u32 = ((val >> 8) & 255) as u32;
+    let h1 = ((((seed ^ b0) as u64) * 16777619) & 0xffffffff) as u32;
+    ((((h1 ^ b1) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn push4_i64(v: &mut Vec<i64>, a: i64, b: i64, c: i64, d: i64) {
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    v.push(d);
+}
+
+fn implied_equilibrium_bps(cov_bps2: &Vec<i64>, w_mkt_bps: &Vec<i64>, n: usize, risk_aversion_q10: i64) -> Vec<i64> {
+    let mut pi: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let mut acc: i64 = 0;
+        let mut j: usize = 0;
+        while j < n {
+            acc = acc + (cov_bps2[i * n + j] * w_mkt_bps[j]) / 10000;
+            j = j + 1;
+        }
+        pi.push((acc * risk_aversion_q10) / 1024);
+        i = i + 1;
+    }
+    pi
+}
+
+fn black_litterman_posterior_bps(pi_bps: &Vec<i64>, view_bps: &Vec<i64>, view_conf_bps: &Vec<i64>) -> Vec<i64> {
+    let mut post: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < pi_bps.len() {
+        let c = view_conf_bps[i];
+        let blended = (pi_bps[i] * (10000 - c) + view_bps[i] * c) / 10000;
+        post.push(blended);
+        i = i + 1;
+    }
+    post
+}
+
+fn corr_distance_q10(cov_ii: i64, cov_jj: i64, cov_ij: i64) -> i64 {
+    let denom = isqrt_i64(cov_ii * cov_jj);
+    if denom <= 0 { return 1024; }
+    let corr_q10 = (cov_ij * 1024) / denom;
+    let one_minus = 1024 - corr_q10;
+    if one_minus <= 0 { return 0; }
+    isqrt_i64((one_minus * 1024) / 2)
+}
+
+fn quasi_diag_order_4(cov_bps2: &Vec<i64>) -> Vec<usize> {
+    let d01 = corr_distance_q10(cov_bps2[0], cov_bps2[5], cov_bps2[1]);
+    let d02 = corr_distance_q10(cov_bps2[0], cov_bps2[10], cov_bps2[2]);
+    let d03 = corr_distance_q10(cov_bps2[0], cov_bps2[15], cov_bps2[3]);
+    let mut ord: Vec<usize> = Vec::new();
+    if d02 <= d01 && d02 <= d03 {
+        ord.push(0); ord.push(2); ord.push(1); ord.push(3);
+        return ord;
+    }
+    if d03 <= d01 && d03 <= d02 {
+        ord.push(0); ord.push(3); ord.push(1); ord.push(2);
+        return ord;
+    }
+    ord.push(0); ord.push(1); ord.push(2); ord.push(3);
+    ord
+}
+
+fn cluster_inv_var_split_bps(var_a: i64, var_b: i64) -> i64 {
+    let va = if var_a > 1 { var_a } else { 1 };
+    let vb = if var_b > 1 { var_b } else { 1 };
+    (vb * 10000) / (va + vb)
+}
+
+fn hrp_allocate_4_bps(cov_bps2: &Vec<i64>) -> Vec<i64> {
+    let ord = quasi_diag_order_4(cov_bps2);
+    let a0 = ord[0];
+    let a1 = ord[1];
+    let b0 = ord[2];
+    let b1 = ord[3];
+    let w_a0_left = cluster_inv_var_split_bps(cov_bps2[a0 * 4 + a0], cov_bps2[a1 * 4 + a1]);
+    let w_a1_left = 10000 - w_a0_left;
+    let var_left = (cov_bps2[a0 * 4 + a0] * w_a0_left + cov_bps2[a1 * 4 + a1] * w_a1_left) / 10000;
+    let w_b0_right = cluster_inv_var_split_bps(cov_bps2[b0 * 4 + b0], cov_bps2[b1 * 4 + b1]);
+    let w_b1_right = 10000 - w_b0_right;
+    let var_right = (cov_bps2[b0 * 4 + b0] * w_b0_right + cov_bps2[b1 * 4 + b1] * w_b1_right) / 10000;
+    let left_share = cluster_inv_var_split_bps(var_left, var_right);
+    let right_share = 10000 - left_share;
+    let mut out: Vec<i64> = Vec::new();
+    push4_i64(&mut out, 0, 0, 0, 0);
+    out[a0] = (left_share * w_a0_left) / 10000;
+    out[a1] = (left_share * w_a1_left) / 10000;
+    out[b0] = (right_share * w_b0_right) / 10000;
+    out[b1] = 10000 - out[a0] - out[a1] - out[b0];
+    out
+}
+
+fn var1_forecast_step_bps(lag_mat_q10: &Vec<i64>, cur_ret_bps: &Vec<i64>, drift_bps: &Vec<i64>, n: usize) -> Vec<i64> {
+    let mut nxt: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let mut acc = drift_bps[i];
+        let mut j: usize = 0;
+        while j < n {
+            acc = acc + (lag_mat_q10[i * n + j] * cur_ret_bps[j]) / 1024;
+            j = j + 1;
+        }
+        nxt.push(acc);
+        i = i + 1;
+    }
+    nxt
+}
+
+fn build_portfolio_plan(cov: &Vec<i64>, w_mkt: &Vec<i64>, views: &Vec<i64>, conf: &Vec<i64>, lag_q10: &Vec<i64>, cur_r: &Vec<i64>) -> PortfolioPlan {
+    let pi = implied_equilibrium_bps(cov, w_mkt, 4, 2560);
+    let bl = black_litterman_posterior_bps(&pi, views, conf);
+    let hrp = hrp_allocate_4_bps(cov);
+    let vnext = var1_forecast_step_bps(lag_q10, cur_r, &bl, 4);
+    let mut wsum: i64 = 0;
+    let mut exp_r: i64 = 0;
+    let mut seal: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < 4 {
+        wsum = wsum + hrp[i];
+        exp_r = exp_r + (hrp[i] * bl[i]) / 10000;
+        seal = fnv1a_i64(seal, hrp[i] + bl[i]);
+        i = i + 1;
+    }
+    PortfolioPlan {
+        bl_ret_bps: bl, hrp_weights_bps: hrp, var1_next_bps: vnext,
+        weight_sum_bps: wsum, expected_port_ret_bps: exp_r, receipt_seal: seal,
+    }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut cov: Vec<i64> = Vec::new();
+    push4_i64(&mut cov, 40000, 12000, 32000, 4000);
+    push4_i64(&mut cov, 12000, 10000, 8000, 2000);
+    push4_i64(&mut cov, 32000, 8000, 36000, 3000);
+    push4_i64(&mut cov, 4000, 2000, 3000, 6400);
+    let mut w_mkt: Vec<i64> = Vec::new();
+    push4_i64(&mut w_mkt, 4000, 2500, 2500, 1000);
+    let mut views: Vec<i64> = Vec::new();
+    push4_i64(&mut views, 1450, 620, 1180, 490);
+    let mut conf: Vec<i64> = Vec::new();
+    push4_i64(&mut conf, 6500, 5000, 6000, 7000);
+    let mut lag_q10: Vec<i64> = Vec::new();
+    push4_i64(&mut lag_q10, 180, 40, 90, -20);
+    push4_i64(&mut lag_q10, 30, 210, 20, 15);
+    push4_i64(&mut lag_q10, 85, 25, 160, -10);
+    push4_i64(&mut lag_q10, -15, 20, -10, 240);
+    let mut cur_r: Vec<i64> = Vec::new();
+    push4_i64(&mut cur_r, 110, 45, 95, 30);
+    let plan = build_portfolio_plan(&cov, &w_mkt, &views, &conf, &lag_q10, &cur_r);
+    if plan.weight_sum_bps != 10000 { return 1; }
+    if plan.hrp_weights_bps[3] <= plan.hrp_weights_bps[0] { return 2; }
+    if plan.expected_port_ret_bps <= 0 || plan.receipt_seal == 2166136261 { return 3; }
+    println!("PASS\tBUILD_FINANCE_HRP_BLACK_LITTERMAN\twsum_bps={}\thrp3_bps={}\texp_ret_bps={}\tvar1_a0={}\tseal={}",
+        plan.weight_sum_bps, plan.hrp_weights_bps[3], plan.expected_port_ret_bps, plan.var1_next_bps[0], plan.receipt_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tHRP_BLACK_LITTERMAN_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

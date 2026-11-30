@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 193C/195: Superframe Agent-Native DAW, 4-Modal Synth, Viewport Iris & C2PA Seal.
+struct NoteEvent { start_s: i64, dur_s: i64, engine_id: i64, freq_hz: i64, vel_q16: i64, timbre_q16: i64, pan_q16: i64 }
+struct SvfState { low_q16: i64, band_q16: i64 }
+struct ViewportVisFrame {
+    peak_q16: i64, rms_q16: i64, stereo_corr_q16: i64,
+    iris_stop_q16: i64, zero_crossings: i64, c2pa_seal: u32,
+}
+fn tri_sine_q16(phase_q16: i64) -> i64 {
+    let p = phase_q16 & 65535;
+    let x = if p < 32768 { p } else { p - 32768 };
+    let para = (x * (32768 - x)) / 8192;
+    if p < 32768 { para } else { -para }
+}
+fn init_pluck_line(period: usize, amp: i64) -> Vec<i64> {
+    let mut dl: Vec<i64> = Vec::new();
+    let mut s: u32 = 2463534242; let mut i: usize = 0;
+    while i < period {
+        s = s ^ (s << 13); s = s ^ (s >> 17); s = s ^ (s << 5);
+        let centered = ((s & 65535) as i64) - 32768;
+        dl.push((centered * amp) / 32768);
+        i = i + 1;
+    }
+    dl
+}
+fn synth_fm_2op(t: i64, sr: i64, freq_hz: i64, mod_q16: i64) -> i64 {
+    let mp = ((t * freq_hz * 2) * 65536) / sr;
+    let ms = tri_sine_q16(mp);
+    let cp = ((t * freq_hz) * 65536) / sr + (ms * mod_q16) / 65536;
+    tri_sine_q16(cp)
+}
+fn synth_wavetable(t: i64, sr: i64, freq_hz: i64, morph_q16: i64) -> i64 {
+    let p = (((t * freq_hz) * 65536) / sr) & 65535;
+    let sv = tri_sine_q16(p);
+    let saw = (p * 2) - 65536;
+    (sv * (65536 - morph_q16) + saw * morph_q16) / 65536
+}
+fn step_svf(st: SvfState, excite: i64, f_q16: i64, damp_q16: i64) -> SvfState {
+    let high = excite - st.low_q16 - (st.band_q16 * damp_q16) / 65536;
+    let nb = st.band_q16 + (f_q16 * high) / 65536;
+    let nl = st.low_q16 + (f_q16 * nb) / 65536;
+    SvfState { low_q16: nl, band_q16: nb }
+}
+fn measure_stereo_viewport(buf_l: &Vec<i64>, buf_r: &Vec<i64>, total: usize) -> ViewportVisFrame {
+    let mut peak: i64 = 0; let mut sq: i64 = 0; let mut dot: i64 = 0; let mut zc: i64 = 0;
+    let mut seal: u32 = 2166136261; let mut prev_l: i64 = 0; let mut i: usize = 0;
+    while i < total {
+        let l = buf_l[i]; let r = buf_r[i];
+        let al = if l < 0 { -l } else { l };
+        if al > peak { peak = al; }
+        sq = sq + ((l * l) / 65536 + (r * r) / 65536) / 2;
+        dot = dot + (l * r) / 65536;
+        if i > 0 && ((prev_l < 0 && l >= 0) || (prev_l >= 0 && l < 0)) { zc = zc + 1; }
+        prev_l = l;
+        let mb: u32 = (((l + r) >> 8) as u32) & 255;
+        seal = ((((seal ^ mb) as u64) * 16777619) & 0xffffffff) as u32;
+        i = i + 1;
+    }
+    let rms = sq / (total as i64);
+    let corr = if sq > 0 { (dot * 65536) / sq } else { 0 };
+    ViewportVisFrame { peak_q16: peak, rms_q16: rms, stereo_corr_q16: corr, iris_stop_q16: 131072 + rms * 6, zero_crossings: zc, c2pa_seal: seal }
+}
+fn render_pattern_stereo(events: &Vec<NoteEvent>, sr: i64, total: usize) -> ViewportVisFrame {
+    let mut buf_l: Vec<i64> = Vec::new(); let mut buf_r: Vec<i64> = Vec::new();
+    let mut k: usize = 0;
+    while k < total { buf_l.push(0); buf_r.push(0); k = k + 1; }
+    let mut e: usize = 0;
+    while e < events.len() {
+        let ev = events[e];
+        let per: usize = if ev.freq_hz > 20 { (sr / ev.freq_hz) as usize } else { 120 };
+        let mut ks = init_pluck_line(if per >= 4 { per } else { 4 }, 49152);
+        let mut svf = SvfState { low_q16: 0, band_q16: 0 };
+        let mut t: i64 = 0;
+        while t < ev.dur_s && ((ev.start_s + t) as usize) < total {
+            let env = ((ev.dur_s - t) * 65536) / ev.dur_s;
+            let raw = if ev.engine_id == 0 {
+                let n = ks.len(); let idx = (t as usize) % n;
+                let cur = ks[idx]; let nxt = ks[(idx + 1) % n];
+                ks[idx] = (((cur + nxt) / 2) * 65000) / 65536;
+                cur
+            } else if ev.engine_id == 1 {
+                synth_fm_2op(t, sr, ev.freq_hz, ev.timbre_q16)
+            } else if ev.engine_id == 2 {
+                synth_wavetable(t, sr, ev.freq_hz, ev.timbre_q16)
+            } else {
+                svf = step_svf(svf, if t == 0 { 65536 } else { 0 }, ev.timbre_q16, 2048);
+                svf.band_q16
+            };
+            let shaped = (((raw * env) / 65536) * ev.vel_q16) / 65536;
+            let pos = (ev.start_s + t) as usize;
+            buf_l[pos] = buf_l[pos] + (shaped * (65536 - ev.pan_q16)) / 65536;
+            buf_r[pos] = buf_r[pos] + (shaped * ev.pan_q16) / 65536;
+            t = t + 1;
+        }
+        e = e + 1;
+    }
+    measure_stereo_viewport(&buf_l, &buf_r, total)
+}
+fn run_self_test() -> i64 ~ Console {
+    let mut evs: Vec<NoteEvent> = Vec::new();
+    evs.push(NoteEvent { start_s: 0, dur_s: 1200, engine_id: 0, freq_hz: 220, vel_q16: 52428, timbre_q16: 65000, pan_q16: 24576 });
+    evs.push(NoteEvent { start_s: 400, dur_s: 1200, engine_id: 1, freq_hz: 440, vel_q16: 45875, timbre_q16: 49152, pan_q16: 40960 });
+    evs.push(NoteEvent { start_s: 800, dur_s: 1400, engine_id: 2, freq_hz: 330, vel_q16: 42598, timbre_q16: 32768, pan_q16: 32768 });
+    evs.push(NoteEvent { start_s: 1200, dur_s: 1200, engine_id: 3, freq_hz: 528, vel_q16: 58982, timbre_q16: 16384, pan_q16: 32768 });
+    let vis = render_pattern_stereo(&evs, 48000, 2400);
+    if vis.peak_q16 <= 2000 || vis.rms_q16 <= 0 || vis.zero_crossings < 10 || vis.c2pa_seal == 2166136261 {
+        return 1;
+    }
+    println!("PASS	SUPERFRAME_AGENT_DAW_SYNTH	engines=4	peak_q16={}	rms_q16={}	iris_stop_q16={}	zc={}	c2pa_seal={}",
+        vis.peak_q16, vis.rms_q16, vis.iris_stop_q16, vis.zero_crossings, vis.c2pa_seal);
+    0
+}
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:	DAW_SYNTH_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

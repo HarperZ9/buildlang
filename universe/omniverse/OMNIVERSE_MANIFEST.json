@@ -1,0 +1,211 @@
+{
+  "schema": "buildlang.omniverse.release_manifest/1",
+  "generated_utc": "2026-11-30T13:34:00Z",
+  "compiler": "buildc 2.0.0 (-O 3 --superopt --emit-cert)",
+  "database": "BuildDB / qdb.exe (QDB_RECEIPTS=1)",
+  "kernels_certified": 62,
+  "core11_merkle_seal": 2250564257,
+  "all62_merkle_seal": 3396290634,
+  "qdb_receipt_sha256": "29da1a4d52e3d90d21b22bf45ee59de74b420b327ae2dfb1c9ffd2bb2945948c",
+  "reverie_quarantine": "DS-08 scalar_reward=OFF",
+  "excluded_repos": [
+    "isomorph",
+    "sofer"
+  ],
+  "build_suite_16": [
+    {
+      "id": "T01",
+      "name": "BuildOS",
+      "role": "Layer0-Kernel-Arena-Sentinel",
+      "score_q10": 10240
+    },
+    {
+      "id": "T02",
+      "name": "BuildLang",
+      "role": "Effect-Typed-28-Stdlib-Language",
+      "score_q10": 10240
+    },
+    {
+      "id": "T03",
+      "name": "BuildC",
+      "role": "12-Target-EGraph-Superopt-Compiler-2.0.0",
+      "score_q10": 12288
+    },
+    {
+      "id": "T04",
+      "name": "BuildDB",
+      "role": "CRC32C-4096B-Paged-QDB-Engine",
+      "score_q10": 10240
+    },
+    {
+      "id": "T05",
+      "name": "BuildQL",
+      "role": "Vectorized-Relational-WAND-Receipt-Planner",
+      "score_q10": 10240
+    },
+    {
+      "id": "T06",
+      "name": "Debuild",
+      "role": "Direct-PE64-ELF64-BSJB-PEX-SPIRV-Hourglass-Lifter",
+      "score_q10": 9830
+    },
+    {
+      "id": "T07",
+      "name": "BuildTeX",
+      "role": "Zero-TeX-Knuth-Plass-C2PA-Typesetter",
+      "score_q10": 10240
+    },
+    {
+      "id": "T08",
+      "name": "Build-Color",
+      "role": "Oklab-Sensorless-0.2dE-PQ-17pt-3DLUT",
+      "score_q10": 10180
+    },
+    {
+      "id": "T09",
+      "name": "Build-Finance",
+      "role": "Options-Greeks-PELT-Kelly-VaR-BL-HRP-HFT",
+      "score_q10": 9950
+    },
+    {
+      "id": "T10",
+      "name": "Build-Oracle",
+      "role": "DualQ16-Autodiff-ARIMA-VAR1-Spectral-Oracle",
+      "score_q10": 10020
+    },
+    {
+      "id": "T11",
+      "name": "Build-Engine",
+      "role": "RAW-DX12-v4.9-81.17FPS-LSS7-XPBD-Engine",
+      "score_q10": 83118
+    },
+    {
+      "id": "T12",
+      "name": "Build-UI",
+      "role": "Spring-Tactile-AAA-Contrast-Accession-UI",
+      "score_q10": 9728
+    },
+    {
+      "id": "T13",
+      "name": "Build-Ecosystem",
+      "role": "Cross-Repo-SBOM-Proof-Surface-Rule9-Gate",
+      "score_q10": 10240
+    },
+    {
+      "id": "T14",
+      "name": "Build-Universe",
+      "role": "221K-LOC-Optics-Physics-Workstation-Universe",
+      "score_q10": 10240
+    },
+    {
+      "id": "T15",
+      "name": "Superframe-OmniStudio",
+      "role": "32-Project-CLAP-VST3-Yamaha-Loom-Plotter-Engine",
+      "score_q10": 10240
+    },
+    {
+      "id": "T16",
+      "name": "Flywheel-CMMNS",
+      "role": "Epistemic-RewardSpy-Mneme-Telos-353K-Commons",
+      "score_q10": 10240
+    }
+  ],
+  "core_16_chain": [
+    {
+      "stage": 1,
+      "exe": "buildos_layer0_qdb_arena.exe",
+      "ms": 12.76,
+      "receipt": "PASS\tBUILDOS_LAYER0_QDB_ARENA\tmodalities=9\tc2pa_detected=1\tverified_reads=1\tcorrupt_rejected=1\tcrc32c=947373271"
+    },
+    {
+      "stage": 2,
+      "exe": "buildos_data_refinery_kernel.exe",
+      "ms": 17.33,
+      "receipt": "PASS\tBUILDOS_DATA_REFINERY_KERNEL\tkept=2\treverie=1\tdup_dropped=1\tslop_dropped=1\tredacted=1\tseal=64453828"
+    },
+    {
+      "stage": 3,
+      "exe": "buildos_epistemic_sec_sentinel.exe",
+      "ms": 16.81,
+      "receipt": "PASS\tBUILDOS_EPISTEMIC_SEC_SENTINEL\tds_true_q16=52428\tgoodhart_bps=4630\tjadepuffer=902\tclp_halted=1\tisr_spoof_trips=1"
+    },
+    {
+      "stage": 4,
+      "exe": "debuild_pe64_hourglass_lifter.exe",
+      "ms": 8.44,
+      "receipt": "PASS\tDEBUILD_PE64_HOURGLASS_LIFTER\tpe64_rtti=2\tir_ops=5\tdrm_guard=OK\tseal=576996524"
+    },
+    {
+      "stage": 5,
+      "exe": "calibrate_pro_sensorless_lut.exe",
+      "ms": 8.43,
+      "receipt": "PASS\tCALIBRATE_PRO_SENSORLESS_LUT\tpre_de_milli=23\tpost_de_milli=0\tgamma_m=2252\tlut_nodes=729\tseal=601950116"
+    },
+    {
+      "stage": 6,
+      "exe": "rewardspy_rlvr_anti_hack_gate.exe",
+      "ms": 8.69,
+      "receipt": "PASS\tREWARDSPY_RLVR_ANTI_HACK_GATE\thack_mask=7\tgoodhart_gap=42676\thonest_adv=93003\ttamper_adv=-80819\tseal=79422553"
+    },
+    {
+      "stage": 7,
+      "exe": "build_finance_quant_trader.exe",
+      "ms": 17.63,
+      "receipt": "PASS\tBUILD_FINANCE_QUANT_TRADER\tdelta_q16=36896\tparity_err=0\tpelt_breaks=2\tfills=5\tlive_blocked=1\tseal=1988657356"
+    },
+    {
+      "stage": 8,
+      "exe": "build_finance_hrp_black_litterman.exe",
+      "ms": 8.76,
+      "receipt": "PASS\tBUILD_FINANCE_HRP_BLACK_LITTERMAN\twsum_bps=10000\thrp3_bps=5059\texp_ret_bps=9678\tvar1_a0=24945\tseal=3409129316"
+    },
+    {
+      "stage": 9,
+      "exe": "superframe_agent_daw_synth.exe",
+      "ms": 17.64,
+      "receipt": "PASS\tSUPERFRAME_AGENT_DAW_SYNTH\tengines=4\tpeak_q16=23691\trms_q16=418\tiris_stop_q16=133580\tzc=353\tc2pa_seal=2990016458"
+    },
+    {
+      "stage": 10,
+      "exe": "buildtex_pe64_lifter_press.exe",
+      "ms": 8.3,
+      "receipt": "PASS\tBUILDTEX_PE64_LIFTER_PRESS\tlines=4\tdemerits=2546\toverfull=0\tpe64_x64=1\trtti_hits=2\tseal=2247819972"
+    },
+    {
+      "stage": 11,
+      "exe": "sovereign_ip_revenue_engine.exe",
+      "ms": 18.64,
+      "receipt": "VERTICAL\tV01\tAgent_Assurance_Custody\tflywheel+ORCA\tprio_bps=10000\tpilot_usd=24000\tannual_usd=180000"
+    },
+    {
+      "stage": 12,
+      "exe": "telos_revenue_traction_daemon.exe",
+      "ms": 8.13,
+      "receipt": "PASS\tTELOS_REVENUE_TRACTION_DAEMON\tgate_code=211\tev_30d_usd=18625\toffers=7\tseal=4057822556"
+    },
+    {
+      "stage": 13,
+      "exe": "buildtex_print_edition_commerce.exe",
+      "ms": 8.41,
+      "receipt": "PASS\tBUILDTEX_PRINT_EDITION_COMMERCE\teligible_plates=6\tink_reloads=17\tdrift_rejected=1\tpack_usd=3800\tseal=2160431548"
+    },
+    {
+      "stage": 14,
+      "exe": "buildql_qdb_engine.exe",
+      "ms": 10.55,
+      "receipt": "PASS\tBUILDQL_QDB_ENGINE\tcrc32c_kat=3808858755\tmatched=2\tagg_mb=4656630\treceipt_fnv32=2042401084"
+    },
+    {
+      "stage": 15,
+      "exe": "build_suite_toolchains_kernel.exe",
+      "ms": 9.91,
+      "receipt": "PASS\tBUILD_SUITE_TOOLCHAINS_KERNEL\ttools=16/16\trule9_gate=OK\tseal=2564744633"
+    },
+    {
+      "stage": 16,
+      "exe": "build_omniverse_cli.exe",
+      "ms": 8.97,
+      "receipt": "CHAIN_STAGE\t1\tK01\tCORE11\tbuildos_data_refinery_kernel[F03]\texe=1\tcert=1\tmerkle=461926488"
+    }
+  ]
+}

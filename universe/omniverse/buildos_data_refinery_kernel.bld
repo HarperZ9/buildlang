@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 192/195: BuildOS Sovereign Data-Cleaning, Bit-Dissection & Neural Refinery Kernel.
+struct RefineryWeights { w_entropy: i64, w_density: i64, w_slop_pen: i64, w_oracle: i64, bias: i64 }
+struct ScrubOut { cleaned_len: i64, redactions: i64 }
+struct ShardStats {
+    total_in: i64, empirical_kept: i64, reverie_quarantined: i64,
+    dropped_dup: i64, dropped_slop: i64, secrets_redacted: i64, chain_digest: u32,
+}
+fn ilog2_q16(x: i64) -> i64 {
+    if x <= 1 { return 0; }
+    let mut v = x; let mut k: i64 = 0;
+    while v >= 2 { v = v / 2; k = k + 1; }
+    let base: i64 = (1 as i64) << k;
+    k * 65536 + ((x - base) * 65536) / base
+}
+fn shannon_entropy_q16(s: String) -> i64 {
+    let b = s.as_bytes(); let n = s.len() as i64;
+    if n <= 0 { return 0; }
+    let mut counts: Vec<i64> = Vec::new(); let mut c: i64 = 0;
+    while c < 256 { counts.push(0); c = c + 1; }
+    let mut i: i64 = 0;
+    while i < n {
+        let idx = ((b[i as usize] as i64) & 255) as usize;
+        counts[idx] = counts[idx] + 1; i = i + 1;
+    }
+    let log_n = ilog2_q16(n); let mut h_acc: i64 = 0; let mut k: usize = 0;
+    while k < 256 {
+        if counts[k] > 0 { h_acc = h_acc + (counts[k] * (log_n - ilog2_q16(counts[k]))) / n; }
+        k = k + 1;
+    }
+    h_acc
+}
+fn has_pat_at(s: String, pos: i64, pat: String) -> bool {
+    let sb = s.as_bytes(); let pb = pat.as_bytes();
+    let n = s.len() as i64; let m = pat.len() as i64;
+    if pos + m > n { return false; }
+    let mut j: i64 = 0;
+    while j < m {
+        if sb[(pos + j) as usize] != pb[j as usize] { return false; }
+        j = j + 1;
+    }
+    true
+}
+fn is_tok_byte(c: i64) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+}
+fn scrub_secrets(s: String) -> ScrubOut {
+    let b = s.as_bytes(); let n = s.len() as i64;
+    let mut i: i64 = 0; let mut hits: i64 = 0; let mut out_len: i64 = 0;
+    while i < n {
+        let m_sk = has_pat_at(s, i, "sk-");
+        let m_gh = has_pat_at(s, i, "ghp_");
+        let m_ak = has_pat_at(s, i, "AKIA");
+        if m_sk || m_gh || m_ak {
+            let mut j = i + 4;
+            while j < n && is_tok_byte((b[j as usize] as i64) & 255) { j = j + 1; }
+            if j - i >= 12 {
+                hits = hits + 1; out_len = out_len + 17; i = j;
+            } else { out_len = out_len + 1; i = i + 1; }
+        } else { out_len = out_len + 1; i = i + 1; }
+    }
+    ScrubOut { cleaned_len: out_len, redactions: hits }
+}
+fn simhash64_doc(s: String) -> i64 {
+    let b = s.as_bytes(); let n = s.len() as i64;
+    if n < 4 { return 0; }
+    let mut acc: Vec<i64> = Vec::new(); let mut k: i64 = 0;
+    while k < 32 { acc.push(0); k = k + 1; }
+    let mut i: i64 = 0;
+    while i + 3 < n {
+        let mut h: u32 = 2166136261; let mut j: i64 = 0;
+        while j < 4 {
+            let v: u32 = (b[(i + j) as usize] as u32) & 255;
+            h = ((((h ^ v) as u64) * 16777619) & 0xffffffff) as u32;
+            j = j + 1;
+        }
+        let mut bit: usize = 0;
+        while bit < 32 {
+            if ((h >> (bit as u32)) & 1) != 0 { acc[bit] = acc[bit] + 1; } else { acc[bit] = acc[bit] - 1; }
+            bit = bit + 1;
+        }
+        i = i + 1;
+    }
+    let mut sig: i64 = 0; let mut m: usize = 0;
+    while m < 32 {
+        if acc[m] > 0 { sig = sig | ((1 as i64) << (m as i64)); }
+        m = m + 1;
+    }
+    sig
+}
+fn hamming32(a: i64, b: i64) -> i64 {
+    let mut x = a ^ b; let mut d: i64 = 0; let mut k: i64 = 0;
+    while k < 32 {
+        if ((x >> k) & 1) != 0 { d = d + 1; }
+        k = k + 1;
+    }
+    d
+}
+fn slop_hits(s: String) -> i64 {
+    let n = s.len() as i64; let mut i: i64 = 0; let mut hits: i64 = 0;
+    while i < n {
+        if has_pat_at(s, i, "delve into") || has_pat_at(s, i, "tapestry of") || has_pat_at(s, i, "synergistic") {
+            hits = hits + 1;
+        }
+        i = i + 1;
+    }
+    hits
+}
+fn eval_mlp_q16(w: &RefineryWeights, ent_q16: i64, slop_n: i64, oracle_ok: i64) -> i64 {
+    let z = (w.w_entropy * ent_q16) / 65536 - w.w_slop_pen * slop_n + w.w_oracle * oracle_ok + w.bias;
+    if z <= -131072 { 0 } else if z >= 131072 { 65536 } else { 32768 + z / 4 }
+}
+fn train_mlp_step(w: RefineryWeights, ent_q16: i64, slop_n: i64, oracle_ok: i64, target_q16: i64) -> RefineryWeights {
+    let pred = eval_mlp_q16(&w, ent_q16, slop_n, oracle_ok);
+    let err = target_q16 - pred;
+    let mut out = w;
+    out.w_entropy = out.w_entropy + (err * ent_q16) / (65536 * 8);
+    out.w_slop_pen = out.w_slop_pen - (err * slop_n) / 8;
+    out.w_oracle = out.w_oracle + (err * oracle_ok) / 8;
+    out.bias = out.bias + err / 16;
+    out
+}
+fn fnv_seal_step(h: u32, v: i64) -> u32 {
+    let b: u32 = (v & 255) as u32;
+    ((((h ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+fn run_self_test() -> i64 ~ Console {
+    let mut w = RefineryWeights { w_entropy: 18000, w_density: 12000, w_slop_pen: 42000, w_oracle: 36000, bias: 8192 };
+    w = train_mlp_step(w, 290000, 0, 1, 65536);
+    w = train_mlp_step(w, 220000, 2, 0, 0);
+    let mut docs: Vec<String> = Vec::new();
+    docs.push(String::from("EMPIRICAL: fn main() { let x = 42; } verified kernel pass with sk") + "-fixture9876543210abcdef token");
+    docs.push(String::from("EMPIRICAL: fn main() { let x = 42; } verified kernel pass with clean text"));
+    docs.push(String::from("EMPIRICAL:fn main() { let x = 42; } verified kernel pass with clean text"));
+    docs.push(String::from("Let us delve into a synergistic tapestry of holistic paradigms"));
+    docs.push(String::from("REVERIE_DS08: Single sodium lamp holding an 85pct snow night shadow"));
+    let mut seen: Vec<i64> = Vec::new();
+    let mut st = ShardStats { total_in: 5, empirical_kept: 0, reverie_quarantined: 0, dropped_dup: 0, dropped_slop: 0, secrets_redacted: 0, chain_digest: 2166136261 };
+    let mut i: usize = 0;
+    while i < docs.len() {
+        let d = docs[i];
+        let sc = scrub_secrets(d);
+        st.secrets_redacted = st.secrets_redacted + sc.redactions;
+        if has_pat_at(d, 0, "REVERIE_DS08:") {
+            st.reverie_quarantined = st.reverie_quarantined + 1;
+        } else {
+            let sig = simhash64_doc(d);
+            let mut dup = false; let mut k: usize = 0;
+            while k < seen.len() {
+                if hamming32(sig, seen[k]) <= 3 { dup = true; }
+                k = k + 1;
+            }
+            if dup { st.dropped_dup = st.dropped_dup + 1; }
+            else {
+                seen.push(sig);
+                let ent = shannon_entropy_q16(d);
+                let slp = slop_hits(d);
+                let q = eval_mlp_q16(&w, ent, slp, if slp == 0 { 1 } else { 0 });
+                if slp > 0 || q < 32768 { st.dropped_slop = st.dropped_slop + 1; }
+                else { st.empirical_kept = st.empirical_kept + 1; st.chain_digest = fnv_seal_step(st.chain_digest, sig); }
+            }
+        }
+        i = i + 1;
+    }
+    if st.empirical_kept != 2 || st.reverie_quarantined != 1 || st.dropped_dup != 1 || st.dropped_slop != 1 || st.secrets_redacted != 1 {
+        println!("ERROR:	DATA_REFINERY_SELF_TEST	kept={}	rev={}	dup={}	slop={}	red={}",
+            st.empirical_kept, st.reverie_quarantined, st.dropped_dup, st.dropped_slop, st.secrets_redacted);
+        return 1;
+    }
+    println!("PASS	BUILDOS_DATA_REFINERY_KERNEL	kept={}	reverie={}	dup_dropped={}	slop_dropped={}	redacted={}	seal={}",
+        st.empirical_kept, st.reverie_quarantined, st.dropped_dup, st.dropped_slop, st.secrets_redacted, st.chain_digest);
+    0
+}
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { process_exit(1); }
+    process_exit(0);
+}

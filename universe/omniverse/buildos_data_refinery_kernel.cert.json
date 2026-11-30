@@ -1,0 +1,238 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "f8084a7933bbafc8632a1ae0c0ed0ece975933fd16c71c70c7698ff77e4408a9",
+  "mir_after_sha256": "3350a73598a6a5753275d22c6695a49f0082d2272638d710f1b006b1461928ab",
+  "functions_visited": 25,
+  "rewrites_applied": 5,
+  "total_cost_before": 15,
+  "total_cost_after": 2,
+  "verified": true,
+  "steps": [
+    {
+      "function": "ilog2_q16",
+      "block_id": 7,
+      "stmt_index": 3,
+      "dest_local": 12,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 5
+          },
+          "right": {
+            "Int": [
+              65536,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 5
+          },
+          "right": {
+            "Int": [
+              16,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ilog2_q16",
+      "block_id": 7,
+      "stmt_index": 5,
+      "dest_local": 14,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 13
+          },
+          "right": {
+            "Int": [
+              65536,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 13
+          },
+          "right": {
+            "Int": [
+              16,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shannon_entropy_q16",
+      "block_id": 19,
+      "stmt_index": 0,
+      "dest_local": 32,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 9
+          },
+          "index": {
+            "Local": 28
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 30,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 9
+              },
+              "index": {
+                "Local": 28
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shannon_entropy_q16",
+      "block_id": 19,
+      "stmt_index": 1,
+      "dest_local": 33,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 9
+          },
+          "index": {
+            "Local": 28
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 30,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 9
+              },
+              "index": {
+                "Local": 28
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "train_mlp_step",
+      "block_id": 1,
+      "stmt_index": 6,
+      "dest_local": 14,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Int": [
+              65536,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              8,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          524288,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "63b9e33f805716d3ae2c7067d2f6ed54fd752a128dbe07d8485c474b2372d251"
+}

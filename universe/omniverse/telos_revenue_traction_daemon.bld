@@ -1,0 +1,121 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 196: Telos + Accountable-Surface Revenue, Independence & Domain Traction Router.
+// Enforces ACTION-AUTHORITY.md, independence.html (15%/50% rules), OSI grant firewall, and ARTIQL8 gate.
+
+struct RevenueOffer {
+    sku_id: i64,
+    lane_code: i64,
+    price_usd: i64,
+    hours_cap: i64,
+    osi_compliant: i64,
+    expected_30d_prob_bps: i64,
+}
+
+struct OutboundCandidate {
+    channel_id: i64,
+    action_tier: i64,
+    touches_auth_or_card: i64,
+    leaks_personal_pii: i64,
+    em_dash_count: i64,
+    slop_phrase_count: i64,
+    receipt_anchors: i64,
+    human_intent_signed: i64,
+}
+
+struct TractionDecision {
+    gate_code: i64,
+    ledger_status: i64,
+    ev_30d_usd: i64,
+    chain_seal: u32,
+}
+
+fn fnv1a_u32(h: u32, v: i64) -> u32 {
+    let b: u32 = (v & 255) as u32;
+    ((((h ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn check_independence_policy(amount_usd: i64, trailing_total_usd: i64, forbids_public_ledger: i64) -> i64 {
+    if forbids_public_ledger != 0 { return -501; }
+    let new_total = trailing_total_usd + amount_usd;
+    if new_total <= 0 { return 1; }
+    let share_bps = (amount_usd * 10000) / new_total;
+    if trailing_total_usd > 0 && share_bps > 5000 { return -502; }
+    if share_bps >= 1500 { return 2; }
+    1
+}
+
+fn evaluate_authority_gate(c: &OutboundCandidate) -> i64 {
+    if c.touches_auth_or_card != 0 { return -901; }
+    if c.leaks_personal_pii != 0 { return -902; }
+    if c.em_dash_count > 0 || c.slop_phrase_count > 0 { return -801; }
+    if c.receipt_anchors < 2 { return -802; }
+    if c.action_tier <= 1 { return 10; }
+    if c.action_tier == 2 { return 20; }
+    if c.action_tier >= 3 && c.human_intent_signed == 0 { return 30; }
+    40
+}
+
+fn build_immediate_offers() -> Vec<RevenueOffer> {
+    let mut v: Vec<RevenueOffer> = Vec::new();
+    v.push(RevenueOffer { sku_id: 101, lane_code: 1, price_usd: 1250, hours_cap: 10, osi_compliant: 1, expected_30d_prob_bps: 6500 });
+    v.push(RevenueOffer { sku_id: 102, lane_code: 1, price_usd: 24000, hours_cap: 80, osi_compliant: 1, expected_30d_prob_bps: 2500 });
+    v.push(RevenueOffer { sku_id: 201, lane_code: 2, price_usd: 12000, hours_cap: 80, osi_compliant: 1, expected_30d_prob_bps: 4500 });
+    v.push(RevenueOffer { sku_id: 301, lane_code: 3, price_usd: 420, hours_cap: 3, osi_compliant: 1, expected_30d_prob_bps: 7000 });
+    v.push(RevenueOffer { sku_id: 302, lane_code: 3, price_usd: 149, hours_cap: 1, osi_compliant: 1, expected_30d_prob_bps: 8000 });
+    v.push(RevenueOffer { sku_id: 401, lane_code: 4, price_usd: 54000, hours_cap: 160, osi_compliant: 1, expected_30d_prob_bps: 3500 });
+    v.push(RevenueOffer { sku_id: 402, lane_code: 4, price_usd: 15000, hours_cap: 40, osi_compliant: 1, expected_30d_prob_bps: 4000 });
+    v
+}
+
+fn route_pipeline(offers: &Vec<RevenueOffer>, cands: &Vec<OutboundCandidate>) -> TractionDecision {
+    let mut ev_sum: i64 = 0;
+    let mut seal: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < offers.len() {
+        let o = &offers[i];
+        let pol = check_independence_policy(o.price_usd, 50000, 0);
+        if pol > 0 && o.osi_compliant == 1 {
+            let ev = (o.price_usd * o.expected_30d_prob_bps) / 10000;
+            ev_sum = ev_sum + ev;
+            seal = fnv1a_u32(seal, ev + pol);
+        }
+        i = i + 1;
+    }
+    let mut staged_tabs: i64 = 0;
+    let mut held_outward: i64 = 0;
+    let mut hard_denied: i64 = 0;
+    let mut j: usize = 0;
+    while j < cands.len() {
+        let g = evaluate_authority_gate(&cands[j]);
+        if g == 20 { staged_tabs = staged_tabs + 1; }
+        if g == 30 { held_outward = held_outward + 1; }
+        if g < 0 { hard_denied = hard_denied + 1; }
+        seal = fnv1a_u32(seal, g);
+        j = j + 1;
+    }
+    let code = staged_tabs * 100 + held_outward * 10 + hard_denied;
+    TractionDecision { gate_code: code, ledger_status: 2, ev_30d_usd: ev_sum, chain_seal: seal }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    if check_independence_policy(5000, 10000, 1) != -501 { return 1; }
+    if check_independence_policy(30000, 10000, 0) != -502 { return 2; }
+    if check_independence_policy(1250, 0, 0) != 2 { return 3; }
+    let offers = build_immediate_offers();
+    let mut cands: Vec<OutboundCandidate> = Vec::new();
+    cands.push(OutboundCandidate { channel_id: 1, action_tier: 2, touches_auth_or_card: 0, leaks_personal_pii: 0, em_dash_count: 0, slop_phrase_count: 0, receipt_anchors: 3, human_intent_signed: 0 });
+    cands.push(OutboundCandidate { channel_id: 2, action_tier: 2, touches_auth_or_card: 0, leaks_personal_pii: 0, em_dash_count: 0, slop_phrase_count: 0, receipt_anchors: 4, human_intent_signed: 0 });
+    cands.push(OutboundCandidate { channel_id: 3, action_tier: 3, touches_auth_or_card: 0, leaks_personal_pii: 0, em_dash_count: 0, slop_phrase_count: 0, receipt_anchors: 3, human_intent_signed: 0 });
+    cands.push(OutboundCandidate { channel_id: 4, action_tier: 3, touches_auth_or_card: 1, leaks_personal_pii: 0, em_dash_count: 0, slop_phrase_count: 0, receipt_anchors: 3, human_intent_signed: 0 });
+    let dec = route_pipeline(&offers, &cands);
+    if dec.gate_code != 211 || dec.ev_30d_usd != 18625 || dec.chain_seal == 2166136261 { return 4; }
+    println!("PASS	TELOS_REVENUE_TRACTION_DAEMON	gate_code={}	ev_30d_usd={}	offers={}	seal={}",
+        dec.gate_code, dec.ev_30d_usd, offers.len(), dec.chain_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:	TELOS_TRACTION_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

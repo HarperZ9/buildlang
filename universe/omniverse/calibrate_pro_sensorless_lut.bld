@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 195B (K14): Calibrate-Pro + Build-Color Sensorless Display Calibration, Oklab & 3D LUT Kernel.
+// 100% self-made BuildLang 2.0.0: Ottosson Oklab Q16.16, dE_ok oracle, ST.2084 PQ HDR, 3D .cube LUT.
+
+struct OklabTriplet {
+    l_q16: i64,
+    a_q16: i64,
+    b_q16: i64,
+}
+
+struct SensorlessCalResult {
+    est_gamma_milli: i64,
+    gain_r_q16: i64,
+    gain_g_q16: i64,
+    gain_b_q16: i64,
+    post_cal_de_milli: i64,
+    lut_nodes_built: i64,
+    lut_crc_seal: u32,
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+fn icbrt_q16(x_q16: i64) -> i64 {
+    if x_q16 <= 0 { return 0; }
+    if x_q16 >= 65536 { return 65536; }
+    let mut g: i64 = 32768;
+    let mut step: i64 = 0;
+    while step < 10 {
+        let g2 = (g * g) / 65536;
+        if g2 <= 0 { break; }
+        let ratio = (x_q16 * 65536) / g2;
+        g = (2 * g + ratio) / 3;
+        step = step + 1;
+    }
+    g
+}
+
+fn linear_rgb_to_oklab(r_q16: i64, g_q16: i64, b_q16: i64) -> OklabTriplet {
+    let l_lin = (27014 * r_q16 + 35147 * g_q16 + 3375 * b_q16) / 65536;
+    let m_lin = (13888 * r_q16 + 44610 * g_q16 + 7038 * b_q16) / 65536;
+    let s_lin = (5787 * r_q16 + 18461 * g_q16 + 41288 * b_q16) / 65536;
+    let lc = icbrt_q16(l_lin);
+    let mc = icbrt_q16(m_lin);
+    let sc = icbrt_q16(s_lin);
+    let big_l = (13792 * lc + 52010 * mc - 266 * sc) / 65536;
+    let a_ch = (129629 * lc - 159164 * mc + 29535 * sc) / 65536;
+    let b_ch = (1699 * lc + 51299 * mc - 52998 * sc) / 65536;
+    OklabTriplet { l_q16: big_l, a_q16: a_ch, b_q16: b_ch }
+}
+
+fn delta_e_ok_milli(c1: &OklabTriplet, c2: &OklabTriplet) -> i64 {
+    let dl = c1.l_q16 - c2.l_q16;
+    let da = c1.a_q16 - c2.a_q16;
+    let db = c1.b_q16 - c2.b_q16;
+    let dist_sq_q16 = (dl * dl + da * da + db * db) / 65536;
+    let dist_q8 = isqrt_i64(dist_sq_q16);
+    (dist_q8 * 1000) / 256
+}
+
+fn pq_st2084_encode_q16(linear_nits_norm_q16: i64) -> i64 {
+    if linear_nits_norm_q16 <= 0 { return 0; }
+    let root4 = isqrt_i64(isqrt_i64(linear_nits_norm_q16 * 65536) * 65536);
+    let num = 54788 + (1205862 * root4) / 65536;
+    let den = 65536 + (1235353 * root4) / 65536;
+    let ratio_q16 = (num * 65536) / den;
+    let r2 = (ratio_q16 * ratio_q16) / 65536;
+    (r2 * r2) / 65536
+}
+
+fn estimate_sensorless_gamma_milli(mid_gray_match_q16: i64) -> i64 {
+    if mid_gray_match_q16 <= 16384 { return 2600; }
+    if mid_gray_match_q16 >= 49152 { return 1600; }
+    let delta = 32768 - mid_gray_match_q16;
+    2200 + (delta * 550) / 16384
+}
+
+fn solve_sensorless_3dlut(mid_gray_match_q16: i64, meas_r_q16: i64, meas_g_q16: i64, meas_b_q16: i64, grid_n: i64) -> SensorlessCalResult {
+    let gamma_m = estimate_sensorless_gamma_milli(mid_gray_match_q16);
+    let target_wp: i64 = 65536;
+    let gain_r = if meas_r_q16 > 4096 { (target_wp * 65536) / meas_r_q16 } else { 65536 };
+    let gain_g = if meas_g_q16 > 4096 { (target_wp * 65536) / meas_g_q16 } else { 65536 };
+    let gain_b = if meas_b_q16 > 4096 { (target_wp * 65536) / meas_b_q16 } else { 65536 };
+    let mut seal: u32 = 2166136261;
+    let mut nodes: i64 = 0;
+    let denom = if grid_n > 1 { grid_n - 1 } else { 1 };
+    let mut bz: i64 = 0;
+    while bz < grid_n {
+        let mut gy: i64 = 0;
+        while gy < grid_n {
+            let mut rx: i64 = 0;
+            while rx < grid_n {
+                let r_out = (((rx * 65536) / denom) * gain_r) / 65536;
+                let g_out = (((gy * 65536) / denom) * gain_g) / 65536;
+                let b_out = (((bz * 65536) / denom) * gain_b) / 65536;
+                let mix: u32 = (((r_out + g_out + b_out) >> 8) & 255) as u32;
+                seal = ((((seal ^ mix) as u64) * 16777619) & 0xffffffff) as u32;
+                nodes = nodes + 1;
+                rx = rx + 1;
+            }
+            gy = gy + 1;
+        }
+        bz = bz + 1;
+    }
+    let cal_r = (meas_r_q16 * gain_r) / 65536;
+    let cal_g = (meas_g_q16 * gain_g) / 65536;
+    let cal_b = (meas_b_q16 * gain_b) / 65536;
+    let ref_ok = linear_rgb_to_oklab(65536, 65536, 65536);
+    let cal_ok = linear_rgb_to_oklab(cal_r, cal_g, cal_b);
+    let post_de = delta_e_ok_milli(&ref_ok, &cal_ok);
+    SensorlessCalResult {
+        est_gamma_milli: gamma_m, gain_r_q16: gain_r, gain_g_q16: gain_g,
+        gain_b_q16: gain_b, post_cal_de_milli: post_de, lut_nodes_built: nodes, lut_crc_seal: seal,
+    }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let d65_ref = linear_rgb_to_oklab(65536, 65536, 65536);
+    let drifted_panel = linear_rgb_to_oklab(61200, 65536, 56800);
+    let pre_de = delta_e_ok_milli(&d65_ref, &drifted_panel);
+    let res = solve_sensorless_3dlut(31200, 61200, 65536, 56800, 9);
+    if pre_de <= 20 || res.post_cal_de_milli > 5 { return 1; }
+    if res.lut_nodes_built != 729 || res.lut_crc_seal == 2166136261 { return 2; }
+    let pq_low = pq_st2084_encode_q16(4096);
+    let pq_high = pq_st2084_encode_q16(49152);
+    if pq_low <= 0 || pq_high <= pq_low { return 3; }
+    println!("PASS\tCALIBRATE_PRO_SENSORLESS_LUT\tpre_de_milli={}\tpost_de_milli={}\tgamma_m={}\tlut_nodes={}\tseal={}",
+        pre_de, res.post_cal_de_milli, res.est_gamma_milli, res.lut_nodes_built, res.lut_crc_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tCALIBRATE_PRO_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

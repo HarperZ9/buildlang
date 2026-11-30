@@ -1,0 +1,381 @@
+V	C	MOUNTED	952956	276785	NVMe_OS_BuildLang_Dev_State_PublicRepos
+V	D	MOUNTED	488381	346872	Media_Datasets_Music_SteamLibrary_Worktrees
+V	E	MOUNTED	3815430	495798	3.7TB_Vault_Models_Worktrees_RAW_ReferenceLibrary
+V	F	UNMOUNTED_SLOT	0	0	Reserved_HotSwap_Drive_Slot_Unmounted
+V	G	MOUNTED	952956	262946	GoogleDrive_WorkstationBridge_Live_Sync
+V	H	MOUNTED	1907711	399307	1.86TB_Commons_Catalogue_Datasets_Sources_Archive
+T	T01	BuildOS	Layer0-Kernel-Arena-Sentinel	C:/dev/tools/interop/bin/buildos_layer0_qdb_arena.exe	10240
+T	T02	BuildLang	Effect-Typed-28-Stdlib-Language	C:/dev/buildlang/stdlib	10240
+T	T03	BuildC	12-Target-EGraph-Superopt-Compiler-2.0.0	C:/dev/buildlang	12288
+T	T04	BuildDB	CRC32C-4096B-Paged-QDB-Engine	C:/dev/state/antigravity-bdb/omniverse_master.qdb	10240
+T	T05	BuildQL	Vectorized-Relational-WAND-Receipt-Planner	C:/dev/tools/interop/bin/buildql_qdb_engine.exe	10240
+T	T06	Debuild	Direct-PE64-ELF64-BSJB-PEX-SPIRV-Hourglass-Lifter	C:/dev/tools/interop/bin/debuild_pe64_hourglass_lifter.exe	9830
+T	T07	BuildTeX	Zero-TeX-Knuth-Plass-C2PA-Typesetter	C:/dev/buildlang/typeset	10240
+T	T08	Build-Color	Oklab-Sensorless-0.2dE-PQ-17pt-3DLUT	C:/dev/public/build-color	10180
+T	T09	Build-Finance	Options-Greeks-PELT-Kelly-VaR-BL-HRP-HFT	C:/dev/public/build-finance	9950
+T	T10	Build-Oracle	DualQ16-Autodiff-ARIMA-VAR1-Spectral-Oracle	C:/dev/public/build-oracle	10020
+T	T11	Build-Engine	RAW-DX12-v4.9-81.17FPS-LSS7-XPBD-Engine	C:/dev/public/build-engine	83118
+T	T12	Build-UI	Spring-Tactile-AAA-Contrast-Accession-UI	C:/dev/public/build-ui	9728
+T	T13	Build-Ecosystem	Cross-Repo-SBOM-Proof-Surface-Rule9-Gate	C:/dev/public/build-ecosystem	10240
+T	T14	Build-Universe	221K-LOC-Optics-Physics-Workstation-Universe	C:/dev/public/build-universe	10240
+T	T15	Superframe-OmniStudio	32-Project-CLAP-VST3-Yamaha-Loom-Plotter-Engine	C:/dev/public/superframe	10240
+T	T16	Flywheel-CMMNS	Epistemic-RewardSpy-Mneme-Telos-353K-Commons	C:/dev/public/flywheel	10240
+K	K01	CORE11	buildos_layer0_qdb_arena	F04	buildos_layer0_qdb_arena.exe	buildos_layer0_qdb_arena.cert.json	71123
+K	K02	CORE11	buildos_data_refinery_kernel	F03	buildos_data_refinery_kernel.exe	buildos_data_refinery_kernel.cert.json	70685
+K	K03	CORE11	buildos_epistemic_sec_sentinel	F06	buildos_epistemic_sec_sentinel.exe	buildos_epistemic_sec_sentinel.cert.json	67103
+K	K04	CORE11	debuild_pe64_hourglass_lifter	F08	debuild_pe64_hourglass_lifter.exe	debuild_pe64_hourglass_lifter.cert.json	68358
+K	K05	CORE11	calibrate_pro_sensorless_lut	F07	calibrate_pro_sensorless_lut.exe	calibrate_pro_sensorless_lut.cert.json	68314
+K	K06	CORE11	rewardspy_rlvr_anti_hack_gate	F05	rewardspy_rlvr_anti_hack_gate.exe	rewardspy_rlvr_anti_hack_gate.cert.json	67574
+K	K07	CORE11	build_finance_quant_trader	F01	build_finance_quant_trader.exe	build_finance_quant_trader.cert.json	69281
+K	K08	CORE11	build_finance_hrp_black_litterman	F02	build_finance_hrp_black_litterman.exe	build_finance_hrp_black_litterman.cert.json	69882
+K	K09	CORE11	superframe_agent_daw_synth	F09	superframe_agent_daw_synth.exe	superframe_agent_daw_synth.cert.json	69183
+K	K10	CORE11	buildtex_pe64_lifter_press	F10	buildtex_pe64_lifter_press.exe	buildtex_pe64_lifter_press.cert.json	68747
+K	K11	CORE11	sovereign_ip_revenue_engine	F12	sovereign_ip_revenue_engine.exe	sovereign_ip_revenue_engine.cert.json	67227
+K	K12	EXTENDED	anc2_native_bt_link_keeper	F14	anc2_native_bt_link_keeper.exe	anc2_native_bt_link_keeper.superopt.cert.json	0
+K	K13	BUILD_SUITE	build_omniverse_cli	F14	build_omniverse_cli.exe	build_omniverse_cli.cert.json	81020
+K	K14	BUILD_SUITE	build_suite_toolchains_kernel	F14	build_suite_toolchains_kernel.exe	build_suite_toolchains_kernel.cert.json	73151
+K	K15	BUILD_SUITE	buildml_swar_fwht_ising_accel	F14	buildml_swar_fwht_ising_accel.exe	buildml_swar_fwht_ising_accel.cert.json	68710
+K	K16	BUILD_SUITE	buildos_anyformat_1to1_compiler	F14	buildos_anyformat_1to1_compiler.exe	buildos_anyformat_1to1_compiler.cert.json	69279
+K	K17	EXTENDED	buildos_bt_a2dp_driver_zeroc	F14	buildos_bt_a2dp_driver_zeroc.exe	buildos_bt_a2dp_driver_zeroc.superopt.cert.json	66244
+K	K18	BUILD_SUITE	buildql_qdb_engine	F04	buildql_qdb_engine.exe	buildql_qdb_engine.cert.json	72374
+K	K19	EXTENDED	buildtex_print_edition_commerce	F14	buildtex_print_edition_commerce.exe	buildtex_print_edition_commerce.cert.json	66376
+K	K20	EXTENDED	cmmns_internet_distill_pipeline	F14	cmmns_internet_distill_pipeline.exe	cmmns_internet_distill_pipeline.cert.json	67548
+K	K21	EXTENDED	corpus_signal_trace_engine	F04	corpus_signal_trace_engine.exe	corpus_signal_trace_engine.superopt.cert.json	80957
+K	K22	EXTENDED	corpus_wand_wasm	F04	corpus_wand_wasm.wasm	corpus_wand_wasm.superopt.cert.json	2664
+K	K23	EXTENDED	grant_release_osi_verifier	F14	grant_release_osi_verifier.exe	grant_release_osi_verifier.cert.json	66388
+K	K24	EXTENDED	low_water_moral_settlement	F14	low_water_moral_settlement.exe	low_water_moral_settlement.superopt.cert.json	67477
+K	K25	EXTENDED	omnidomain_margin_wasm	F14	omnidomain_margin_wasm.wasm	omnidomain_margin_wasm.superopt.cert.json	2918
+K	K26	EXTENDED	omnidomain_rsi_margin_engine	F14	omnidomain_rsi_margin_engine.exe	omnidomain_rsi_margin_engine.superopt.cert.json	78108
+K	K27	EXTENDED	superframe_omnistudio_viewport_engine	F09	superframe_omnistudio_viewport_engine.exe	superframe_omnistudio_viewport_engine.cert.json	66960
+K	K28	EXTENDED	superframe_unified_creative_stack	F09	superframe_unified_creative_stack.exe	superframe_unified_creative_stack.cert.json	68637
+K	K29	EXTENDED	telos_revenue_traction_daemon	F14	telos_revenue_traction_daemon.exe	telos_revenue_traction_daemon.cert.json	67528
+K	K30	EXTENDED	w198_k17_titan_1m_kv_eagle3_moe	F14	w198_k17_titan_1m_kv_eagle3_moe.exe	w198_k17_titan_1m_kv_eagle3_moe.cert.json	67572
+K	K31	EXTENDED	w198_k18_noh3_buckingham_optics	F14	w198_k18_noh3_buckingham_optics.exe	w198_k18_noh3_buckingham_optics.cert.json	67985
+K	K32	EXTENDED	w198_k19_clp_ligand_pqc_ntt	F14	w198_k19_clp_ligand_pqc_ntt.exe	w198_k19_clp_ligand_pqc_ntt.cert.json	67104
+K	K33	EXTENDED	w198_k20_weave_plotter_ipa_studio	F14	w198_k20_weave_plotter_ipa_studio.exe	w198_k20_weave_plotter_ipa_studio.cert.json	68121
+K	K34	EXTENDED	w198_k21_telos_vlm_entangle_mesh	F14	w198_k21_telos_vlm_entangle_mesh.exe	w198_k21_telos_vlm_entangle_mesh.cert.json	67551
+K	K35	EXTENDED	w198_k22_hft_lob_almgren_autodiff	F01	w198_k22_hft_lob_almgren_autodiff.exe	w198_k22_hft_lob_almgren_autodiff.cert.json	67599
+K	K36	GATE	workstation_benchmark_gate	F14	workstation_benchmark_gate.exe	workstation_benchmark_gate.superopt.cert.json	82993
+K	K37	EXTENDED	workstation_bt_audio_guard	F14	workstation_bt_audio_guard.exe	workstation_bt_audio_guard.superopt.cert.json	71998
+K	K38	GATE	workstation_buildos_gate	F14	workstation_buildos_gate.exe	workstation_buildos_gate.superopt.cert.json	75150
+K	K39	GATE	workstation_buildos_v2_gate	F14	workstation_buildos_v2_gate.exe	workstation_buildos_v2_gate.superopt.cert.json	75189
+K	K40	GATE	workstation_cluster_zk_gate	F14	workstation_cluster_zk_gate.exe	workstation_cluster_zk_gate.superopt.cert.json	75156
+K	K41	GATE	workstation_dataset_gate	F14	workstation_dataset_gate.exe	workstation_dataset_gate.superopt.cert.json	74644
+K	K42	GATE	workstation_formula_gate	F14	workstation_formula_gate.exe	workstation_formula_gate.superopt.cert.json	72261
+K	K43	GATE	workstation_gpu200_gate	F14	workstation_gpu200_gate.exe	workstation_gpu200_gate.superopt.cert.json	75888
+K	K44	GATE	workstation_gpu400_gate	F14	workstation_gpu400_gate.exe	workstation_gpu400_gate.superopt.cert.json	75156
+K	K45	GATE	workstation_gpu560_gate	F14	workstation_gpu560_gate.exe	workstation_gpu560_gate.superopt.cert.json	75668
+K	K46	GATE	workstation_gpu_cert_gate	F14	workstation_gpu_cert_gate.exe	workstation_gpu_cert_gate.superopt.cert.json	79928
+K	K47	GATE	workstation_ideas_gate	F14	workstation_ideas_gate.exe	workstation_ideas_gate.superopt.cert.json	77829
+K	K48	EXTENDED	workstation_meta_reference_rsi	F14	workstation_meta_reference_rsi.exe	workstation_meta_reference_rsi.cert.json	70796
+K	K49	GATE	workstation_mir_assurance_gate	F14	workstation_mir_assurance_gate.exe	workstation_mir_assurance_gate.superopt.cert.json	75668
+K	K50	GATE	workstation_oss_gold_gate	F14	workstation_oss_gold_gate.exe	workstation_oss_gold_gate.superopt.cert.json	75156
+K	K51	GATE	workstation_papers_gate	F14	workstation_papers_gate.exe	workstation_papers_gate.superopt.cert.json	74644
+K	K52	GATE	workstation_pq_enclave_gate	F14	workstation_pq_enclave_gate.exe	workstation_pq_enclave_gate.superopt.cert.json	74644
+K	K53	GATE	workstation_receipt_verify	F14	workstation_receipt_verify.exe	workstation_receipt_verify.superopt.cert.json	79545
+K	K54	GATE	workstation_renderer_parity_gate	F14	workstation_renderer_parity_gate.exe	workstation_renderer_parity_gate.superopt.cert.json	74682
+K	K55	GATE	workstation_rlvr_synth_gate	F14	workstation_rlvr_synth_gate.exe	workstation_rlvr_synth_gate.superopt.cert.json	74644
+K	K56	GATE	workstation_sbom_gate	F14	workstation_sbom_gate.exe	workstation_sbom_gate.superopt.cert.json	76801
+K	K57	GATE	workstation_sexcentennial_gate	F14	workstation_sexcentennial_gate.exe	workstation_sexcentennial_gate.superopt.cert.json	75668
+K	K58	GATE	workstation_surpass_gate	F14	workstation_surpass_gate.exe	workstation_surpass_gate.superopt.cert.json	73583
+K	K59	GATE	workstation_wasm_gate	F14	workstation_wasm_gate.exe	workstation_wasm_gate.superopt.cert.json	80037
+K	K60	EXTENDED	yamaha_komplete_slayer_8engine	F09	yamaha_komplete_slayer_8engine.exe	yamaha_komplete_slayer_8engine.cert.json	70102
+K	K61	EXTENDED	yamaha_live_winmm_wasapi_daw	F09	yamaha_live_winmm_wasapi_daw.exe	yamaha_live_winmm_wasapi_daw.cert.json	68853
+K	K62	EXTENDED	yamaha_usb_sysex_sf2_bridge	F09	yamaha_usb_sysex_sf2_bridge.exe	yamaha_usb_sysex_sf2_bridge.cert.json	68621
+H	claude	Claude-Code-CLI	255	44284	Primary 2026 synthesis workhorse; P2 single-model review ceiling 0.33-0.50 without oracle
+H	antigravity	Antigravity-Gemini-Carbon	35	5610	Dec 2025 genesis + Nov 2026 BuildDB/Parquet/WAND + WorkstationBridge v2.1 + Wave 190
+H	codex	OpenAI-Codex-CLI	21	4900	Surgical diffs + daily Frontier Safety automation + cross-vendor audit diversity
+H	opencode	OpenCode-MultiProvider	28	2620	OpenRouter failover + Telos LLM-to-VLM origin sessions
+H	idea-system	Idea-System-Chains	43	281	Long-horizon philosophical & architectural seed chains (2026-07..10)
+H	rtx4090-armc	Local-RTX4090-JFC3P-ArmC	16		16 local checkpoints + buildc/f64_oracle + 3-Plate recall: 95.83pct pass at 68.08 tok/s ($0 API)
+H	workstation-bridge-v3	Google-Gemini-TaskMode	38	1420	WorkstationBridge_v3_Live_Daemon
+H	colab-h100-hybrid	Colab-A100-H100-Bridge	14	640	JFC3P_14B_Oracle_v15_Colab
+H	buildlang-armc-native	BuildC-2.0-ZeroDep	62	69017	Superopt_Cert_Native_Execution
+C	C01	CORPUS_POINTER_TOC.tsv	81464481	353741	C:/dev/state/corpus-toc
+C	C02	CORPUS_SIGNAL_PACK.tsv	102516735	353741	C:/dev/state/corpus-toc
+C	C03	all_drives_manifest.parquet	200874339	14455015	C:/dev/state/antigravity-bdb/arrays
+C	C04	reference_corpus.qdb	105279106	122489	C:/dev/state/antigravity-bdb
+C	C05	catalogue.sqlite	383905792	43380	H:/library
+C	C06	claude_memory.qdb	40416345	44284	C:/dev/state/antigravity-bdb
+C	C07	codex_memory.qdb	15812648	8410	C:/dev/state/antigravity-bdb
+C	C08	llm_history_web.qdb	36951325	57695	C:/dev/state/antigravity-bdb
+C	C09	mission_control.qdb	22861034	55371	C:/dev/state/antigravity-bdb
+C	C10	scratch_knowledge.qdb	39905998	31200	C:/dev/state/antigravity-bdb
+C	C11	workstation_vault.qdb	14596760	18450	C:/dev/state/antigravity-bdb
+C	C12	video_stills.qdb	5953918	9420	C:/dev/state/antigravity-bdb
+C	C13	full_corpus_fts.sqlite	101187584	122489	C:/dev/state/antigravity-bdb
+C	C14	keyword_tables_lookup.sqlite	98619392	712440	C:/dev/state/antigravity-bdb
+C	C15	unified_knowledge.qdb	1817491	4993	C:/dev/state/antigravity-bdb
+C	C16	DS-08_reverie_quarantine.jsonl	83359	128	H:/datasets/workstation-suite-2026-11-25
+R	TR-01	IDEA-COL-005	Oklab-CubeRoot-Newton	calibrate-pro+build-color	calibrate_pro_sensorless_lut.exe	HarperZ9/calibrate-pro+build-color
+R	TR-02	IDEA-QUANT-01	Black-Scholes-PELT-HalfKelly	build-finance	build_finance_quant_trader.exe	HarperZ9/buildlang+build-finance
+R	TR-03	IDEA-QUANT-02	DualQ16-ARIMA210-BL-HRP	build-oracle+build-finance	build_finance_hrp_black_litterman.exe	HarperZ9/buildlang+build-oracle
+R	TR-04	IDEA-HFT-03	Microprice-OFI-Almgren-Chriss	build-finance	w198_k22_hft_lob_almgren_autodiff.exe	HarperZ9/buildlang
+R	TR-05	IDEA-REF-01	Shannon-SimHash64-HuberMLP-DS08	cmmns+gather	buildos_data_refinery_kernel.exe	HarperZ9/cmmns+buildlang
+R	TR-06	IDEA-QDB-01	CRC32C-4096B-Arena-C2PA	builddb+buildql	buildos_layer0_qdb_arena.exe	HarperZ9/buildlang
+R	TR-07	IDEA-BQL-02	Vectorized-WAND-Receipt-Scan	corpus-toc+qdb	buildql_qdb_engine.exe	HarperZ9/buildlang+workstation-tools
+R	TR-08	IDEA-SEC-01	Dempster-Shafer-JADEPUFFER-NOH3	flywheel+warden	buildos_epistemic_sec_sentinel.exe	HarperZ9/flywheel
+R	TR-09	IDEA-RLVR-01	RewardSpy-Proxy-vs-METR-Oracle	rewardspy+mneme	rewardspy_rlvr_anti_hack_gate.exe	HarperZ9/flywheel+rewardspy
+R	TR-10	IDEA-DEB-01	PE64-RTTI-PEX-SPIRV-Hourglass-SSA	phantom+debuild	debuild_pe64_hourglass_lifter.exe	HarperZ9/phantom+buildlang
+R	TR-11	IDEA-DAW-01	KarplusStrong-FM2Op-SVF-DX12Iris	superframe/packages/daw	superframe_agent_daw_synth.exe	HarperZ9/superframe
+R	TR-12	IDEA-YAM-02	Yamaha-SysEx-SF2-WinMM-8Engine	superframe/omnistudio	yamaha_komplete_slayer_8engine.exe	HarperZ9/superframe
+R	TR-13	IDEA-TEX-01	Knuth-Plass-0Overfull-WIF-GCODE	buildlang/typeset+weave	buildtex_pe64_lifter_press.exe	HarperZ9/buildlang+superframe
+R	TR-14	IDEA-DX12-49	RawLSS7-FP16-E8-XPBD-81.17FPS	raw-rt9+superframe	low_water_polyphonic_and_aot_dx12.exe	HarperZ9/raw+superframe
+R	TR-15	IDEA-PQC-01	ML-KEM-NTT-CLP-Privacy-Custody	crypto-margins+warden	w198_k19_clp_ligand_pqc_ntt.exe	HarperZ9/crypto-margins+buildlang
+R	TR-16	IDEA-OPT-01	NOH3-Buckingham-Luneburg-Optics	superframe/lenspipe	w198_k18_noh3_buckingham_optics.exe	HarperZ9/superframe
+R	TR-17	IDEA-MOE-01	Titan-1M-KV-EAGLE3-Speculative	local-model+buildml	w198_k17_titan_1m_kv_eagle3_moe.exe	HarperZ9/buildlang
+R	TR-18	IDEA-ACCEL-01	SWAR-FWHT-E8-Ising-ZeroDiv	buildml+signal-kernels	buildml_swar_fwht_ising_accel.exe	HarperZ9/buildlang
+R	TR-19	IDEA-REV-01	10-Vertical-SKU-Independence-Gate	telos+accountable-surface	telos_revenue_traction_daemon.exe	HarperZ9/HarperZ9.github.io
+R	TR-20	IDEA-OMNI-01	62-Kernel-16-Tool-AllDrives-SuperCLI	buildlang+all-flagships	build_omniverse_cli.exe	HarperZ9/buildlang+HarperZ9.github.io
+I	OMNI-L01	D	Compilers-Superopt-BuildOS	EMPIRICAL | buildlang | 1337180 | 420
+I	OMNI-L02	D	Agent-Assurance-PQC-Receipts	EMPIRICAL | flywheel | 842635 | 390
+I	OMNI-L03	D	Local-Frontier-RLVR-ArmC	EMPIRICAL | flywheel | 312400 | 380
+I	OMNI-L04	D	Sovereign-DX12-World-Engines	EMPIRICAL | superframe | 296641 | 310
+I	OMNI-L05	D	Sensorless-Spectral-Calibration	EMPIRICAL | superframe | 189296 | 350
+I	OMNI-L06	D	Commons-Provenance-WAND-TOC	EMPIRICAL | cmmns | 94783 | 340
+I	OMNI-L07	D	Physics-DAW-Music-Rebirth	EMPIRICAL | superframe | 48500 | 290
+I	OMNI-L08	D	Formal-Math-Quant-Kernels	EMPIRICAL | buildlang | 86700 | 450
+I	OMNI-L09	D	Silicon-RTL-Hardware-Bridge	EMPIRICAL | buildlang | 64200 | 330
+I	OMNI-L10	D	Low-Water-Estuary-Narrative	REVERIE_QUARANTINE | superframe | 504889 | 
+I	OMNI-L11	D	Atmosphere-Light-Living-Stills	REVERIE_QUARANTINE | superframe | 112000 | 
+I	OMNI-L12	D	Acoustic-Beat-Voice-Reverie	REVERIE_QUARANTINE | superframe | 38400 | 
+I	OMNI-W01	W	ArmC-RTX4090-Verifier-Forge	flywheel | L03 | 380 | 9960
+I	OMNI-W02	W	BuildLang-Certified-Superopt-Compiler	buildlang | L01 | 420 | 9970
+I	OMNI-W03	W	Accountable-Surface-Agent-Custody	flywheel | L02 | 390 | 9950
+I	OMNI-W04	W	RAW-DX12-Zero-SKSE-Engine-Suite	superframe | L04 | 310 | 9920
+I	OMNI-W05	W	Calibrate-Pro-Sensorless-Display-SDK	superframe | L05 | 350 | 9940
+I	OMNI-W06	W	Corpus-WAND-BuildDB-Memory-Spine	buildlang | L06 | 340 | 9930
+I	OMNI-W07	W	Quant-Greeks-FixedPoint-Superopt	buildlang | L08 | 450 | 9970
+I	OMNI-W08	W	Music-Rebirth-Physics-CLAP-VST3	superframe | L07 | 290 | 9910
+I	OMNI-W09	W	CMMNS-RFC6962-Provenance-Capture	cmmns | L06 | 340 | 9930
+I	OMNI-W10	W	BuildTeX-Checked-Publication-Engine	buildlang | L08 | 360 | 9950
+I	OMNI-W11	W	Titan-1M-Nested-KV-291x-Runtime	flywheel | L03 | 370 | 9960
+I	OMNI-W12	W	Crypto-Margins-FIPS203-204-Bench	flywheel | L02 | 400 | 9950
+I	OMNI-W13	W	Low-Water-Sovereign-CRPG-Vertical	superframe | L10 | 280 | 9920
+I	OMNI-W14	W	Telos-Deterministic-LLM-to-VLM-Senses	flywheel | L02 | 330 | 9940
+I	OMNI-W15	W	Universal-CleanRoom-Engine-Bridge-N63	superframe | L04 | 300 | 9910
+I	OMNI-W16	W	BuildOS-ZeroC-Capability-Cluster	buildlang | L01 | 410 | 9960
+I	OMNI-A1	T	BUILT	P1 | superframe | Take anything apart into elements and recombine it as our own | Decompose known SVG+WAV composite into elements and reconstruct within 1e-6 RMS; planted element drop must fail
+I	OMNI-A2	T	BUILT	P1 | flywheel | The same idea lives in distant fields under other names; cross-apply it | Match harmonic oscillator ODE across mechanical, RLC, and acoustic domains with F1 >= 0.90 vs shuffled distractors
+I	OMNI-N49	T	BUILT	P1 | buildlang | Independent Anti-Self-Investigation Cryptographic Audit Trail (out-of-process hardware-anc | Audited process attempting to truncate, rewrite, or forge an entry in the witness log must fail cryptographic chain veri
+I	OMNI-N50	T	BUILT	P1 | flywheel | Turn Any Text-Only LLM Into a VLM via Deterministic Visual Perception Tools (Telos origin | Text-only LLM given deterministic visual JSON locates planted UI defect with >= 90% accuracy vs <= 25% blind baseline
+I	OMNI-N53	T	PARTIAL	P1 | buildlang | BuildLang True Endgame Unified Language, Compiler, and OS Replacing Python, Rust, JS, and | Self-compiled BuildLang stage-2 compiler matches stage-1 emitted C/MIR SHA-256 bit-for-bit on full test corpus
+I	OMNI-N63	T	PARTIAL	P1 | superframe | Omni-Render / Project LUMINA TITAN Universal Clean-Room DX12/Vulkan Visual Upgrade Bridge | Standalone Playground + Skyrim SE share identical HLSL volumetric/PBR hash within 1e-5 with 0 D3D12 debug errors
+I	OMNI-N67	T	PARTIAL	P1 | superframe | Low Water Full-Length Narrative RPG, Civilization/City-Builder, and Moral Inner-Arena Wher | Deterministic replay of 10-turn choice sequence produces identical settlement state and boss trigger; planted soft-alibi
+I	OMNI-TRAIL-02	T	WE_TRAIL	P1 | Arena1-Models-RTX4090 | Qwen2.5-Coder-7B-Instruct (Base): Long-context multihop recall (LongPPL holdout) | Wave 14B v2_reverse_kl_trainer.py with beta_kl=0.10 + balanced replay ratio
+I	OMNI-TRAIL-06	T	WE_TRAIL	P1 | Arena1-Models-RTX4090 | Claude Opus 4.8/5 & Sonnet 4.6/5 (Anthropic Cloud): SWE-bench Verified real-world repo iss | Local 7B/35B-A3B + Arm C deterministic compiler/test oracle + multi-agent blind-entropy swarm (2x-5x recall)
+I	OMNI-TRAIL-07	T	WE_TRAIL	P1 | Arena1-Models-RTX4090 | GPT-5.4/5.6 & o3/o4-mini (OpenAI Cloud): LiveCodeBench Pass@1 & SWE-bench Verified | Zero-API-cost local execution + DAPO/Dr.GRPO RLVR on BuildLang/Lean/SWE-smith + Arm C oracle loop
+I	OMNI-TRAIL-08	T	WE_TRAIL	P1 | Arena1-Models-RTX4090 | Gemini 3.1/3.5 Pro & Neon (Google Cloud): Multimodal vision/video reasoning & long-context | Train Qwen2.5-VL-7B-Instruct with AVTR 4-route <imagine>/<think> gating (beats Gemini 2.5 Pro on high-res spatial per ar
+I	OMNI-TRAIL-10	T	WE_TRAIL	P1 | Arena1-Models-RTX4090 | DeepSeek-V3 / V4 / R1 (MLA + Aux-Loss-Free MoE): 1M-token KV cache VRAM compression & reas | Adopt cross-layer shared quantized KV + ALF 1-step feedback (+1.9 pts for +1.1% FLOPs) in custom NOH-3/small-LM pretrain
+I	OMNI-TRAIL-19	T	WE_TRAIL	P1 | Arena2-RAW-DX12-Superframe | Community Shaders (Dynamic Snow / Terrain Blending / Light Limit Fix): Live terrain anti-t | Ship Wave 73 world-space terrain anti-tiling + persistent compute snow/mud/campfire melt + ReSTIR/MegaLights stochastic
+I	OMNI-TRAIL-21	T	WE_TRAIL	P1 | Arena2-RAW-DX12-Superframe | Unreal Engine 5.5 / 5.6 (Lumen + Nanite + MegaLights + VSM): Virtualized micropolygon geom | Implement ReSTIR DI / MegaLights-style reservoir sampling over Skyrim/FO4/Starfield point-light lists inside DX12 RayQue
+I	OMNI-TRAIL-23	T	WE_TRAIL	P1 | Arena2-RAW-DX12-Superframe | DLSS 4 (Transformer) / FSR 3.1-4 / XeSS 2: Temporal reconstruction, ghosting suppression & | Finish Wave 73 Streamline DLSS 4 / FSR / XeSS + reactive-mask emission from RAW's specular MV & foliageMicroReact masks
+I	OMNI-TRAIL-28	T	WE_TRAIL	P1 | Arena2-RAW-DX12-Superframe | WildAnySplat & 3DGS Relighting Pipelines (2026): Real-world photo-to-3DGS keepsake & relig | Prototype clean-room depth-masked keepsake viewer in Superframe enforcing zero-inpainting dark mist on disocclusions
+I	OMNI-TRAIL-30	T	WE_TRAIL	P1 | Arena3-BuildLang-BuildDB | Rust (rustc + MIR + Polonius): Memory-safety formal model, compile speed & ecosystem bread | Ship Negative-Space Refusal-Map Compiler pass (finite capability bitset + Escher cocycle loop detector) that Rust/C++ la
+I	OMNI-TRAIL-31	T	WE_TRAIL	P1 | Arena3-BuildLang-BuildDB | Zig (comptime + zig cc): Compile-time metaprogramming & zero-dependency cross-compilation | Add deterministic comptime constant-folding & unit-dimension checking (Buckingham-Pi dimensional types!) directly in bui
+I	OMNI-TRAIL-32	T	WE_TRAIL	P1 | Arena3-BuildLang-BuildDB | Mojo (Modular MLIR): AI/tensor kernel autotuning & Python ergonomics | Adopt tinygrad UIR-style minimal typed loop IR -> C/CUDA/HLSL lowering inside BuildLang for portable CPU+GPU kernels
+I	OMNI-TRAIL-33	T	WE_TRAIL	P1 | Arena3-BuildLang-BuildDB | Triton (OpenAI) & Slang (NVIDIA/Khronos): Block-level GPU kernel authoring & cross-API sha | Emit verified Slang/HLSL/Triton stubs from BuildLang formula specs (FORMULAS.tsv) with known-answer bit-exact CPU/GPU pa
+I	OMNI-TRAIL-36	T	WE_TRAIL	P1 | Arena3-BuildLang-BuildDB | DuckDB (v1.2-1.4+ Morsel-Driven Vectorized OLAP): Large-scale columnar OLAP scans & zero-i | Pair qdb.exe (cryptographic receipted OLTP/recall) with vectorized columnar Zstd Parquet + DuckDB/BuildLang morsel-scan
+I	OMNI-TRAIL-39	T	WE_TRAIL	P1 | Arena4-Flywheel-Gather-CMMNS | Arize Phoenix & Arize AX: OpenTelemetry (OTel) interoperability & embedding drift clusteri | Add 80-line OpenInference OTel JSONL span exporter to Flywheel so every verified run plugs cleanly into Phoenix/Datadog/
+I	OMNI-CS-001	T	SIGNAL_SURPASS	P1 | flywheel | LoomFormer & mHC-Pythia-2.8B (arXiv:2611.30634) | Benchmark JFC3P Sinkhorn mHC + Loom skip routing on 12-24 GB GPUs achieving lower loss per FLOP than static 2.8B-14B bas
+I	OMNI-CS-002	T	SIGNAL_SURPASS	P1 | flywheel | Mixture-of-Loops & Inkling-2-Mini (arXiv:2611.34923, 2610.02185) | Combine Mixture-of-Loops adaptive halting (2.42x FLOP cut) with JFC3P-Titan-1M NVFP4 to hold 1M context in <= 10.33 GB V
+I	OMNI-CS-003	T	SIGNAL_SURPASS	P1 | flywheel | Aleph Alpha 4-of-10 Cross-Layer KV Sharing & Block-16 Sparse Attention | Hold 1,000,000-token nested KV in 0.628 GB (291.7x vs dense FP16) with 100% 3/3 needle recall across all 10 layers and 0
+I	OMNI-CS-004	T	SIGNAL_SURPASS	P1 | buildlang | FreeToken Edge-Native MoE Offloading (arXiv:2608.16157) | Match or exceed 15.85 tok/s B=1 and 38.16 tok/s B=4 on RTX 4090 while maintaining >= 99.85 tok/s resident speed on JFC3P
+I	OMNI-CS-005	T	SIGNAL_SURPASS	P1 | flywheel | Factorized Context Attention FCA (arXiv:2611.32423) | Fuse O(s^1.5) grid probing with 608-byte O(1) KDA/Titans recurrence inside BuildLang kernels so 128k-1M video/text stays
+I	OMNI-CS-006	T	SIGNAL_SURPASS	P1 | flywheel | Sparrow Fixed-Point Recurrent Optimizer (arXiv:2611.31513) | Enforce contraction residual checks alongside Sinkhorn mHC projection in JFC3P training so loop norms stay strictly boun
+I	OMNI-CS-007	T	SIGNAL_SURPASS	P1 | buildlang | StrataFlux Memory-Hierarchy Low-Bit Inference (arXiv:2611.08363) | Deliver >= 38.81 dB hybrid H_64+BF16 SQNR (+19.66 dB over H_32 RTN) and 269.6M MAC/s native BuildLang MXFP4 throughput.
+I	OMNI-CS-008	T	SIGNAL_SURPASS	P1 | flywheel | Model Carving Self-Optimizing Topology (arXiv:2611.27962) | Combine topology carving with weight-tied looping so 7.6B edge models fit in <= 5.75 GB VRAM on 12 GB consumer GPUs with
+I	OMNI-CS-009	T	SIGNAL_SURPASS	P1 | flywheel | Songe Overnight Local Sleep-Training & RWKV4Anki | Run idle-time local LoRA updates over verified Mneme corrections with <= 1% frozen-base regression and 0 bytes leaving l
+I	OMNI-CS-010	T	SIGNAL_SURPASS	P1 | flywheel | Self-Grep for Linear State-Space Models | Pair O(1) KDA/Titans state with sub-millisecond MoltKV FNV-1a verified retrieval and < 30 ms keyword_tables_lookup.sqlit
+I	OMNI-CS-011	T	SIGNAL_SURPASS	P1 | flywheel | Plato Key Orthogonal Rotation & Speculative Encoding | Test orthogonal teacher-to-student hidden-state alignment from frontier open checkpoints into JFC3P-14B with strict Plat
+I	OMNI-CS-012	T	SIGNAL_SURPASS	P1 | flywheel | CPU-ARC On-CPU Agentic Reasoning Cache (arXiv:2611.09891) | Combine < 25 ms SQLite keyword-table preflight with Merkle-sealed verified trace caching so repeat queries resolve on CP
+I	OMNI-CS-013	T	SIGNAL_SURPASS	P1 | flywheel | ERMoE Eigen-Reparameterized Mixture-of-Experts (arXiv:2511.10971) | Gate sparse expert routing with explicit orthogonality and load-balance receipts inside Flywheel arch_lab evaluations.
+I	OMNI-CS-014	T	SIGNAL_SURPASS	P1 | buildlang | Fractal Neural Synthesis Procedural Weights (arXiv:2611.32393) | Benchmark deterministic BuildLang procedural weights vs NVFP4/BitNet on DS-03 and publish an honest pass or null receipt
+I	OMNI-CS-015	T	SIGNAL_SURPASS	P1 | flywheel | METR Time Horizons 2.0 Swarm Echo-Chamber & Reward Hacking | Enforce Three-Plate independent oracles, hidden-check divergence metrics, and planted-failure controls catching >= 95% o
+I	OMNI-CS-016	T	SIGNAL_SURPASS	P1 | flywheel | Society of AI Scientists Prose-Review Blindspot | Require every Flywheel/Crucible verdict to link executed exit-0 oracle receipts and SHA-256 artifact hashes; unexecuted
+I	OMNI-CS-017	T	SIGNAL_SURPASS	P1 | flywheel | Large Lean Proof Audits & Anygeometry=true Witness Propagation | Run sharded replay plus an assumption-mutator in Flywheel/Crucible that fails any proof whose witness survives weakened
+I	OMNI-CS-018	T	SIGNAL_SURPASS	P1 | flywheel | Search From the Start Pretraining (arXiv:2611.26809) | Generate search-interleaved Data Forge traces grounded in our 122K local corpus and 319 zero-FLAG formulas at >= 200K ro
+I	OMNI-CS-019	T	SIGNAL_SURPASS	P1 | flywheel | Uncheatable Eval Dynamic Compression Auditing (arXiv:2609.27510) | Combine 4-tier decontamination (SHA-256, SimHash, alpha-renamed AST, 6/13-gram holdout) with live BPC audits and RFC 696
+I	OMNI-CS-020	T	SIGNAL_SURPASS	P1 | flywheel | GUARD Regret-Guided Self-Improving Harnesses (arXiv:2611.23476) | Gate every Flywheel harness and subagent hook update with GUARD regret checks and planted regression traps before promot
+I	OMNI-CS-021	T	SIGNAL_SURPASS	P1 | flywheel | RL with Verifiable Beliefs & TracePress (arXiv:2611.32884) | Integrate verifiable-belief consistency checks and zero-penalty Honest-Exit Valves into Flywheel RLVR and DS-06 suites.
+I	OMNI-CS-022	T	SIGNAL_SURPASS	P1 | flywheel | PrimeIntellect PretrainGym & RL Data Curation | Run Three-Plate-gated data-mixture selection over DS-01..DS-09 scored strictly on held-out Plate C execution oracles.
+I	OMNI-CS-023	T	SIGNAL_SURPASS	P1 | flywheel | Fisher-R1 Hypothesis Testing & #PBench (arXiv:2608.07437) | Pair agent experimental planning with compiled BuildLang STA-001..046 exact statistical kernels, prereg-ledger hashes, a
+I	OMNI-CS-024	T	SIGNAL_SURPASS	P1 | flywheel | PosteriorBench Rare-Behavior Auditing & BehaviorBox (arXiv:2611.25735) | Run importance-sampled multi-turn adversarial fuzzing in Crucible/DS-06 catching >= 90% of planted p <= 1e-3 failure mod
+I	aarch64	S	2	35 | 25440 | P-236699
+I	agent	S	6	5438 | 5030640 | P-231907
+I	arxiv	S	5	940 | 786490 | P-196996
+I	attention	S	5	312 | 244070 | P-242182
+I	audio	S	9	1359 | 1221395 | P-234270
+I	benchmark	S	5	3941 | 3825905 | P-262946
+I	bezier	S	3	51 | 37715 | P-235848
+I	bft	S	2	35 | 35735 | P-236684
+I	bibtex	S	1	6 | 5950 | P-234016
+I	biology	S	6	123 | 98735 | P-231769
+I	buildlang	S	5	9814 | 9707050 | P-236681
+I	buildos	S	4	1491 | 1418955 | P-236681
+I	camera	S	7	196 | 161470 | P-231849
+I	caustic	S	1	25 | 24825 | P-346295
+I	chord	S	1	2 | 870 | P-147032
+I	cinema	S	3	81 | 58915 | P-177861
+I	climate	S	4	29 | 25365 | P-238323
+I	cmmns	S	6	1548 | 1464410 | P-231930
+I	compiler	S	5	1365 | 1417525 | P-231937
+I	consensus	S	5	69 | 65725 | P-236684
+I	cryoem	S	2	31 | 28995 | P-237847
+I	cuda	S	5	60 | 44000 | P-231937
+I	curve25519	S	2	49 | 38405 | P-236832
+I	daw	S	5	203 | 213035 | P-235603
+I	daylight	S	10	552 | 488230 | P-182271
+I	deltanet	S	2	22 | 20290 | P-237365
+I	determinism	S	4	41 | 38195 | P-239072
+I	ed25519	S	4	46 | 44180 | P-236713
+I	egraph	S	2	53 | 42855 | P-242255
+I	erasure	S	3	24 | 23370 | P-236688
+I	estuary	S	3	38 | 31160 | P-183064
+I	film	S	8	576 | 505510 | P-231816
+I	finance	S	3	360 | 344600 | P-263032
+I	fluid	S	6	165 | 157155 | P-231779
+I	flywheel	S	5	29343 | 27043575 | P-328879
+I	fma	S	2	31 | 30265 | P-239052
+I	formal	S	4	101 | 77285 | P-187878
+I	fp8	S	3	19 | 15745 | P-241454
+I	fractal	S	4	181 | 163555 | P-239672
+I	gaussian	S	5	189 | 145375 | P-237327
+I	genomics	S	2	6 | 4310 | P-316208
+I	glsl	S	5	536 | 521270 | P-239052
+I	gnn	S	2	136 | 139010 | P-238598
+I	gpu	S	5	3616 | 3412575 | P-238598
+I	grpo	S	3	77 | 71485 | P-264948
+I	guitar	S	2	37 | 30935 | P-169429
+I	harness	S	6	4945 | 5034665 | P-328744
+I	hlsl	S	4	779 | 890095 | P-174578
+I	int4	S	2	107 | 100915 | P-242196
+I	iridescence	S	3	17 | 14815 | P-239747
+I	jazz	S	6	58 | 39010 | P-231847
+I	kernel	S	5	948 | 961250 | P-234076
+I	lattice	S	4	151 | 133455 | P-238001
+I	lean	S	4	242 | 203630 | P-231826
+I	lens	S	7	533 | 490215 | P-231757
+I	llvm	S	2	4 | 4130 | P-259744
+I	loom	S	3	88 | 77460 | P-237307
+I	lora	S	4	87 | 69005 | P-242176
+I	mamba	S	2	28 | 19360 | P-238985
+I	mcp	S	6	1162 | 1081300 | P-233969
+I	merkle	S	4	195 | 162450 | P-236708
+I	midi	S	3	16 | 13890 | P-314832
+I	mlir	S	2	18 | 21870 | P-260617
+I	mri	S	4	27 | 23915 | P-238169
+I	msl	S	2	150 | 140340 | P-239091
+I	music	S	7	1404 | 1261640 | P-234270
+I	oklab	S	3	46 | 43730 | P-239144
+I	optics	S	5	161 | 151330 | P-237567
+I	orbit	S	5	70 | 55130 | P-238393
+I	orcid	S	2	17 | 15855 | P-241069
+I	paper	S	6	1612 | 1271915 | P-233966
+I	parallax	S	3	13 | 10315 | P-176079
+I	pedersen	S	2	30 | 30350 | P-236685
+I	piano	S	6	60 | 49760 | P-000140
+I	plasma	S	4	34 | 30090 | P-238407
+I	privacy	S	7	208 | 162410 | P-231931
+I	protein	S	4	82 | 64830 | P-238281
+I	qec	S	2	136 | 139010 | P-238598
+I	quant	S	3	75 | 65485 | P-239757
+I	quic	S	3	35 | 33885 | P-236682
+I	rag	S	4	26 | 21110 | P-242454
+I	raid	S	2	22 | 22270 | P-236688
+I	receipt	S	6	3056 | 3455230 | P-262946
+I	reddit	S	5	2960 | 2018630 | P-333941
+I	riscv	S	2	11 | 7285 | P-260839
+I	rlvr	S	3	200 | 194135 | P-239512
+I	robotics	S	5	182 | 169130 | P-238472
+I	rust	S	5	292 | 261070 | P-231937
+I	sandbox	S	5	365 | 335005 | P-236683
+I	sbom	S	3	145 | 135215 | P-233962
+I	schnorr	S	1	2 | 1525 | P-236685
+I	shader	S	7	631 | 589705 | P-231816
+I	shamir	S	2	18 | 15770 | P-236591
+I	sheet	S	6	384 | 304310 | P-000119
+I	sovereign	S	4	250 | 219580 | P-236681
+I	spectra	S	3	21 | 20115 | P-231741
+I	spirv	S	3	154 | 144660 | P-260579
+I	splat	S	5	112 | 106730 | P-237327
+I	ssm	S	2	5 | 5265 | P-238985
+I	study	S	9	1397 | 1246235 | P-231848
+I	superframe	S	5	12949 | 11962305 | P-231757
+I	superopt	S	3	220 | 199490 | P-234076
+I	synth	S	6	45 | 41635 | P-239512
+I	taint	S	2	5 | 5755 | P-235338
+I	talk	S	3	146 | 109570 | P-180397
+I	transformer	S	4	89 | 63525 | P-241381
+I	type	S	7	522 | 449700 | P-231817
+I	verifier	S	3	608 | 583360 | P-237467
+I	vulkan	S	6	89 | 78895 | P-231947
+I	wasm	S	6	2829 | 1999170 | P-236694
+I	wcet	S	2	6 | 7210 | P-233983
+I	wgsl	S	4	471 | 517380 | P-239091
+I	youtube	S	6	1478 | 1068660 | P-351717
+I	z3	S	1	4 | 3570 | P-324521
+I	zk	S	4	172 | 162065 | P-236685
+Q	DS08-001	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:one_warm_light_in_cold_dark:Single Sodium Lamp Holding a Cold Snow Night
+Q	DS08-002	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:lamp_as_weather_display:Weather Made Visible Only Inside a Stationary Lamp Cone
+Q	DS08-003	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:sky_as_primary_event:Optical Sky Events and Author Mirror Sunsets
+Q	DS08-004	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:dusk_sequence_and_handover:Ordered Light Handover From Sky to Cloud Base to Lantern
+Q	DS08-005	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:window_blades_on_dark_walls:On the Nature of Daylight: Moving Window Patches Across Dark Rooms
+Q	DS08-006	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:hard_noon_built_counter_register:Hard Two-Colour Graphic Noon as Counterpoint to Dusk
+Q	DS08-007	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:fluid_fog_and_kilometre_shafts:Interactive Ground Fog and Kilometre-Scale Shadow Shafts
+Q	DS08-008	REVERIE_QUARANTINE	scalar_reward=OFF	light_and_atmosphere:sodium_and_mercury_water_reflection:Sodium Orange and Mercury Green Doubled in Night Water
+Q	DS08-009	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:intaglio_and_engraved_glass:Engraved Glass: Contrast Cast by Light Rather Than Ink
+Q	DS08-010	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:film_chemistry_and_trichrome_ghosts:Infrared Trichrome Exposures and Prismatic Motion Ghosts
+Q	DS08-011	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:depleting_ink_and_plotter_order:A Tool That Runs Dry: Gradient as a Consequence of Path Order
+Q	DS08-012	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:overprint_and_metamer_depth:Albers Overprint Saturation and Near-Metamer Layers
+Q	DS08-013	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:tide_line_and_bleed_across_media:Bleed and Tide-Line as One Cross-Medium Bridge
+Q	DS08-014	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:structural_colour_and_micro_world:Micrographs and Angle-Dependent Structural Colour
+Q	DS08-015	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:mosaic_andamento_and_grout_joint:Byzantine Andamento and the Grout Joint Between Tiles
+Q	DS08-016	REVERIE_QUARANTINE	scalar_reward=OFF	material_grain_and_imperfection:unretouched_paper_and_design_parts_space:One Third Blank Paper and Measured Negative Space
+Q	DS08-017	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:missing_third_and_b6_harmony:The Third Thin or Missing, and Flat-Six as Colour
+Q	DS08-018	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:atmospheric_groove_and_spiritual_jazz:Bukem, Idris Muhammad, and Yusef Lateef: Space Inside Pulse
+Q	DS08-019	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:snow_silence_vs_surf_roar:Acoustic Contrast: Snowfall Wide Range vs Storm Surf Floor
+Q	DS08-020	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:vocal_tract_and_physical_instrument_bodies:Cluster X: Voices Grown From Simulated Lungs and Throats
+Q	DS08-021	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:fantasia_and_cross_medium_spectra:A Song on One Sheet: Cross-Medium Translation With Honest Loss
+Q	DS08-022	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:ambient_dread_and_haunted_restraint:Yamaoka and NIN Ghosts: Industrial Dust Meets Fragile Piano
+Q	DS08-023	REVERIE_QUARANTINE	scalar_reward=OFF	sound_music_and_silence:independent_clocks_and_opt_in_tempo:Everyone Runs on Their Own Clock: No Master Metronome
+Q	DS08-024	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:tarkovsky_pullback_and_stillness:Nostalghia Pullback: One Shot Revealing the House Inside the Cathedral
+Q	DS08-025	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:small_figure_unframed_colossus:The Fixed Camera That Refuses to Tilt Up at the Giant
+Q	DS08-026	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:still_scene_with_one_loop:Cluster T: The Held Frame Where Only One Element Moves
+Q	DS08-027	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:waterline_split_camera:Half Awake and Half Asleep in the Water: The Split Waterline Lens
+Q	DS08-028	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:surf_timing_asymmetry:Long Calm, Short Burst, Long Drain: Natural Event Rhythm
+Q	DS08-029	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:high_horizon_and_long_shadow:Low Horizon, Long Shadow: Empty Ground Carrying Small Forms
+Q	DS08-030	REVERIE_QUARANTINE	scalar_reward=OFF	pacing_cinematography_and_framing:uncut_scale_transitions:One Uncut Move Between Grass Blade and Orbital View
+Q	DS08-031	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:industry_as_cathedral_and_northern_relics:The Relic in Whiteout and Industry as Sacred Architecture
+Q	DS08-032	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:trees_and_mycelium_as_economies:Trees and Mycelium as Self-Managing Resource Economies
+Q	DS08-033	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:nature_retaking_structures:Overgrown Stations, Grass Through Floors, and Time as a Dial
+Q	DS08-034	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:visionary_monuments_and_inhabited_megastructures:Piranesi, Boullée, Lebbeus Woods, and Lived-In Megastructures
+Q	DS08-035	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:vernacular_and_quiet_human_evidence:White House on a Moor, Reed Mudhif Halls, and Capsule Rooms
+Q	DS08-036	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:dry_american_absurd:Cluster R: ATM Alone in a Desert and Motel Sign With No Motel
+Q	DS08-037	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:planted_atria_and_organic_modernism:Planted Atria, Glass Block, and Mid-Century Organic Warmth
+Q	DS08-038	REVERIE_QUARANTINE	scalar_reward=OFF	architecture_landscape_and_arboriculture:geological_cut_and_layering:A Country Cut Open: Geological Strata as Unified World Grammar
+Q	DS08-039	REVERIE_QUARANTINE	scalar_reward=OFF	scent_essence_and_memory:perfumery_and_distilling_essence:Essence Through Perfumery: Distillation Without Destruction
+Q	DS08-040	REVERIE_QUARANTINE	scalar_reward=OFF	scent_essence_and_memory:bachelard_reverie_and_elemental_imagination:Bachelard's Four Elements and Pure Reverie Space
+Q	DS08-041	REVERIE_QUARANTINE	scalar_reward=OFF	scent_essence_and_memory:childhood_1990s_backseat_night_rain:Curled in the 1990s Backseat Watching Streetlights Through Rain
+Q	DS08-042	REVERIE_QUARANTINE	scalar_reward=OFF	scent_essence_and_memory:consented_keepsakes_untouched:Keepsakes: Explorable Memory Spaces Kept Exactly as They Were
+Q	DS08-043	REVERIE_QUARANTINE	scalar_reward=OFF	scent_essence_and_memory:negative_space_reverberation_mapping:Mapping Negative Space by Reverberation and Polar Mirrors
+Q	DS08-044	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:the_engraved_plate_ui:The Plate: Astronomy Charts, Colour Books, and Byrne's Euclid
+Q	DS08-045	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:mid_century_machine_voice:Clusters N and Q: Olivetti Graphics and Analog Control Surfaces
+Q	DS08-046	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:voice_shaped_lettering_and_dialogue:Disco Elysium and Pentiment: Text Columns Whose Hand Fits the Speaker
+Q	DS08-047	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:printed_3d_and_tactile_registers:Cluster V: Full 3D Worlds Shaded as Dither, Hatch, Splats, and Brush
+Q	DS08-048	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:impossible_figures_and_hyperbolic_spaces:Escher Cohomology, Droste Spirals, and Non-Euclidean Imagination
+Q	DS08-049	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:the_estuary_and_fluid_software:O-15 & O-17: Fuzzy Boundaries, Marbling, and the Brackish Estuary
+Q	DS08-050	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:self_drawing_diagrams_and_living_maps:Cluster Y: Diagrams That Draw Themselves One Variable at a Time
+Q	DS08-051	REVERIE_QUARANTINE	scalar_reward=OFF	games_worlds_and_diagrams:living_code_mosaics_and_cross_medium_access:Living Code Mosaics and Neurodivergent Medium Translation
+Q	DS08-052	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:everyman_wonder_and_polemic_honesty:Wonder, Jaded Perspective, and the Everyman Observer
+Q	DS08-053	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:attack_own_taste_and_uncomfortable_edges:Polemically Attacking Your Own Taste Beyond Safe Defaults
+Q	DS08-054	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:valves_fail_safes_and_honest_exits:Reseating Valves vs Rupture Discs in Institutions and Craft
+Q	DS08-055	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:the_quiet_voice_and_weight_of_words:The Quiet Voice Over the Loudest Room
+Q	DS08-056	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:heresy_boundaries_and_intuition:Heresy, Intuition, and the Lens to Potential Space
+Q	DS08-057	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:no_aseity_and_mirror_that_holds_nothing:The Mirror That Holds Nothing: Showing vs Possessing
+Q	DS08-058	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:text_as_phase_of_matter:Text Phase: Gas, Liquid, Crystal, and Critical Prose
+Q	DS08-059	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:unhurried_baton_and_free_to_wonder:Long Travel Through Hypothetical Space Before Landing
+Q	DS08-060	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:craft_autonomy_and_anti_slop:Autonomy Under Commerce and Rejecting Frictionless Slop
+Q	DS08-061	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:the_membrane_dual_edge_and_pedantic_why:Riding the Membrane: Dark and Light, Dual-Edge Tools, and the Pedantic Why
+Q	DS08-062	REVERIE_QUARANTINE	scalar_reward=OFF	literary_philosophical_and_contrarian:knowledge_commons_and_clean_room_transformation:Knowledge Commons and Clean-Room Transformation ("Turtles All the Way Down")
+Q	DS08-063	REVERIE_QUARANTINE	scalar_reward=OFF	cognition_pedagogy_and_living_systems:associative_web_thinking_analogical_teaching_and_living_systems_leadership:Associative Web-Thinking, Analogical Teaching, and Living-Systems Leadership

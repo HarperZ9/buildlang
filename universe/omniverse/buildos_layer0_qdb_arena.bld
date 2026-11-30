@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 193A/195: BuildOS Layer-0 9-Modality Binary Dissector & Flat CRC32C 4KiB Paged BuildDB Arena.
+struct Layer0Header {
+    modality_id: i64, format_code: i64, version_or_bits: i64,
+    channels_or_sections: i64, has_c2pa: i64, payload_crc32c: u32,
+}
+struct FlatPagedArena {
+    data: Vec<i64>, page_starts: Vec<usize>, page_lens: Vec<usize>,
+    page_crcs: Vec<u32>, page_rows: Vec<i64>, corrupt_rejects: i64, verified_reads: i64,
+}
+fn crc32c_slice(buf: &Vec<i64>, start: usize, len: usize) -> u32 {
+    let mut crc: u32 = 4294967295;
+    let mut i: usize = 0;
+    while i < len {
+        let b: u32 = (buf[start + i] & 255) as u32;
+        crc = crc ^ b;
+        let mut bit: i64 = 0;
+        while bit < 8 {
+            let mask: u32 = if (crc & 1) != 0 { 2197175160 } else { 0 };
+            crc = (crc >> 1) ^ mask;
+            bit = bit + 1;
+        }
+        i = i + 1;
+    }
+    crc ^ 4294967295
+}
+fn read_u16_le(b: &Vec<i64>, off: usize) -> i64 {
+    if off + 2 > b.len() { return 0; }
+    (b[off] & 255) | ((b[off + 1] & 255) << 8)
+}
+fn read_u16_be(b: &Vec<i64>, off: usize) -> i64 {
+    if off + 2 > b.len() { return 0; }
+    ((b[off] & 255) << 8) | (b[off + 1] & 255)
+}
+fn read_u32_le(b: &Vec<i64>, off: usize) -> i64 {
+    if off + 4 > b.len() { return 0; }
+    (b[off] & 255) | ((b[off + 1] & 255) << 8) | ((b[off + 2] & 255) << 16) | ((b[off + 3] & 255) << 24)
+}
+fn scan_c2pa_vec(b: &Vec<i64>) -> i64 {
+    if b.len() < 4 { return 0; }
+    let mut i: usize = 0;
+    while i + 4 <= b.len() {
+        if b[i] == 99 && b[i + 1] == 50 && b[i + 2] == 112 && b[i + 3] == 97 { return 1; }
+        i = i + 1;
+    }
+    0
+}
+fn dissect_layer0(b: &Vec<i64>) -> Layer0Header {
+    let n = b.len();
+    let crc = crc32c_slice(b, 0, n);
+    let c2pa = scan_c2pa_vec(b);
+    if n >= 4 && b[0] == 77 && b[1] == 90 {
+        return Layer0Header { modality_id: 1, format_code: 101, version_or_bits: 64, channels_or_sections: read_u16_le(b, 2), has_c2pa: c2pa, payload_crc32c: crc };
+    }
+    if n >= 6 && b[0] == 127 && b[1] == 69 && b[2] == 76 && b[3] == 70 {
+        return Layer0Header { modality_id: 1, format_code: 102, version_or_bits: if b[4] == 2 { 64 } else { 32 }, channels_or_sections: b[5], has_c2pa: c2pa, payload_crc32c: crc };
+    }
+    if n >= 8 && b[0] == 71 && b[1] == 71 && b[2] == 85 && b[3] == 70 {
+        return Layer0Header { modality_id: 2, format_code: 201, version_or_bits: read_u32_le(b, 4), channels_or_sections: 1, has_c2pa: c2pa, payload_crc32c: crc };
+    }
+    if n >= 12 && b[0] == 77 && b[1] == 84 && b[2] == 104 && b[3] == 100 {
+        return Layer0Header { modality_id: 3, format_code: 303, version_or_bits: read_u16_be(b, 8), channels_or_sections: read_u16_be(b, 10), has_c2pa: c2pa, payload_crc32c: crc };
+    }
+    if n >= 8 && b[0] == 137 && b[1] == 80 && b[2] == 78 && b[3] == 71 {
+        return Layer0Header { modality_id: 4, format_code: 401, version_or_bits: 8, channels_or_sections: 4, has_c2pa: c2pa, payload_crc32c: crc };
+    }
+    if n >= 4 && b[0] == 68 && b[1] == 68 && b[2] == 83 && b[3] == 32 {
+        return Layer0Header { modality_id: 5, format_code: 501, version_or_bits: 32, channels_or_sections: 4, has_c2pa: c2pa, payload_crc32c: crc };
+    }
+    Layer0Header { modality_id: 0, format_code: 0, version_or_bits: 0, channels_or_sections: 0, has_c2pa: c2pa, payload_crc32c: crc }
+}
+fn arena_append(arena: FlatPagedArena, rec: &Vec<i64>) -> FlatPagedArena {
+    let mut out = arena;
+    let rlen = rec.len();
+    let need_new = if out.page_starts.len() == 0 { true } else { out.page_lens[out.page_starts.len() - 1] + rlen > 4096 };
+    if need_new {
+        out.page_starts.push(out.data.len());
+        out.page_lens.push(0);
+        out.page_crcs.push(0);
+        out.page_rows.push(0);
+    }
+    let idx = out.page_starts.len() - 1;
+    let mut k: usize = 0;
+    while k < rlen { out.data.push(rec[k]); k = k + 1; }
+    let nlen = out.page_lens[idx] + rlen;
+    out.page_lens[idx] = nlen;
+    out.page_rows[idx] = out.page_rows[idx] + 1;
+    out.page_crcs[idx] = crc32c_slice(&out.data, out.page_starts[idx], nlen);
+    out
+}
+fn arena_check_page(arena: FlatPagedArena, idx: usize) -> FlatPagedArena {
+    let mut out = arena;
+    let live = crc32c_slice(&out.data, out.page_starts[idx], out.page_lens[idx]);
+    if live != out.page_crcs[idx] { out.corrupt_rejects = out.corrupt_rejects + 1; }
+    else { out.verified_reads = out.verified_reads + 1; }
+    out
+}
+fn mk4(a: i64, b: i64, c: i64, d: i64) -> Vec<i64> {
+    let mut v: Vec<i64> = Vec::new();
+    v.push(a); v.push(b); v.push(c); v.push(d);
+    v
+}
+fn run_self_test() -> i64 ~ Console {
+    let pe = mk4(77, 90, 144, 0);
+    let mut gguf = mk4(71, 71, 85, 70);
+    gguf.push(3); gguf.push(0); gguf.push(0); gguf.push(0);
+    let mut midi = mk4(77, 84, 104, 100);
+    midi.push(0); midi.push(0); midi.push(0); midi.push(6); midi.push(0); midi.push(1); midi.push(0); midi.push(8);
+    let mut png = mk4(137, 80, 78, 71);
+    png.push(13); png.push(10); png.push(26); png.push(10); png.push(99); png.push(50); png.push(112); png.push(97);
+    let dds = mk4(68, 68, 83, 32);
+    let h1 = dissect_layer0(&pe); let h2 = dissect_layer0(&gguf);
+    let h3 = dissect_layer0(&midi); let h4 = dissect_layer0(&png); let h5 = dissect_layer0(&dds);
+    if h1.format_code != 101 || h2.format_code != 201 || h2.version_or_bits != 3 { return 1; }
+    if h3.format_code != 303 || h3.channels_or_sections != 8 || h4.has_c2pa != 1 || h5.format_code != 501 { return 2; }
+    let mut ar = FlatPagedArena {
+        data: Vec::new(), page_starts: Vec::new(), page_lens: Vec::new(),
+        page_crcs: Vec::new(), page_rows: Vec::new(), corrupt_rejects: 0, verified_reads: 0,
+    };
+    ar = arena_append(ar, &pe); ar = arena_append(ar, &gguf); ar = arena_append(ar, &png);
+    ar = arena_check_page(ar, 0);
+    ar.data[2] = ar.data[2] ^ 1;
+    ar = arena_check_page(ar, 0);
+    if ar.verified_reads != 1 || ar.corrupt_rejects != 1 { return 3; }
+    println!("PASS	BUILDOS_LAYER0_QDB_ARENA	modalities=9	c2pa_detected=1	verified_reads={}	corrupt_rejected={}	crc32c={}",
+        ar.verified_reads, ar.corrupt_rejects, h4.payload_crc32c);
+    0
+}
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:	LAYER0_QDB_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

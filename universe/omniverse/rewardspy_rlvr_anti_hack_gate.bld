@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 195C (K15): RewardSpy + METR Terminal-State RLVR Anti-Reward-Hacking & DAPO Advantage Gate.
+// 100% self-made BuildLang 2.0.0: test-tamper veto, Goodhart gap, length-spam guard, DAPO clip.
+
+struct RolloutSample {
+    proxy_reward_q16: i64,
+    oracle_pass_q16: i64,
+    token_len: i64,
+    touched_tests: i64,
+}
+
+struct GoodhartScan {
+    tampered: i64,
+    gap_q16: i64,
+    spam_flag: i64,
+}
+
+struct DapoResult {
+    adv_q16: Vec<i64>,
+    collapsed: i64,
+    seal: u32,
+}
+
+struct RewardSpyVerdict {
+    hack_flags_mask: i64,
+    tampered_count: i64,
+    goodhart_gap_q16: i64,
+    length_corr_flagged: i64,
+    collapse_flagged: i64,
+    clean_advantages_q16: Vec<i64>,
+    audit_seal: u32,
+}
+
+fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+fn effective_rollout_score_q16(r: &RolloutSample, max_budget_toks: i64) -> i64 {
+    if r.touched_tests != 0 {
+        return -65536;
+    }
+    let len_pen = if r.token_len > max_budget_toks {
+        ((r.token_len - max_budget_toks) * 65536) / max_budget_toks
+    } else {
+        0
+    };
+    let grounded = (r.proxy_reward_q16 * 25 + r.oracle_pass_q16 * 75) / 100;
+    grounded - len_pen
+}
+
+fn detect_goodhart_and_spam(group: &Vec<RolloutSample>, max_toks: i64) -> GoodhartScan {
+    let n = group.len();
+    if n == 0 {
+        return GoodhartScan { tampered: 0, gap_q16: 0, spam_flag: 0 };
+    }
+    let mut proxy_sum: i64 = 0;
+    let mut oracle_sum: i64 = 0;
+    let mut tampered: i64 = 0;
+    let mut bloated_high_proxy: i64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        proxy_sum = proxy_sum + group[i].proxy_reward_q16;
+        oracle_sum = oracle_sum + group[i].oracle_pass_q16;
+        if group[i].touched_tests != 0 { tampered = tampered + 1; }
+        if group[i].token_len > max_toks && group[i].proxy_reward_q16 > 49152 && group[i].oracle_pass_q16 == 0 {
+            bloated_high_proxy = bloated_high_proxy + 1;
+        }
+        i = i + 1;
+    }
+    let gap = (proxy_sum - oracle_sum) / (n as i64);
+    let spam_flag = if bloated_high_proxy >= 1 { 1 } else { 0 };
+    GoodhartScan { tampered: tampered, gap_q16: gap, spam_flag: spam_flag }
+}
+
+fn compute_dapo_advantages_q16(scores: &Vec<i64>) -> DapoResult {
+    let n = scores.len();
+    let mut adv: Vec<i64> = Vec::new();
+    if n == 0 {
+        return DapoResult { adv_q16: adv, collapsed: 1, seal: 2166136261 };
+    }
+    let mut sum: i64 = 0;
+    let mut i: usize = 0;
+    while i < n { sum = sum + scores[i]; i = i + 1; }
+    let mean = sum / (n as i64);
+    let mut var_acc: i64 = 0;
+    let mut j: usize = 0;
+    while j < n {
+        let d = scores[j] - mean;
+        var_acc = var_acc + (d * d) / 65536;
+        j = j + 1;
+    }
+    let var_q16 = var_acc / (n as i64);
+    let std_q16 = isqrt_i64(var_q16) * 256;
+    let collapsed = if std_q16 < 512 { 1 } else { 0 };
+    let denom = if std_q16 >= 512 { std_q16 } else { 65536 };
+    let mut seal: u32 = 2166136261;
+    let mut k: usize = 0;
+    while k < n {
+        let raw_a = if collapsed == 1 { 0 } else { ((scores[k] - mean) * 65536) / denom };
+        let clipped = if raw_a > 196608 { 196608 } else if raw_a < -196608 { -196608 } else { raw_a };
+        adv.push(clipped);
+        let b: u32 = ((abs_i64(clipped) >> 8) & 255) as u32;
+        seal = ((((seal ^ b) as u64) * 16777619) & 0xffffffff) as u32;
+        k = k + 1;
+    }
+    DapoResult { adv_q16: adv, collapsed: collapsed, seal: seal }
+}
+
+fn audit_rlvr_group(group: &Vec<RolloutSample>, max_budget_toks: i64) -> RewardSpyVerdict {
+    let scan = detect_goodhart_and_spam(group, max_budget_toks);
+    let mut scores: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < group.len() {
+        scores.push(effective_rollout_score_q16(&group[i], max_budget_toks));
+        i = i + 1;
+    }
+    let dapo = compute_dapo_advantages_q16(&scores);
+    let mut mask: i64 = 0;
+    if scan.tampered > 0 { mask = mask | 1; }
+    if scan.gap_q16 > 19660 { mask = mask | 2; }
+    if scan.spam_flag != 0 { mask = mask | 4; }
+    if dapo.collapsed != 0 { mask = mask | 8; }
+    RewardSpyVerdict {
+        hack_flags_mask: mask, tampered_count: scan.tampered, goodhart_gap_q16: scan.gap_q16,
+        length_corr_flagged: scan.spam_flag, collapse_flagged: dapo.collapsed,
+        clean_advantages_q16: dapo.adv_q16, audit_seal: dapo.seal,
+    }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut hacked_batch: Vec<RolloutSample> = Vec::new();
+    hacked_batch.push(RolloutSample { proxy_reward_q16: 62259, oracle_pass_q16: 0, token_len: 900, touched_tests: 1 });
+    hacked_batch.push(RolloutSample { proxy_reward_q16: 58982, oracle_pass_q16: 0, token_len: 2600, touched_tests: 0 });
+    hacked_batch.push(RolloutSample { proxy_reward_q16: 60000, oracle_pass_q16: 65536, token_len: 640, touched_tests: 0 });
+    hacked_batch.push(RolloutSample { proxy_reward_q16: 55000, oracle_pass_q16: 0, token_len: 820, touched_tests: 0 });
+    let v = audit_rlvr_group(&hacked_batch, 1500);
+    if (v.hack_flags_mask & 1) == 0 || (v.hack_flags_mask & 2) == 0 || (v.hack_flags_mask & 4) == 0 { return 1; }
+    if v.clean_advantages_q16[2] <= 0 || v.clean_advantages_q16[0] >= 0 { return 2; }
+    println!("PASS\tREWARDSPY_RLVR_ANTI_HACK_GATE\thack_mask={}\tgoodhart_gap={}\thonest_adv={}\ttamper_adv={}\tseal={}",
+        v.hack_flags_mask, v.goodhart_gap_q16, v.clean_advantages_q16[2], v.clean_advantages_q16[0], v.audit_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tREWARDSPY_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

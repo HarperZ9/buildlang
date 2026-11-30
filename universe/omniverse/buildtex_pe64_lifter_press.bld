@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 195D (K16): BuildTeX Knuth-Plass Box/Glue Typesetter & PE64 x64 RTTI Binary Lifter Kernel.
+// 100% self-made BuildLang 2.0.0: 0-overfull dynamic-programming line-breaker + PE64 x64 RTTI scanner.
+
+struct TypesetReceipt {
+    line_breaks: Vec<usize>,
+    total_demerits: i64,
+    overfull_boxes: i64,
+    layout_seal: u32,
+}
+
+struct Pe64RttiSummary {
+    is_pe64_x64: i64,
+    section_count: i64,
+    rtti_classes_found: i64,
+    binary_seal: u32,
+}
+
+fn line_badness_demerits(used_w: i64, target_w: i64, max_stretch: i64, is_last: i64) -> i64 {
+    if used_w > target_w {
+        return 100000000 + (used_w - target_w) * 100000;
+    }
+    if is_last != 0 { return 0; }
+    let slack = target_w - used_w;
+    if slack > max_stretch {
+        return 50000000 + (slack - max_stretch) * 10000;
+    }
+    let denom = if max_stretch > 0 { max_stretch } else { 1 };
+    let ratio = (slack * 100) / denom;
+    let bad = (ratio * ratio * ratio) / 10000;
+    (10 + bad) * (10 + bad)
+}
+
+fn knuth_plass_break_words(word_widths: &Vec<i64>, space_w: i64, target_w: i64, max_stretch: i64) -> TypesetReceipt {
+    let n = word_widths.len();
+    let mut dp: Vec<i64> = Vec::new();
+    let mut prev: Vec<usize> = Vec::new();
+    let mut k: usize = 0;
+    while k <= n { dp.push(999999999999); prev.push(0); k = k + 1; }
+    dp[0] = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if dp[i] < 999999999999 {
+            let mut cur_w: i64 = 0;
+            let mut j: usize = i;
+            while j < n {
+                let sp = if j > i { space_w } else { 0 };
+                cur_w = cur_w + word_widths[j] + sp;
+                if cur_w > target_w && j > i { break; }
+                let last_flag = if j + 1 == n { 1 } else { 0 };
+                let dem = line_badness_demerits(cur_w, target_w, max_stretch, last_flag);
+                if dp[i] + dem < dp[j + 1] {
+                    dp[j + 1] = dp[i] + dem;
+                    prev[j + 1] = i;
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    let mut rev_breaks: Vec<usize> = Vec::new();
+    let mut cur: usize = n;
+    while cur > 0 { rev_breaks.push(cur); cur = prev[cur]; }
+    let mut breaks: Vec<usize> = Vec::new();
+    let mut m: usize = rev_breaks.len();
+    while m > 0 { m = m - 1; breaks.push(rev_breaks[m]); }
+    let overfull = if dp[n] >= 100000000 { 1 } else { 0 };
+    let mut seal: u32 = 2166136261;
+    let mut b_idx: usize = 0;
+    while b_idx < breaks.len() {
+        let bv: u32 = (breaks[b_idx] & 255) as u32;
+        seal = ((((seal ^ bv) as u64) * 16777619) & 0xffffffff) as u32;
+        b_idx = b_idx + 1;
+    }
+    TypesetReceipt { line_breaks: breaks, total_demerits: dp[n], overfull_boxes: overfull, layout_seal: seal }
+}
+
+fn read_u16_le(b: &Vec<u8>, off: usize) -> i64 {
+    if off + 2 > b.len() { return 0; }
+    ((b[off] as i64) & 255) | (((b[off + 1] as i64) & 255) << 8)
+}
+
+fn scan_pe64_and_msvc_rtti(bin: &Vec<u8>) -> Pe64RttiSummary {
+    let n = bin.len();
+    let mut seal: u32 = 2166136261;
+    let mut idx: usize = 0;
+    while idx < n {
+        seal = ((((seal ^ (bin[idx] as u32)) as u64) * 16777619) & 0xffffffff) as u32;
+        idx = idx + 1;
+    }
+    if n < 68 || bin[0] != 77 || bin[1] != 90 {
+        return Pe64RttiSummary { is_pe64_x64: 0, section_count: 0, rtti_classes_found: 0, binary_seal: seal };
+    }
+    let lfanew = read_u16_le(bin, 60) as usize;
+    if lfanew + 8 > n || bin[lfanew] != 80 || bin[lfanew + 1] != 69 || bin[lfanew + 2] != 0 || bin[lfanew + 3] != 0 {
+        return Pe64RttiSummary { is_pe64_x64: 0, section_count: 0, rtti_classes_found: 0, binary_seal: seal };
+    }
+    let machine = read_u16_le(bin, lfanew + 4);
+    let secs = read_u16_le(bin, lfanew + 6);
+    let is_x64 = if machine == 34404 { 1 } else { 0 };
+    let mut rtti_hits: i64 = 0;
+    let mut k: usize = 0;
+    while k + 4 <= n {
+        if bin[k] == 46 && bin[k + 1] == 63 && bin[k + 2] == 65 && bin[k + 3] == 86 {
+            rtti_hits = rtti_hits + 1;
+        }
+        k = k + 1;
+    }
+    Pe64RttiSummary { is_pe64_x64: is_x64, section_count: secs, rtti_classes_found: rtti_hits, binary_seal: seal }
+}
+
+fn push_rtti_sig(b: &mut Vec<u8>, c0: u8, c1: u8) {
+    b.push(46); b.push(63); b.push(65); b.push(86);
+    b.push(c0); b.push(c1); b.push(64); b.push(64);
+}
+
+fn build_synthetic_pe64() -> Vec<u8> {
+    let mut b: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < 96 { b.push(0); i = i + 1; }
+    b[0] = 77; b[1] = 90;
+    b[60] = 64; b[61] = 0;
+    b[64] = 80; b[65] = 69; b[66] = 0; b[67] = 0;
+    b[68] = 100; b[69] = 134;
+    b[70] = 5; b[71] = 0;
+    push_rtti_sig(&mut b, 66, 83);
+    push_rtti_sig(&mut b, 78, 105);
+    b
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut words: Vec<i64> = Vec::new();
+    words.push(42); words.push(36); words.push(58); words.push(29); words.push(64);
+    words.push(48); words.push(51); words.push(33); words.push(45); words.push(39);
+    let receipt = knuth_plass_break_words(&words, 10, 180, 45);
+    if receipt.overfull_boxes != 0 || receipt.line_breaks.len() < 3 { return 1; }
+    let pe_img = build_synthetic_pe64();
+    let pe_info = scan_pe64_and_msvc_rtti(&pe_img);
+    if pe_info.is_pe64_x64 != 1 || pe_info.section_count != 5 || pe_info.rtti_classes_found != 2 { return 2; }
+    println!("PASS\tBUILDTEX_PE64_LIFTER_PRESS\tlines={}\tdemerits={}\toverfull={}\tpe64_x64={}\trtti_hits={}\tseal={}",
+        receipt.line_breaks.len(), receipt.total_demerits, receipt.overfull_boxes, pe_info.is_pe64_x64, pe_info.rtti_classes_found, pe_info.binary_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tBUILDTEX_PE64_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}
