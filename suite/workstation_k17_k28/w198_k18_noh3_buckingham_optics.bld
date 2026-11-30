@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 198 (K18): NOH-3 Buckingham-Pi Dimensional Verifier, ODE Isomorphism & Luneburg/Stokes Optics.
+// Closes F11 + Author Ideas A2, A3 + FORMULAS.tsv OPT-025..030 in 100% self-made BuildLang 2.0.0.
+// Zero external dependencies. <= 300 LOC/file, <= 50 LOC/fn, zero UTF-8 em/en dashes.
+
+struct DimVec5 {
+    m: i64,
+    l: i64,
+    t: i64,
+    amp: i64,
+    kelvin: i64,
+}
+
+struct Ode2Canonical {
+    zeta_q16: i64,
+    omega_n_q16: i64,
+}
+
+struct OpticsCheck {
+    luneburg_n_rim_q16: i64,
+    luneburg_n_center_q16: i64,
+    stokes_dop_q16: i64,
+    physical_valid: i64,
+    seal: u32,
+}
+
+fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x { x = y; y = (x + n / x) / 2; }
+    x
+}
+
+fn fnv1a_u32(seed: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seed ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn dims_equal(a: &DimVec5, b: &DimVec5) -> bool {
+    a.m == b.m && a.l == b.l && a.t == b.t && a.amp == b.amp && a.kelvin == b.kelvin
+}
+
+fn dim_combine(a: &DimVec5, b: &DimVec5, pow_a: i64, pow_b: i64) -> DimVec5 {
+    DimVec5 {
+        m: a.m * pow_a + b.m * pow_b,
+        l: a.l * pow_a + b.l * pow_b,
+        t: a.t * pow_a + b.t * pow_b,
+        amp: a.amp * pow_a + b.amp * pow_b,
+        kelvin: a.kelvin * pow_a + b.kelvin * pow_b,
+    }
+}
+
+fn verify_buckingham_pi_group(v1: &DimVec5, v2: &DimVec5, e1: i64, e2: i64) -> bool {
+    let g = dim_combine(v1, v2, e1, e2);
+    let zero = DimVec5 { m: 0, l: 0, t: 0, amp: 0, kelvin: 0 };
+    dims_equal(&g, &zero)
+}
+
+fn canonicalize_harmonic_ode(inertia_q16: i64, damping_q16: i64, stiffness_q16: i64) -> Ode2Canonical {
+    if inertia_q16 <= 0 || stiffness_q16 <= 0 {
+        return Ode2Canonical { zeta_q16: -1, omega_n_q16: -1 };
+    }
+    let ratio_q16 = (stiffness_q16 * 65536) / inertia_q16;
+    let omega_q16 = isqrt_i64(ratio_q16 * 65536);
+    let denom = (2 * inertia_q16 * omega_q16) / 65536;
+    let zeta = if denom > 0 { (damping_q16 * 65536) / denom } else { 0 };
+    Ode2Canonical { zeta_q16: zeta, omega_n_q16: omega_q16 }
+}
+
+fn are_odes_isomorphic(a: &Ode2Canonical, b: &Ode2Canonical, tol_q16: i64) -> bool {
+    if a.omega_n_q16 <= 0 || b.omega_n_q16 <= 0 { return false; }
+    abs_i64(a.zeta_q16 - b.zeta_q16) <= tol_q16 && abs_i64(a.omega_n_q16 - b.omega_n_q16) <= tol_q16
+}
+
+fn luneburg_index_q16(r_q16: i64) -> i64 {
+    if r_q16 < 0 || r_q16 > 65536 { return 0; }
+    let r2_q16 = (r_q16 * r_q16) / 65536;
+    let inside_q16 = 2 * 65536 - r2_q16;
+    isqrt_i64(inside_q16 * 65536)
+}
+
+fn audit_luneburg_and_stokes(s0_q16: i64, s1_q16: i64, s2_q16: i64, s3_q16: i64) -> OpticsCheck {
+    let n_center = luneburg_index_q16(0);
+    let n_rim = luneburg_index_q16(65536);
+    let pol_sq = (s1_q16 * s1_q16 + s2_q16 * s2_q16 + s3_q16 * s3_q16) / 65536;
+    let pol_mag = isqrt_i64(pol_sq * 65536);
+    let dop = if s0_q16 > 0 { (pol_mag * 65536) / s0_q16 } else { 999999 };
+    let valid = if s0_q16 > 0 && dop <= 65536 && n_center > n_rim && n_rim == 65536 { 1 } else { 0 };
+    let mut seal: u32 = 2166136261;
+    seal = fnv1a_u32(seal, n_center + n_rim);
+    seal = fnv1a_u32(seal, dop + valid);
+    OpticsCheck { luneburg_n_rim_q16: n_rim, luneburg_n_center_q16: n_center, stokes_dop_q16: dop, physical_valid: valid, seal: seal }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let force_dim = DimVec5 { m: 1, l: 1, t: -2, amp: 0, kelvin: 0 };
+    let ma_dim = DimVec5 { m: 1, l: 1, t: -2, amp: 0, kelvin: 0 };
+    let planted_bad = DimVec5 { m: 1, l: 2, t: -1, amp: 0, kelvin: 0 };
+    if !verify_buckingham_pi_group(&force_dim, &ma_dim, 1, -1) { return 1; }
+    if verify_buckingham_pi_group(&force_dim, &planted_bad, 1, -1) { return 2; }
+
+    // Mechanical spring-mass (m=2, c=1, k=8) vs Series RLC (L=4, R=2, 1/C=16) -> identical (zeta, omega_n)
+    let mech = canonicalize_harmonic_ode(2 * 65536, 1 * 65536, 8 * 65536);
+    let rlc = canonicalize_harmonic_ode(4 * 65536, 2 * 65536, 16 * 65536);
+    let distractor = canonicalize_harmonic_ode(4 * 65536, 9 * 65536, 16 * 65536);
+    if !are_odes_isomorphic(&mech, &rlc, 32) || are_odes_isomorphic(&mech, &distractor, 32) { return 3; }
+
+    let opt = audit_luneburg_and_stokes(65536, 32768, 32768, 0);
+    let unphys = audit_luneburg_and_stokes(32768, 65536, 32768, 0);
+    if opt.physical_valid != 1 || unphys.physical_valid != 0 { return 4; }
+
+    println!("PASS\tNOH3_BUCKINGHAM_OPTICS\tomega_q16={}\tzeta_q16={}\tluneburg_c={}\tdop_q16={}\tseal={}",
+        mech.omega_n_q16, mech.zeta_q16, opt.luneburg_n_center_q16, opt.stokes_dop_q16, opt.seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tNOH3_BUCKINGHAM_OPTICS_FAILED"); process_exit(1); }
+    process_exit(0);
+}

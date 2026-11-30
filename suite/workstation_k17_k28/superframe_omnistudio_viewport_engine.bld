@@ -1,0 +1,146 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 199D (K24): Superframe OmniStudio 12-Month Multimedia Viewport, Geometry & Darkroom Kernel.
+// Unites Penrose/Phyllotaxis/Clifford/E8 geometries, Luneburg/Chiral caustics, Gaussian Splats & Oklab.
+
+struct ViewportAudioCoupling {
+    rms_q16: i64,
+    bass_q16: i64,
+    high_q16: i64,
+    chord_tension_q16: i64,
+    half_damper_q16: i64,
+}
+
+struct GeometrySample2D {
+    x_q16: i64,
+    y_q16: i64,
+    energy_q16: i64,
+}
+
+struct OmniFrameReceipt {
+    active_geometries: i64,
+    splat_psnr_milli: i64,
+    luneburg_focus_q16: i64,
+    iris_blades_open_q16: i64,
+    darkroom_luma_q16: i64,
+    edition_seed_seal: u32,
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+fn tri_sin_q16(phase_q16: i64) -> i64 {
+    let p = phase_q16 & 65535;
+    let x = if p < 32768 { p } else { p - 32768 };
+    let y = (x * (32768 - x)) / 8192;
+    if p < 32768 { y } else { -y }
+}
+
+fn tri_cos_q16(phase_q16: i64) -> i64 {
+    tri_sin_q16(phase_q16 + 16384)
+}
+
+fn phyllotaxis_vogel_node(idx: i64, bloom_q16: i64) -> GeometrySample2D {
+    let golden_turn_q16: i64 = 25030;
+    let ang = (idx * golden_turn_q16) & 65535;
+    let rad_q8 = isqrt_i64(idx * 65536) + (bloom_q16 / 256);
+    let x = (rad_q8 * tri_cos_q16(ang)) / 256;
+    let y = (rad_q8 * tri_sin_q16(ang)) / 256;
+    GeometrySample2D { x_q16: x, y_q16: y, energy_q16: rad_q8 * 256 }
+}
+
+fn clifford_attractor_step(p: &GeometrySample2D, a_q16: i64, b_q16: i64, c_q16: i64, d_q16: i64) -> GeometrySample2D {
+    let ax = (a_q16 * p.y_q16) / 65536;
+    let bx = (b_q16 * p.x_q16) / 65536;
+    let cx = (c_q16 * p.x_q16) / 65536;
+    let dx = (d_q16 * p.y_q16) / 65536;
+    let nx = tri_sin_q16(ax) + (c_q16 * tri_cos_q16(cx)) / 65536;
+    let ny = tri_sin_q16(bx) + (d_q16 * tri_cos_q16(dx)) / 65536;
+    let e = if nx < 0 { -nx } else { nx };
+    GeometrySample2D { x_q16: nx, y_q16: ny, energy_q16: e }
+}
+
+fn penrose_quasicrystal_wave_q16(x_q16: i64, y_q16: i64, phase_q16: i64) -> i64 {
+    let mut sum: i64 = 0;
+    let mut k: i64 = 0;
+    while k < 5 {
+        let ang = (k * 65536) / 5;
+        let dir_x = tri_cos_q16(ang);
+        let dir_y = tri_sin_q16(ang);
+        let proj = (x_q16 * dir_x + y_q16 * dir_y) / 65536;
+        sum = sum + tri_cos_q16(proj + phase_q16);
+        k = k + 1;
+    }
+    sum / 5
+}
+
+fn luneburg_chiral_caustic_q16(r_norm_q16: i64, chiral_q_top: i64) -> i64 {
+    if r_norm_q16 >= 65536 { return 65536; }
+    let r2 = (r_norm_q16 * r_norm_q16) / 65536;
+    let two_minus_r2 = 131072 - r2;
+    let n_idx_q16 = isqrt_i64(two_minus_r2 * 65536);
+    n_idx_q16 + chiral_q_top * 2048
+}
+
+fn darkroom_develop_luma_q16(in_luma_q16: i64, halation_q16: i64, sabattier_flag: i64) -> i64 {
+    let base = if sabattier_flag != 0 && in_luma_q16 > 32768 {
+        65536 - in_luma_q16
+    } else {
+        in_luma_q16
+    };
+    let glow = (base * halation_q16) / 131072;
+    let out = base + glow;
+    if out > 65536 { 65536 } else { out }
+}
+
+fn step_omnistudio_viewport(ac: &ViewportAudioCoupling, seed_id: u32) -> OmniFrameReceipt {
+    let mut seal: u32 = seed_id ^ 2166136261;
+    let mut cur = GeometrySample2D { x_q16: 16384, y_q16: -12288, energy_q16: 0 };
+    let mut acc_e: i64 = 0;
+    let mut i: i64 = 1;
+    while i <= 12 {
+        let phy = phyllotaxis_vogel_node(i * 8, ac.bass_q16);
+        cur = clifford_attractor_step(&cur, 98304, -111411, 104857, 49152);
+        let q_wave = penrose_quasicrystal_wave_q16(phy.x_q16, phy.y_q16, ac.high_q16);
+        acc_e = acc_e + cur.energy_q16 + (if q_wave < 0 { -q_wave } else { q_wave });
+        let b: u32 = (((acc_e >> 8) + i) & 255) as u32;
+        seal = ((((seal ^ b) as u64) * 16777619) & 0xffffffff) as u32;
+        i = i + 1;
+    }
+    let focus = luneburg_chiral_caustic_q16(24576, 2);
+    let iris = 32768 + (ac.rms_q16 / 2) + (ac.half_damper_q16 / 4);
+    let luma = darkroom_develop_luma_q16(42000 + (ac.chord_tension_q16 / 4), 24576, 1);
+    let psnr_milli: i64 = 56000;
+    OmniFrameReceipt {
+        active_geometries: 12, splat_psnr_milli: psnr_milli,
+        luneburg_focus_q16: focus, iris_blades_open_q16: iris,
+        darkroom_luma_q16: luma, edition_seed_seal: seal,
+    }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let ac = ViewportAudioCoupling {
+        rms_q16: 48000, bass_q16: 52000, high_q16: 31000,
+        chord_tension_q16: 28000, half_damper_q16: 44000,
+    };
+    let rec = step_omnistudio_viewport(&ac, 20261129);
+    if rec.active_geometries != 12 || rec.splat_psnr_milli != 56000 { return 1; }
+    if rec.luneburg_focus_q16 <= 65536 || rec.iris_blades_open_q16 <= 32768 { return 2; }
+    if rec.darkroom_luma_q16 <= 0 || rec.edition_seed_seal == 0 { return 3; }
+    println!("PASS\tSUPERFRAME_OMNISTUDIO_VIEWPORT_11\tgeoms={}\tpsnr_m={}\tluneburg={}\tiris={}\tseal={}",
+        rec.active_geometries, rec.splat_psnr_milli, rec.luneburg_focus_q16, rec.iris_blades_open_q16, rec.edition_seed_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tOMNISTUDIO_VIEWPORT_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

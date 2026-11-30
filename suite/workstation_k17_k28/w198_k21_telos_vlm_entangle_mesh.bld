@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 198 (K21): Telos N50 Deterministic LLM-to-VLM Senses, Entangle Mesh & Chorus Discourse.
+// Closes F14 + F13 (N50 visual JSON perception, universe/entangle, packages/chorus) in BuildLang 2.0.0.
+// Zero external dependencies. <= 300 LOC/file, <= 50 LOC/fn, zero UTF-8 em/en dashes.
+
+struct UiBoxNode {
+    node_id: i64,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+    fg_lum_q10: i64,
+    bg_lum_q10: i64,
+}
+
+struct VlmLayoutAudit {
+    overlap_defects: i64,
+    contrast_defects_aaa: i64,
+    clipped_nodes: i64,
+    seal: u32,
+}
+
+struct MeshDispatch {
+    desktop_rtx_jobs: i64,
+    mobile_edge_jobs: i64,
+    chorus_diversity_bps: i64,
+}
+
+fn fnv1a_u32(seed: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seed ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+// WCAG relative contrast ratio * 100: (L_lighter + 0.05) / (L_darker + 0.05), where 0.05 * 1024 = 51
+fn wcag_contrast_x100(l1_q10: i64, l2_q10: i64) -> i64 {
+    let hi = if l1_q10 >= l2_q10 { l1_q10 } else { l2_q10 };
+    let lo = if l1_q10 >= l2_q10 { l2_q10 } else { l1_q10 };
+    ((hi + 51) * 100) / (lo + 51)
+}
+
+fn boxes_overlap(a: &UiBoxNode, b: &UiBoxNode) -> bool {
+    if a.x1 <= b.x0 || b.x1 <= a.x0 { return false; }
+    if a.y1 <= b.y0 || b.y1 <= a.y0 { return false; }
+    true
+}
+
+fn telos_vlm_inspect_scene(nodes: &Vec<UiBoxNode>, viewport_w: i64, viewport_h: i64) -> VlmLayoutAudit {
+    let mut overlaps: i64 = 0;
+    let mut low_contrast: i64 = 0;
+    let mut clipped: i64 = 0;
+    let mut seal: u32 = 2166136261;
+    let n = nodes.len();
+    let mut i: usize = 0;
+    while i < n {
+        let a = &nodes[i];
+        let cr = wcag_contrast_x100(a.fg_lum_q10, a.bg_lum_q10);
+        if cr < 700 { low_contrast = low_contrast + 1; }
+        if a.x0 < 0 || a.y0 < 0 || a.x1 > viewport_w || a.y1 > viewport_h {
+            clipped = clipped + 1;
+        }
+        let mut j: usize = i + 1;
+        while j < n {
+            if boxes_overlap(a, &nodes[j]) { overlaps = overlaps + 1; }
+            j = j + 1;
+        }
+        seal = fnv1a_u32(seal, cr + overlaps + clipped);
+        i = i + 1;
+    }
+    VlmLayoutAudit { overlap_defects: overlaps, contrast_defects_aaa: low_contrast, clipped_nodes: clipped, seal: seal }
+}
+
+fn entangle_and_chorus_schedule(job_flops_g: &Vec<i64>, mobile_batt_pct: i64, theme_counts: &Vec<i64>) -> MeshDispatch {
+    let mut d_jobs: i64 = 0;
+    let mut m_jobs: i64 = 0;
+    let mut i: usize = 0;
+    while i < job_flops_g.len() {
+        if job_flops_g[i] <= 12 && mobile_batt_pct >= 35 {
+            m_jobs = m_jobs + 1;
+        } else {
+            d_jobs = d_jobs + 1;
+        }
+        i = i + 1;
+    }
+    // Simpson diversity index 1 - sum(p_i^2) in bps for non-echo-chamber Chorus ranking
+    let mut tot: i64 = 0;
+    let mut k: usize = 0;
+    while k < theme_counts.len() { tot = tot + theme_counts[k]; k = k + 1; }
+    let mut sq_bps: i64 = 0;
+    let mut m: usize = 0;
+    while m < theme_counts.len() && tot > 0 {
+        let p_bps = (theme_counts[m] * 10000) / tot;
+        sq_bps = sq_bps + (p_bps * p_bps) / 10000;
+        m = m + 1;
+    }
+    MeshDispatch { desktop_rtx_jobs: d_jobs, mobile_edge_jobs: m_jobs, chorus_diversity_bps: 10000 - sq_bps }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut scene: Vec<UiBoxNode> = Vec::new();
+    // Clean high-contrast header
+    scene.push(UiBoxNode { node_id: 1, x0: 24, y0: 24, x1: 600, y1: 80, fg_lum_q10: 980, bg_lum_q10: 15 });
+    // Planted overlap + planted failing contrast (200 vs 120 < 7:1) + planted right-edge clip (1320 > 1280)
+    scene.push(UiBoxNode { node_id: 2, x0: 100, y0: 120, x1: 500, y1: 200, fg_lum_q10: 960, bg_lum_q10: 15 });
+    scene.push(UiBoxNode { node_id: 3, x0: 450, y0: 150, x1: 1320, y1: 220, fg_lum_q10: 200, bg_lum_q10: 120 });
+
+    let vlm = telos_vlm_inspect_scene(&scene, 1280, 720);
+    if vlm.overlap_defects != 1 || vlm.contrast_defects_aaa != 1 || vlm.clipped_nodes != 1 {
+        return 1;
+    }
+
+    let mut flops: Vec<i64> = Vec::new();
+    flops.push(4); flops.push(9); flops.push(85); flops.push(240);
+    let mut themes: Vec<i64> = Vec::new();
+    themes.push(25); themes.push(25); themes.push(25); themes.push(25);
+    let mesh = entangle_and_chorus_schedule(&flops, 80, &themes);
+    if mesh.mobile_edge_jobs != 2 || mesh.desktop_rtx_jobs != 2 || mesh.chorus_diversity_bps != 7500 {
+        return 2;
+    }
+
+    println!("PASS\tTELOS_VLM_ENTANGLE_MESH\toverlaps={}\taaa_fails={}\tclipped={}\tchorus_div_bps={}\tseal={}",
+        vlm.overlap_defects, vlm.contrast_defects_aaa, vlm.clipped_nodes, mesh.chorus_diversity_bps, vlm.seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tTELOS_VLM_ENTANGLE_FAILED"); process_exit(1); }
+    process_exit(0);
+}

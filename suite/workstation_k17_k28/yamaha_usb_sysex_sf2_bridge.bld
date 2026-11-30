@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 199B (K22): Yamaha USB-MIDI/Audio Classifier, 0xF0 0x43 SysEx & SF2/WAV Pack Forger.
+// Anti-brick ROM guard (-701), VID 0x0499 series router, 7-bit SysEx checksum, WAV smpl + SF2 sfbk.
+
+struct YamahaProfile {
+    usb_vid: i64,
+    series_code: i64,
+    supports_usb_audio_return: i64,
+    standalone_pack_format: i64,
+    raw_rom_flash_blocked: i64,
+}
+
+struct PackForgeReceipt {
+    sysex_bytes: i64,
+    sysex_checksum_ok: i64,
+    local_off_msgs: i64,
+    wav_smpl_bytes: i64,
+    sf2_bytes: i64,
+    pack_crc_fnv: u32,
+}
+
+fn push_u16_le(out: &mut Vec<u8>, v: i64) {
+    out.push((v & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+}
+
+fn push_u32_le(out: &mut Vec<u8>, v: i64) {
+    out.push((v & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 24) & 255) as u8);
+}
+
+fn push_tag4(out: &mut Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8) {
+    out.push(c0);
+    out.push(c1);
+    out.push(c2);
+    out.push(c3);
+}
+
+fn classify_yamaha_usb(vid: i64, pid: i64, attempt_raw_rom_flash: i64) -> YamahaProfile {
+    if attempt_raw_rom_flash != 0 {
+        return YamahaProfile {
+            usb_vid: vid, series_code: -701, supports_usb_audio_return: 0,
+            standalone_pack_format: 0, raw_rom_flash_blocked: 1,
+        };
+    }
+    if vid != 1177 {
+        return YamahaProfile {
+            usb_vid: vid, series_code: 0, supports_usb_audio_return: 0,
+            standalone_pack_format: 0, raw_rom_flash_blocked: 1,
+        };
+    }
+    let series = if pid >= 5888 && pid <= 6143 { 1 }
+        else if pid >= 4096 && pid <= 5887 { 2 }
+        else { 3 };
+    let pack_fmt = if series == 1 { 88 } else if series == 2 { 77 } else { 12 };
+    YamahaProfile {
+        usb_vid: vid, series_code: series, supports_usb_audio_return: 1,
+        standalone_pack_format: pack_fmt, raw_rom_flash_blocked: 1,
+    }
+}
+
+fn yamaha_7bit_checksum(payload: &Vec<u8>) -> u8 {
+    let mut sum: i64 = 0;
+    let mut i: usize = 0;
+    while i < payload.len() {
+        sum = sum + ((payload[i] as i64) & 127);
+        i = i + 1;
+    }
+    ((-sum) & 127) as u8
+}
+
+fn build_yamaha_bulk_sysex(dev_num: u8, model_id: u8, addr_hi: u8, addr_mid: u8, addr_lo: u8, data: &Vec<u8>) -> Vec<u8> {
+    let mut body: Vec<u8> = Vec::new();
+    let count = data.len() as i64;
+    body.push(((count >> 7) & 127) as u8);
+    body.push((count & 127) as u8);
+    body.push(addr_hi & 127);
+    body.push(addr_mid & 127);
+    body.push(addr_lo & 127);
+    let mut i: usize = 0;
+    while i < data.len() {
+        body.push(data[i] & 127);
+        i = i + 1;
+    }
+    let csum = yamaha_7bit_checksum(&body);
+    let mut frame: Vec<u8> = Vec::new();
+    frame.push(240);
+    frame.push(67);
+    frame.push(dev_num & 15);
+    frame.push(model_id & 127);
+    let mut j: usize = 0;
+    while j < body.len() { frame.push(body[j]); j = j + 1; }
+    frame.push(csum);
+    frame.push(247);
+    frame
+}
+
+fn verify_yamaha_sysex(frame: &Vec<u8>) -> bool {
+    let n = frame.len();
+    if n < 10 || frame[0] != 240 || frame[1] != 67 || frame[n - 1] != 247 { return false; }
+    let mut sum: i64 = 0;
+    let mut i: usize = 4;
+    while i < n - 1 {
+        sum = sum + ((frame[i] as i64) & 127);
+        i = i + 1;
+    }
+    (sum & 127) == 0
+}
+
+fn build_16ch_local_control_off() -> Vec<u8> {
+    let mut midi: Vec<u8> = Vec::new();
+    let mut ch: i64 = 0;
+    while ch < 16 {
+        midi.push((176 + ch) as u8);
+        midi.push(122);
+        midi.push(0);
+        ch = ch + 1;
+    }
+    midi
+}
+
+fn forge_looped_keygroup_wav(samples_q15: &Vec<i64>, sr: i64, midi_root: i64, loop_start: i64, loop_end: i64) -> Vec<u8> {
+    let pcm_bytes = (samples_q15.len() as i64) * 2;
+    let smpl_chunk_size: i64 = 60;
+    let riff_size = 4 + (8 + 16) + (8 + smpl_chunk_size) + (8 + pcm_bytes);
+    let mut out: Vec<u8> = Vec::new();
+    push_tag4(&mut out, 82, 73, 70, 70);
+    push_u32_le(&mut out, riff_size);
+    push_tag4(&mut out, 87, 65, 86, 69);
+    push_tag4(&mut out, 102, 109, 116, 32);
+    push_u32_le(&mut out, 16);
+    push_u16_le(&mut out, 1);
+    push_u16_le(&mut out, 1);
+    push_u32_le(&mut out, sr);
+    push_u32_le(&mut out, sr * 2);
+    push_u16_le(&mut out, 2);
+    push_u16_le(&mut out, 16);
+    push_tag4(&mut out, 115, 109, 112, 108);
+    push_u32_le(&mut out, smpl_chunk_size);
+    push_u32_le(&mut out, 0); push_u32_le(&mut out, 0);
+    push_u32_le(&mut out, 1000000000 / sr);
+    push_u32_le(&mut out, midi_root);
+    push_u32_le(&mut out, 0); push_u32_le(&mut out, 0); push_u32_le(&mut out, 0);
+    push_u32_le(&mut out, 1); push_u32_le(&mut out, 0);
+    push_u32_le(&mut out, 0); push_u32_le(&mut out, 0);
+    push_u32_le(&mut out, loop_start); push_u32_le(&mut out, loop_end);
+    push_u32_le(&mut out, 0); push_u32_le(&mut out, 0);
+    push_tag4(&mut out, 100, 97, 116, 97);
+    push_u32_le(&mut out, pcm_bytes);
+    let mut i: usize = 0;
+    while i < samples_q15.len() { push_u16_le(&mut out, samples_q15[i]); i = i + 1; }
+    out
+}
+
+fn forge_sf2_sfbk_container(pcm_samples_q15: &Vec<i64>) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let smpl_bytes = (pcm_samples_q15.len() as i64) * 2;
+    let info_len: i64 = 24;
+    let sdta_len: i64 = 12 + smpl_bytes;
+    let riff_len = 4 + (8 + info_len) + (8 + sdta_len);
+    push_tag4(&mut out, 82, 73, 70, 70);
+    push_u32_le(&mut out, riff_len);
+    push_tag4(&mut out, 115, 102, 98, 107);
+    push_tag4(&mut out, 76, 73, 83, 84);
+    push_u32_le(&mut out, info_len);
+    push_tag4(&mut out, 73, 78, 70, 79);
+    push_tag4(&mut out, 105, 102, 105, 108);
+    push_u32_le(&mut out, 4);
+    push_u16_le(&mut out, 2);
+    push_u16_le(&mut out, 4);
+    push_tag4(&mut out, 73, 78, 65, 77);
+    push_u32_le(&mut out, 4);
+    push_tag4(&mut out, 83, 70, 50, 0);
+    push_tag4(&mut out, 76, 73, 83, 84);
+    push_u32_le(&mut out, sdta_len);
+    push_tag4(&mut out, 115, 100, 116, 97);
+    push_tag4(&mut out, 115, 109, 112, 108);
+    push_u32_le(&mut out, smpl_bytes);
+    let mut k: usize = 0;
+    while k < pcm_samples_q15.len() { push_u16_le(&mut out, pcm_samples_q15[k]); k = k + 1; }
+    out
+}
+
+fn fnv1a_vec(b: &Vec<u8>) -> u32 {
+    let mut h: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < b.len() {
+        let v: u32 = (b[i] as u32) & 255;
+        h = ((((h ^ v) as u64) * 16777619) & 0xffffffff) as u32;
+        i = i + 1;
+    }
+    h
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let blocked = classify_yamaha_usb(1177, 5900, 1);
+    let modx_ok = classify_yamaha_usb(1177, 5900, 0);
+    if blocked.series_code != -701 || modx_ok.series_code != 1 || modx_ok.supports_usb_audio_return != 1 { return 1; }
+    let mut patch: Vec<u8> = Vec::new();
+    patch.push(64); patch.push(92); patch.push(18); patch.push(105);
+    let syx = build_yamaha_bulk_sysex(0, 76, 8, 0, 0, &patch);
+    let loc_off = build_16ch_local_control_off();
+    if !verify_yamaha_sysex(&syx) || loc_off.len() != 48 { return 2; }
+    let mut pcm: Vec<i64> = Vec::new();
+    let mut s: i64 = 0;
+    while s < 128 { pcm.push((s * 200) - 12800); s = s + 1; }
+    let wav = forge_looped_keygroup_wav(&pcm, 48000, 60, 16, 112);
+    let sf2 = forge_sf2_sfbk_container(&pcm);
+    let rec = PackForgeReceipt {
+        sysex_bytes: syx.len() as i64, sysex_checksum_ok: 1, local_off_msgs: 16,
+        wav_smpl_bytes: wav.len() as i64, sf2_bytes: sf2.len() as i64, pack_crc_fnv: fnv1a_vec(&wav),
+    };
+    if rec.wav_smpl_bytes < 300 || rec.sf2_bytes < 300 || rec.pack_crc_fnv == 2166136261 { return 3; }
+    println!("PASS\tYAMAHA_USB_SYSEX_SF2_BRIDGE\tsysex_b={}\tlocal_off={}\twav_b={}\tsf2_b={}\tseal={}",
+        rec.sysex_bytes, rec.local_off_msgs, rec.wav_smpl_bytes, rec.sf2_bytes, rec.pack_crc_fnv);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tYAMAHA_BRIDGE_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}

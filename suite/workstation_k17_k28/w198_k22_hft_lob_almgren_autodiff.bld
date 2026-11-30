@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 198 (K22): HFT Limit-Orderbook OFI, Almgren-Chriss Execution, Dual Autodiff & ARIMA(2,1,0).
+// Closes deep F01 + F02 microstructure (hft.html / imc25 + build-oracle autodiff & arima) in BuildLang 2.0.0.
+// Zero external dependencies. <= 300 LOC/file, <= 50 LOC/fn, zero UTF-8 em/en dashes.
+
+struct DualQ16 {
+    val_q16: i64,
+    dot_q16: i64,
+}
+
+struct LobSignal {
+    microprice_ticks_q10: i64,
+    ofi_net_lots: i64,
+    spread_ticks: i64,
+}
+
+struct ExecTrajectory {
+    slice0_lots: i64,
+    slice_last_lots: i64,
+    total_lots: i64,
+    arima_next_px: i64,
+    autodiff_grad_q16: i64,
+    seal: u32,
+}
+
+fn fnv1a_u32(seed: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seed ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn push4_i64(v: &mut Vec<i64>, a: i64, b: i64, c: i64, d: i64) {
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    v.push(d);
+}
+
+fn dual_impact_cost(rate_q16: DualQ16, eta_temp_q16: i64, var_pen_q16: i64) -> DualQ16 {
+    let r2_v = (rate_q16.val_q16 * rate_q16.val_q16) / 65536;
+    let r2_d = (2 * rate_q16.val_q16 * rate_q16.dot_q16) / 65536;
+    let cost_v = (eta_temp_q16 * r2_v + var_pen_q16 * rate_q16.val_q16) / 65536;
+    let cost_d = (eta_temp_q16 * r2_d + var_pen_q16 * rate_q16.dot_q16) / 65536;
+    DualQ16 { val_q16: cost_v, dot_q16: cost_d }
+}
+
+fn compute_lob_microprice_ofi(bid_px: i64, bid_sz: i64, ask_px: i64, ask_sz: i64, prev_bid_sz: i64, prev_ask_sz: i64) -> LobSignal {
+    let denom = bid_sz + ask_sz;
+    let micro_q10 = if denom > 0 { ((bid_px * ask_sz + ask_px * bid_sz) * 1024) / denom } else { ((bid_px + ask_px) * 512) };
+    let ofi = (bid_sz - prev_bid_sz) - (ask_sz - prev_ask_sz);
+    LobSignal { microprice_ticks_q10: micro_q10, ofi_net_lots: ofi, spread_ticks: ask_px - bid_px }
+}
+
+// Almgren-Chriss risk-averse front-loaded child-order trajectory across 4 intervals
+fn almgren_chriss_4slice(total_lots: i64, urgency_kappa_q10: i64) -> Vec<i64> {
+    let mut weights: Vec<i64> = Vec::new();
+    let mut wsum: i64 = 0;
+    let mut k: i64 = 0;
+    while k < 4 {
+        let decay = 1024 + ((3 - k) * urgency_kappa_q10) / 2;
+        weights.push(decay);
+        wsum = wsum + decay;
+        k = k + 1;
+    }
+    let mut slices: Vec<i64> = Vec::new();
+    let s0 = (total_lots * weights[0]) / wsum;
+    let s1 = (total_lots * weights[1]) / wsum;
+    let s2 = (total_lots * weights[2]) / wsum;
+    let s3 = total_lots - s0 - s1 - s2;
+    push4_i64(&mut slices, s0, s1, s2, s3);
+    slices
+}
+
+fn levinson_durbin_arima210_next(px: &Vec<i64>) -> i64 {
+    let n = px.len();
+    if n < 6 { return px[n - 1]; }
+    let mut d: Vec<i64> = Vec::new();
+    let mut i: usize = 1;
+    while i < n { d.push(px[i] - px[i - 1]); i = i + 1; }
+    let m = d.len();
+    let mut sum: i64 = 0;
+    let mut j: usize = 0;
+    while j < m { sum = sum + d[j]; j = j + 1; }
+    let mean = sum / (m as i64);
+    let mut r0: i64 = 1;
+    let mut r1: i64 = 0;
+    let mut r2: i64 = 0;
+    let mut t: usize = 0;
+    while t < m {
+        let x = d[t] - mean;
+        r0 = r0 + x * x;
+        if t >= 1 { r1 = r1 + x * (d[t - 1] - mean); }
+        if t >= 2 { r2 = r2 + x * (d[t - 2] - mean); }
+        t = t + 1;
+    }
+    let k1_q16 = (r1 * 65536) / r0;
+    let e1 = r0 - (k1_q16 * r1) / 65536;
+    let k2_q16 = if e1 > 1 { ((r2 - (k1_q16 * r1) / 65536) * 65536) / e1 } else { 0 };
+    let phi1_q16 = k1_q16 - (k2_q16 * k1_q16) / 65536;
+    let step_q16 = mean * 65536 + phi1_q16 * d[m - 1] + k2_q16 * d[m - 2];
+    px[n - 1] + step_q16 / 65536
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let lob = compute_lob_microprice_ofi(1000, 800, 1002, 200, 500, 350);
+    // Heavy bid size (800 vs 200) pushes microprice closer to ask (1002) than mid (1001)
+    if lob.microprice_ticks_q10 <= 1001 * 1024 || lob.ofi_net_lots != 450 { return 1; }
+
+    let slices = almgren_chriss_4slice(10000, 600);
+    let tot = slices[0] + slices[1] + slices[2] + slices[3];
+    if tot != 10000 || slices[0] <= slices[3] { return 2; }
+
+    let g = dual_impact_cost(DualQ16 { val_q16: 2 * 65536, dot_q16: 65536 }, 3 * 65536, 65536);
+    // C(r) = 3*r^2 + 1*r at r=2 -> val = 14, dC/dr = 6*r + 1 = 13
+    if g.val_q16 != 14 * 65536 || g.dot_q16 != 13 * 65536 { return 3; }
+
+    let mut series: Vec<i64> = Vec::new();
+    push4_i64(&mut series, 10000, 10040, 10090, 10150);
+    push4_i64(&mut series, 10220, 10300, 10390, 10490);
+    let nxt = levinson_durbin_arima210_next(&series);
+    if nxt <= 10490 { return 4; }
+
+    let mut seal: u32 = 2166136261;
+    seal = fnv1a_u32(seal, lob.microprice_ticks_q10 + slices[0] + nxt);
+    println!("PASS\tHFT_LOB_ALMGREN_AUTODIFF\tmicro_q10={}\tofi={}\tslice0={}\tarima_nxt={}\tdCdr_q16={}\tseal={}",
+        lob.microprice_ticks_q10, lob.ofi_net_lots, slices[0], nxt, g.dot_q16, seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 { println!("ERROR:\tHFT_LOB_ALMGREN_SELF_TEST_FAILED"); process_exit(1); }
+    process_exit(0);
+}
