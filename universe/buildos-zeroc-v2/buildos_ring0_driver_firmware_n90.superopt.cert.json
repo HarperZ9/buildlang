@@ -1,0 +1,148 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "608576cf5bd88a44fa4ea833ee0a6f973869bfe8a834d2f52cf3191c59f2c450",
+  "mir_after_sha256": "adf8c7082578e3497335e03885d7fc2bc19920cf56dccc98426d350c01499e9e",
+  "functions_visited": 27,
+  "rewrites_applied": 3,
+  "total_cost_before": 9,
+  "total_cost_after": 3,
+  "verified": true,
+  "steps": [
+    {
+      "function": "rtl_ternary_mac64",
+      "block_id": 4,
+      "stmt_index": 2,
+      "dest_local": 18,
+      "rule": "R8_INT_MUL_TWO_ADD",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Local": 17
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 17
+          },
+          "right": {
+            "Local": 17
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rtl_vsa_sdm_score64",
+      "block_id": 1,
+      "stmt_index": 1,
+      "dest_local": 11,
+      "rule": "R8_INT_MUL_TWO_ADD",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Local": 9
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 9
+          },
+          "right": {
+            "Local": 9
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_full_ring_n90",
+      "block_id": 46,
+      "stmt_index": 0,
+      "dest_local": 59,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 57
+          },
+          "right": {
+            "Int": [
+              64,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 57
+          },
+          "right": {
+            "Int": [
+              6,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "3ef74e57fcd52d2c17b0aa8185f342ee2673c893a92b31ee7a45a869d143c6d2"
+}
