@@ -4,22 +4,22 @@ V	E	MOUNTED	3815430	495798	3.7TB_Vault_Models_Worktrees_RAW_ReferenceLibrary
 V	F	UNMOUNTED_SLOT	0	0	Reserved_HotSwap_Drive_Slot_Unmounted
 V	G	MOUNTED	952956	262946	GoogleDrive_WorkstationBridge_Live_Sync
 V	H	MOUNTED	1907711	399307	1.86TB_Commons_Catalogue_Datasets_Sources_Archive
-T	T01	BuildOS	Layer0-Kernel-Arena-Sentinel	C:/dev/tools/interop/bin/buildos_layer0_qdb_arena.exe	10240
-T	T02	BuildLang	Effect-Typed-28-Stdlib-Language	C:/dev/buildlang/stdlib	10240
-T	T03	BuildC	12-Target-EGraph-Superopt-Compiler-2.0.0	C:/dev/buildlang	12288
-T	T04	BuildDB	CRC32C-4096B-Paged-QDB-Engine	C:/dev/state/antigravity-bdb/omniverse_master.qdb	10240
-T	T05	BuildQL	Vectorized-Relational-WAND-Receipt-Planner	C:/dev/tools/interop/bin/buildql_qdb_engine.exe	10240
-T	T06	Debuild	Direct-PE64-ELF64-BSJB-PEX-SPIRV-Hourglass-Lifter	C:/dev/tools/interop/bin/debuild_pe64_hourglass_lifter.exe	9830
-T	T07	BuildTeX	Zero-TeX-Knuth-Plass-C2PA-Typesetter	C:/dev/buildlang/typeset	10240
-T	T08	Build-Color	Oklab-Sensorless-0.2dE-PQ-17pt-3DLUT	C:/dev/public/build-color	10180
-T	T09	Build-Finance	Options-Greeks-PELT-Kelly-VaR-BL-HRP-HFT	C:/dev/public/build-finance	9950
-T	T10	Build-Oracle	DualQ16-Autodiff-ARIMA-VAR1-Spectral-Oracle	C:/dev/public/build-oracle	10020
-T	T11	Build-Engine	RAW-DX12-v4.9-81.17FPS-LSS7-XPBD-Engine	C:/dev/public/build-engine	83118
-T	T12	Build-UI	Spring-Tactile-AAA-Contrast-Accession-UI	C:/dev/public/build-ui	9728
-T	T13	Build-Ecosystem	Cross-Repo-SBOM-Proof-Surface-Rule9-Gate	C:/dev/public/build-ecosystem	10240
-T	T14	Build-Universe	221K-LOC-Optics-Physics-Workstation-Universe	C:/dev/public/build-universe	10240
-T	T15	Superframe-OmniStudio	32-Project-CLAP-VST3-Yamaha-Loom-Plotter-Engine	C:/dev/public/superframe	10240
-T	T16	Flywheel-CMMNS	Epistemic-RewardSpy-Mneme-Telos-353K-Commons	C:/dev/public/flywheel	10240
+T	T01	BuildOS	Layer0-Kernel-Arena-Sentinel	suite/bin/buildos_layer0_qdb_arena.exe	10240
+T	T02	BuildLang	Effect-Typed-28-Stdlib-Language	buildlang/stdlib	10240
+T	T03	BuildC	12-Target-EGraph-Superopt-Compiler-2.0.0	HarperZ9/buildlang	12288
+T	T04	BuildDB	CRC32C-4096B-Paged-QDB-Engine	state/bdb/omniverse_master.qdb	10240
+T	T05	BuildQL	Vectorized-Relational-WAND-Receipt-Planner	suite/bin/buildql_qdb_engine.exe	10240
+T	T06	Debuild	Direct-PE64-ELF64-BSJB-PEX-SPIRV-Hourglass-Lifter	suite/bin/debuild_pe64_hourglass_lifter.exe	9830
+T	T07	BuildTeX	Zero-TeX-Knuth-Plass-C2PA-Typesetter	buildlang/typeset	10240
+T	T08	Build-Color	Oklab-Sensorless-0.2dE-PQ-17pt-3DLUT	HarperZ9/build-color	10180
+T	T09	Build-Finance	Options-Greeks-PELT-Kelly-VaR-BL-HRP-HFT	HarperZ9/build-finance	9950
+T	T10	Build-Oracle	DualQ16-Autodiff-ARIMA-VAR1-Spectral-Oracle	HarperZ9/build-oracle	10020
+T	T11	Build-Engine	RAW-DX12-v4.9-81.17FPS-LSS7-XPBD-Engine	HarperZ9/build-engine	83118
+T	T12	Build-UI	Spring-Tactile-AAA-Contrast-Accession-UI	HarperZ9/build-ui	9728
+T	T13	Build-Ecosystem	Cross-Repo-SBOM-Proof-Surface-Rule9-Gate	HarperZ9/build-ecosystem	10240
+T	T14	Build-Universe	221K-LOC-Optics-Physics-Workstation-Universe	HarperZ9/build-universe	10240
+T	T15	Superframe-OmniStudio	32-Project-CLAP-VST3-Yamaha-Loom-Plotter-Engine	HarperZ9/superframe	10240
+T	T16	Flywheel-CMMNS	Epistemic-RewardSpy-Mneme-Telos-353K-Commons	HarperZ9/flywheel	10240
 K	K01	CORE11	buildos_layer0_qdb_arena	F04	buildos_layer0_qdb_arena.exe	buildos_layer0_qdb_arena.cert.json	71123
 K	K02	CORE11	buildos_data_refinery_kernel	F03	buildos_data_refinery_kernel.exe	buildos_data_refinery_kernel.cert.json	70685
 K	K03	CORE11	buildos_epistemic_sec_sentinel	F06	buildos_epistemic_sec_sentinel.exe	buildos_epistemic_sec_sentinel.cert.json	67103
@@ -91,21 +91,21 @@ H	rtx4090-armc	Local-RTX4090-JFC3P-ArmC	16		16 local checkpoints + buildc/f64_or
 H	workstation-bridge-v3	Google-Gemini-TaskMode	38	1420	WorkstationBridge_v3_Live_Daemon
 H	colab-h100-hybrid	Colab-A100-H100-Bridge	14	640	JFC3P_14B_Oracle_v15_Colab
 H	buildlang-armc-native	BuildC-2.0-ZeroDep	62	69017	Superopt_Cert_Native_Execution
-C	C01	CORPUS_POINTER_TOC.tsv	81464481	353741	C:/dev/state/corpus-toc
-C	C02	CORPUS_SIGNAL_PACK.tsv	102516735	353741	C:/dev/state/corpus-toc
-C	C03	all_drives_manifest.parquet	200874339	14455015	C:/dev/state/antigravity-bdb/arrays
-C	C04	reference_corpus.qdb	105279106	122489	C:/dev/state/antigravity-bdb
+C	C01	CORPUS_POINTER_TOC.tsv	81464481	353741	workspace/state/corpus-toc
+C	C02	CORPUS_SIGNAL_PACK.tsv	102516735	353741	workspace/state/corpus-toc
+C	C03	all_drives_manifest.parquet	200874339	14455015	state/bdb/arrays
+C	C04	reference_corpus.qdb	105279106	122489	workspace/state/antigravity-bdb
 C	C05	catalogue.sqlite	383905792	43380	H:/library
-C	C06	claude_memory.qdb	40416345	44284	C:/dev/state/antigravity-bdb
-C	C07	codex_memory.qdb	15812648	8410	C:/dev/state/antigravity-bdb
-C	C08	llm_history_web.qdb	36951325	57695	C:/dev/state/antigravity-bdb
-C	C09	mission_control.qdb	22861034	55371	C:/dev/state/antigravity-bdb
-C	C10	scratch_knowledge.qdb	39905998	31200	C:/dev/state/antigravity-bdb
-C	C11	workstation_vault.qdb	14596760	18450	C:/dev/state/antigravity-bdb
-C	C12	video_stills.qdb	5953918	9420	C:/dev/state/antigravity-bdb
-C	C13	full_corpus_fts.sqlite	101187584	122489	C:/dev/state/antigravity-bdb
-C	C14	keyword_tables_lookup.sqlite	98619392	712440	C:/dev/state/antigravity-bdb
-C	C15	unified_knowledge.qdb	1817491	4993	C:/dev/state/antigravity-bdb
+C	C06	claude_memory.qdb	40416345	44284	workspace/state/antigravity-bdb
+C	C07	codex_memory.qdb	15812648	8410	workspace/state/antigravity-bdb
+C	C08	llm_history_web.qdb	36951325	57695	workspace/state/antigravity-bdb
+C	C09	mission_control.qdb	22861034	55371	workspace/state/antigravity-bdb
+C	C10	scratch_knowledge.qdb	39905998	31200	workspace/state/antigravity-bdb
+C	C11	workstation_vault.qdb	14596760	18450	workspace/state/antigravity-bdb
+C	C12	video_stills.qdb	5953918	9420	workspace/state/antigravity-bdb
+C	C13	full_corpus_fts.sqlite	101187584	122489	workspace/state/antigravity-bdb
+C	C14	keyword_tables_lookup.sqlite	98619392	712440	workspace/state/antigravity-bdb
+C	C15	unified_knowledge.qdb	1817491	4993	workspace/state/antigravity-bdb
 C	C16	DS-08_reverie_quarantine.jsonl	83359	128	H:/datasets/workstation-suite-2026-11-25
 R	TR-01	IDEA-COL-005	Oklab-CubeRoot-Newton	calibrate-pro+build-color	calibrate_pro_sensorless_lut.exe	HarperZ9/calibrate-pro+build-color
 R	TR-02	IDEA-QUANT-01	Black-Scholes-PELT-HalfKelly	build-finance	build_finance_quant_trader.exe	HarperZ9/buildlang+build-finance
