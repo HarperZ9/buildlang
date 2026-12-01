@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Wave 211 (K76): Yamaha MIDI/SysEx + Superframe DAW + Apex-60 Adaptive Score & Audio Indexer.
+// Bridges WorkstationBridge v3.0 WinMM Yamaha hardware, Superframe CLAP DAW, Apex-60 combat,
+// and CMMNS video-audio indexing (closing the 2,907-video silent-audio gap):
+//   1. Transduces live Apex-60 / Low Water state (poise, parry 3550K clash, tide) into adaptive
+//      harmonic voicings (Maj9 spacious Bukem DnB -> Phrygian combat tension + steel transient)
+//   2. Encodes hardware Yamaha XG/SysEx parameter frames (0xF0 0x43 0x10 0x4C ... 0xF7)
+//   3. Computes 4-band formant/transient fingerprint to index CMMNS video audio tracks into QDB
+// Zero external dependencies. <= 300 LOC/file, <= 50 LOC/fn, zero UTF-8 em/en dashes.
+
+struct EngineSceneTelemetry {
+    threat_q10: i64,
+    poise_q10: i64,
+    parry_clash_active: i64,
+    estuary_tide_cm: i64,
+}
+
+struct AdaptiveScoreFrame {
+    root_midi: i64,
+    chord_notes: Vec<i64>,
+    filter_cutoff_cc74: i64,
+    reverb_send_cc91: i64,
+    steel_strike_vel: i64,
+    yamaha_sysex: Vec<u8>,
+    frame_seal: u32,
+}
+
+struct AudioFormantDigest {
+    low_band_q10: i64,
+    mid_formant_q10: i64,
+    high_air_q10: i64,
+    is_speech_or_vocal: i64,
+    fingerprint: u32,
+}
+
+fn clamp_7bit(v: i64) -> i64 {
+    if v < 0 { 0 } else if v > 127 { 127 } else { v }
+}
+
+fn build_yamaha_xg_sysex(dev_ch: i64, addr_hi: i64, addr_mid: i64, addr_lo: i64, data_7b: i64) -> Vec<u8> {
+    let mut msg: Vec<u8> = Vec::new();
+    msg.push(240);
+    msg.push(67);
+    msg.push((16 + (dev_ch & 15)) as u8);
+    msg.push(76);
+    msg.push((addr_hi & 127) as u8);
+    msg.push((addr_mid & 127) as u8);
+    msg.push((addr_lo & 127) as u8);
+    msg.push((clamp_7bit(data_7b)) as u8);
+    msg.push(247);
+    msg
+}
+
+fn compose_adaptive_frame(st: &EngineSceneTelemetry) -> AdaptiveScoreFrame {
+    let root: i64 = 50 + (st.estuary_tide_cm / 120);
+    let mut notes: Vec<i64> = Vec::new();
+    if st.threat_q10 < 450 {
+        // Spacious LTJ Bukem Maj9 / Dorian atmospheric voicing
+        notes.push(root);
+        notes.push(root + 3);
+        notes.push(root + 7);
+        notes.push(root + 10);
+        notes.push(root + 14);
+    } else {
+        // High-tension Phrygian / tritone combat cluster coupled to low poise
+        notes.push(root);
+        notes.push(root + 1);
+        notes.push(root + 6);
+        notes.push(root + 7);
+        notes.push(root + 10);
+    }
+    let cutoff = clamp_7bit(36 + (st.threat_q10 * 80) / 1024);
+    let rev = clamp_7bit(96 - (st.threat_q10 * 48) / 1024);
+    let strike_v = if st.parry_clash_active != 0 { clamp_7bit(112 + (1024 - st.poise_q10) / 64) } else { 0 };
+    let sysex = build_yamaha_xg_sysex(0, 8, 0, 24, cutoff);
+    let mut seal: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < sysex.len() {
+        seal = ((((seal ^ (sysex[i] as u32)) as u64) * 16777619) & 0xffffffff) as u32;
+        i = i + 1;
+    }
+    AdaptiveScoreFrame {
+        root_midi: root, chord_notes: notes, filter_cutoff_cc74: cutoff,
+        reverb_send_cc91: rev, steel_strike_vel: strike_v, yamaha_sysex: sysex, frame_seal: seal,
+    }
+}
+
+fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+fn index_cmmns_audio_pcm(pcm_q15: &Vec<i64>) -> AudioFormantDigest {
+    let n = pcm_q15.len();
+    if n < 4 {
+        return AudioFormantDigest { low_band_q10: 0, mid_formant_q10: 0, high_air_q10: 0, is_speech_or_vocal: 0, fingerprint: 0 };
+    }
+    let mut low_acc: i64 = 0;
+    let mut mid_acc: i64 = 0;
+    let mut hi_acc: i64 = 0;
+    let mut fp: u32 = 2166136261;
+    let mut i: usize = 2;
+    while i < n {
+        let s0 = pcm_q15[i];
+        let s1 = pcm_q15[i - 1];
+        let s2 = pcm_q15[i - 2];
+        let lp = abs_i64(s0 + s1 * 2 + s2) / 4;
+        let hp = abs_i64(s0 - s1 * 2 + s2) / 4;
+        let bp = abs_i64(s0 - s2) / 2;
+        low_acc = low_acc + lp;
+        mid_acc = mid_acc + bp;
+        hi_acc = hi_acc + hp;
+        fp = ((((fp ^ (((bp >> 4) & 255) as u32)) as u64) * 16777619) & 0xffffffff) as u32;
+        i = i + 1;
+    }
+    let cnt = (n - 2) as i64;
+    let lb = (low_acc * 1024) / (cnt * 32768 + 1);
+    let mb = (mid_acc * 1024) / (cnt * 32768 + 1);
+    let hb = (hi_acc * 1024) / (cnt * 32768 + 1);
+    let vocal = if mb > lb / 2 && mb > hb && mb >= 40 { 1 } else { 0 };
+    AudioFormantDigest { low_band_q10: lb, mid_formant_q10: mb, high_air_q10: hb, is_speech_or_vocal: vocal, fingerprint: fp }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let calm = EngineSceneTelemetry { threat_q10: 180, poise_q10: 900, parry_clash_active: 0, estuary_tide_cm: 240 };
+    let clash = EngineSceneTelemetry { threat_q10: 880, poise_q10: 220, parry_clash_active: 1, estuary_tide_cm: 240 };
+    let f_calm = compose_adaptive_frame(&calm);
+    let f_clash = compose_adaptive_frame(&clash);
+
+    if f_calm.yamaha_sysex[0] != 240 || f_calm.yamaha_sysex[1] != 67 || f_calm.yamaha_sysex[8] != 247 {
+        println("FAIL: Yamaha XG SysEx framing bytes invalid");
+        return 1;
+    }
+    if f_clash.filter_cutoff_cc74 <= f_calm.filter_cutoff_cc74 || f_clash.steel_strike_vel < 112 {
+        println("FAIL: Apex-60 parry clash did not brighten cutoff or trigger steel modal velocity");
+        return 2;
+    }
+    let sample_pcm = vec![0, 14000, 1200, -13500, -900, 14200, 800, -13800, 0, 13900];
+    let aud = index_cmmns_audio_pcm(&sample_pcm);
+    if aud.is_speech_or_vocal != 1 || aud.fingerprint == 0 {
+        println("FAIL: CMMNS video-audio formant indexer missed vocal band");
+        return 3;
+    }
+    println("PASS: w211_k76_yamaha_daw_apex60_adaptive_score green (Yamaha SysEx + Apex-60 + CMMNS Audio)");
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 { println("SELF_TEST_RC_NONZERO"); }
+}

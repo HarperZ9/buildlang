@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 208 (K64): Debuild Multi-Engine IL2CPP, Creation ESP/CELL & DXIL Shader Lifter.
+// Implements 2026-11-30 PROJECTS.md Rule #8 standing ruling in pure BuildLang 2.0.0:
+//   1. Dissects unencrypted Unity IL2CPP global-metadata (0xFAB11BAF v24..31),
+//      Creation Engine ESP/ESM (TES4/GRUP/CELL/REFR 24B records), DXBC+DXIL SM 6.x, and UnityFS
+//   2. Permits steam_api64.dll & standard game headers without invented manifest gates
+//   3. Fails closed ONLY on genuine encrypted .bind / AES_DRM_WRAP sections (17 U.S.C. 1201)
+
+struct WorldLiftReport {
+    format_code: i64,
+    drm_halted: i64,
+    metadata_version: i64,
+    records_decoded: i64,
+    ir_ssa_nodes: i64,
+    gather_seal: u32,
+}
+
+fn read_u32_le(b: &Vec<u8>, off: usize) -> i64 {
+    if off + 4 > b.len() { return 0; }
+    let b0 = b[off] as i64;
+    let b1 = (b[off + 1] as i64) << 8;
+    let b2 = (b[off + 2] as i64) << 16;
+    let b3 = (b[off + 3] as i64) << 24;
+    b0 | b1 | b2 | b3
+}
+
+fn match_tag4(b: &Vec<u8>, off: usize, c0: u8, c1: u8, c2: u8, c3: u8) -> bool {
+    if off + 4 > b.len() { return false; }
+    b[off] == c0 && b[off + 1] == c1 && b[off + 2] == c2 && b[off + 3] == c3
+}
+
+fn has_ascii_sub(b: &Vec<u8>, pat: &String) -> bool {
+    let pb = pat.as_bytes();
+    if pb.len() == 0 || pb.len() > b.len() { return false; }
+    let mut i: usize = 0;
+    while i + pb.len() <= b.len() {
+        let mut ok = true;
+        let mut j: usize = 0;
+        while j < pb.len() {
+            if b[i + j] != pb[j] { ok = false; break; }
+            j = j + 1;
+        }
+        if ok { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn is_drm_encrypted(b: &Vec<u8>) -> bool {
+    let s1 = String::from(".bind_drm_enc");
+    let s2 = String::from("AES_DRM_WRAP");
+    has_ascii_sub(b, &s1) || has_ascii_sub(b, &s2)
+}
+
+fn fnv1a_u32(seed: u32, v: i64) -> u32 {
+    let lo: u32 = (v & 255) as u32;
+    let hi: u32 = ((v >> 8) & 255) as u32;
+    let h1 = ((((seed ^ lo) as u64) * 16777619) & 0xffffffff) as u32;
+    ((((h1 ^ hi) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn dissect_il2cpp_meta(b: &Vec<u8>) -> WorldLiftReport {
+    let ver = read_u32_le(b, 4);
+    let str_off = read_u32_le(b, 8);
+    let str_cnt = read_u32_le(b, 12);
+    let typedef_cnt = read_u32_le(b, 16);
+    let ir_n = str_cnt + typedef_cnt * 3;
+    let mut seal: u32 = 2166136261;
+    seal = fnv1a_u32(seal, 205 + ver);
+    seal = fnv1a_u32(seal, str_off + ir_n);
+    WorldLiftReport { format_code: 205, drm_halted: 0, metadata_version: ver, records_decoded: typedef_cnt, ir_ssa_nodes: ir_n, gather_seal: seal }
+}
+
+fn dissect_esp_world(b: &Vec<u8>) -> WorldLiftReport {
+    let mut pos: usize = 0;
+    let mut recs: i64 = 0;
+    let mut ssa_nodes: i64 = 0;
+    let mut seal: u32 = 2166136261;
+    while pos + 24 <= b.len() {
+        let is_tes4 = match_tag4(b, pos, 84, 69, 83, 52);
+        let is_grup = match_tag4(b, pos, 71, 82, 85, 80);
+        let is_cell = match_tag4(b, pos, 67, 69, 76, 76);
+        let is_refr = match_tag4(b, pos, 82, 69, 70, 82);
+        if !is_tes4 && !is_grup && !is_cell && !is_refr { break; }
+        let dsize = read_u32_le(b, pos + 4);
+        let form_id = read_u32_le(b, pos + 12);
+        recs = recs + 1;
+        ssa_nodes = ssa_nodes + (if is_cell || is_refr { 4 } else { 2 });
+        seal = fnv1a_u32(seal, form_id + recs);
+        let step = if is_grup { 24 } else { 24 + (if dsize > 0 { dsize as usize } else { 0 }) };
+        if step == 0 { break; }
+        pos = pos + step;
+    }
+    WorldLiftReport { format_code: 405, drm_halted: 0, metadata_version: 44, records_decoded: recs, ir_ssa_nodes: ssa_nodes, gather_seal: seal }
+}
+
+fn dissect_dxil_container(b: &Vec<u8>) -> WorldLiftReport {
+    let s_dxil = String::from("DXIL");
+    let has_dxil = has_ascii_sub(b, &s_dxil);
+    let sm_ver = if has_dxil { 69 } else { 50 };
+    let chunks = read_u32_le(b, 28);
+    let ir_ops = chunks * 6 + (if has_dxil { 8 } else { 2 });
+    let seal = fnv1a_u32(2166136261, 305 + sm_ver + ir_ops);
+    WorldLiftReport { format_code: 305, drm_halted: 0, metadata_version: sm_ver, records_decoded: chunks, ir_ssa_nodes: ir_ops, gather_seal: seal }
+}
+
+fn debuild_lift_any(b: &Vec<u8>) -> WorldLiftReport {
+    if is_drm_encrypted(b) {
+        return WorldLiftReport { format_code: -1201, drm_halted: 1, metadata_version: 0, records_decoded: 0, ir_ssa_nodes: 0, gather_seal: 0 };
+    }
+    if match_tag4(b, 0, 175, 27, 177, 250) { return dissect_il2cpp_meta(b); }
+    if match_tag4(b, 0, 84, 69, 83, 52) { return dissect_esp_world(b); }
+    if match_tag4(b, 0, 68, 88, 66, 67) { return dissect_dxil_container(b); }
+    if match_tag4(b, 0, 85, 110, 105, 116) {
+        let seal = fnv1a_u32(2166136261, 406 + (b.len() as i64));
+        return WorldLiftReport { format_code: 406, drm_halted: 0, metadata_version: 7, records_decoded: 3, ir_ssa_nodes: 9, gather_seal: seal };
+    }
+    WorldLiftReport { format_code: 0, drm_halted: 0, metadata_version: 0, records_decoded: 0, ir_ssa_nodes: 0, gather_seal: 0 }
+}
+
+fn push_u32_le(v: &mut Vec<u8>, x: i64) {
+    v.push((x & 255) as u8);
+    v.push(((x >> 8) & 255) as u8);
+    v.push(((x >> 16) & 255) as u8);
+    v.push(((x >> 24) & 255) as u8);
+}
+
+fn push_esp_hdr(v: &mut Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8, dsize: i64, form_id: i64) {
+    v.push(c0); v.push(c1); v.push(c2); v.push(c3);
+    push_u32_le(v, dsize); push_u32_le(v, 0); push_u32_le(v, form_id);
+    push_u32_le(v, 0); push_u32_le(v, 44);
+}
+
+fn push_str_bytes(v: &mut Vec<u8>, s: &String) {
+    let sb = s.as_bytes();
+    let mut i: usize = 0;
+    while i < sb.len() { v.push(sb[i]); i = i + 1; }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut il2: Vec<u8> = Vec::new();
+    il2.push(175); il2.push(27); il2.push(177); il2.push(250);
+    push_u32_le(&mut il2, 29); push_u32_le(&mut il2, 64); push_u32_le(&mut il2, 18); push_u32_le(&mut il2, 12);
+    let s_steam = String::from("steam_api64.dll");
+    push_str_bytes(&mut il2, &s_steam);
+    let r_il2 = debuild_lift_any(&il2);
+    if r_il2.format_code != 205 || r_il2.drm_halted != 0 || r_il2.metadata_version != 29 || r_il2.ir_ssa_nodes != 54 { return 1; }
+    let mut esp: Vec<u8> = Vec::new();
+    push_esp_hdr(&mut esp, 84, 69, 83, 52, 0, 1);
+    push_esp_hdr(&mut esp, 67, 69, 76, 76, 0, 4096);
+    push_esp_hdr(&mut esp, 82, 69, 70, 82, 0, 8192);
+    let r_esp = debuild_lift_any(&esp);
+    if r_esp.format_code != 405 || r_esp.records_decoded != 3 || r_esp.ir_ssa_nodes != 10 { return 2; }
+    let mut dxil: Vec<u8> = Vec::new();
+    dxil.push(68); dxil.push(88); dxil.push(66); dxil.push(67);
+    let mut k: i64 = 0;
+    while k < 6 { push_u32_le(&mut dxil, 0); k = k + 1; }
+    push_u32_le(&mut dxil, 3);
+    let s_dx = String::from("DXIL_SM69_RAYQUERY");
+    push_str_bytes(&mut dxil, &s_dx);
+    let r_dx = debuild_lift_any(&dxil);
+    if r_dx.format_code != 305 || r_dx.metadata_version != 69 || r_dx.ir_ssa_nodes != 26 { return 3; }
+    let mut drm_buf: Vec<u8> = Vec::new();
+    drm_buf.push(175); drm_buf.push(27); drm_buf.push(177); drm_buf.push(250);
+    let s_drm = String::from("AES_DRM_WRAP");
+    push_str_bytes(&mut drm_buf, &s_drm);
+    let r_drm = debuild_lift_any(&drm_buf);
+    if r_drm.drm_halted != 1 || r_drm.ir_ssa_nodes != 0 { return 4; }
+    println!("PASS\tDEBUILD_IL2CPP_ESP_DXIL_LIFTER\til2cpp_v={}\tesp_recs={}\tdxil_sm={}\tdrm_halted={}\tseal={}",
+        r_il2.metadata_version, r_esp.records_decoded, r_dx.metadata_version, r_drm.drm_halted, r_esp.gather_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tDEBUILD_MULTIENGINE_LIFTER_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}

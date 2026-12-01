@@ -1,0 +1,386 @@
+// Workstation Unified Memory Index (Pure Compiled BuildLang)
+// Typed structs backed by contiguous Vec arrays over memory_pack.tsv,
+// providing O(log N) binary-search term recall and entity/fact cross-referencing.
+
+struct DocRecord {
+    doc_id: i64,
+    surface: String,
+    domain: String,
+    title: String,
+    path: String,
+    bytes: i64,
+    section_count: i64,
+    fact_count: i64,
+}
+
+struct SectionRecord {
+    sec_id: i64,
+    doc_id: i64,
+    level: i64,
+    heading: String,
+    line_start: i64,
+    line_end: i64,
+}
+
+struct FactRecord {
+    fact_id: i64,
+    doc_id: i64,
+    kind: String,
+    key: String,
+    value: String,
+    unit_or_ref: String,
+}
+
+struct EntityRecord {
+    ent_id: i64,
+    kind: String,
+    name: String,
+    canonical_path: String,
+    ref_count: i64,
+}
+
+struct TermEntry {
+    term: String,
+    doc_id: i64,
+    weight: i64,
+}
+
+struct MemoryIndex {
+    docs: Vec<DocRecord>,
+    sections: Vec<SectionRecord>,
+    facts: Vec<FactRecord>,
+    entities: Vec<EntityRecord>,
+    terms: Vec<TermEntry>,
+}
+
+fn index_new() -> MemoryIndex {
+    MemoryIndex {
+        docs: Vec::new(),
+        sections: Vec::new(),
+        facts: Vec::new(),
+        entities: Vec::new(),
+        terms: Vec::new(),
+    }
+}
+
+fn parse_i64(s: String) -> i64 {
+    let n = s.len() as i64;
+    if n == 0 {
+        return 0;
+    }
+    let b = s.as_bytes();
+    let mut i: i64 = 0;
+    let mut neg: bool = false;
+    if (b[0] as i64) == 45 {
+        neg = true;
+        i = 1;
+    }
+    let mut acc: i64 = 0;
+    while i < n {
+        let c = b[i] as i64;
+        if c >= 48 && c <= 57 {
+            acc = acc * 10 + (c - 48);
+        }
+        i = i + 1;
+    }
+    if neg { 0 - acc } else { acc }
+}
+
+fn str_cmp(a: String, b: String) -> i64 {
+    let na = a.len() as i64;
+    let nb = b.len() as i64;
+    let ba = a.as_bytes();
+    let bb = b.as_bytes();
+    let lim = if na < nb { na } else { nb };
+    let mut i: i64 = 0;
+    while i < lim {
+        let ca = ba[i] as i64;
+        let cb = bb[i] as i64;
+        if ca < cb {
+            return -1;
+        }
+        if ca > cb {
+            return 1;
+        }
+        i = i + 1;
+    }
+    if na < nb {
+        return -1;
+    }
+    if na > nb {
+        return 1;
+    }
+    0
+}
+
+fn split_tabs(line: String) -> Vec<String> {
+    let mut cols: Vec<String> = Vec::new();
+    let n = line.len() as i64;
+    let b = line.as_bytes();
+    let mut start: i64 = 0;
+    let mut i: i64 = 0;
+    while i <= n {
+        let at_end = i == n;
+        let is_tab = if at_end { false } else { (b[i] as i64) == 9 };
+        if at_end || is_tab {
+            cols.push(line.substring(start, i - start));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    cols
+}
+
+fn ingest_line(idx: &mut MemoryIndex, line: String) {
+    let n = line.len() as i64;
+    if n < 3 {
+        return;
+    }
+    let cols = split_tabs(line);
+    let nc = cols.len() as i64;
+    let tag_bytes = cols[0].as_bytes();
+    let tag = tag_bytes[0] as i64;
+    if tag == 68 && nc >= 9 {
+        idx.docs.push(DocRecord {
+            doc_id: parse_i64(cols[1]),
+            surface: cols[2],
+            domain: cols[3],
+            title: cols[4],
+            path: cols[5],
+            bytes: parse_i64(cols[6]),
+            section_count: parse_i64(cols[7]),
+            fact_count: parse_i64(cols[8]),
+        });
+    } else if tag == 83 && nc >= 7 {
+        idx.sections.push(SectionRecord {
+            sec_id: parse_i64(cols[1]),
+            doc_id: parse_i64(cols[2]),
+            level: parse_i64(cols[3]),
+            heading: cols[4],
+            line_start: parse_i64(cols[5]),
+            line_end: parse_i64(cols[6]),
+        });
+    } else if tag == 70 && nc >= 7 {
+        idx.facts.push(FactRecord {
+            fact_id: parse_i64(cols[1]),
+            doc_id: parse_i64(cols[2]),
+            kind: cols[3],
+            key: cols[4],
+            value: cols[5],
+            unit_or_ref: cols[6],
+        });
+    } else if tag == 69 && nc >= 6 {
+        idx.entities.push(EntityRecord {
+            ent_id: parse_i64(cols[1]),
+            kind: cols[2],
+            name: cols[3],
+            canonical_path: cols[4],
+            ref_count: parse_i64(cols[5]),
+        });
+    } else if tag == 84 && nc >= 4 {
+        idx.terms.push(TermEntry {
+            term: cols[1],
+            doc_id: parse_i64(cols[2]),
+            weight: parse_i64(cols[3]),
+        });
+    }
+}
+
+fn load_pack_text(idx: &mut MemoryIndex, text: String) {
+    let n = text.len() as i64;
+    let b = text.as_bytes();
+    let mut start: i64 = 0;
+    let mut i: i64 = 0;
+    while i <= n {
+        let at_end = i == n;
+        let is_nl = if at_end { false } else { (b[i] as i64) == 10 };
+        if at_end || is_nl {
+            let mut end = i;
+            if end > start && (b[end - 1] as i64) == 13 {
+                end = end - 1;
+            }
+            if end > start {
+                let line = text.substring(start, end - start);
+                ingest_line(idx, line);
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
+// O(log N) lower-bound binary search over sorted idx.terms array.
+fn bsearch_term_lower(idx: &MemoryIndex, target: String) -> i64 {
+    let mut lo: i64 = 0;
+    let mut hi: i64 = idx.terms.len() as i64;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if str_cmp(idx.terms[mid as usize].term, target) < 0 {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+// O(log N) binary search over doc_id-sorted idx.docs array.
+fn find_doc_pos(idx: &MemoryIndex, doc_id: i64) -> i64 {
+    let mut lo: i64 = 0;
+    let mut hi: i64 = (idx.docs.len() as i64) - 1;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let cur = idx.docs[mid as usize].doc_id;
+        if cur == doc_id {
+            return mid;
+        }
+        if cur < doc_id {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    -1
+}
+
+fn query_term(idx: &MemoryIndex, raw_term: String, limit: i64) -> i64 ~ Console {
+    let target = raw_term.to_lowercase();
+    let n = idx.terms.len() as i64;
+    let mut pos = bsearch_term_lower(idx, target);
+    let mut shown: i64 = 0;
+    let mut total: i64 = 0;
+    while pos < n && str_cmp(idx.terms[pos as usize].term, target) == 0 {
+        let entry = idx.terms[pos as usize];
+        total = total + 1;
+        if shown < limit {
+            let dpos = find_doc_pos(idx, entry.doc_id);
+            if dpos >= 0 {
+                let d = idx.docs[dpos as usize];
+                println!(
+                    "HIT weight={} doc_id={} surface={} domain={} secs={} facts={} title={}",
+                    entry.weight, d.doc_id, d.surface, d.domain, d.section_count, d.fact_count, d.title
+                );
+                shown = shown + 1;
+            }
+        }
+        pos = pos + 1;
+    }
+    println!("QUERY term={} matches={} shown={}", target, total, shown);
+    total
+}
+
+fn query_entity(idx: &MemoryIndex, raw_name: String) -> i64 ~ Console {
+    let target = raw_name.to_lowercase();
+    let n = idx.entities.len() as i64;
+    let mut i: i64 = 0;
+    let mut hits: i64 = 0;
+    while i < n {
+        let e = idx.entities[i as usize];
+        let ename = e.name.to_lowercase();
+        if str_cmp(ename, target) == 0 {
+            println!(
+                "ENTITY ent_id={} kind={} name={} refs={} path={}",
+                e.ent_id, e.kind, e.name, e.ref_count, e.canonical_path
+            );
+            hits = hits + 1;
+        }
+        i = i + 1;
+    }
+    println!("ENTITY_QUERY name={} matches={}", target, hits);
+    hits
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut idx = index_new();
+    let mut sample = String::from("D\t1\tmission-control\tliving-doc\tBuildLang Spec\tdocs/spec.md\t4096\t3\t2\n");
+    sample = sample + "D\t2\tworkstation\tphysics\tNull Cone Gravity\tdocs/gravity.md\t2048\t2\t4\n";
+    sample = sample + "S\t1\t1\t1\tOverview\t1\t40\n";
+    sample = sample + "F\t1\t2\tarxiv_id\tarxiv_id\t2611.34924\tarxiv_id\n";
+    sample = sample + "E\t1\tflagship\tbuildlang\tflagship/buildlang\t99\n";
+    sample = sample + "T\tbuildlang\t1\t8\n";
+    sample = sample + "T\tgravity\t2\t5\n";
+    sample = sample + "T\tsymplectic\t2\t3\n";
+    load_pack_text(&mut idx, sample);
+    let mut fails: i64 = 0;
+    if idx.docs.len() != 2
+        || idx.sections.len() != 1
+        || idx.facts.len() != 1
+        || idx.entities.len() != 1
+        || idx.terms.len() != 3
+    {
+        fails = fails + 1;
+    }
+    let q_hit = query_term(&idx, "gravity", 5);
+    if q_hit != 1 {
+        fails = fails + 1;
+    }
+    let q_miss = query_term(&idx, "nonexistent_planted_term", 5);
+    if q_miss != 0 {
+        fails = fails + 1;
+    }
+    let e_hit = query_entity(&idx, "BUILDLANG");
+    if e_hit != 1 {
+        fails = fails + 1;
+    }
+    if find_doc_pos(&idx, 999999) != -1 {
+        fails = fails + 1;
+    }
+    if fails == 0 {
+        println!("WORKSTATION_MEMORY_INDEX SELF_TEST PASS checks=5 failures=0");
+    } else {
+        println!("WORKSTATION_MEMORY_INDEX SELF_TEST FAIL failures={}", fails);
+    }
+    fails
+}
+
+fn main() ~ Console + Environment + FileSystem + Process {
+    let nargs = args_count();
+    let mut mode = "--self-test";
+    let mut pack_path = getenv("WORKSTATION_MEMORY_PACK");
+    let mut arg_val = "";
+    let mut i: i32 = 1;
+    while i < nargs {
+        let a = args_get(i);
+        if a == "--self-test" || a == "--stats" {
+            mode = a;
+        } else if a == "--pack" && i + 1 < nargs {
+            i = i + 1;
+            pack_path = args_get(i);
+        } else if (a == "--query" || a == "--entity") && i + 1 < nargs {
+            mode = a;
+            i = i + 1;
+            arg_val = args_get(i);
+        }
+        i = i + 1;
+    }
+
+    if mode == "--self-test" {
+        let rc = run_self_test();
+        if rc != 0 {
+            process_exit(1);
+        }
+        process_exit(0);
+    }
+
+    if pack_path.len() == 0 || !file_exists(pack_path) {
+        println!("ERROR missing --pack path (or set WORKSTATION_MEMORY_PACK)");
+        process_exit(2);
+    }
+    let content = read_file(pack_path);
+    let mut idx = index_new();
+    load_pack_text(&mut idx, content);
+    if mode == "--stats" {
+        println!(
+            "STATS docs={} sections={} facts={} entities={} terms={}",
+            idx.docs.len(),
+            idx.sections.len(),
+            idx.facts.len(),
+            idx.entities.len(),
+            idx.terms.len()
+        );
+    } else if mode == "--query" {
+        let _ = query_term(&idx, arg_val, 10);
+    } else if mode == "--entity" {
+        let _ = query_entity(&idx, arg_val);
+    }
+}

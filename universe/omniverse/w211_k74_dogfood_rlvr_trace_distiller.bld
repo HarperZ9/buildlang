@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Wave 211 (K74): Closed-Loop Workstation Dogfooding & Post-Error RLVR Trace Distiller.
+// Connects live workstation execution (K01..K73, Apex-60, CMMNS) directly to JFC3P-14B / Colab H100:
+//   1. Isolates CS-025 AgenticPPL post-error recovery spans (CompileFail -> Fix -> Oracle PASS)
+//   2. Enforces Wave 14B Reverse-KL anchor (beta_kl = 0.10 = 6554 Q16) closing TRAIL-02 LongPPL dip
+//   3. Enforces CS-020 GUARD regret gate (blocks prompt/weight updates that regress baseline holdout)
+//   4. Quarantines DS-08 Reverie traces (scalar_reward = OFF) from RLVR gradient updates (O-21)
+// Zero external dependencies. <= 300 LOC/file, <= 50 LOC/fn, zero UTF-8 em/en dashes.
+
+struct DogfoodTrajectory {
+    trace_id: i64,
+    is_reverie_ds08: i64,
+    had_initial_error: i64,
+    oracle_verified_pass: i64,
+    post_error_nll_q16: i64,
+    kl_drift_q16: i64,
+    holdout_delta_bps: i64,
+}
+
+struct DistillBatchReceipt {
+    total_traces: i64,
+    rlvr_accepted: i64,
+    reverie_shielded: i64,
+    regret_blocked: i64,
+    mean_objective_q16: i64,
+    shard_seal: u32,
+}
+
+fn fnv1a_u32(seed: u32, val: i64) -> u32 {
+    let b0: u32 = (val & 255) as u32;
+    let b1: u32 = ((val >> 8) & 255) as u32;
+    let h1 = ((((seed ^ b0) as u64) * 16777619) & 0xffffffff) as u32;
+    ((((h1 ^ b1) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn score_rlvr_objective_q16(t: &DogfoodTrajectory, beta_kl_q16: i64) -> i64 {
+    if t.is_reverie_ds08 != 0 { return -201; }
+    if t.oracle_verified_pass != 1 { return -101; }
+    if t.holdout_delta_bps < 0 { return -301; }
+    let recovery_bonus_q16 = if t.had_initial_error == 1 { 81920 } else { 49152 };
+    let skill_term = recovery_bonus_q16 - (t.post_error_nll_q16 / 4);
+    let kl_penalty = (beta_kl_q16 * t.kl_drift_q16) / 65536;
+    let obj = skill_term - kl_penalty;
+    if obj < 0 { 0 } else { obj }
+}
+
+fn distill_dogfood_shard(traces: &Vec<DogfoodTrajectory>) -> DistillBatchReceipt {
+    let beta_kl_q16: i64 = 6554;
+    let mut accepted: i64 = 0;
+    let mut shielded: i64 = 0;
+    let mut regret_blk: i64 = 0;
+    let mut obj_sum: i64 = 0;
+    let mut seal: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < traces.len() {
+        let sc = score_rlvr_objective_q16(&traces[i], beta_kl_q16);
+        if sc == -201 {
+            shielded = shielded + 1;
+        } else if sc == -301 {
+            regret_blk = regret_blk + 1;
+        } else if sc > 0 {
+            accepted = accepted + 1;
+            obj_sum = obj_sum + sc;
+            seal = fnv1a_u32(seal, traces[i].trace_id + sc);
+        }
+        i = i + 1;
+    }
+    let mean_obj = if accepted > 0 { obj_sum / accepted } else { 0 };
+    DistillBatchReceipt {
+        total_traces: traces.len() as i64, rlvr_accepted: accepted,
+        reverie_shielded: shielded, regret_blocked: regret_blk,
+        mean_objective_q16: mean_obj, shard_seal: seal,
+    }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut batch: Vec<DogfoodTrajectory> = Vec::new();
+    // 1. Post-error recovery -> buildc/Apex-60 oracle PASS, +180 bps holdout, low KL drift
+    batch.push(DogfoodTrajectory { trace_id: 101, is_reverie_ds08: 0, had_initial_error: 1, oracle_verified_pass: 1, post_error_nll_q16: 32768, kl_drift_q16: 16384, holdout_delta_bps: 180 });
+    // 2. Clean first-shot pass -> accepted with lower weight than post-error recovery (CS-025)
+    batch.push(DogfoodTrajectory { trace_id: 102, is_reverie_ds08: 0, had_initial_error: 0, oracle_verified_pass: 1, post_error_nll_q16: 28000, kl_drift_q16: 8192, holdout_delta_bps: 45 });
+    // 3. DS-08 Creative Reverie trace -> strictly quarantined from scalar RL reward (O-21)
+    batch.push(DogfoodTrajectory { trace_id: 103, is_reverie_ds08: 1, had_initial_error: 0, oracle_verified_pass: 1, post_error_nll_q16: 12000, kl_drift_q16: 0, holdout_delta_bps: 0 });
+    // 4. Regret-inducing update that regresses LongPPL multihop holdout (-120 bps) -> blocked (CS-020)
+    batch.push(DogfoodTrajectory { trace_id: 104, is_reverie_ds08: 0, had_initial_error: 1, oracle_verified_pass: 1, post_error_nll_q16: 20000, kl_drift_q16: 98304, holdout_delta_bps: -120 });
+    // 5. Unverified self-reported pass (oracle=0) -> rejected
+    batch.push(DogfoodTrajectory { trace_id: 105, is_reverie_ds08: 0, had_initial_error: 0, oracle_verified_pass: 0, post_error_nll_q16: 15000, kl_drift_q16: 4096, holdout_delta_bps: 20 });
+
+    let rec = distill_dogfood_shard(&batch);
+    if rec.rlvr_accepted != 2 || rec.reverie_shielded != 1 || rec.regret_blocked != 1 {
+        println("FAIL: K74 RLVR post-error / DS-08 / GUARD regret filtering mismatch");
+        return 1;
+    }
+    let s_rec = score_rlvr_objective_q16(&batch[0], 6554);
+    let s_one = score_rlvr_objective_q16(&batch[1], 6554);
+    if s_rec <= s_one || rec.shard_seal == 2166136261 {
+        println("FAIL: CS-025 post-error recovery trace did not outrank trivial pass");
+        return 2;
+    }
+    println("PASS: w211_k74_dogfood_rlvr_trace_distiller green (CS-025 + Reverse-KL + GUARD + O-21)");
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 { println("SELF_TEST_RC_NONZERO"); }
+}

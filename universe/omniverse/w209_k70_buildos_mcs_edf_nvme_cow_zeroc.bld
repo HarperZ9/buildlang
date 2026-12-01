@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 209 (K70): BuildOS Zero-C MCS-EDF Sporadic Scheduler, NVMe Doorbell Driver & CoW Self-Heal.
+// Advances T01 BuildOS & T04 BuildDB beyond buildos_v1_unified_zeroc across all 5 zero-C targets:
+//   1. seL4-MCS-class Mixed-Criticality Earliest-Deadline-First (MCS-EDF) WCET budget enforcement
+//   2. Zero-copy NVMe Submission/Completion Queue (SQ/CQ) phase-tag doorbell + IOMMU W^X DMA guard
+//   3. Copy-on-Write (CoW) stripe integrity check + RAID-Z XOR parity bit-rot reconstruction
+
+struct SchedContext {
+    task_id: i64,
+    criticality: i64,
+    budget_rem_us: i64,
+    period_us: i64,
+    deadline_us: i64,
+}
+
+struct BuildOsReport {
+    hi_util_bps: i64,
+    winner_after_overrun: i64,
+    lo_throttled: i64,
+    nvme_cqe_tag: i64,
+    rogue_dma_blocked: i64,
+    wx_violation_blocked: i64,
+    healed_stripe_word: i64,
+    merkle_seal: u32,
+}
+
+fn fnv1a_u32(seed: u32, v: i64) -> u32 {
+    let lo: u32 = (v & 255) as u32;
+    let hi: u32 = ((v >> 8) & 255) as u32;
+    let h1 = ((((seed ^ lo) as u64) * 16777619) & 0xffffffff) as u32;
+    ((((h1 ^ hi) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn mcs_utilization_bps(tasks: &Vec<SchedContext>, min_crit: i64) -> i64 {
+    let mut total_bps: i64 = 0;
+    let mut i: usize = 0;
+    while i < tasks.len() {
+        if tasks[i].criticality >= min_crit && tasks[i].period_us > 0 {
+            total_bps = total_bps + (tasks[i].budget_rem_us * 10000) / tasks[i].period_us;
+        }
+        i = i + 1;
+    }
+    total_bps
+}
+
+fn mcs_select_edf(tasks: &Vec<SchedContext>, sys_crit: i64) -> i64 {
+    let mut best_idx: i64 = -1;
+    let mut best_dl: i64 = 1000000000;
+    let mut i: usize = 0;
+    while i < tasks.len() {
+        if tasks[i].criticality >= sys_crit && tasks[i].budget_rem_us > 0 {
+            if tasks[i].deadline_us < best_dl {
+                best_dl = tasks[i].deadline_us;
+                best_idx = i as i64;
+            }
+        }
+        i = i + 1;
+    }
+    best_idx
+}
+
+fn mcs_consume_slice(tasks: &mut Vec<SchedContext>, idx: usize, ran_us: i64) -> i64 {
+    let rem = tasks[idx].budget_rem_us - ran_us;
+    if rem <= 0 {
+        tasks[idx].budget_rem_us = 0;
+        return 1;
+    }
+    tasks[idx].budget_rem_us = rem;
+    0
+}
+
+fn nvme_submit_sqe_zeroc(opcode: i64, prp1: i64, dma_base: i64, dma_limit: i64, prot_flags: i64, sq_tail: i64, cq_phase: i64) -> i64 {
+    // prot_flags: 1=READ, 2=WRITE, 4=EXEC. Enforce W^X: WRITE+EXEC (6) forbidden
+    if (prot_flags & 6) == 6 { return -101; }
+    // Require 4 KiB physical page alignment
+    if (prp1 & 4095) != 0 { return -102; }
+    // Enforce IOMMU capability window [dma_base, dma_limit)
+    if prp1 < dma_base || prp1 + 4096 > dma_limit { return -103; }
+    let next_tail = (sq_tail + 1) & 63;
+    let next_phase = if next_tail == 0 { cq_phase ^ 1 } else { cq_phase };
+    (opcode << 16) | (next_tail << 2) | next_phase
+}
+
+fn cow_heal_raidz_stripe(d0: i64, d1_read: i64, d2: i64, parity: i64, expected_d1_seal: u32) -> i64 {
+    let actual_seal = fnv1a_u32(2166136261, d1_read);
+    if actual_seal == expected_d1_seal { return d1_read; }
+    let reconstructed = d0 ^ d2 ^ parity;
+    if fnv1a_u32(2166136261, reconstructed) == expected_d1_seal { return reconstructed; }
+    -1
+}
+
+fn run_buildos_kernel_gate() -> BuildOsReport {
+    let mut tasks: Vec<SchedContext> = Vec::new();
+    // Task 0: LO-criticality background indexer with earlier deadline (500 us) but tiny 120 us WCET budget
+    tasks.push(SchedContext { task_id: 10, criticality: 1, budget_rem_us: 120, period_us: 1000, deadline_us: 500 });
+    // Task 1: HI-criticality audio/flight DSP frame (350 us budget, 1000 us period, 800 us deadline)
+    tasks.push(SchedContext { task_id: 20, criticality: 2, budget_rem_us: 350, period_us: 1000, deadline_us: 800 });
+    // Task 2: HI-criticality NVMe storage commit (250 us budget, 1000 us period, 950 us deadline)
+    tasks.push(SchedContext { task_id: 30, criticality: 2, budget_rem_us: 250, period_us: 1000, deadline_us: 950 });
+    let hi_util = mcs_utilization_bps(&tasks, 2);
+    let first_pick = mcs_select_edf(&tasks, 1);
+    let throttled = if first_pick == 0 { mcs_consume_slice(&mut tasks, 0, 150) } else { 0 };
+    let next_pick = mcs_select_edf(&tasks, 1);
+    let winner_id = if next_pick >= 0 { tasks[next_pick as usize].task_id } else { -1 };
+    // NVMe zero-copy SQ/CQ + planted rogue DMA & W^X attacks
+    let valid_cqe = nvme_submit_sqe_zeroc(2, 1048576, 1048576, 2097152, 2, 63, 1);
+    let rogue_dma = if nvme_submit_sqe_zeroc(2, 4096, 1048576, 2097152, 2, 0, 0) == -103 { 1 } else { 0 };
+    let wx_block = if nvme_submit_sqe_zeroc(2, 1048576, 1048576, 2097152, 6, 0, 0) == -101 { 1 } else { 0 };
+    // CoW stripe self-healing under planted bit-rot on d1
+    let d0: i64 = 19088743;
+    let d1_clean: i64 = 4275878552;
+    let d2: i64 = 305419896;
+    let parity = d0 ^ d1_clean ^ d2;
+    let d1_seal = fnv1a_u32(2166136261, d1_clean);
+    let d1_corrupt = d1_clean ^ 65535;
+    let healed = cow_heal_raidz_stripe(d0, d1_corrupt, d2, parity, d1_seal);
+    let mut seal: u32 = 2166136261;
+    seal = fnv1a_u32(seal, hi_util + winner_id + valid_cqe);
+    seal = fnv1a_u32(seal, healed & 65535);
+    BuildOsReport { hi_util_bps: hi_util, winner_after_overrun: winner_id, lo_throttled: throttled, nvme_cqe_tag: valid_cqe, rogue_dma_blocked: rogue_dma, wx_violation_blocked: wx_block, healed_stripe_word: healed, merkle_seal: seal }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let r = run_buildos_kernel_gate();
+    if r.hi_util_bps != 6000 || r.lo_throttled != 1 || r.winner_after_overrun != 20 { return 1; }
+    if r.nvme_cqe_tag != 131072 || r.rogue_dma_blocked != 1 || r.wx_violation_blocked != 1 { return 2; }
+    if r.healed_stripe_word != 4275878552 { return 3; }
+    println!("PASS\tBUILDOS_K70_MCS_EDF_NVME_COW\thi_util_bps={}\tedf_next={}\tlo_throttled={}\tnvme_cqe={}\tdma_guard={}\twx_guard={}\thealed={}\tseal={}",
+        r.hi_util_bps, r.winner_after_overrun, r.lo_throttled, r.nvme_cqe_tag, r.rogue_dma_blocked, r.wx_violation_blocked, r.healed_stripe_word, r.merkle_seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tBUILDOS_K70_ZEROC_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}

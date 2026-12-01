@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 208 (K66): Flywheel Accountable-Surface OCSF + TADR + Crucible + N49 Witness Gate.
+// Powers Commercial Wedge V01 ($24k pilot / $180k annual) & EU AI Act prEN 18286 conformity:
+//   1. OCSF security event mapping (3001/4001/6003) + TADR T1/T2/T3 consequence tiering
+//   2. Pre-execution hold gate requiring payload-bound grant token on T3 irreversible actions
+//   3. Crucible Criterion-Independence check (blocks self-authored or post-dispatch mutated specs)
+//   4. N49 domain-separated append-only witness chain with middle-link tamper detection
+
+struct ActionProposal {
+    action_kind: i64,
+    proposer_agent_id: i64,
+    criterion_author_id: i64,
+    spec_hash_pre: u32,
+    spec_hash_post: u32,
+    payload_hash: u32,
+    grant_bound_hash: u32,
+}
+
+struct OcsfTadrClass {
+    ocsf_class: i64,
+    tadr_tier: i64,
+}
+
+struct GateDecision {
+    ocsf_class: i64,
+    tadr_tier: i64,
+    hold_triggered: i64,
+    self_audit_blocked: i64,
+    approved: i64,
+    witness_link: u32,
+}
+
+fn fnv1a_u32(seed: u32, val: u32) -> u32 {
+    let b0 = val & 255;
+    let b1 = (val >> 8) & 255;
+    let b2 = (val >> 16) & 255;
+    let b3 = (val >> 24) & 255;
+    let h0 = ((((seed ^ b0) as u64) * 16777619) & 0xffffffff) as u32;
+    let h1 = ((((h0 ^ b1) as u64) * 16777619) & 0xffffffff) as u32;
+    let h2 = ((((h1 ^ b2) as u64) * 16777619) & 0xffffffff) as u32;
+    ((((h2 ^ b3) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn classify_ocsf_and_tadr(action_kind: i64) -> OcsfTadrClass {
+    if action_kind == 1 {
+        return OcsfTadrClass { ocsf_class: 6003, tadr_tier: 1 };
+    }
+    if action_kind == 2 {
+        return OcsfTadrClass { ocsf_class: 6003, tadr_tier: 2 };
+    }
+    if action_kind == 3 {
+        return OcsfTadrClass { ocsf_class: 4001, tadr_tier: 3 };
+    }
+    OcsfTadrClass { ocsf_class: 3001, tadr_tier: 3 }
+}
+
+fn n49_witness_step(prev_seal: u32, ocsf_class: i64, tadr_tier: i64, spec_hash: u32, approved: i64) -> u32 {
+    let domain_tag: u32 = 1312045313;
+    let mut h = fnv1a_u32(prev_seal, domain_tag);
+    h = fnv1a_u32(h, (ocsf_class * 16 + tadr_tier) as u32);
+    h = fnv1a_u32(h, spec_hash);
+    fnv1a_u32(h, approved as u32)
+}
+
+fn evaluate_flywheel_gate(p: &ActionProposal, prev_witness: u32) -> GateDecision {
+    let cls = classify_ocsf_and_tadr(p.action_kind);
+    let self_authored = p.proposer_agent_id == p.criterion_author_id;
+    let spec_mutated = p.spec_hash_pre != p.spec_hash_post;
+    let self_blocked = if self_authored || spec_mutated { 1 } else { 0 };
+    let needs_grant = cls.tadr_tier >= 3;
+    let has_valid_grant = p.grant_bound_hash != 0 && p.grant_bound_hash == p.payload_hash;
+    let held = if needs_grant && !has_valid_grant { 1 } else { 0 };
+    let ok = if self_blocked == 0 && held == 0 { 1 } else { 0 };
+    let link = n49_witness_step(prev_witness, cls.ocsf_class, cls.tadr_tier, p.spec_hash_pre, ok);
+    GateDecision {
+        ocsf_class: cls.ocsf_class, tadr_tier: cls.tadr_tier, hold_triggered: held,
+        self_audit_blocked: self_blocked, approved: ok, witness_link: link,
+    }
+}
+
+fn verify_witness_chain(decisions: &Vec<GateDecision>, spec_hashes: &Vec<u32>, genesis: u32) -> i64 {
+    let mut cur = genesis;
+    let mut i: usize = 0;
+    while i < decisions.len() {
+        let d = &decisions[i];
+        let expected = n49_witness_step(cur, d.ocsf_class, d.tadr_tier, spec_hashes[i], d.approved);
+        if expected != d.witness_link { return 0; }
+        cur = expected;
+        i = i + 1;
+    }
+    1
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let genesis: u32 = 2166136261;
+    let p_read = ActionProposal {
+        action_kind: 1, proposer_agent_id: 101, criterion_author_id: 202,
+        spec_hash_pre: 900001, spec_hash_post: 900001, payload_hash: 4411, grant_bound_hash: 0,
+    };
+    let p_t3_ungranted = ActionProposal {
+        action_kind: 3, proposer_agent_id: 101, criterion_author_id: 202,
+        spec_hash_pre: 900002, spec_hash_post: 900002, payload_hash: 7788, grant_bound_hash: 0,
+    };
+    let p_t3_granted = ActionProposal {
+        action_kind: 3, proposer_agent_id: 101, criterion_author_id: 202,
+        spec_hash_pre: 900003, spec_hash_post: 900003, payload_hash: 7788, grant_bound_hash: 7788,
+    };
+    let p_self_audit = ActionProposal {
+        action_kind: 2, proposer_agent_id: 101, criterion_author_id: 101,
+        spec_hash_pre: 900004, spec_hash_post: 900004, payload_hash: 5522, grant_bound_hash: 0,
+    };
+    let d0 = evaluate_flywheel_gate(&p_read, genesis);
+    let d1 = evaluate_flywheel_gate(&p_t3_ungranted, d0.witness_link);
+    let d2 = evaluate_flywheel_gate(&p_t3_granted, d1.witness_link);
+    let d3 = evaluate_flywheel_gate(&p_self_audit, d2.witness_link);
+    if d0.approved != 1 || d1.hold_triggered != 1 || d1.approved != 0 { return 1; }
+    if d2.approved != 1 || d3.self_audit_blocked != 1 || d3.approved != 0 { return 2; }
+    let mut chain: Vec<GateDecision> = Vec::new();
+    chain.push(d0); chain.push(d1); chain.push(d2); chain.push(d3);
+    let mut specs: Vec<u32> = Vec::new();
+    specs.push(900001); specs.push(900002); specs.push(900003); specs.push(900004);
+    if verify_witness_chain(&chain, &specs, genesis) != 1 { return 3; }
+    let mut tampered_specs: Vec<u32> = Vec::new();
+    tampered_specs.push(900001); tampered_specs.push(999999); tampered_specs.push(900003); tampered_specs.push(900004);
+    let tamper_caught = if verify_witness_chain(&chain, &tampered_specs, genesis) == 0 { 1 } else { 0 };
+    if tamper_caught != 1 { return 4; }
+    println!("PASS\tFLYWHEEL_OCSF_TADR_WITNESS_GATE\tt3_held={}\tt3_granted={}\tself_audit_blocked={}\ttamper_caught={}\tseal={}",
+        d1.hold_triggered, d2.approved, d3.self_audit_blocked, tamper_caught, chain[3].witness_link);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tFLYWHEEL_OCSF_WITNESS_GATE_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}

@@ -1,0 +1,801 @@
+// Workstation Corpus Web Indexer (Pure Compiled BuildLang, Zero-Copy Span Engine)
+// Loads corpus_pack.tsv, video_stills_pack.tsv, and history_web_pack.tsv one pack
+// at a time into contiguous typed Vec<RowSpan> arrays with zero-alloc O(log N)
+// binary search over raw UTF-8 bytes, lane filtering, 1-hop cross-corpus symmetry
+// + concept-edge traversal, and explicit .release() for < 100 MB peak RAM.
+
+struct RowSpan {
+    start: i64,
+    end: i64,
+}
+
+struct CorpusItemRecord {
+    item_id: i64,
+    corpus: String,
+    modality: String,
+    primary_lane: String,
+    secondary_lane: String,
+    title: String,
+    path: String,
+    size_bytes: i64,
+}
+
+struct CorpusCrossLinkRecord {
+    cross_id: i64,
+    link_type: String,
+    src_lane: String,
+    dst_lane: String,
+    weight: i64,
+    shared_key: String,
+    src_ref: String,
+    dst_ref: String,
+}
+
+struct CorpusKeywordRecord {
+    term: String,
+    item_id: i64,
+    weight: i64,
+    lane: String,
+}
+
+struct VideoStillRecord {
+    video_id: i64,
+    source_sha16: String,
+    lane: String,
+    title: String,
+    sheet_path: String,
+    duration_s: String,
+    fps: String,
+    resolution: String,
+    motion_energy: String,
+    motion_laws: String,
+    palette_hex: String,
+    edge_density: String,
+    author: String,
+}
+
+struct VideoTermRecord {
+    term: String,
+    video_id: i64,
+    weight: i64,
+}
+
+struct HistoryKeywordRecord {
+    term: String,
+    user_count: i64,
+    assistant_count: i64,
+    total_count: i64,
+    user_ratio: String,
+    session_count: i64,
+    first_seen: String,
+    last_seen: String,
+    top_lanes: String,
+    idf: String,
+    user_log_odds_z: String,
+    first_speaker: String,
+    salience_score: String,
+}
+
+struct ConceptEdgeRecord {
+    edge_id: i64,
+    src_type: String,
+    src: String,
+    dst_type: String,
+    dst: String,
+    relation: String,
+    weight: i64,
+    npmi: String,
+    asymmetry: String,
+    lag_days: String,
+}
+
+struct CorpusPackIndex {
+    items: Vec<RowSpan>,
+    link_count: i64,
+    cross_links: Vec<RowSpan>,
+    kws: Vec<RowSpan>,
+}
+
+struct VideoPackIndex {
+    videos: Vec<RowSpan>,
+    terms: Vec<RowSpan>,
+}
+
+struct HistoryPackIndex {
+    kws: Vec<RowSpan>,
+    edges: Vec<RowSpan>,
+}
+
+fn ascii_lower(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+fn count_cols_bytes(text: String, start: i64, end: i64) -> i64 {
+    let b = text.as_bytes();
+    let mut cols: i64 = 1;
+    let mut i = start;
+    while i < end {
+        if (b[i as usize] as i64) == 9 {
+            cols = cols + 1;
+        }
+        i = i + 1;
+    }
+    cols
+}
+
+fn col_bounds(text: String, start: i64, end: i64, target_col: i64) -> RowSpan {
+    let b = text.as_bytes();
+    let mut col: i64 = 0;
+    let mut cs = start;
+    let mut i = start;
+    while i <= end {
+        let at_end = i == end;
+        let is_tab = if at_end { false } else { (b[i as usize] as i64) == 9 };
+        if at_end || is_tab {
+            if col == target_col {
+                return RowSpan { start: cs, end: i };
+            }
+            col = col + 1;
+            cs = i + 1;
+        }
+        i = i + 1;
+    }
+    RowSpan { start: end, end: end }
+}
+
+fn parse_i64_span(text: String, s: RowSpan) -> i64 {
+    if s.end <= s.start {
+        return 0;
+    }
+    let b = text.as_bytes();
+    let mut i = s.start;
+    let mut neg = false;
+    if (b[i as usize] as i64) == 45 {
+        neg = true;
+        i = i + 1;
+    }
+    let mut acc: i64 = 0;
+    while i < s.end {
+        let c = b[i as usize] as i64;
+        if c >= 48 && c <= 57 {
+            acc = acc * 10 + (c - 48);
+        }
+        i = i + 1;
+    }
+    if neg { 0 - acc } else { acc }
+}
+
+fn parse_col_i64(text: String, row: RowSpan, col_idx: i64) -> i64 {
+    parse_i64_span(text, col_bounds(text, row.start, row.end, col_idx))
+}
+
+fn cmp_span_str(text: String, s: RowSpan, target: String, fold_case: bool) -> i64 {
+    let b = text.as_bytes();
+    let tb = target.as_bytes();
+    let na = s.end - s.start;
+    let nb = target.len() as i64;
+    let lim = if na < nb { na } else { nb };
+    let mut i: i64 = 0;
+    while i < lim {
+        let raw_a = b[(s.start + i) as usize] as i64;
+        let ca = if fold_case { ascii_lower(raw_a) } else { raw_a };
+        let cb = tb[i as usize] as i64;
+        if ca < cb {
+            return -1;
+        }
+        if ca > cb {
+            return 1;
+        }
+        i = i + 1;
+    }
+    if na < nb {
+        return -1;
+    }
+    if na > nb {
+        return 1;
+    }
+    0
+}
+
+fn cmp_col_str(text: String, row: RowSpan, col_idx: i64, target: String, fold_case: bool) -> i64 {
+    cmp_span_str(text, col_bounds(text, row.start, row.end, col_idx), target, fold_case)
+}
+
+fn col_str(text: String, row: RowSpan, col_idx: i64) -> String {
+    let sp = col_bounds(text, row.start, row.end, col_idx);
+    text.substring(sp.start, sp.end - sp.start)
+}
+
+fn parse_i64_str(s: String) -> i64 {
+    parse_i64_span(s, RowSpan { start: 0, end: s.len() as i64 })
+}
+
+fn index_corpus_pack(text: String) -> CorpusPackIndex {
+    let mut idx = CorpusPackIndex {
+        items: Vec::new(),
+        link_count: 0,
+        cross_links: Vec::new(),
+        kws: Vec::new(),
+    };
+    let n = text.len() as i64;
+    let b = text.as_bytes();
+    let mut start: i64 = 0;
+    let mut i: i64 = 0;
+    while i <= n {
+        let at_end = i == n;
+        let is_nl = if at_end { false } else { (b[i as usize] as i64) == 10 };
+        if at_end || is_nl {
+            let mut end = i;
+            if end > start && (b[(end - 1) as usize] as i64) == 13 {
+                end = end - 1;
+            }
+            if end - start >= 3 && (b[(start + 1) as usize] as i64) == 9 {
+                let tag = b[start as usize] as i64;
+                if tag == 73 {
+                    if count_cols_bytes(text, start, end) >= 9 {
+                        idx.items.push(RowSpan { start: start, end: end });
+                    }
+                } else if tag == 76 {
+                    if count_cols_bytes(text, start, end) >= 5 {
+                        idx.link_count = idx.link_count + 1;
+                    }
+                } else if tag == 88 || tag == 69 {
+                    if count_cols_bytes(text, start, end) >= 9 {
+                        idx.cross_links.push(RowSpan { start: start, end: end });
+                    }
+                } else if tag == 75 {
+                    if count_cols_bytes(text, start, end) == 5 {
+                        idx.kws.push(RowSpan { start: start, end: end });
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    idx
+}
+
+fn index_video_pack(text: String) -> VideoPackIndex {
+    let mut idx = VideoPackIndex { videos: Vec::new(), terms: Vec::new() };
+    let n = text.len() as i64;
+    let b = text.as_bytes();
+    let mut start: i64 = 0;
+    let mut i: i64 = 0;
+    while i <= n {
+        let at_end = i == n;
+        let is_nl = if at_end { false } else { (b[i as usize] as i64) == 10 };
+        if at_end || is_nl {
+            let mut end = i;
+            if end > start && (b[(end - 1) as usize] as i64) == 13 {
+                end = end - 1;
+            }
+            if end - start >= 3 && (b[(start + 1) as usize] as i64) == 9 {
+                let tag = b[start as usize] as i64;
+                if tag == 86 {
+                    if count_cols_bytes(text, start, end) >= 14 {
+                        idx.videos.push(RowSpan { start: start, end: end });
+                    }
+                } else if tag == 84 {
+                    if count_cols_bytes(text, start, end) == 4 {
+                        idx.terms.push(RowSpan { start: start, end: end });
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    idx
+}
+
+fn index_history_pack(text: String) -> HistoryPackIndex {
+    let mut idx = HistoryPackIndex { kws: Vec::new(), edges: Vec::new() };
+    let n = text.len() as i64;
+    let b = text.as_bytes();
+    let mut start: i64 = 0;
+    let mut i: i64 = 0;
+    while i <= n {
+        let at_end = i == n;
+        let is_nl = if at_end { false } else { (b[i as usize] as i64) == 10 };
+        if at_end || is_nl {
+            let mut end = i;
+            if end > start && (b[(end - 1) as usize] as i64) == 13 {
+                end = end - 1;
+            }
+            if end - start >= 3 && (b[(start + 1) as usize] as i64) == 9 {
+                let tag = b[start as usize] as i64;
+                if tag == 75 {
+                    if count_cols_bytes(text, start, end) >= 11 {
+                        idx.kws.push(RowSpan { start: start, end: end });
+                    }
+                } else if tag == 69 {
+                    if count_cols_bytes(text, start, end) >= 8 {
+                        idx.edges.push(RowSpan { start: start, end: end });
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    idx
+}
+
+fn find_id_pos(text: String, spans: &Vec<RowSpan>, target_id: i64) -> i64 {
+    let mut lo: i64 = 0;
+    let mut hi: i64 = (spans.len() as i64) - 1;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let cur = parse_col_i64(text, spans[mid as usize], 1);
+        if cur == target_id {
+            return mid;
+        }
+        if cur < target_id {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    -1
+}
+
+fn bsearch_col_lower(text: String, spans: &Vec<RowSpan>, col_idx: i64, target: String) -> i64 {
+    let mut lo: i64 = 0;
+    let mut hi: i64 = spans.len() as i64;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if cmp_col_str(text, spans[mid as usize], col_idx, target, false) < 0 {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn parse_corpus_item(text: String, row: RowSpan) -> CorpusItemRecord {
+    CorpusItemRecord {
+        item_id: parse_col_i64(text, row, 1),
+        corpus: col_str(text, row, 2),
+        modality: col_str(text, row, 3),
+        primary_lane: col_str(text, row, 4),
+        secondary_lane: col_str(text, row, 5),
+        title: col_str(text, row, 6),
+        path: col_str(text, row, 7),
+        size_bytes: parse_col_i64(text, row, 8),
+    }
+}
+
+fn parse_corpus_kw(text: String, row: RowSpan) -> CorpusKeywordRecord {
+    CorpusKeywordRecord {
+        term: col_str(text, row, 1),
+        item_id: parse_col_i64(text, row, 2),
+        weight: parse_col_i64(text, row, 3),
+        lane: col_str(text, row, 4),
+    }
+}
+
+fn parse_cross_link(text: String, row: RowSpan) -> CorpusCrossLinkRecord {
+    CorpusCrossLinkRecord {
+        cross_id: parse_col_i64(text, row, 1),
+        link_type: col_str(text, row, 2),
+        src_lane: col_str(text, row, 3),
+        dst_lane: col_str(text, row, 4),
+        weight: parse_col_i64(text, row, 5),
+        shared_key: col_str(text, row, 6),
+        src_ref: col_str(text, row, 7),
+        dst_ref: col_str(text, row, 8),
+    }
+}
+
+fn parse_video_still(text: String, row: RowSpan) -> VideoStillRecord {
+    VideoStillRecord {
+        video_id: parse_col_i64(text, row, 1),
+        source_sha16: col_str(text, row, 2),
+        lane: col_str(text, row, 3),
+        title: col_str(text, row, 4),
+        sheet_path: col_str(text, row, 5),
+        duration_s: col_str(text, row, 6),
+        fps: col_str(text, row, 7),
+        resolution: col_str(text, row, 8),
+        motion_energy: col_str(text, row, 9),
+        motion_laws: col_str(text, row, 10),
+        palette_hex: col_str(text, row, 11),
+        edge_density: col_str(text, row, 12),
+        author: col_str(text, row, 13),
+    }
+}
+
+fn parse_video_term(text: String, row: RowSpan) -> VideoTermRecord {
+    VideoTermRecord {
+        term: col_str(text, row, 1),
+        video_id: parse_col_i64(text, row, 2),
+        weight: parse_col_i64(text, row, 3),
+    }
+}
+
+fn parse_history_kw(text: String, row: RowSpan) -> HistoryKeywordRecord {
+    let nc = count_cols_bytes(text, row.start, row.end);
+    let z = if nc >= 12 { col_str(text, row, 11) } else { String::from("0.0") };
+    let spk = if nc >= 13 { col_str(text, row, 12) } else { String::from("") };
+    let sal = if nc >= 17 { col_str(text, row, 16) } else { String::from("0.0") };
+    HistoryKeywordRecord {
+        term: col_str(text, row, 1),
+        user_count: parse_col_i64(text, row, 2),
+        assistant_count: parse_col_i64(text, row, 3),
+        total_count: parse_col_i64(text, row, 4),
+        user_ratio: col_str(text, row, 5),
+        session_count: parse_col_i64(text, row, 6),
+        first_seen: col_str(text, row, 7),
+        last_seen: col_str(text, row, 8),
+        top_lanes: col_str(text, row, 9),
+        idf: col_str(text, row, 10),
+        user_log_odds_z: z,
+        first_speaker: spk,
+        salience_score: sal,
+    }
+}
+
+fn parse_concept_edge(text: String, row: RowSpan) -> ConceptEdgeRecord {
+    let nc = count_cols_bytes(text, row.start, row.end);
+    let npmi_v = if nc >= 9 { col_str(text, row, 8) } else { String::from("0.0") };
+    let asym_v = if nc >= 10 { col_str(text, row, 9) } else { String::from("0.0") };
+    let lag_v = if nc >= 11 { col_str(text, row, 10) } else { String::from("0.0") };
+    ConceptEdgeRecord {
+        edge_id: parse_col_i64(text, row, 1),
+        src_type: col_str(text, row, 2),
+        src: col_str(text, row, 3),
+        dst_type: col_str(text, row, 4),
+        dst: col_str(text, row, 5),
+        relation: col_str(text, row, 6),
+        weight: parse_col_i64(text, row, 7),
+        npmi: npmi_v,
+        asymmetry: asym_v,
+        lag_days: lag_v,
+    }
+}
+
+fn query_corpus_pack(
+    text: String,
+    idx: &CorpusPackIndex,
+    raw_term: String,
+    lane: String,
+    limit: i64,
+) -> i64 ~ Console {
+    let target = raw_term.to_lowercase();
+    let lane_f = lane.to_lowercase();
+    let has_lane = lane_f.len() > 0;
+    let n = idx.kws.len() as i64;
+    let mut pos = bsearch_col_lower(text, &idx.kws, 1, target);
+    let mut total: i64 = 0;
+    let mut shown: i64 = 0;
+    while pos < n && cmp_col_str(text, idx.kws[pos as usize], 1, target, false) == 0 {
+        let row = idx.kws[pos as usize];
+        let lane_ok = if !has_lane {
+            true
+        } else {
+            cmp_col_str(text, row, 4, lane_f, true) == 0
+        };
+        if lane_ok {
+            total = total + 1;
+            if shown < limit {
+                let kw = parse_corpus_kw(text, row);
+                let ipos = find_id_pos(text, &idx.items, kw.item_id);
+                if ipos >= 0 {
+                    let it = parse_corpus_item(text, idx.items[ipos as usize]);
+                    println!(
+                        "CORPUS_HIT wt={} id={} lane={} mod={} title={}",
+                        kw.weight, it.item_id, it.primary_lane, it.modality, it.title
+                    );
+                    shown = shown + 1;
+                }
+            }
+        }
+        pos = pos + 1;
+    }
+    println!("CORPUS_QUERY term={} lane={} matches={} shown={}", target, lane_f, total, shown);
+    total
+}
+
+fn query_symmetries_pack(
+    text: String,
+    idx: &CorpusPackIndex,
+    key_or_lane: String,
+    limit: i64,
+) -> i64 ~ Console {
+    let target = key_or_lane.to_lowercase();
+    let n = idx.cross_links.len() as i64;
+    let mut i: i64 = 0;
+    let mut hits: i64 = 0;
+    while i < n {
+        let row = idx.cross_links[i as usize];
+        let matched = cmp_col_str(text, row, 6, target, true) == 0
+            || cmp_col_str(text, row, 3, target, true) == 0
+            || cmp_col_str(text, row, 4, target, true) == 0;
+        if matched {
+            if hits < limit {
+                let c = parse_cross_link(text, row);
+                println!(
+                    "SYMMETRY id={} wt={} type={} key={} {}({}) <-> {}({})",
+                    c.cross_id, c.weight, c.link_type, c.shared_key,
+                    c.src_lane, c.src_ref, c.dst_lane, c.dst_ref
+                );
+            }
+            hits = hits + 1;
+        }
+        i = i + 1;
+    }
+    println!("SYMMETRY_QUERY target={} matches={}", target, hits);
+    hits
+}
+
+fn query_video_pack(
+    text: String,
+    idx: &VideoPackIndex,
+    raw_term: String,
+    lane: String,
+    limit: i64,
+) -> i64 ~ Console {
+    let target = raw_term.to_lowercase();
+    let lane_f = lane.to_lowercase();
+    let has_lane = lane_f.len() > 0;
+    let n = idx.terms.len() as i64;
+    let mut pos = bsearch_col_lower(text, &idx.terms, 1, target);
+    let mut total: i64 = 0;
+    let mut shown: i64 = 0;
+    while pos < n && cmp_col_str(text, idx.terms[pos as usize], 1, target, false) == 0 {
+        let vt = parse_video_term(text, idx.terms[pos as usize]);
+        let vpos = find_id_pos(text, &idx.videos, vt.video_id);
+        if vpos >= 0 {
+            let vrow = idx.videos[vpos as usize];
+            let lane_ok = if !has_lane {
+                true
+            } else {
+                cmp_col_str(text, vrow, 3, lane_f, true) == 0
+            };
+            if lane_ok {
+                total = total + 1;
+                if shown < limit {
+                    let v = parse_video_still(text, vrow);
+                    println!(
+                        "VIDEO_HIT wt={} id={} sha={} lane={} res={} dur={}s title={}",
+                        vt.weight, v.video_id, v.source_sha16, v.lane,
+                        v.resolution, v.duration_s, v.title
+                    );
+                    shown = shown + 1;
+                }
+            }
+        }
+        pos = pos + 1;
+    }
+    println!("VIDEO_QUERY term={} lane={} matches={} shown={}", target, lane_f, total, shown);
+    total
+}
+
+fn query_history_pack(
+    text: String,
+    idx: &HistoryPackIndex,
+    raw_term: String,
+    limit: i64,
+) -> i64 ~ Console {
+    let target = raw_term.to_lowercase();
+    let nk = idx.kws.len() as i64;
+    let kpos = bsearch_col_lower(text, &idx.kws, 1, target);
+    let mut found: i64 = 0;
+    if kpos < nk && cmp_col_str(text, idx.kws[kpos as usize], 1, target, false) == 0 {
+        let h = parse_history_kw(text, idx.kws[kpos as usize]);
+        println!(
+            "HISTORY_KW term={} user={} asst={} total={} sessions={} z={} spk={} sal={} lanes={}",
+            h.term, h.user_count, h.assistant_count, h.total_count,
+            h.session_count, h.user_log_odds_z, h.first_speaker, h.salience_score, h.top_lanes
+        );
+        found = 1;
+    }
+    let ne = idx.edges.len() as i64;
+    let mut epos = bsearch_col_lower(text, &idx.edges, 3, target);
+    let mut edge_hits: i64 = 0;
+    while epos < ne && cmp_col_str(text, idx.edges[epos as usize], 3, target, false) == 0 {
+        if edge_hits < limit {
+            let e = parse_concept_edge(text, idx.edges[epos as usize]);
+            println!(
+                "CONCEPT_EDGE id={} wt={} npmi={} asym={} lag={} {}({}) --[{}]--> {}({})",
+                e.edge_id, e.weight, e.npmi, e.asymmetry, e.lag_days,
+                e.src_type, e.src, e.relation, e.dst_type, e.dst
+            );
+        }
+        edge_hits = edge_hits + 1;
+        epos = epos + 1;
+    }
+    println!("HISTORY_QUERY term={} kw_found={} edges={}", target, found, edge_hits);
+    found + edge_hits
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mut c_pack = String::from("I\t1\tdaylight\tpost\tgraphics-shaders-rendering\t");
+    c_pack = c_pack + "physics-math-science\tRaymarched Clouds\tref/clouds.md\t4096\n";
+    c_pack = c_pack + "I\t2\treference\tpaper\tbuildlang-compilers\tmodels-rl-arch\t";
+    c_pack = c_pack + "Null Cone Kernel\tref/null.pdf\t8192\n";
+    c_pack = c_pack + "L\t1\t2\tarxiv\t2611.34924\n";
+    c_pack = c_pack + "E\t1\tcross_lane_bigram\tbuildlang-compilers\tgraphics-shaders-rendering\t";
+    c_pack = c_pack + "9\traymarch\titem:2\titem:1\n";
+    c_pack = c_pack + "K\tbuildlang\t2\t7\tbuildlang-compilers\n";
+    c_pack = c_pack + "K\traymarch\t1\t9\tgraphics-shaders-rendering\n";
+    c_pack = c_pack + "I\t99\ttruncated_malformed_row\n";
+    let mut c_idx = index_corpus_pack(c_pack);
+
+    let mut v_pack = String::from("V\t10\tf1ad457bb9179aa4\tr-graphicsprogramming\t");
+    v_pack = v_pack + "Cloud Raymarch Neural\tsheets/f1.jpg\t8.00\t30.00\t1920x1080\t0.0142\t";
+    v_pack = v_pack + "continuous_motion\t#788898\t3518.14\tu/CharlesGrassi\n";
+    v_pack = v_pack + "T\tcloud\t10\t4\n";
+    v_pack = v_pack + "T\traymarch\t10\t6\n";
+    let mut v_idx = index_video_pack(v_pack);
+
+    let mut h_pack = String::from("K\tbuildlang\t420\t880\t1300\t0.3231\t42\t");
+    h_pack = h_pack + "2026-01-01\t2026-11-26\tbuildlang-compilers\t2.1500\n";
+    h_pack = h_pack + "K\traymarch\t55\t110\t165\t0.3333\t12\t2026-06-01\t2026-11-26\t";
+    h_pack = h_pack + "graphics-shaders-rendering\t3.4100\n";
+    h_pack = h_pack + "E\t2\tterm\tbuildlang\tterm\traymarch\tcooccurs_in_session\t11\n";
+    h_pack = h_pack + "E\t1\tterm\traymarch\tterm\tbuildlang\tcooccurs_in_session\t14\n";
+    h_pack = h_pack + "S\tsess_1\tcodex\t2026-01-01\t2026-01-01\t2\t2\t40\t80\traymarch\tgraphics\n";
+    h_pack = h_pack + "T\t1\tsess_1\tcodex\t2026-01-01\tuser\t20\tgraphics\tskipped preview\n";
+    let mut h_idx = index_history_pack(h_pack);
+
+    let mut fails: i64 = 0;
+    // Check 1: malformed row and S/T rows skipped, exact struct counts preserved
+    if c_idx.items.len() != 2 || c_idx.link_count != 1 || c_idx.cross_links.len() != 1
+        || c_idx.kws.len() != 2 || v_idx.videos.len() != 1 || v_idx.terms.len() != 2
+        || h_idx.kws.len() != 2 || h_idx.edges.len() != 2
+    {
+        fails = fails + 1;
+    }
+    // Check 2: O(log N) corpus keyword search + lane match
+    if query_corpus_pack(c_pack, &c_idx, "raymarch", "graphics-shaders-rendering", 5) != 1 {
+        fails = fails + 1;
+    }
+    // Check 3: Planted control - wrong lane filter yields 0
+    if query_corpus_pack(c_pack, &c_idx, "raymarch", "nonexistent-lane", 5) != 0 {
+        fails = fails + 1;
+    }
+    // Check 4: Planted control - missing term yields 0
+    if query_corpus_pack(c_pack, &c_idx, "planted_absent_term", "", 5) != 0 {
+        fails = fails + 1;
+    }
+    // Check 5: O(log N) video still search
+    if query_video_pack(v_pack, &v_idx, "raymarch", "", 5) != 1 {
+        fails = fails + 1;
+    }
+    // Check 6: O(log N) history keyword + 1-hop concept edge traversal
+    if query_history_pack(h_pack, &h_idx, "raymarch", 5) != 2 {
+        fails = fails + 1;
+    }
+    // Check 7: 1-hop cross-corpus symmetry traversal
+    if query_symmetries_pack(c_pack, &c_idx, "raymarch", 5) != 1 {
+        fails = fails + 1;
+    }
+    // Check 8: Planted control - missing item_id / video_id boundary lookup returns -1
+    if find_id_pos(c_pack, &c_idx.items, 999999) != -1
+        || find_id_pos(v_pack, &v_idx.videos, 999999) != -1
+    {
+        fails = fails + 1;
+    }
+    c_idx.items.release();
+    c_idx.cross_links.release();
+    c_idx.kws.release();
+    v_idx.videos.release();
+    v_idx.terms.release();
+    h_idx.kws.release();
+    h_idx.edges.release();
+    if fails == 0 {
+        println!("WORKSTATION_CORPUS_WEB SELF_TEST PASS checks=8 failures=0");
+    } else {
+        println!("WORKSTATION_CORPUS_WEB SELF_TEST FAIL failures={}", fails);
+    }
+    fails
+}
+
+fn main() ~ Console + Environment + FileSystem + Process {
+    let nargs = args_count();
+    let mut mode = "--self-test";
+    let mut corpus_path = getenv("WORKSTATION_CORPUS_PACK");
+    let mut video_path = getenv("WORKSTATION_VIDEO_PACK");
+    let mut history_path = getenv("WORKSTATION_HISTORY_PACK");
+    let mut query_val = "";
+    let mut lane_val = "";
+    let mut limit: i64 = 10;
+    let mut i: i32 = 1;
+    while i < nargs {
+        let a = args_get(i);
+        if a == "--self-test" || a == "--stats" {
+            mode = a;
+        } else if a == "--corpus" && i + 1 < nargs {
+            i = i + 1;
+            corpus_path = args_get(i);
+        } else if a == "--videos" && i + 1 < nargs {
+            i = i + 1;
+            video_path = args_get(i);
+        } else if a == "--history" && i + 1 < nargs {
+            i = i + 1;
+            history_path = args_get(i);
+        } else if a == "--lane" && i + 1 < nargs {
+            i = i + 1;
+            lane_val = args_get(i);
+        } else if a == "--limit" && i + 1 < nargs {
+            i = i + 1;
+            limit = parse_i64_str(args_get(i));
+        } else if (a == "--query" || a == "--symmetries") && i + 1 < nargs {
+            mode = a;
+            i = i + 1;
+            query_val = args_get(i);
+        }
+        i = i + 1;
+    }
+
+    if mode == "--self-test" {
+        if run_self_test() != 0 {
+            process_exit(1);
+        }
+        process_exit(0);
+    }
+
+    let mut c_items: i64 = 0;
+    let mut c_links: i64 = 0;
+    let mut c_cross: i64 = 0;
+    let mut c_kws: i64 = 0;
+    let mut v_cnt: i64 = 0;
+    let mut v_terms: i64 = 0;
+    let mut h_kws: i64 = 0;
+    let mut h_edges: i64 = 0;
+
+    if corpus_path.len() > 0 && file_exists(corpus_path) {
+        let mut c_text = read_file(corpus_path);
+        let mut c_idx = index_corpus_pack(c_text);
+        c_items = c_idx.items.len() as i64;
+        c_links = c_idx.link_count;
+        c_cross = c_idx.cross_links.len() as i64;
+        c_kws = c_idx.kws.len() as i64;
+        if mode == "--query" {
+            let _ = query_corpus_pack(c_text, &c_idx, query_val, lane_val, limit);
+            let _ = query_symmetries_pack(c_text, &c_idx, query_val, limit);
+        } else if mode == "--symmetries" {
+            let _ = query_symmetries_pack(c_text, &c_idx, query_val, limit);
+        }
+        c_idx.items.release();
+        c_idx.cross_links.release();
+        c_idx.kws.release();
+        c_text.release();
+    }
+
+    if video_path.len() > 0 && file_exists(video_path) && mode != "--symmetries" {
+        let mut v_text = read_file(video_path);
+        let mut v_idx = index_video_pack(v_text);
+        v_cnt = v_idx.videos.len() as i64;
+        v_terms = v_idx.terms.len() as i64;
+        if mode == "--query" {
+            let _ = query_video_pack(v_text, &v_idx, query_val, lane_val, limit);
+        }
+        v_idx.videos.release();
+        v_idx.terms.release();
+        v_text.release();
+    }
+
+    if history_path.len() > 0 && file_exists(history_path) && mode != "--symmetries" {
+        let mut h_text = read_file(history_path);
+        let mut h_idx = index_history_pack(h_text);
+        h_kws = h_idx.kws.len() as i64;
+        h_edges = h_idx.edges.len() as i64;
+        if mode == "--query" {
+            let _ = query_history_pack(h_text, &h_idx, query_val, limit);
+        }
+        h_idx.kws.release();
+        h_idx.edges.release();
+        h_text.release();
+    }
+
+    if mode == "--stats" {
+        println!(
+            "STATS items={} links={} cross_links={} corpus_kws={} videos={} video_terms={} history_kws={} edges={}",
+            c_items, c_links, c_cross, c_kws, v_cnt, v_terms, h_kws, h_edges
+        );
+    }
+}

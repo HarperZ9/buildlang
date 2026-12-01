@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Zain Dana Harper
 // SPDX-License-Identifier: MIT
-// Wave 191/195: Sovereign BuildLang 2.0.0 IP Valuation, License-Fortress & 10-Vertical Revenue Engine.
+// Wave 191/195: Independent BuildLang 2.0.0 IP Valuation, License-Fortress & 10-Vertical Revenue Engine.
 struct VerticalIpRecord {
     code: String, name: String, flagship: String, audited_tests: i64,
     ext_cloners_14d: i64, dist_pulls: i64, license_class: i64,

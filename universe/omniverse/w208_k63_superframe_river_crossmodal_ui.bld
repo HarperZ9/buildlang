@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 208 (K63): Superframe + Build-UI Cross-Modal "River" & One Panel of Light Kernel.
+// Implements Synthesis-and-Design-Framework S1, S3, S6, S9, S10 in pure BuildLang 2.0.0:
+//   1. 7 typed medium ports (Field, Surface, Structure, Light, Motion, Sound, Data)
+//   2. Sound-to-Type/Fluid transducer with mandatory real-text accessibility floor
+//   3. Critically damped Q10 tactile spring (zeta=1.0, 0 overshoot) + reduced-motion snap
+//   4. WCAG AAA (>= 7.0:1) contrast verifier + source-descriptor similarity gate (< 8500 bps)
+
+struct SpringState {
+    pos_q10: i64,
+    vel_q10: i64,
+    max_pos_q10: i64,
+    overshoot_q10: i64,
+}
+
+struct CrossModalPatch {
+    port_mask: i64,
+    glyph_weight: i64,
+    fluid_amp_q10: i64,
+    panel_luma_q10: i64,
+    real_text_ok: i64,
+    contrast_q10: i64,
+    aaa_pass: i64,
+    similarity_bps: i64,
+    cleanroom_ok: i64,
+    seal: u32,
+}
+
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x { x = y; y = (x + n / x) / 2; }
+    x
+}
+
+fn fnv1a_step(seed: u32, val: i64) -> u32 {
+    let b0: u32 = (val & 255) as u32;
+    let b1: u32 = ((val >> 8) & 255) as u32;
+    let h1 = ((((seed ^ b0) as u64) * 16777619) & 0xffffffff) as u32;
+    ((((h1 ^ b1) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn step_critical_spring_q10(pos_q10: i64, vel_q10: i64, target_q10: i64, omega_q10: i64, dt_ms: i64, reduced_motion: bool) -> SpringState {
+    if reduced_motion {
+        return SpringState { pos_q10: target_q10, vel_q10: 0, max_pos_q10: target_q10, overshoot_q10: 0 };
+    }
+    let wdt_q10 = (omega_q10 * dt_ms) / 1000;
+    let wdt2_half = (wdt_q10 * wdt_q10) / 2048;
+    let denom = 1024 + wdt_q10 + wdt2_half;
+    let err = pos_q10 - target_q10;
+    let c2 = vel_q10 + (omega_q10 * err) / 1024;
+    let next_err = ((err + (c2 * dt_ms) / 1000) * 1024) / denom;
+    let next_pos = target_q10 + next_err;
+    let vel_num = vel_q10 - (((omega_q10 * c2) / 1024) * dt_ms) / 1000;
+    let next_vel = (vel_num * 1024) / denom;
+    let over = if next_pos > target_q10 { next_pos - target_q10 } else { 0 };
+    SpringState { pos_q10: next_pos, vel_q10: next_vel, max_pos_q10: next_pos, overshoot_q10: over }
+}
+
+fn simulate_spring_trajectory(target_q10: i64, omega_q10: i64, steps: i64, reduced_motion: bool) -> SpringState {
+    let mut pos: i64 = 0;
+    let mut vel: i64 = 0;
+    let mut peak: i64 = 0;
+    let mut max_over: i64 = 0;
+    let mut k: i64 = 0;
+    while k < steps {
+        let st = step_critical_spring_q10(pos, vel, target_q10, omega_q10, 16, reduced_motion);
+        pos = st.pos_q10;
+        vel = st.vel_q10;
+        if pos > peak { peak = pos; }
+        if st.overshoot_q10 > max_over { max_over = st.overshoot_q10; }
+        k = k + 1;
+    }
+    SpringState { pos_q10: pos, vel_q10: vel, max_pos_q10: peak, overshoot_q10: max_over }
+}
+
+fn wcag_contrast_ratio_q10(luma_a_q10: i64, luma_b_q10: i64) -> i64 {
+    let hi = if luma_a_q10 >= luma_b_q10 { luma_a_q10 } else { luma_b_q10 };
+    let lo = if luma_a_q10 >= luma_b_q10 { luma_b_q10 } else { luma_a_q10 };
+    ((hi + 512) * 1024) / (lo + 512)
+}
+
+fn descriptor_cosine_bps(cand: &Vec<i64>, src: &Vec<i64>) -> i64 {
+    let mut dot: i64 = 0;
+    let mut na: i64 = 0;
+    let mut nb: i64 = 0;
+    let mut i: usize = 0;
+    while i < cand.len() && i < src.len() {
+        dot = dot + cand[i] * src[i];
+        na = na + cand[i] * cand[i];
+        nb = nb + src[i] * src[i];
+        i = i + 1;
+    }
+    let denom = isqrt_i64(na) * isqrt_i64(nb);
+    if denom <= 0 || dot <= 0 { return 0; }
+    (dot * 10000) / denom
+}
+
+fn transduce_river_panel(audio_rms_q10: i64, pitch_hz: i64, ink_luma_q10: i64, paper_luma_q10: i64, real_text: String, cand: &Vec<i64>, src: &Vec<i64>) -> CrossModalPatch {
+    let port_mask: i64 = 127;
+    let clamped_rms = if audio_rms_q10 < 0 { 0 } else if audio_rms_q10 > 1024 { 1024 } else { audio_rms_q10 };
+    let glyph_w = 400 + (clamped_rms * 500) / 1024;
+    let fluid_amp = (clamped_rms * 768) / 1024 + (pitch_hz % 128);
+    let panel_luma = paper_luma_q10 - (clamped_rms * 180) / 1024;
+    let text_ok = if real_text.len() > 0 { 1 } else { 0 };
+    let cr_q10 = wcag_contrast_ratio_q10(ink_luma_q10, panel_luma);
+    let aaa = if cr_q10 >= 7168 && text_ok == 1 { 1 } else { 0 };
+    let sim_bps = descriptor_cosine_bps(cand, src);
+    let clean_ok = if sim_bps < 8500 { 1 } else { 0 };
+    let mut seal: u32 = 2166136261;
+    seal = fnv1a_step(seal, port_mask + glyph_w);
+    seal = fnv1a_step(seal, fluid_amp + cr_q10);
+    seal = fnv1a_step(seal, sim_bps + clean_ok);
+    CrossModalPatch {
+        port_mask: port_mask, glyph_weight: glyph_w, fluid_amp_q10: fluid_amp,
+        panel_luma_q10: panel_luma, real_text_ok: text_ok, contrast_q10: cr_q10,
+        aaa_pass: aaa, similarity_bps: sim_bps, cleanroom_ok: clean_ok, seal: seal,
+    }
+}
+
+fn push4(v: &mut Vec<i64>, a: i64, b: i64, c: i64, d: i64) {
+    v.push(a); v.push(b); v.push(c); v.push(d);
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let sp_live = simulate_spring_trajectory(10240, 14336, 28, false);
+    let sp_static = simulate_spring_trajectory(10240, 14336, 1, true);
+    if sp_live.overshoot_q10 != 0 || sp_live.pos_q10 < 9800 || sp_live.pos_q10 > 10240 { return 1; }
+    if sp_static.pos_q10 != 10240 || sp_static.vel_q10 != 0 { return 2; }
+    let mut cand_synth: Vec<i64> = Vec::new();
+    push4(&mut cand_synth, 820, 240, 910, 310);
+    let mut ref_src: Vec<i64> = Vec::new();
+    push4(&mut ref_src, 290, 880, 340, 860);
+    let mut clone_bad: Vec<i64> = Vec::new();
+    push4(&mut clone_bad, 295, 875, 342, 858);
+    let patch_ok = transduce_river_panel(640, 440, 115, 10240, String::from("The Playground"), &cand_synth, &ref_src);
+    let patch_low_cr = transduce_river_panel(640, 440, 2200, 10240, String::from("Low Contrast"), &cand_synth, &ref_src);
+    let patch_clone = transduce_river_panel(640, 440, 115, 10240, String::from("Near Copy"), &clone_bad, &ref_src);
+    if patch_ok.aaa_pass != 1 || patch_ok.cleanroom_ok != 1 || patch_ok.glyph_weight != 712 { return 3; }
+    if patch_low_cr.aaa_pass != 0 || patch_clone.cleanroom_ok != 0 { return 4; }
+    println!("PASS\tSUPERFRAME_RIVER_CROSSMODAL_UI\tports={}\tweight={}\tspring_q10={}\tovershoot={}\tcr_q10={}\tsim_bps={}\tseal={}",
+        patch_ok.port_mask, patch_ok.glyph_weight, sp_live.pos_q10, sp_live.overshoot_q10,
+        patch_ok.contrast_q10, patch_ok.similarity_bps, patch_ok.seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tRIVER_CROSSMODAL_UI_SELF_TEST_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}

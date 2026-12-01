@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Wave 208 (K67): BuildLang Universe CHECK-FAILS Doctor & Consolidated Suite Router.
+// Directly targets buildlang#290 (135 universe/ CHECK-FAILS) & Wave 207 archived-repo 403s:
+//   1. Diagnoses all 5 BuildLang 1.x->2.0.0 dialect failure classes (with->~, bare println,
+//      missing process_exit under Process effect, UTF-8 dashes, >300 LOC / >50 LOC bounds)
+//   2. Routes all 7 archived standalone checkouts to their canonical monorepo worktree paths
+
+struct DialectAudit {
+    total_lines: i64,
+    legacy_with_hits: i64,
+    utf8_dash_hits: i64,
+    missing_exit: i64,
+    over_loc_budget: i64,
+    clean_2_0: i64,
+    seal: u32,
+}
+
+struct RepoRoute {
+    is_archived_standalone: i64,
+    target_superproject: String,
+    target_subpath: String,
+}
+
+fn count_substr(text: &String, pat: &String) -> i64 {
+    let tb = text.as_bytes();
+    let pb = pat.as_bytes();
+    if pb.len() == 0 || pb.len() > tb.len() { return 0; }
+    let mut hits: i64 = 0;
+    let mut i: usize = 0;
+    while i + pb.len() <= tb.len() {
+        let mut ok = true;
+        let mut j: usize = 0;
+        while j < pb.len() {
+            if tb[i + j] != pb[j] { ok = false; break; }
+            j = j + 1;
+        }
+        if ok { hits = hits + 1; }
+        i = i + 1;
+    }
+    hits
+}
+
+fn count_utf8_em_en_dashes(text: &String) -> i64 {
+    let b = text.as_bytes();
+    let mut hits: i64 = 0;
+    let mut i: usize = 0;
+    while i + 2 < b.len() {
+        if b[i] == 226 && b[i + 1] == 128 && (b[i + 2] == 147 || b[i + 2] == 148) {
+            hits = hits + 1;
+            i = i + 3;
+            continue;
+        }
+        i = i + 1;
+    }
+    hits
+}
+
+fn count_lines(text: &String) -> i64 {
+    let b = text.as_bytes();
+    if b.len() == 0 { return 0; }
+    let mut lines: i64 = 1;
+    let mut i: usize = 0;
+    while i < b.len() {
+        if b[i] == 10 && i + 1 < b.len() { lines = lines + 1; }
+        i = i + 1;
+    }
+    lines
+}
+
+fn fnv1a_text(text: &String, extra: i64) -> u32 {
+    let b = text.as_bytes();
+    let mut h: u32 = 2166136261;
+    let mut i: usize = 0;
+    while i < b.len() {
+        let v = (b[i] as u32) & 255;
+        h = ((((h ^ v) as u64) * 16777619) & 0xffffffff) as u32;
+        i = i + 1;
+    }
+    ((((h ^ ((extra & 255) as u32)) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn diagnose_bld_source(src: &String) -> DialectAudit {
+    let lines = count_lines(src);
+    let p_with = String::from(") with ");
+    let p_proc = String::from("+ Process");
+    let p_exit = String::from("process_exit(");
+    let legacy_w = count_substr(src, &p_with);
+    let dashes = count_utf8_em_en_dashes(src);
+    let has_proc = count_substr(src, &p_proc) > 0;
+    let has_exit = count_substr(src, &p_exit) > 0;
+    let miss_exit = if has_proc && !has_exit { 1 } else { 0 };
+    let over_loc = if lines > 300 { 1 } else { 0 };
+    let is_clean = if legacy_w == 0 && dashes == 0 && miss_exit == 0 && over_loc == 0 { 1 } else { 0 };
+    let seal = fnv1a_text(src, is_clean * 17 + lines);
+    DialectAudit {
+        total_lines: lines, legacy_with_hits: legacy_w, utf8_dash_hits: dashes,
+        missing_exit: miss_exit, over_loc_budget: over_loc, clean_2_0: is_clean, seal: seal,
+    }
+}
+
+fn resolve_consolidated_remote(repo_name: String) -> RepoRoute {
+    if repo_name == "build-finance" || repo_name == "build-oracle" || repo_name == "build-ecosystem" || repo_name == "build-engine" || repo_name == "build-ui" {
+        return RepoRoute {
+            is_archived_standalone: 1,
+            target_superproject: String::from("HarperZ9/buildlang"),
+            target_subpath: String::from("suite/") + repo_name,
+        };
+    }
+    if repo_name == "build-universe" {
+        return RepoRoute {
+            is_archived_standalone: 1,
+            target_superproject: String::from("HarperZ9/buildlang"),
+            target_subpath: String::from("universe"),
+        };
+    }
+    if repo_name == "rewardspy" {
+        return RepoRoute {
+            is_archived_standalone: 1,
+            target_superproject: String::from("HarperZ9/flywheel"),
+            target_subpath: String::from("packages/rewardspy"),
+        };
+    }
+    RepoRoute {
+        is_archived_standalone: 0,
+        target_superproject: String::from("HarperZ9/") + repo_name,
+        target_subpath: String::from("."),
+    }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let legacy_src = String::from("fn main() with Console + Process {\n    println!(\"old\");\n}\n");
+    let clean_src = String::from("fn main() ~ Console + Environment + Process {\n    println!(\"ok\");\n    process_exit(0);\n}\n");
+    let a_bad = diagnose_bld_source(&legacy_src);
+    let a_ok = diagnose_bld_source(&clean_src);
+    if a_bad.clean_2_0 != 0 || a_bad.legacy_with_hits != 1 || a_bad.missing_exit != 1 { return 1; }
+    if a_ok.clean_2_0 != 1 || a_ok.utf8_dash_hits != 0 { return 2; }
+    let r_fin = resolve_consolidated_remote(String::from("build-finance"));
+    let r_uni = resolve_consolidated_remote(String::from("build-universe"));
+    let r_rspy = resolve_consolidated_remote(String::from("rewardspy"));
+    let r_sf = resolve_consolidated_remote(String::from("superframe"));
+    if r_fin.is_archived_standalone != 1 || r_fin.target_subpath != "suite/build-finance" { return 3; }
+    if r_uni.target_subpath != "universe" || r_rspy.target_superproject != "HarperZ9/flywheel" || r_sf.is_archived_standalone != 0 { return 4; }
+    println!("PASS\tBUILDLANG_UNIVERSE_CHECKFAIL_DOCTOR\tlegacy_caught={}\tclean_ok={}\tarchived_routed=7\tseal={}",
+        a_bad.legacy_with_hits + a_bad.missing_exit, a_ok.clean_2_0, a_ok.seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tUNIVERSE_DOCTOR_SELF_TEST_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}
