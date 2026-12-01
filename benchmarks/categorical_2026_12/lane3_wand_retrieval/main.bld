@@ -1,0 +1,167 @@
+// Lane 3: Data / BuildDB / WAND Top-K Retrieval Kernel (BuildLang 2.0.0)
+// Deterministic inverted index (V=128 terms, D=20000 docs) + 400 3-term WAND top-10 queries.
+
+fn lower_bound(docs: &Vec<i64>, lo_in: i64, hi_in: i64, target: i64) -> i64 {
+    let mut lo = lo_in;
+    let mut hi = hi_in;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if docs[mid] < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn run_wand() ~ Console {
+    let num_terms: i64 = 128;
+    let num_docs: i64 = 20000;
+    let mod_mask: i64 = 2147483647;
+
+    let mut term_start: Vec<i64> = Vec::new();
+    let mut term_end: Vec<i64> = Vec::new();
+    let mut term_max: Vec<i64> = Vec::new();
+    let mut post_doc: Vec<i64> = Vec::new();
+    let mut post_w: Vec<i64> = Vec::new();
+
+    let mut seed: i64 = 314159265;
+    let mut t: i64 = 0;
+    while t < num_terms {
+        term_start.push(post_doc.len());
+        let base_step = 4 + (t % 32) * 2;
+        let mut doc = t % 7;
+        let mut max_w: i64 = 0;
+        while doc < num_docs {
+            seed = (seed * 1103515245 + 12345) & mod_mask;
+            let w = 1 + ((seed / 256) % 64);
+            post_doc.push(doc);
+            post_w.push(w);
+            if w > max_w { max_w = w; }
+            seed = (seed * 1103515245 + 12345) & mod_mask;
+            let step = 1 + (seed % base_step);
+            doc = doc + step;
+        }
+        term_end.push(post_doc.len());
+        term_max.push(max_w);
+        t = t + 1;
+    }
+
+    // Top-10 buffers (reused across queries)
+    let mut top_doc: Vec<i64> = Vec::new();
+    let mut top_sc: Vec<i64> = Vec::new();
+    let mut k_init: i64 = 0;
+    while k_init < 10 {
+        top_doc.push(999999);
+        top_sc.push(0);
+        k_init = k_init + 1;
+    }
+
+    let mut q_seed: i64 = 271828182;
+    let mut checksum: i64 = 0;
+    let mut total_scored: i64 = 0;
+    let mut q: i64 = 0;
+    while q < 400 {
+        q_seed = (q_seed * 1103515245 + 12345) & mod_mask;
+        let t0 = (q_seed / 256) % num_terms;
+        q_seed = (q_seed * 1103515245 + 12345) & mod_mask;
+        let mut t1 = (q_seed / 256) % num_terms;
+        if t1 == t0 { t1 = (t1 + 1) % num_terms; }
+        q_seed = (q_seed * 1103515245 + 12345) & mod_mask;
+        let mut t2 = (q_seed / 256) % num_terms;
+        while t2 == t0 || t2 == t1 { t2 = (t2 + 1) % num_terms; }
+
+        let mut p0 = term_start[t0];
+        let e0 = term_end[t0];
+        let m0 = term_max[t0];
+        let mut p1 = term_start[t1];
+        let e1 = term_end[t1];
+        let m1 = term_max[t1];
+        let mut p2 = term_start[t2];
+        let e2 = term_end[t2];
+        let m2 = term_max[t2];
+
+        let mut j: i64 = 0;
+        while j < 10 {
+            top_doc[j] = 999999;
+            top_sc[j] = 0;
+            j = j + 1;
+        }
+        let mut threshold: i64 = 0;
+        let inf: i64 = 999999;
+
+        let mut done = false;
+        while !done {
+            let d0 = if p0 < e0 { post_doc[p0] } else { inf };
+            let d1 = if p1 < e1 { post_doc[p1] } else { inf };
+            let d2 = if p2 < e2 { post_doc[p2] } else { inf };
+            if d0 == inf && d1 == inf && d2 == inf {
+                done = true;
+            } else {
+                // Sort 3 cursors by doc_id using 3-element sorting network
+                let mut sd0 = d0; let mut sm0 = if d0 < inf { m0 } else { 0 };
+                let mut sd1 = d1; let mut sm1 = if d1 < inf { m1 } else { 0 };
+                let mut sd2 = d2; let mut sm2 = if d2 < inf { m2 } else { 0 };
+                if sd0 > sd1 { let td = sd0; sd0 = sd1; sd1 = td; let tm = sm0; sm0 = sm1; sm1 = tm; }
+                if sd1 > sd2 { let td = sd1; sd1 = sd2; sd2 = td; let tm = sm1; sm1 = sm2; sm2 = tm; }
+                if sd0 > sd1 { let td = sd0; sd0 = sd1; sd1 = td; let tm = sm0; sm0 = sm1; sm1 = tm; }
+
+                // WAND pivot selection: smallest doc_id whose prefix upper bound >= threshold
+                // (use >= to preserve tie-breaking on equal score with smaller doc_id)
+                let mut pivot = inf;
+                if sd0 < inf && sm0 >= threshold {
+                    pivot = sd0;
+                } else if sd1 < inf && (sm0 + sm1) >= threshold {
+                    pivot = sd1;
+                } else if sd2 < inf && (sm0 + sm1 + sm2) >= threshold {
+                    pivot = sd2;
+                }
+
+                if pivot == inf {
+                    done = true;
+                } else if sd0 == pivot {
+                    // Evaluate pivot document across all matching cursors
+                    let mut score: i64 = 0;
+                    if p0 < e0 && post_doc[p0] == pivot { score = score + post_w[p0]; p0 = p0 + 1; }
+                    if p1 < e1 && post_doc[p1] == pivot { score = score + post_w[p1]; p1 = p1 + 1; }
+                    if p2 < e2 && post_doc[p2] == pivot { score = score + post_w[p2]; p2 = p2 + 1; }
+                    total_scored = total_scored + 1;
+
+                    // Insert into sorted top-10 (score DESC, doc_id ASC)
+                    if score > top_sc[9] || (score == top_sc[9] && pivot < top_doc[9]) {
+                        let mut pos: i64 = 9;
+                        while pos > 0 && (score > top_sc[pos - 1] || (score == top_sc[pos - 1] && pivot < top_doc[pos - 1])) {
+                            top_sc[pos] = top_sc[pos - 1];
+                            top_doc[pos] = top_doc[pos - 1];
+                            pos = pos - 1;
+                        }
+                        top_sc[pos] = score;
+                        top_doc[pos] = pivot;
+                        threshold = top_sc[9];
+                    }
+                } else {
+                    // Advance any cursor strictly behind pivot using lower_bound
+                    if p0 < e0 && post_doc[p0] < pivot { p0 = lower_bound(&post_doc, p0, e0, pivot); }
+                    if p1 < e1 && post_doc[p1] < pivot { p1 = lower_bound(&post_doc, p1, e1, pivot); }
+                    if p2 < e2 && post_doc[p2] < pivot { p2 = lower_bound(&post_doc, p2, e2, pivot); }
+                }
+            }
+        }
+
+        let mut r: i64 = 0;
+        while r < 10 {
+            if top_sc[r] > 0 {
+                checksum = (checksum * 31 + top_doc[r] * 131 + top_sc[r]) & mod_mask;
+            }
+            r = r + 1;
+        }
+        q = q + 1;
+    }
+
+    println!("{} {}", post_doc.len(), checksum);
+}
+
+fn main() ~ Console {
+    run_wand();
+}

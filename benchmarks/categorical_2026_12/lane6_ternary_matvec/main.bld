@@ -1,0 +1,90 @@
+// Lane 6: AI / Zero-FP-Multiply Ternary (int2) Mamba-2 Shift-Add MatVec (BuildLang 2.0.0)
+// 256x256 2-bit packed ternary matrix (4 weights/byte) x 400 recurrent token steps.
+
+fn run_ternary_matvec() ~ Console {
+    let rows: i64 = 256;
+    let cols_packed: i64 = 64; // 64 bytes * 4 weights/byte = 256 cols
+    let mod_mask: i64 = 2147483647;
+
+    let mut weights: Vec<i64> = Vec::new();
+    let mut seed: i64 = 777888999;
+    let total_bytes = rows * cols_packed;
+    let mut b: i64 = 0;
+    while b < total_bytes {
+        let mut packed: i64 = 0;
+        let mut k: i64 = 0;
+        while k < 4 {
+            seed = (seed * 1103515245 + 12345) & mod_mask;
+            let code = (seed / 256) % 3; // 0 -> 0, 1 -> +1, 2 -> -1
+            packed = packed | (code << (k * 2));
+            k = k + 1;
+        }
+        weights.push(packed);
+        b = b + 1;
+    }
+
+    let mut x: Vec<i64> = Vec::new();
+    let mut state: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < rows {
+        x.push(((i * 37 + 13) & 511) - 256);
+        state.push(0);
+        i = i + 1;
+    }
+
+    let mut step: i64 = 0;
+    while step < 400 {
+        let mut r: i64 = 0;
+        while r < rows {
+            let row_off = r * cols_packed;
+            let mut acc: i64 = 0;
+            let mut cb: i64 = 0;
+            while cb < cols_packed {
+                let p = weights[row_off + cb];
+                let c0 = cb * 4;
+
+                let w0 = p & 3;
+                if w0 == 1 { acc = acc + x[c0]; }
+                else if w0 == 2 { acc = acc - x[c0]; }
+
+                let w1 = (p >> 2) & 3;
+                if w1 == 1 { acc = acc + x[c0 + 1]; }
+                else if w1 == 2 { acc = acc - x[c0 + 1]; }
+
+                let w2 = (p >> 4) & 3;
+                if w2 == 1 { acc = acc + x[c0 + 2]; }
+                else if w2 == 2 { acc = acc - x[c0 + 2]; }
+
+                let w3 = (p >> 6) & 3;
+                if w3 == 1 { acc = acc + x[c0 + 3]; }
+                else if w3 == 2 { acc = acc - x[c0 + 3]; }
+
+                cb = cb + 1;
+            }
+            // Shift-add recurrent state update (zero multiplies)
+            let s_prev = state[r];
+            let s_next = s_prev - (s_prev >> 3) + (acc >> 4);
+            state[r] = s_next;
+            r = r + 1;
+        }
+        r = 0;
+        while r < rows {
+            x[r] = ((state[r] ^ (step * 17 + r)) & 511) - 256;
+            r = r + 1;
+        }
+        step = step + 1;
+    }
+
+    let mut checksum: i64 = 0;
+    i = 0;
+    while i < rows {
+        let v = if state[i] < 0 { 0 - state[i] } else { state[i] };
+        checksum = (checksum * 31 + v) & mod_mask;
+        i = i + 1;
+    }
+    println!("{}", checksum);
+}
+
+fn main() ~ Console {
+    run_ternary_matvec();
+}

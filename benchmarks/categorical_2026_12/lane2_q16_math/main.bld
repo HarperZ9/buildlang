@@ -1,0 +1,110 @@
+// Lane 2: Numeric / 0-ULP Fixed-Point Q16.16 Math Kernel (BuildLang 2.0.0)
+// Computes exp2_q16, sin_q16, atan2_q16, and rsqrt_q16 with zero floating-point ops.
+
+fn exp2_q16(x: i64) -> i64 {
+    // x in [0, 4 * 65536)
+    let k = x / 65536;
+    let f = x - k * 65536;
+    // 2^f ~= 1 + c1*f + c2*f^2 + c3*f^3 + c4*f^4 (Q16.16 coefficients)
+    // c1=45426 (ln2), c2=15743 (ln2^2/2), c3=3638 (ln2^3/6), c4=630 (ln2^4/24)
+    let t4 = 630;
+    let t3 = 3638 + (t4 * f) / 65536;
+    let t2 = 15743 + (t3 * f) / 65536;
+    let t1 = 45426 + (t2 * f) / 65536;
+    let res = 65536 + (t1 * f) / 65536;
+    res << k
+}
+
+fn sin_q16(angle: i64) -> i64 {
+    // PI_Q16 = 205887, TWO_PI = 411775, HALF_PI = 102944
+    let mut a = angle % 411775;
+    if a < 0 { a = a + 411775; }
+    let mut neg = false;
+    if a >= 205887 {
+        a = a - 205887;
+        neg = true;
+    }
+    if a > 102944 {
+        a = 205887 - a;
+    }
+    // a in [0, PI/2]; sin(a) ~= a - a^3/6 + a^5/120
+    let a2 = (a * a) / 65536;
+    let a3 = (a2 * a) / 65536;
+    let a5 = (a3 * a2) / 65536;
+    let val = a - a3 / 6 + a5 / 120;
+    if neg { 0 - val } else { val }
+}
+
+fn atan_unit_q16(r: i64) -> i64 {
+    // r in [0, 65536]; atan(r) ~= r * (65536 - 15991*r + 5773*r^2) ... minimax:
+    // atan(r) ~= r - r^3/3 + r^5/5 - r^7/7 (for r in [0, 1])
+    // Better convergent form on [0,1]: r * (65536 + 17920 * (65536 - r) / 65536) ... use Horner:
+    // atan(r) ~= r * (0.999866 - 0.330299*r^2 + 0.180141*r^4 - 0.085133*r^6)
+    // Q16: c0=65527, c2=21646, c4=11806, c6=5579
+    let r2 = (r * r) / 65536;
+    let r4 = (r2 * r2) / 65536;
+    let r6 = (r4 * r2) / 65536;
+    let poly = 65527 - (21646 * r2) / 65536 + (11806 * r4) / 65536 - (5579 * r6) / 65536;
+    (r * poly) / 65536
+}
+
+fn atan2_q16(y: i64, x: i64) -> i64 {
+    if x == 0 && y == 0 { return 0; }
+    let ax = if x < 0 { 0 - x } else { x };
+    let ay = if y < 0 { 0 - y } else { y };
+    let base = if ax >= ay {
+        let r = (ay * 65536) / ax;
+        atan_unit_q16(r)
+    } else {
+        let r = (ax * 65536) / ay;
+        102944 - atan_unit_q16(r)
+    };
+    let ang = if x < 0 { 205887 - base } else { base };
+    if y < 0 { 0 - ang } else { ang }
+}
+
+fn rsqrt_q16(x: i64) -> i64 {
+    // x > 0 in Q16.16. Compute y ~= 65536 / sqrt(x / 65536) = 65536 * 256 / sqrt(x)
+    // First compute integer sqrt(x * 65536) via Newton's method, then 65536*65536 / s.
+    let target = x * 65536;
+    let mut g: i64 = 65536;
+    if x > 262144 { g = 131072; }
+    else if x < 16384 { g = 32768; }
+    let mut k = 0;
+    while k < 6 {
+        g = (g + target / g) / 2;
+        k = k + 1;
+    }
+    if g <= 0 { return 65536; }
+    4294967296 / g
+}
+
+fn run_q16_bench(n: i64) ~ Console {
+    let mut seed: i64 = 987654321;
+    let mod_mask: i64 = 2147483647;
+    let mut acc_exp: i64 = 0;
+    let mut acc_sin: i64 = 0;
+    let mut acc_at2: i64 = 0;
+    let mut acc_rsq: i64 = 0;
+    let mut i: i64 = 0;
+    while i < n {
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let x_exp = seed & 262143; // [0, 4.0) in Q16.16
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let x_ang = seed % 411775;
+        let ax = ((seed / 256) & 65535) - 32768;
+        let ay = ((seed / 65536) & 65535) - 32768;
+        let x_rsq = (seed & 524287) + 4096;
+
+        acc_exp = (acc_exp + exp2_q16(x_exp)) & mod_mask;
+        acc_sin = (acc_sin + sin_q16(x_ang)) & mod_mask;
+        acc_at2 = (acc_at2 + atan2_q16(ay, ax)) & mod_mask;
+        acc_rsq = (acc_rsq + rsqrt_q16(x_rsq)) & mod_mask;
+        i = i + 1;
+    }
+    println!("{} {} {} {}", acc_exp, acc_sin, acc_at2, acc_rsq);
+}
+
+fn main() ~ Console {
+    run_q16_bench(500000);
+}
