@@ -1,0 +1,278 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// E12: Virtual Bench for Unbuilt Instruments (BuildLang 2.0.0).
+// Clean-room deterministic fixed-point (Q16.16) bench simulating 3 instruments:
+//   1. optical_spectrometer: Planck blackbody continuum (Wien peak) + 4 Fraunhofer
+//      calibration lines (Ca-K 393, H-beta 486, Na-D 589, H-alpha 656 nm)
+//   2. lock_in_amplifier: Dual-phase quadrature demodulation recovering amplitude
+//      and phase at low SNR (-12.3 dB) with +12 dB out-of-band interferer
+//   3. magnetic_fluxgate_probe: Saturable ferromagnetic core 2nd-harmonic V2f
+//      response (zero-field null, odd symmetry, linear slope, saturation roll-off)
+//   4. 5/5 planted failing controls rejected fail-closed:
+//      -121 spectrometer cal drift, -122 invalid thermal/spectral domain,
+//      -123 lock-in noise-floor breakdown, -124 lock-in ref frequency mismatch,
+//      -125 fluxgate core saturation overload / zero-field offset fault
+// Zero external dependencies. <= 300 LOC, <= 50 LOC/fn, zero em-dashes.
+
+fn rdiv(num: i64, den: i64) -> i64 {
+    let half = den / 2;
+    if num >= 0 { (num + half) / den } else { 0 - ((0 - num + half) / den) }
+}
+
+fn iabs(x: i64) -> i64 { if x < 0 { 0 - x } else { x } }
+
+fn fnv1a_i64(state: u32, val: i64) -> u32 {
+    let x1 = state ^ ((val & 0xffffffff) as u32);
+    let m1 = (((x1 as u64) * 16777619) & 0xffffffff) as u32;
+    let x2 = m1 ^ (((val >> 32) & 0xffffffff) as u32);
+    (((x2 as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn isqrt64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x: i64 = 1;
+    let mut t: i64 = n;
+    while t > 0 { x = x << 1; t = t >> 2; }
+    loop {
+        let nx = (x + n / x) >> 1;
+        if nx >= x { return x; }
+        x = nx;
+    }
+}
+
+fn exp_q16(x_q16: i64) -> i64 {
+    let z_q16 = rdiv(x_q16 * 94548, 65536);
+    let k = rdiv(z_q16, 65536);
+    let u = (z_q16 - k * 65536) << 14;
+    let s30: i64 = 1073741824;
+    let mut acc: i64 = 16377;
+    acc = 165394 + rdiv(acc * u, s30);
+    acc = 1431680 + rdiv(acc * u, s30);
+    acc = 10327387 + rdiv(acc * u, s30);
+    acc = 59597083 + rdiv(acc * u, s30);
+    acc = 257941248 + rdiv(acc * u, s30);
+    acc = 744261118 + rdiv(acc * u, s30);
+    let m = 1073741824 + rdiv(acc * u, s30);
+    let shift = 14 - k;
+    if shift >= 0 { rdiv(m, 1 << shift) } else { m << (0 - shift) }
+}
+
+fn sin_q24(x_q24: i64) -> i64 {
+    let pi: i64 = 52707179;
+    let two_pi: i64 = 105414357;
+    let s24: i64 = 16777216;
+    let mut r = x_q24 % two_pi;
+    if r < 0 { r = r + two_pi; }
+    let mut sign: i64 = 1;
+    if r >= pi { r = r - pi; sign = -1; }
+    if r > 26353589 { r = pi - r; }
+    let t2 = rdiv(r * r, s24);
+    let mut acc = s24 - rdiv(t2, 72);
+    acc = s24 - rdiv(t2 * acc, 42 * s24);
+    acc = s24 - rdiv(t2 * acc, 20 * s24);
+    acc = s24 - rdiv(t2 * acc, 6 * s24);
+    let res = rdiv(r * acc, s24);
+    if sign > 0 { res } else { 0 - res }
+}
+
+fn q16_sin(x: i64) -> i64 { rdiv(sin_q24(x << 8), 256) }
+fn q16_cos(x: i64) -> i64 { rdiv(sin_q24((x << 8) + 26353589), 256) }
+
+fn q16_atan2(y: i64, x: i64) -> i64 {
+    if x == 0 && y == 0 { return 0; }
+    let s24: i64 = 16777216;
+    let ax = iabs(x);
+    let ay = iabs(y);
+    let u = if ay <= ax { rdiv(ay * s24, ax) } else { rdiv(ax * s24, ay) };
+    let mut v = u;
+    let mut base: i64 = 0;
+    if u > 6949350 { v = rdiv((u - s24) * s24, u + s24); base = 13176795; }
+    let v2 = rdiv(v * v, s24);
+    let mut acc = rdiv(s24, 9);
+    acc = rdiv(s24, 7) - rdiv(v2 * acc, s24);
+    acc = rdiv(s24, 5) - rdiv(v2 * acc, s24);
+    acc = rdiv(s24, 3) - rdiv(v2 * acc, s24);
+    acc = s24 - rdiv(v2 * acc, s24);
+    let ang = base + rdiv(v * acc, s24);
+    let mut a = if ay <= ax { ang } else { 26353589 - ang };
+    if x < 0 { a = 52707179 - a; }
+    if y < 0 { a = 0 - a; }
+    rdiv(a, 256)
+}
+
+fn planck_raw_q16(lam_nm: i64, temp_k: i64) -> i64 {
+    let x_q16 = rdiv(14387769 * 65536, lam_nm * temp_k);
+    let ex = exp_q16(x_q16);
+    if ex <= 65536 { return 0; }
+    let r = rdiv(500 * 65536, lam_nm);
+    let r2 = rdiv(r * r, 65536);
+    let r4 = rdiv(r2 * r2, 65536);
+    let r5 = rdiv(r4 * r, 65536);
+    rdiv(r5 * 16777216, ex - 65536)
+}
+
+fn fraunhofer_trans_q16(lam_nm: i64, shift_nm: i64) -> i64 {
+    let centers: Vec<i64> = vec![393, 486, 589, 656];
+    let depths: Vec<i64> = vec![47186, 38011, 42598, 40632];
+    let mut trans: i64 = 65536;
+    let mut i: usize = 0;
+    while i < 4 {
+        let dl = lam_nm - (centers[i] + shift_nm);
+        let dip = rdiv(depths[i] * 4, 4 + dl * dl);
+        trans = rdiv(trans * (65536 - dip), 65536);
+        i = i + 1;
+    }
+    trans
+}
+
+fn optical_spectrometer(temp_k: i64, shift_nm: i64, max_drift_nm: i64) -> (i64, i64, u32) {
+    if temp_k < 1000 || temp_k > 20000 { return (-122, 0, 0); }
+    let ref_500 = planck_raw_q16(500, 5778);
+    let mut best_lam: i64 = 350;
+    let mut best_val: i64 = -1;
+    let mut lam: i64 = 350;
+    while lam <= 750 {
+        let b = rdiv(planck_raw_q16(lam, temp_k) * 65536, ref_500);
+        if b > best_val { best_val = b; best_lam = lam; }
+        lam = lam + 1;
+    }
+    let wien_ref = rdiv(2897772, temp_k);
+    if iabs(best_lam - wien_ref) > 2 { return (-122, best_lam, 0); }
+    let lines: Vec<i64> = vec![393, 486, 589, 656];
+    let mut h: u32 = fnv1a_i64(2166136261, best_lam);
+    let mut i: usize = 0;
+    while i < 4 {
+        let nom = lines[i];
+        let mut min_lam = nom - 8;
+        let mut min_t: i64 = 65537;
+        let mut s = nom - 8;
+        while s <= nom + 8 {
+            let tr = fraunhofer_trans_q16(s, shift_nm);
+            if tr < min_t { min_t = tr; min_lam = s; }
+            s = s + 1;
+        }
+        if iabs(min_lam - nom) > max_drift_nm { return (-121, min_lam, 0); }
+        h = fnv1a_i64(fnv1a_i64(h, min_lam), min_t);
+        i = i + 1;
+    }
+    (0, best_lam, h)
+}
+
+fn lock_in_amplifier(
+    amp_q16: i64, phi_q16: i64, int_q16: i64, noise_q16: i64, sig_cyc: i64, ref_cyc: i64
+) -> (i64, i64, i64) {
+    if sig_cyc <= 0 || ref_cyc != sig_cyc { return (-124, 0, 0); }
+    let n_samp: i64 = 256;
+    let mut prng: i64 = 1234567;
+    let mut raw: Vec<i64> = Vec::new();
+    let mut mean_acc: i64 = 0;
+    let mut k: i64 = 0;
+    while k < n_samp {
+        prng = (prng * 1103515245 + 12345) & 2147483647;
+        let v = ((prng % 65536) * 2) - 65536;
+        raw.push(v);
+        mean_acc = mean_acc + v;
+        k = k + 1;
+    }
+    let mean_v = rdiv(mean_acc, n_samp);
+    let mut acc_i: i64 = 0;
+    let mut acc_q: i64 = 0;
+    let mut n: i64 = 0;
+    while n < n_samp {
+        let th_q24 = rdiv(105414357 * sig_cyc * n, n_samp);
+        let th_q16 = rdiv(th_q24, 256);
+        let s_sig = rdiv(amp_q16 * q16_cos(th_q16 + phi_q16), 65536);
+        let s_int = rdiv(int_q16 * q16_cos(3 * th_q16 + 45875), 65536);
+        let s_noi = rdiv(noise_q16 * (raw[n as usize] - mean_v), 65536);
+        let s = s_sig + s_int + s_noi;
+        acc_i = acc_i + rdiv(s * rdiv(sin_q24(th_q24 + 26353589), 256), 65536);
+        acc_q = acc_q - rdiv(s * rdiv(sin_q24(th_q24), 256), 65536);
+        n = n + 1;
+    }
+    let iq_i = rdiv(2 * acc_i, n_samp);
+    let iq_q = rdiv(2 * acc_q, n_samp);
+    let r_hat = isqrt64(iq_i * iq_i + iq_q * iq_q);
+    let ph_hat = q16_atan2(iq_q, iq_i);
+    if iabs(r_hat - amp_q16) > 3277 || iabs(ph_hat - phi_q16) > 3932 {
+        return (-123, r_hat, ph_hat);
+    }
+    (0, r_hat, ph_hat)
+}
+
+fn fluxgate_v2f_q16(b_ext_q16: i64, hd_q16: i64, offset_q16: i64) -> i64 {
+    let n_pts: i64 = 64;
+    let mut acc: i64 = 0;
+    let mut n: i64 = 0;
+    while n < n_pts {
+        let th_q24 = rdiv(105414357 * n, n_pts);
+        let s_th = rdiv(sin_q24(th_q24), 256);
+        let c_th = rdiv(sin_q24(th_q24 + 26353589), 256);
+        let s_2th = rdiv(sin_q24(2 * th_q24), 256);
+        let h_q16 = b_ext_q16 + offset_q16 + rdiv(hd_q16 * s_th, 65536);
+        let d_q16 = 65536 + rdiv(h_q16 * h_q16, 65536);
+        let sq = isqrt64(d_q16 << 16);
+        let d32_q16 = rdiv(d_q16 * sq, 65536);
+        let mp_q16 = rdiv(4294967296, d32_q16);
+        let v_q16 = rdiv(rdiv(hd_q16 * c_th, 65536) * mp_q16, 65536);
+        acc = acc + rdiv(v_q16 * s_2th, 65536);
+        n = n + 1;
+    }
+    rdiv(2 * acc, n_pts)
+}
+
+fn magnetic_fluxgate_probe(b_test_q16: i64, offset_q16: i64, b_sat_lim: i64) -> (i64, i64, u32) {
+    if iabs(b_test_q16) > b_sat_lim { return (-125, 0, 0); }
+    let hd: i64 = 262144;
+    let v0 = fluxgate_v2f_q16(0, hd, offset_q16);
+    if iabs(v0) > 4 { return (-125, v0, 0); }
+    let vp2 = fluxgate_v2f_q16(13107, hd, offset_q16);
+    let vm2 = fluxgate_v2f_q16(-13107, hd, offset_q16);
+    let vp4 = fluxgate_v2f_q16(26214, hd, offset_q16);
+    let vsat_peak = fluxgate_v2f_q16(163840, hd, offset_q16);
+    let vsat_roll = fluxgate_v2f_q16(262144, hd, offset_q16);
+    if vp2 + vm2 != 0 { return (-125, vp2, 0); }
+    if iabs(vp2 - (-6859)) > 32 || iabs(vp4 - (-13650)) > 64 { return (-125, vp4, 0); }
+    if iabs(vsat_roll) >= iabs(vsat_peak) { return (-125, vsat_roll, 0); }
+    let vt = fluxgate_v2f_q16(b_test_q16, hd, offset_q16);
+    let mut h: u32 = fnv1a_i64(2166136261, vp2);
+    h = fnv1a_i64(fnv1a_i64(fnv1a_i64(h, vp4), vsat_peak), vsat_roll);
+    (0, vt, h)
+}
+
+fn verify_planted_controls() -> i64 {
+    let (rc1, _, _) = optical_spectrometer(5778, 3, 1);
+    if rc1 != -121 { return 11; }
+    let (rc2, _, _) = optical_spectrometer(0, 0, 1);
+    if rc2 != -122 { return 12; }
+    let (rc3, _, _) = lock_in_amplifier(65536, 39322, 262144, 1638400, 16, 16);
+    if rc3 != -123 { return 13; }
+    let (rc4, _, _) = lock_in_amplifier(65536, 39322, 262144, 65536, 16, 17);
+    if rc4 != -124 { return 14; }
+    let (rc5a, _, _) = magnetic_fluxgate_probe(229376, 0, 98304);
+    let (rc5b, _, _) = magnetic_fluxgate_probe(13107, 4096, 98304);
+    if rc5a != -125 || rc5b != -125 { return 15; }
+    0
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let (rc_s, wien_nm, h_s) = optical_spectrometer(5778, 0, 1);
+    if rc_s != 0 { return 1; }
+    let (rc_l, r_hat, ph_hat) = lock_in_amplifier(65536, 39322, 262144, 65536, 16, 16);
+    if rc_l != 0 { return 2; }
+    let (rc_f, v2f_t, h_f) = magnetic_fluxgate_probe(13107, 0, 98304);
+    if rc_f != 0 { return 3; }
+    let ctrl_rc = verify_planted_controls();
+    if ctrl_rc != 0 { return ctrl_rc; }
+    let bench_hash = fnv1a_i64(fnv1a_i64(h_s ^ h_f, r_hat), v2f_t);
+    println!(
+        "PASS: virtual_bench_unbuilt_instruments green (instruments=3 wien_nm={} lockin_R={} lockin_phi={} fluxgate_v2f={} hash={} controls=5/5)",
+        wien_nm, r_hat, ph_hat, v2f_t, bench_hash
+    );
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 { println!("FAIL: E12 self_test rc={}", rc); }
+}
