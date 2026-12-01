@@ -4,7 +4,7 @@
 // Antigravity Downloads + Desktop Hot Signal Query & Index Kernel (BuildLang 2.0.0)
 // Provides deterministic FNV-1a-64 pointer hashing, deduplication byte conservation,
 // 4-drive free-space floor enforcement, semantic signal scoring, and inverted-index
-// query ranking for C:/dev/state/antigravity-bdb/downloads_hot_signal.qdb.
+// query ranking for downloads_hot_signal.qdb.
 
 fn fnv1a_byte(h: i64, b: i64) -> i64 {
     let x = h ^ b;
