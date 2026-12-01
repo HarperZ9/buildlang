@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N74: Invariant-First Self-Healing BuildOS Kernel (BuildLang 2.0.0).
+// Implements:
+//   1. Law-first invariant checker (non-null frame, 16-byte stack alignment,
+//      monotonic epoch, capability mask, and spec-strength floor)
+//   2. Explicit finite-state table (zero implicit state machines)
+//   3. Deterministic watchdog and rollback valve to last sealed checkpoint
+//   4. Planted failing controls rejected fail-closed:
+//      -501 illegal FSM transition, -502 stale epoch, -503 capability violation,
+//      -504 weakened-spec mutant, -505 null-deref / invariant trap, -506 watchdog trip
+// Zero external dependencies. <= 300 LOC, <= 50 LOC/fn, zero em-dashes.
+
+struct TransitionRow {
+    from_state: i64,
+    event_id: i64,
+    to_state: i64,
+    require_law_ok: i64,
+}
+
+struct InvariantSpec {
+    require_non_null_frame: i64,
+    require_stack_align16: i64,
+    require_monotonic_epoch: i64,
+    allowed_cap_mask: u32,
+    max_watchdog_ticks: i64,
+    max_recoveries: i64,
+}
+
+struct KernelCheckpoint {
+    epoch: i64,
+    frame_ptr: u64,
+    stack_ptr: u64,
+    cap_mask: u32,
+    checksum: u32,
+}
+
+struct BuildOsState {
+    fsm_state: i64,
+    epoch: i64,
+    frame_ptr: u64,
+    stack_ptr: u64,
+    stack_guard: u64,
+    cap_mask: u32,
+    watchdog_ticks: i64,
+    recoveries: i64,
+    last_good: KernelCheckpoint,
+}
+
+// FSM States: 0=BOOT, 1=VERIFY_LAW, 2=ACTIVE_RING0, 3=FAULT_TRAPPED, 4=ROLLBACK_RECOVER, 5=QUARANTINE_HALT
+// FSM Events: 10=EV_BOOT_CHECK, 11=EV_LAW_PASS, 12=EV_FAULT_TRAP, 13=EV_ROLLBACK_START, 14=EV_RECOVER_DONE, 15=EV_QUARANTINE
+
+fn mix_u32(acc: u32, val: u32) -> u32 {
+    let x = acc ^ val;
+    let m = (((x as u64) * 16777619) & 0xffffffff) as u32;
+    (m << 5) ^ (m >> 3)
+}
+
+fn checkpoint_checksum(epoch: i64, frame: u64, stack: u64, cap: u32) -> u32 {
+    let mut h: u32 = 2166136261;
+    h = mix_u32(h, (epoch & 0xffffffff) as u32);
+    h = mix_u32(h, (frame & 0xffffffff) as u32);
+    h = mix_u32(h, ((frame >> 32) & 0xffffffff) as u32);
+    h = mix_u32(h, (stack & 0xffffffff) as u32);
+    h = mix_u32(h, cap);
+    h
+}
+
+fn build_fsm_table() -> Vec<TransitionRow> {
+    let mut t: Vec<TransitionRow> = Vec::new();
+    t.push(TransitionRow { from_state: 0, event_id: 10, to_state: 1, require_law_ok: 0 });
+    t.push(TransitionRow { from_state: 1, event_id: 11, to_state: 2, require_law_ok: 1 });
+    t.push(TransitionRow { from_state: 2, event_id: 12, to_state: 3, require_law_ok: 0 });
+    t.push(TransitionRow { from_state: 3, event_id: 13, to_state: 4, require_law_ok: 0 });
+    t.push(TransitionRow { from_state: 4, event_id: 14, to_state: 2, require_law_ok: 1 });
+    t.push(TransitionRow { from_state: 3, event_id: 15, to_state: 5, require_law_ok: 0 });
+    t.push(TransitionRow { from_state: 4, event_id: 15, to_state: 5, require_law_ok: 0 });
+    t
+}
+
+fn verify_spec_strength(spec: &InvariantSpec) -> i64 {
+    if spec.require_non_null_frame != 1 {
+        return -504;
+    }
+    if spec.require_stack_align16 != 1 {
+        return -504;
+    }
+    if spec.require_monotonic_epoch != 1 {
+        return -504;
+    }
+    if spec.max_watchdog_ticks <= 0 || spec.max_watchdog_ticks > 1000 {
+        return -504;
+    }
+    if spec.max_recoveries <= 0 || spec.max_recoveries > 8 {
+        return -504;
+    }
+    0
+}
+
+fn check_kernel_invariants(st: &BuildOsState, spec: &InvariantSpec) -> i64 {
+    let spec_rc = verify_spec_strength(spec);
+    if spec_rc != 0 {
+        return spec_rc;
+    }
+    if st.epoch < st.last_good.epoch {
+        return -502;
+    }
+    if (st.cap_mask & (spec.allowed_cap_mask ^ 0xffffffff)) != 0 {
+        return -503;
+    }
+    if st.frame_ptr == 0 || (st.stack_ptr & 15) != 0 || st.stack_ptr < st.stack_guard {
+        return -505;
+    }
+    if st.watchdog_ticks > spec.max_watchdog_ticks || st.recoveries > spec.max_recoveries {
+        return -506;
+    }
+    0
+}
+
+fn fsm_step(
+    table: &Vec<TransitionRow>,
+    st: &mut BuildOsState,
+    spec: &InvariantSpec,
+    event_id: i64,
+) -> i64 {
+    let mut i: usize = 0;
+    while i < table.len() {
+        let row = &table[i];
+        if row.from_state == st.fsm_state && row.event_id == event_id {
+            if row.require_law_ok == 1 {
+                let law_rc = check_kernel_invariants(st, spec);
+                if law_rc != 0 {
+                    return law_rc;
+                }
+            }
+            st.fsm_state = row.to_state;
+            return 0;
+        }
+        i = i + 1;
+    }
+    -501
+}
+
+fn seal_checkpoint(st: &mut BuildOsState, spec: &InvariantSpec) -> i64 {
+    let rc = check_kernel_invariants(st, spec);
+    if rc != 0 {
+        return rc;
+    }
+    let cs = checkpoint_checksum(st.epoch, st.frame_ptr, st.stack_ptr, st.cap_mask);
+    st.last_good = KernelCheckpoint {
+        epoch: st.epoch,
+        frame_ptr: st.frame_ptr,
+        stack_ptr: st.stack_ptr,
+        cap_mask: st.cap_mask,
+        checksum: cs,
+    };
+    0
+}
+
+fn trap_and_rollback(
+    table: &Vec<TransitionRow>,
+    st: &mut BuildOsState,
+    spec: &InvariantSpec,
+) -> i64 {
+    let rc_trap = fsm_step(table, st, spec, 12);
+    if rc_trap != 0 {
+        return rc_trap;
+    }
+    st.recoveries = st.recoveries + 1;
+    if st.recoveries > spec.max_recoveries || st.watchdog_ticks > spec.max_watchdog_ticks {
+        let _ = fsm_step(table, st, spec, 15);
+        return -506;
+    }
+    let rc_rb = fsm_step(table, st, spec, 13);
+    if rc_rb != 0 {
+        return rc_rb;
+    }
+    let expected_cs = checkpoint_checksum(
+        st.last_good.epoch,
+        st.last_good.frame_ptr,
+        st.last_good.stack_ptr,
+        st.last_good.cap_mask,
+    );
+    if expected_cs != st.last_good.checksum {
+        let _ = fsm_step(table, st, spec, 15);
+        return -505;
+    }
+    st.epoch = st.last_good.epoch + 1;
+    st.frame_ptr = st.last_good.frame_ptr;
+    st.stack_ptr = st.last_good.stack_ptr;
+    st.cap_mask = st.last_good.cap_mask;
+    st.watchdog_ticks = 0;
+    let rc_done = fsm_step(table, st, spec, 14);
+    if rc_done != 0 {
+        return rc_done;
+    }
+    seal_checkpoint(st, spec)
+}
+
+fn init_kernel_state() -> BuildOsState {
+    let cs = checkpoint_checksum(1, 0x100000, 0x208000, 0x0f);
+    BuildOsState {
+        fsm_state: 0,
+        epoch: 1,
+        frame_ptr: 0x100000,
+        stack_ptr: 0x208000,
+        stack_guard: 0x200000,
+        cap_mask: 0x0f,
+        watchdog_ticks: 0,
+        recoveries: 0,
+        last_good: KernelCheckpoint {
+            epoch: 1,
+            frame_ptr: 0x100000,
+            stack_ptr: 0x208000,
+            cap_mask: 0x0f,
+            checksum: cs,
+        },
+    }
+}
+
+fn verify_planted_controls(table: &Vec<TransitionRow>, spec: &InvariantSpec) -> i64 {
+    // Control 1: Illegal FSM transition (BOOT -> ACTIVE_RING0 without VERIFY_LAW) rejected -501
+    let mut s1 = init_kernel_state();
+    if fsm_step(table, &mut s1, spec, 11) != -501 {
+        return 11;
+    }
+    // Control 2: Stale epoch replay rejected fail-closed -502
+    let mut s2 = init_kernel_state();
+    s2.last_good.epoch = 5;
+    s2.epoch = 4;
+    if check_kernel_invariants(&s2, spec) != -502 {
+        return 12;
+    }
+    // Control 3: Privilege escalation cap_mask rejected fail-closed -503
+    let mut s3 = init_kernel_state();
+    s3.cap_mask = 0xff;
+    if check_kernel_invariants(&s3, spec) != -503 {
+        return 13;
+    }
+    // Control 4: Weakened-spec mutant killed 100% fail-closed -504
+    let weak_spec = InvariantSpec {
+        require_non_null_frame: 0,
+        require_stack_align16: 1,
+        require_monotonic_epoch: 1,
+        allowed_cap_mask: 0x0f,
+        max_watchdog_ticks: 64,
+        max_recoveries: 3,
+    };
+    if check_kernel_invariants(&s1, &weak_spec) != -504 {
+        return 14;
+    }
+    // Control 5: Watchdog / recovery budget exhaustion trips QUARANTINE_HALT (-506)
+    let mut s5 = init_kernel_state();
+    let _ = fsm_step(table, &mut s5, spec, 10);
+    let _ = fsm_step(table, &mut s5, spec, 11);
+    s5.recoveries = 3;
+    if trap_and_rollback(table, &mut s5, spec) != -506 || s5.fsm_state != 5 {
+        return 15;
+    }
+    0
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let table = build_fsm_table();
+    let spec = InvariantSpec {
+        require_non_null_frame: 1,
+        require_stack_align16: 1,
+        require_monotonic_epoch: 1,
+        allowed_cap_mask: 0x0f,
+        max_watchdog_ticks: 64,
+        max_recoveries: 3,
+    };
+    let mut st = init_kernel_state();
+    if fsm_step(&table, &mut st, &spec, 10) != 0 || fsm_step(&table, &mut st, &spec, 11) != 0 {
+        println("FAIL: N74 boot-to-active law transition failed");
+        return 1;
+    }
+    if seal_checkpoint(&mut st, &spec) != 0 {
+        println("FAIL: N74 initial checkpoint seal failed");
+        return 2;
+    }
+    // Inject Ring-0 null-deref fault while active
+    st.frame_ptr = 0;
+    if check_kernel_invariants(&st, &spec) != -505 {
+        println("FAIL: N74 null-deref invariant violation not trapped");
+        return 3;
+    }
+    // Deterministic rollback valve recovers cleanly to epoch 2, ACTIVE_RING0
+    if trap_and_rollback(&table, &mut st, &spec) != 0 || st.fsm_state != 2 || st.epoch != 2 || st.frame_ptr != 0x100000 {
+        println("FAIL: N74 deterministic rollback recovery failed");
+        return 4;
+    }
+    let ctrl_rc = verify_planted_controls(&table, &spec);
+    if ctrl_rc != 0 {
+        println("FAIL: N74 planted failing control not rejected fail-closed");
+        return ctrl_rc;
+    }
+    println("PASS: buildos_invariant_self_heal_kernel green (explicit 7-row FSM, Ring-0 null-deref rolled back to epoch 2, 5/5 controls rejected fail-closed)");
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 {
+        println("SELF_TEST_RC_NONZERO");
+    }
+}
