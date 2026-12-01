@@ -1,0 +1,1910 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "aaa90b670babd8abdb413df9b024139519b3a70e0d86c85c7109b0ca2dbf651d",
+  "mir_after_sha256": "b23c429bb57e9270b31dd81c3e1e4ee33294067c96cf3280ffaaaf0723210b7e",
+  "functions_visited": 45,
+  "rewrites_applied": 51,
+  "total_cost_before": 82,
+  "total_cost_after": 3,
+  "verified": true,
+  "steps": [
+    {
+      "function": "fwht_inplace",
+      "block_id": 8,
+      "stmt_index": 4,
+      "dest_local": 14,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 6
+          },
+          "right": {
+            "Local": 8
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 10,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 6
+              },
+              "right": {
+                "Local": 8
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "fwht_inplace",
+      "block_id": 8,
+      "stmt_index": 6,
+      "dest_local": 16,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 11,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "fwht_inplace",
+      "block_id": 8,
+      "stmt_index": 10,
+      "dest_local": 20,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 11,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "fwht_inplace",
+      "block_id": 8,
+      "stmt_index": 11,
+      "dest_local": 21,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 6
+          },
+          "right": {
+            "Local": 8
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 10,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 6
+              },
+              "right": {
+                "Local": 8
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "fwht_inplace",
+      "block_id": 10,
+      "stmt_index": 2,
+      "dest_local": 24,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 6
+          },
+          "right": {
+            "Local": 8
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 10,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 6
+              },
+              "right": {
+                "Local": 8
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "fwht_inplace",
+      "block_id": 10,
+      "stmt_index": 3,
+      "dest_local": 25,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 10
+          },
+          "right": {
+            "Local": 2
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 15,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 10
+              },
+              "right": {
+                "Local": 2
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_fwht_kernel",
+      "block_id": 4,
+      "stmt_index": 5,
+      "dest_local": 15,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 14
+          },
+          "right": {
+            "Int": [
+              16,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 14
+          },
+          "right": {
+            "Int": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 5,
+      "stmt_index": 4,
+      "dest_local": 13,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 7
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 7
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 5,
+      "stmt_index": 6,
+      "dest_local": 15,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 11,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 5,
+      "stmt_index": 9,
+      "dest_local": 18,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 7
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 7
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 7,
+      "stmt_index": 1,
+      "dest_local": 25,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 7
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 7
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 10,
+      "stmt_index": 4,
+      "dest_local": 33,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 27
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 29,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 27
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 10,
+      "stmt_index": 6,
+      "dest_local": 35,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 31,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 10,
+      "stmt_index": 9,
+      "dest_local": 38,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 27
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 29,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 27
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "rb_gs_smooth",
+      "block_id": 12,
+      "stmt_index": 1,
+      "dest_local": 45,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 27
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 29,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 27
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "poisson_max_residual",
+      "block_id": 2,
+      "stmt_index": 4,
+      "dest_local": 12,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 6
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 8,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 6
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "poisson_max_residual",
+      "block_id": 2,
+      "stmt_index": 6,
+      "dest_local": 14,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "poisson_max_residual",
+      "block_id": 2,
+      "stmt_index": 9,
+      "dest_local": 17,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 6
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 8,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 6
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "poisson_max_residual",
+      "block_id": 2,
+      "stmt_index": 11,
+      "dest_local": 19,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "poisson_max_residual",
+      "block_id": 2,
+      "stmt_index": 15,
+      "dest_local": 23,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 2
+          },
+          "right": {
+            "Local": 6
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 8,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 6
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 2,
+      "stmt_index": 6,
+      "dest_local": 15,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 6
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 7,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 6
+              },
+              "right": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I32",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 2,
+      "stmt_index": 7,
+      "dest_local": 16,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 3
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 9,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 3
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 2,
+      "stmt_index": 10,
+      "dest_local": 19,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 6
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 7,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 6
+              },
+              "right": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I32",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 2,
+      "stmt_index": 11,
+      "dest_local": 20,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 4
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 12,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 4
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 8,
+      "stmt_index": 4,
+      "dest_local": 31,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 14
+          },
+          "right": {
+            "Local": 25
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 27,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 14
+              },
+              "right": {
+                "Local": 25
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 8,
+      "stmt_index": 6,
+      "dest_local": 33,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 28,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 8,
+      "stmt_index": 9,
+      "dest_local": 36,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 14
+          },
+          "right": {
+            "Local": 25
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 27,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 14
+              },
+              "right": {
+                "Local": 25
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 8,
+      "stmt_index": 11,
+      "dest_local": 38,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 28,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 8,
+      "stmt_index": 15,
+      "dest_local": 42,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 14
+          },
+          "right": {
+            "Local": 25
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 27,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 14
+              },
+              "right": {
+                "Local": 25
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 13,
+      "stmt_index": 1,
+      "dest_local": 53,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 22
+          },
+          "right": {
+            "Local": 18
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 50,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 22
+              },
+              "right": {
+                "Local": 18
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 16,
+      "stmt_index": 5,
+      "dest_local": 61,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 2
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 59,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 2
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 16,
+      "stmt_index": 10,
+      "dest_local": 66,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 2
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 59,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 2
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 18,
+      "stmt_index": 1,
+      "dest_local": 72,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 22
+          },
+          "right": {
+            "Local": 54
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 70,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 22
+              },
+              "right": {
+                "Local": 54
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 23,
+      "stmt_index": 9,
+      "dest_local": 96,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 3
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 89,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 3
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 23,
+      "stmt_index": 12,
+      "dest_local": 99,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 88
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 95,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 88
+              },
+              "right": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I32",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 23,
+      "stmt_index": 13,
+      "dest_local": 100,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 4
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 92,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 4
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 26,
+      "stmt_index": 6,
+      "dest_local": 111,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 102
+          },
+          "right": {
+            "Local": 103
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 107,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 102
+              },
+              "right": {
+                "Local": 103
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 26,
+      "stmt_index": 8,
+      "dest_local": 113,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 108,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 28,
+      "stmt_index": 1,
+      "dest_local": 118,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 108,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 28,
+      "stmt_index": 4,
+      "dest_local": 121,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 108,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 28,
+      "stmt_index": 5,
+      "dest_local": 122,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 94
+          },
+          "right": {
+            "Local": 105
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 117,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 94
+              },
+              "right": {
+                "Local": 105
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "multigrid_vcycle_step",
+      "block_id": 32,
+      "stmt_index": 2,
+      "dest_local": 132,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 94
+          },
+          "right": {
+            "Local": 106
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 124,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 94
+              },
+              "right": {
+                "Local": 106
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "tropical_viterbi_decode",
+      "block_id": 21,
+      "stmt_index": 7,
+      "dest_local": 57,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 56
+          },
+          "right": {
+            "Int": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 56
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "tropical_viterbi_decode",
+      "block_id": 37,
+      "stmt_index": 0,
+      "dest_local": 84,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 32
+          },
+          "index": {
+            "Local": 80
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 82,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 32
+              },
+              "index": {
+                "Local": 80
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 2,
+      "stmt_index": 0,
+      "dest_local": 5,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 1
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 3,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 1
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 14,
+      "stmt_index": 0,
+      "dest_local": 18,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 14
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 16,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 14
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 20,
+      "stmt_index": 0,
+      "dest_local": 25,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 21
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 23,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 21
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 28,
+      "stmt_index": 5,
+      "dest_local": 39,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 38
+          },
+          "right": {
+            "Int": [
+              16,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 38
+          },
+          "right": {
+            "Int": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 33,
+      "stmt_index": 0,
+      "dest_local": 49,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 15
+          },
+          "field_name": "checksum"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 47,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 15
+              },
+              "field_name": "checksum"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 39,
+      "stmt_index": 0,
+      "dest_local": 56,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 52
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 54,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 52
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 45,
+      "stmt_index": 0,
+      "dest_local": 64,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 60
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 62,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 60
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "16018123d96b717c2513e6b02e3619d03e388e94669d1ae49bd963e3a7d0b3f7"
+}
