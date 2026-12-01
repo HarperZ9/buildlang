@@ -327,6 +327,8 @@ pub struct MirLowerer<'ctx> {
     /// Const name -> evaluated literal value, collected in a pre-pass so
     /// that const identifiers used as array lengths (`[T; MAX_DIMS]`) resolve.
     pub(crate) const_values: HashMap<Arc<str>, MirConst>,
+    /// Active const-generic parameter values during monomorphization (e.g. `N -> 4usize`).
+    pub(crate) const_param_values: HashMap<Arc<str>, MirConst>,
     /// MIR-level names (as they appear in `MirType::Struct`, i.e. already
     /// module-prefixed for items inside inline `mod` blocks) of every
     /// non-generic `#[linear]` struct/enum, populated during the collection
@@ -566,6 +568,7 @@ impl<'ctx> MirLowerer<'ctx> {
             fn_returns_char: std::collections::HashSet::new(),
             fn_returns_char_vec: std::collections::HashSet::new(),
             const_values: HashMap::new(),
+            const_param_values: HashMap::new(),
             linear_type_names: HashSet::new(),
             repr_c_structs: HashSet::new(),
             multi_fns: HashMap::new(),
@@ -654,6 +657,7 @@ impl<'ctx> MirLowerer<'ctx> {
             fn_returns_char: std::collections::HashSet::new(),
             fn_returns_char_vec: std::collections::HashSet::new(),
             const_values: HashMap::new(),
+            const_param_values: HashMap::new(),
             linear_type_names: HashSet::new(),
             repr_c_structs: HashSet::new(),
             multi_fns: HashMap::new(),
@@ -2346,9 +2350,14 @@ impl<'ctx> MirLowerer<'ctx> {
                 }
             })
             .collect();
+        let has_const_params = f
+            .generics
+            .params
+            .iter()
+            .any(|p| matches!(p.kind, ast::GenericParamKind::Const { .. }));
         MultiFnSig {
             slots,
-            is_generic: !type_param_names.is_empty(),
+            is_generic: !type_param_names.is_empty() || has_const_params,
         }
     }
 

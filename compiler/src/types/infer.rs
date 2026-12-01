@@ -3095,12 +3095,10 @@ impl<'ctx> TypeInfer<'ctx> {
                 }
                 _ => None,
             },
-            ExprKind::Ident(ident) => {
-                // Check if it's a const variable in scope
-                // For now, we don't support const lookup
-                let _ = ident;
-                None
-            }
+            ExprKind::Ident(ident) => self.ctx.lookup_const_usize(ident.name.as_ref()),
+            ExprKind::Path(path) if path.is_simple() => path
+                .last_ident()
+                .and_then(|id| self.ctx.lookup_const_usize(id.name.as_ref())),
             ExprKind::Binary { op, left, right } => {
                 let left_val = self.eval_const_expr(left)?;
                 let right_val = self.eval_const_expr(right)?;
@@ -9357,9 +9355,26 @@ impl<'ctx> TypeInfer<'ctx> {
             }
             ast::TypeKind::Array { elem, len } => {
                 let elem_ty = self.lower_type(elem);
-                // Evaluate const length
-                let size = self.eval_const_expr(len).unwrap_or(0);
-                Ty::array(elem_ty, size)
+                if let Some(size) = self.eval_const_expr(len) {
+                    Ty::array(elem_ty, size)
+                } else {
+                    let const_param_name = match &len.kind {
+                        ExprKind::Ident(id) => Some(id.name.as_ref()),
+                        ExprKind::Path(p) if p.is_simple() => {
+                            p.last_ident().map(|id| id.name.as_ref())
+                        }
+                        _ => None,
+                    };
+                    if let Some(name) = const_param_name {
+                        if self.ctx.lookup_const_param(name).is_some() {
+                            return Ty::with_annotations(
+                                TyKind::Array(Box::new(elem_ty), 0),
+                                vec![Arc::from(format!("ConstLenParam:{}", name))],
+                            );
+                        }
+                    }
+                    Ty::array(elem_ty, 0)
+                }
             }
             ast::TypeKind::Slice(elem) => Ty::slice(self.lower_type(elem)),
             ast::TypeKind::Ref {

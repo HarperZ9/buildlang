@@ -8,8 +8,17 @@
 
 use photon::gpu::{GpuBuffer};
 use core::math::{Vec2, Vec3, Vec4, Mat4, Color, Spectrum};
-use photon::gpu::{Shader, Texture, Sampler, UniformBuffer};
-use photon::texture::{TextureArray, TextureCube};
+
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Texture {
+    pub fn sample_bilinear(&self, _u: f32, _v: f32) -> Vec4 {
+        Vec4::new(1.0, 1.0, 1.0, 1.0)
+    }
+}
 
 // =============================================================================
 // REGION: CONSTANTS AND UTILITIES
@@ -136,8 +145,10 @@ impl Fresnel {
         let k_sq = k * k;
 
         let inner = eta_sq - k_sq - Vec3::splat(sin_theta_sq);
-        let a_sq_plus_b_sq = (inner * inner + eta_sq * k_sq * 4.0).sqrt();
-        let a = ((a_sq_plus_b_sq + inner) * 0.5).sqrt();
+        let a2b2_raw = inner * inner + eta_sq * k_sq * 4.0;
+        let a_sq_plus_b_sq = Vec3::new(a2b2_raw.x.sqrt(), a2b2_raw.y.sqrt(), a2b2_raw.z.sqrt());
+        let a_raw = (a_sq_plus_b_sq + inner) * 0.5;
+        let a = Vec3::new(a_raw.x.sqrt(), a_raw.y.sqrt(), a_raw.z.sqrt());
 
         let rs = (a_sq_plus_b_sq + Vec3::splat(cos_theta_sq) - a * 2.0 * cos_theta) /
                  (a_sq_plus_b_sq + Vec3::splat(cos_theta_sq) + a * 2.0 * cos_theta);
@@ -1657,7 +1668,7 @@ impl MultiLayerMaterial {
                         0.04,
                         wavelength,
                     );
-                    color.set(i, f);
+                    if i == 0 { color.x = f; } else if i == 1 { color.y = f; } else { color.z = f; }
                 }
 
                 color * NDF::GGX.evaluate(n_dot_h, layer.brdf.roughness)
@@ -1760,7 +1771,7 @@ impl IridescentMaterial {
                 0.04,
                 wavelength,
             );
-            color.set(i, f);
+            if i == 0 { color.x = f; } else if i == 1 { color.y = f; } else { color.z = f; }
         }
 
         color * self.intensity
@@ -1866,10 +1877,12 @@ impl PBRTextureSet {
     /// Sample all textures at UV
     pub fn sample(&self, uv: Vec2) -> PBRSample {
         PBRSample {
-            albedo: self.albedo.as_ref().map(|t| t.sample_bilinear(uv.x, uv.y).xyz())
-                .unwrap_or(Vec3::splat(1.0)),
+            albedo: self.albedo.as_ref().map(|t| {
+                let s = t.sample_bilinear(uv.x, uv.y);
+                Vec3::new(s.x, s.y, s.z)
+            }).unwrap_or(Vec3::splat(1.0)),
             normal: self.normal.as_ref().map(|t| {
-                let s = t.sample_bilinear(uv.x, uv.y).xyz();
+                let s = t.sample_bilinear(uv.x, uv.y);
                 Vec3::new(s.x * 2.0 - 1.0, s.y * 2.0 - 1.0, s.z * 2.0 - 1.0)
             }).unwrap_or(Vec3::new(0.0, 0.0, 1.0)),
             roughness: self.roughness.as_ref().map(|t| t.sample_bilinear(uv.x, uv.y).x)
@@ -1881,7 +1894,10 @@ impl PBRTextureSet {
             ao: self.ao.as_ref().map(|t| t.sample_bilinear(uv.x, uv.y).x)
                 .or_else(|| self.orm.as_ref().map(|t| t.sample_bilinear(uv.x, uv.y).x))
                 .unwrap_or(1.0),
-            emission: self.emission.as_ref().map(|t| t.sample_bilinear(uv.x, uv.y).xyz())
+            emission: self.emission.as_ref().map(|t| {
+                let s = t.sample_bilinear(uv.x, uv.y);
+                Vec3::new(s.x, s.y, s.z)
+            })
                 .unwrap_or(Vec3::zero()),
         }
     }

@@ -2,6 +2,3 @@
 # rejected: `buildc check` refuses the program. broken: the check passes and the program then
 # fails to build or prints something else. The test fails when a line here stops being true,
 # so a fixed feature has to be moved out of this file.
-async_await rejected
-const_generic rejected
-macro_rules rejected

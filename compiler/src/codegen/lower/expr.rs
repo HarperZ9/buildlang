@@ -208,7 +208,7 @@ impl<'ctx> MirLowerer<'ctx> {
                             .as_deref()
                             .is_some_and(|el| check_expr(el, name))
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) => {
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Async { body: b, .. } => {
                     MirLowerer::var_used_as_option_in_stmts(name, &b.stmts)
                 }
                 ExprKind::Binary { left, right, .. } => {
@@ -217,6 +217,7 @@ impl<'ctx> MirLowerer<'ctx> {
                 ExprKind::Unary { expr, .. }
                 | ExprKind::Paren(expr)
                 | ExprKind::Try(expr)
+                | ExprKind::Await(expr)
                 | ExprKind::Cast { expr, .. }
                 | ExprKind::Ref { expr, .. }
                 | ExprKind::Field { expr, .. }
@@ -1412,6 +1413,8 @@ impl<'ctx> MirLowerer<'ctx> {
             }
 
             ExprKind::Try(inner) => self.lower_try(inner),
+            ExprKind::Await(inner) => self.lower_expr(inner),
+            ExprKind::Async { body, .. } => Ok(self.lower_block(body)?.unwrap_or_else(values::unit)),
 
             ExprKind::Range {
                 start,
@@ -1649,6 +1652,8 @@ impl<'ctx> MirLowerer<'ctx> {
         if let Some(&local) = self.var_map.get(&ident.name) {
             self.note_pending_vec_use(local);
             Ok(values::local(local))
+        } else if let Some(cval) = self.const_param_values.get(&ident.name) {
+            Ok(MirValue::Const(cval.clone()))
         } else {
             if self.shadow_fns.contains(&ident.name) {
                 let renamed = ast::Ident {

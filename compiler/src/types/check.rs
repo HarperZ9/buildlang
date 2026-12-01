@@ -586,6 +586,13 @@ impl<'ctx> TypeChecker<'ctx> {
                 // Pre-register constants so forward references work
                 let ty = self.lower_type(&c.ty);
                 self.ctx.define_var(c.name.name.clone(), ty);
+                if let Some(val) = &c.value {
+                    if let Some(n) = self.eval_const_int(val) {
+                        if let Ok(u) = usize::try_from(n) {
+                            self.ctx.register_const_usize(c.name.name.clone(), u);
+                        }
+                    }
+                }
             }
             ItemKind::Static(s) => {
                 // Pre-register statics so forward references work
@@ -1232,17 +1239,25 @@ impl<'ctx> TypeChecker<'ctx> {
         // Lower the signature with the function's type parameters in scope, so
         // `T` becomes a type parameter that each reference instantiates afresh
         // (see `infer_ident`), not one inference variable every call shares.
-        let has_type_params = f
-            .generics
-            .params
-            .iter()
-            .any(|p| matches!(p.kind, ast::GenericParamKind::Type { .. }));
+        let has_type_params = f.generics.params.iter().any(|p| {
+            matches!(
+                p.kind,
+                ast::GenericParamKind::Type { .. } | ast::GenericParamKind::Const { .. }
+            )
+        });
         if has_type_params {
             self.ctx.push_scope(ScopeKind::Function);
             for (idx, param) in f.generics.params.iter().enumerate() {
-                if let ast::GenericParamKind::Type { .. } = &param.kind {
-                    let ty = Ty::param(param.ident.name.clone(), idx as u32);
-                    self.ctx.define_type_param(param.ident.name.clone(), ty);
+                match &param.kind {
+                    ast::GenericParamKind::Type { .. } => {
+                        let ty = Ty::param(param.ident.name.clone(), idx as u32);
+                        self.ctx.define_type_param(param.ident.name.clone(), ty);
+                    }
+                    ast::GenericParamKind::Const { ty, .. } => {
+                        let cty = self.lower_type(ty);
+                        self.ctx.define_const_param(param.ident.name.clone(), cty);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1255,10 +1270,18 @@ impl<'ctx> TypeChecker<'ctx> {
         // Add function to current scope - carry lifetime params for interprocedural analysis
         let param_tys: Vec<_> = sig.params.iter().map(|(_, ty)| ty.clone()).collect();
         let effects = self.lower_effect_annotations(&f.sig.effects);
+        let (call_ret, call_effects) = if f.sig.is_async {
+            (
+                Self::wrap_async_return(sig.ret.clone(), &effects),
+                super::effects::EffectRow::empty(),
+            )
+        } else {
+            (sig.ret.clone(), effects)
+        };
         let fn_ty = Ty::function_with_effects_and_lifetimes(
             param_tys.clone(),
-            sig.ret.clone(),
-            effects,
+            call_ret.clone(),
+            call_effects,
             sig.lifetime_params.clone(),
         );
 
@@ -1275,7 +1298,7 @@ impl<'ctx> TypeChecker<'ctx> {
             MethodCandidate {
                 def_id,
                 param_tys,
-                ret: sig.ret.clone(),
+                ret: call_ret,
                 sig,
                 module_path: self.ctx.current_mod_path().to_vec(),
             },
@@ -1448,9 +1471,18 @@ impl<'ctx> TypeChecker<'ctx> {
 
             // Add generic parameters and register their trait bounds.
             for (idx, param) in f.generics.params.iter().enumerate() {
-                if let ast::GenericParamKind::Type { .. } = &param.kind {
-                    let ty = Ty::param(param.ident.name.clone(), idx as u32);
-                    self.ctx.define_type_param(param.ident.name.clone(), ty);
+                match &param.kind {
+                    ast::GenericParamKind::Type { .. } => {
+                        let ty = Ty::param(param.ident.name.clone(), idx as u32);
+                        self.ctx.define_type_param(param.ident.name.clone(), ty);
+                    }
+                    ast::GenericParamKind::Const { ty, .. } => {
+                        let cty = self.lower_type(ty);
+                        self.ctx
+                            .define_const_param(param.ident.name.clone(), cty.clone());
+                        self.ctx.define_var(param.ident.name.clone(), cty);
+                    }
+                    _ => {}
                 }
             }
             self.register_generic_param_bounds(&f.generics);
@@ -1960,17 +1992,25 @@ impl<'ctx> TypeChecker<'ctx> {
         // `fn set_constant_buffer<T>(&mut self, slot: u32, data: &T)` lower
         // to `Ty::param("T", ...)` and can be freshened independently at each
         // call site rather than sharing one unbound `TyVar`.
-        let has_method_generics = f
-            .generics
-            .params
-            .iter()
-            .any(|p| matches!(p.kind, ast::GenericParamKind::Type { .. }));
+        let has_method_generics = f.generics.params.iter().any(|p| {
+            matches!(
+                p.kind,
+                ast::GenericParamKind::Type { .. } | ast::GenericParamKind::Const { .. }
+            )
+        });
         if has_method_generics {
             self.ctx.push_scope(ScopeKind::Block);
             for (idx, param) in f.generics.params.iter().enumerate() {
-                if let ast::GenericParamKind::Type { .. } = &param.kind {
-                    let ty = Ty::param(param.ident.name.clone(), 1000 + idx as u32);
-                    self.ctx.define_type_param(param.ident.name.clone(), ty);
+                match &param.kind {
+                    ast::GenericParamKind::Type { .. } => {
+                        let ty = Ty::param(param.ident.name.clone(), 1000 + idx as u32);
+                        self.ctx.define_type_param(param.ident.name.clone(), ty);
+                    }
+                    ast::GenericParamKind::Const { ty, .. } => {
+                        let cty = self.lower_type(ty);
+                        self.ctx.define_const_param(param.ident.name.clone(), cty);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2019,17 +2059,44 @@ impl<'ctx> TypeChecker<'ctx> {
             })
             .collect();
 
+        let effects = self.lower_effect_annotations(&f.sig.effects);
+        let (call_ret, call_effects) = if f.sig.is_async {
+            (
+                Self::wrap_async_return(ret, &effects),
+                super::effects::EffectRow::empty(),
+            )
+        } else {
+            (ret, effects)
+        };
+
         FnSig {
             generics: Vec::new(),
             lifetime_params,
             params,
-            ret,
-            effects: self.lower_effect_annotations(&f.sig.effects),
+            ret: call_ret,
+            effects: call_effects,
             is_unsafe: f.sig.is_unsafe,
             is_async: f.sig.is_async,
             is_const: f.sig.is_const,
             where_clauses: Vec::new(),
         }
+    }
+
+    /// Wrap an `async fn` return type in `impl Future<Output = ret>` carrying
+    /// the function's declared effects so they fire when the future is awaited.
+    fn wrap_async_return(ret: Ty, effects: &super::effects::EffectRow) -> Ty {
+        let mut future = Ty::new(TyKind::Projection {
+            trait_ref: Arc::from("Future"),
+            item: Arc::from("Output"),
+            self_ty: Box::new(Ty::fresh_var()),
+            substs: vec![ret],
+        });
+        future.annotations = effects
+            .effects
+            .iter()
+            .map(|e| Arc::from(format!("FutureEffect<{}>", e.name)))
+            .collect();
+        future
     }
 
     fn check_impl_item(&mut self, item: &ast::ImplItem, _self_ty: &Ty) {

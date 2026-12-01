@@ -31,11 +31,13 @@
 //! let expanded = expander.expand_expr(&macro_invocation)?;
 //! ```
 
+mod ast_expand;
 mod builtins;
 mod expand;
 mod hygiene;
 mod pattern;
 
+pub use ast_expand::*;
 pub use builtins::*;
 pub use expand::*;
 pub use hygiene::*;

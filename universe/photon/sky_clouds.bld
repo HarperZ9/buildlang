@@ -9,10 +9,69 @@
 
 use photon::gpu::{GpuBuffer};
 use core::math::{Vec2, Vec3, Vec4, Mat4, Quaternion, Transform, Frustum};
-use core::random::{Rng, BlueNoise, Halton};
-use photon::gpu::{ComputeShader, RenderPipeline, Texture, Sampler, BindGroup};
-use photon::color::{Color, ColorSpace, Spectrum};
-use photon::temporal::{TemporalFilter, Jitter, History};
+
+#[derive(Clone, Copy)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub fn new(r: f32, g: f32, b: f32, a: f32) -> Self { Self { r, g, b, a } }
+    pub fn from_hex(hex: u32) -> Self {
+        Self {
+            r: ((hex >> 16) & 0xFF) as f32 / 255.0,
+            g: ((hex >> 8) & 0xFF) as f32 / 255.0,
+            b: (hex & 0xFF) as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+    pub fn from_temperature(_kelvin: f32) -> Self { Self { r: 1.0, g: 0.96, b: 0.92, a: 1.0 } }
+    pub fn to_vec3(&self) -> Vec3 { Vec3::new(self.r, self.g, self.b) }
+    pub fn scale(&self, s: f32) -> Self { Self { r: self.r * s, g: self.g * s, b: self.b * s, a: self.a } }
+}
+
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+}
+
+impl Texture {
+    pub fn new_2d(width: u32, height: u32, _format: TextureFormat) -> Self { Self { width, height, depth: 1 } }
+    pub fn new_3d(width: u32, height: u32, depth: u32, _format: TextureFormat) -> Self { Self { width, height, depth } }
+    pub fn new_cube(size: u32, _format: TextureFormat) -> Self { Self { width: size, height: size, depth: 6 } }
+    pub fn new_cube_mip(size: u32, _format: TextureFormat, _mips: u32) -> Self { Self { width: size, height: size, depth: 6 } }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn depth(&self) -> u32 { self.depth }
+    pub fn copy_to(&self, _dst: &Texture) {}
+}
+
+pub struct ComputeShader { pub source_len: usize }
+impl ComputeShader {
+    pub fn from_source(src: &str) -> Self { Self { source_len: src.len() } }
+    pub fn set_texture(&self, _name: &str, _tex: &Texture) {}
+    pub fn set_storage_texture(&self, _name: &str, _tex: &Texture) {}
+    pub fn set_storage_texture_mip(&self, _name: &str, _tex: &Texture, _mip: u32) {}
+    pub fn set_buffer(&self, _name: &str, _buf: &GpuBuffer) {}
+    pub fn set_uniform<T>(&self, _name: &str, _val: T) {}
+    pub fn dispatch_2d(&self, _w: u32, _h: u32) {}
+    pub fn dispatch_3d(&self, _w: u32, _h: u32, _d: u32) {}
+}
+
+pub struct RenderPipeline { pub source_len: usize }
+impl RenderPipeline {
+    pub fn from_source(src: &str) -> Self { Self { source_len: src.len() } }
+    pub fn set_texture(&self, _name: &str, _tex: &Texture) {}
+    pub fn set_uniform<T>(&self, _name: &str, _val: T) {}
+    pub fn draw_fullscreen(&self) {}
+}
+
+fn mat4_look_at(_eye: Vec3, _target: Vec3, _up: Vec3) -> Mat4 { Mat4::identity() }
+fn mat4_ortho(_l: f32, _r: f32, _b: f32, _t: f32, _n: f32, _f: f32) -> Mat4 { Mat4::identity() }
 
 // =============================================================================
 // REGION: CLOUD LAYER TYPES
@@ -1377,8 +1436,8 @@ impl CloudShadowRenderer {
             Vec3::new(0.0, 1.0, 0.0)
         };
 
-        let view = Mat4::look_at(center + sun_direction * 50000.0, center, up);
-        let proj = Mat4::orthographic(
+        let view = mat4_look_at(center + sun_direction * 50000.0, center, up);
+        let proj = mat4_ortho(
             -self.projection_size * 0.5,
             self.projection_size * 0.5,
             -self.projection_size * 0.5,

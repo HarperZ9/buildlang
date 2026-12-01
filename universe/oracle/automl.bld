@@ -7,10 +7,47 @@
 // Automatic model selection and hyperparameter optimization
 // ============================================================================
 
-use foundation::collections::{Vec, HashMap, HashSet, BinaryHeap};
-use foundation::math::{Matrix, Vector, sqrt, log, exp, abs, min, max, pow};
-use foundation::sync::{Arc, RwLock, Mutex};
+use foundation::collections::{Vec, HashSet, BinaryHeap};
+use std::collections::HashMap;
+use foundation::math::{ sqrt, log, exp, abs, min, max, pow};
+use std::sync::{Arc, RwLock, Mutex};
 use foundation::io::{Result, Error};
+
+type Float = f64;
+type Int = i64;
+
+@derive(Clone, Debug)]
+pub struct ParamMap {
+    pub entries: Vec<(String, HyperparamValue)>,
+}
+
+impl ParamMap {
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+    pub fn insert(&mut self, k: String, v: HyperparamValue) {
+        let mut i = 0;
+        while i < self.entries.len() {
+            if self.entries[i].0 == k {
+                self.entries[i].1 = v;
+                return;
+            }
+            i += 1;
+        }
+        self.entries.push((k, v));
+    }
+    pub fn get(&self, k: &str) -> Option<&HyperparamValue> {
+        let mut i = 0;
+        while i < self.entries.len() {
+            if self.entries[i].0 == k {
+                return Some(&self.entries[i].1);
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
 
 // ============================================================================
 // MODEL TYPES
@@ -50,7 +87,7 @@ pub enum ModelType {
 @derive(Clone, Debug)]
 pub struct ModelConfig {
     pub model_type: ModelType,
-    pub hyperparameters: HashMap<String, HyperparamValue>,
+    pub hyperparameters: ParamMap,
     pub preprocessing: PreprocessingConfig,
 }
 
@@ -126,51 +163,51 @@ pub enum ScalingMethod {
 /// Definition of hyperparameter search space
 @derive(Clone, Debug)]
 pub struct SearchSpace {
-    pub parameters: HashMap<String, ParameterSpace>,
+    pub parameters: Vec<(String, ParameterSpace)>,
 }
 
 impl SearchSpace {
     pub fn new() -> Self {
         Self {
-            parameters: HashMap::new(),
+            parameters: Vec::new(),
         }
     }
 
     pub fn add_int(&mut self, name: &str, min: Int, max: Int) -> &mut Self {
-        self.parameters.insert(
+        self.parameters.push((
             name.to_string(),
             ParameterSpace::Int { min, max }
-        );
+        ));
         self
     }
 
     pub fn add_float(&mut self, name: &str, min: Float, max: Float, log_scale: Bool) -> &mut Self {
-        self.parameters.insert(
+        self.parameters.push((
             name.to_string(),
             ParameterSpace::Float { min, max, log_scale }
-        );
+        ));
         self
     }
 
     pub fn add_categorical(&mut self, name: &str, options: Vec<String>) -> &mut Self {
-        self.parameters.insert(
+        self.parameters.push((
             name.to_string(),
             ParameterSpace::Categorical { options }
-        );
+        ));
         self
     }
 
     pub fn add_bool(&mut self, name: &str) -> &mut Self {
-        self.parameters.insert(
+        self.parameters.push((
             name.to_string(),
             ParameterSpace::Bool
-        );
+        ));
         self
     }
 
     /// Sample a random configuration
-    pub fn sample(&self, rng: &mut RandomGenerator) -> HashMap<String, HyperparamValue> {
-        let mut config = HashMap::new();
+    pub fn sample(&self, rng: &mut RandomGenerator) -> ParamMap {
+        let mut config: ParamMap = ParamMap::new();
 
         for (name, space) in &self.parameters {
             let value = match space {
@@ -217,9 +254,9 @@ pub enum ParameterSpace {
 
 /// Base trait for hyperparameter optimizers
 pub trait HyperparamOptimizer {
-    fn suggest(&mut self, search_space: &SearchSpace) -> HashMap<String, HyperparamValue>;
-    fn observe(&mut self, params: HashMap<String, HyperparamValue>, score: Float);
-    fn best_params(&self) -> Option<HashMap<String, HyperparamValue>>;
+    fn suggest(&mut self, search_space: &SearchSpace) -> ParamMap;
+    fn observe(&mut self, params: ParamMap, score: Float);
+    fn best_params(&self) -> Option<ParamMap>;
     fn best_score(&self) -> Option<Float>;
 }
 
@@ -228,7 +265,7 @@ pub struct RandomSearch {
     n_iterations: Int,
     current_iter: Int,
     rng: RandomGenerator,
-    history: Vec<(HashMap<String, HyperparamValue>, Float)>,
+    history: Vec<(ParamMap, Float)>,
 }
 
 impl RandomSearch {
@@ -243,16 +280,16 @@ impl RandomSearch {
 }
 
 impl HyperparamOptimizer for RandomSearch {
-    fn suggest(&mut self, search_space: &SearchSpace) -> HashMap<String, HyperparamValue> {
+    fn suggest(&mut self, search_space: &SearchSpace) -> ParamMap {
         self.current_iter += 1;
         search_space.sample(&mut self.rng)
     }
 
-    fn observe(&mut self, params: HashMap<String, HyperparamValue>, score: Float) {
+    fn observe(&mut self, params: ParamMap, score: Float) {
         self.history.push((params, score));
     }
 
-    fn best_params(&self) -> Option<HashMap<String, HyperparamValue>> {
+    fn best_params(&self) -> Option<ParamMap> {
         self.history.iter()
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
             .map(|(p, _)| p.clone())
@@ -270,9 +307,9 @@ impl HyperparamOptimizer for RandomSearch {
 
 /// Grid search optimizer
 pub struct GridSearch {
-    grid_points: Vec<HashMap<String, HyperparamValue>>,
+    grid_points: Vec<ParamMap>,
     current_idx: usize,
-    history: Vec<(HashMap<String, HyperparamValue>, Float)>,
+    history: Vec<(ParamMap, Float)>,
 }
 
 impl GridSearch {
@@ -285,7 +322,7 @@ impl GridSearch {
         }
     }
 
-    fn generate_grid(space: &SearchSpace, n_points: Int) -> Vec<HashMap<String, HyperparamValue>> {
+    fn generate_grid(space: &SearchSpace, n_points: Int) -> Vec<ParamMap> {
         let mut axes: Vec<(String, Vec<HyperparamValue>)> = Vec::new();
 
         for (name, param_space) in &space.parameters {
@@ -327,21 +364,25 @@ impl GridSearch {
         Self::cartesian_product(&axes)
     }
 
-    fn cartesian_product(axes: &[(String, Vec<HyperparamValue>)]) -> Vec<HashMap<String, HyperparamValue>> {
+    fn cartesian_product(axes: &[(String, Vec<HyperparamValue>)]) -> Vec<ParamMap> {
         if axes.is_empty() {
-            return vec![HashMap::new()];
+            return vec![ParamMap::new()];
         }
 
-        let (name, values) = &axes[0];
+        let name = &axes[0].0;
+        let values = &axes[0].1;
         let rest = Self::cartesian_product(&axes[1..]);
 
         let mut result = Vec::new();
-        for v in values {
+        let mut vi = 0;
+        while vi < values.len() {
+            let v = &values[vi];
             for r in &rest {
                 let mut config = r.clone();
                 config.insert(name.clone(), v.clone());
                 result.push(config);
             }
+            vi += 1;
         }
 
         result
@@ -349,17 +390,17 @@ impl GridSearch {
 }
 
 impl HyperparamOptimizer for GridSearch {
-    fn suggest(&mut self, _search_space: &SearchSpace) -> HashMap<String, HyperparamValue> {
+    fn suggest(&mut self, _search_space: &SearchSpace) -> ParamMap {
         let params = self.grid_points[self.current_idx].clone();
         self.current_idx = (self.current_idx + 1) % self.grid_points.len();
         params
     }
 
-    fn observe(&mut self, params: HashMap<String, HyperparamValue>, score: Float) {
+    fn observe(&mut self, params: ParamMap, score: Float) {
         self.history.push((params, score));
     }
 
-    fn best_params(&self) -> Option<HashMap<String, HyperparamValue>> {
+    fn best_params(&self) -> Option<ParamMap> {
         self.history.iter()
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
             .map(|(p, _)| p.clone())
@@ -380,7 +421,7 @@ pub struct BayesianOptimizer {
     n_initial_random: Int,
     acquisition: AcquisitionFunction,
     rng: RandomGenerator,
-    history: Vec<(HashMap<String, HyperparamValue>, Float)>,
+    history: Vec<(ParamMap, Float)>,
     gp: Option<GaussianProcess>,
 }
 
@@ -405,7 +446,7 @@ impl BayesianOptimizer {
 }
 
 impl HyperparamOptimizer for BayesianOptimizer {
-    fn suggest(&mut self, search_space: &SearchSpace) -> HashMap<String, HyperparamValue> {
+    fn suggest(&mut self, search_space: &SearchSpace) -> ParamMap {
         // Initial random exploration
         if self.history.len() < self.n_initial_random as usize {
             return search_space.sample(&mut self.rng);
@@ -427,11 +468,11 @@ impl HyperparamOptimizer for BayesianOptimizer {
         self.optimize_acquisition(search_space)
     }
 
-    fn observe(&mut self, params: HashMap<String, HyperparamValue>, score: Float) {
+    fn observe(&mut self, params: ParamMap, score: Float) {
         self.history.push((params, score));
     }
 
-    fn best_params(&self) -> Option<HashMap<String, HyperparamValue>> {
+    fn best_params(&self) -> Option<ParamMap> {
         self.history.iter()
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
             .map(|(p, _)| p.clone())
@@ -449,7 +490,7 @@ impl HyperparamOptimizer for BayesianOptimizer {
 
 impl BayesianOptimizer {
     /// Convert parameters to numeric vector
-    fn params_to_vector(&self, params: &HashMap<String, HyperparamValue>, space: &SearchSpace) -> Vec<Float> {
+    fn params_to_vector(&self, params: &ParamMap, space: &SearchSpace) -> Vec<Float> {
         let mut vec = Vec::new();
 
         for (name, param_space) in &space.parameters {
@@ -481,8 +522,8 @@ impl BayesianOptimizer {
     }
 
     /// Convert vector back to parameters
-    fn vector_to_params(&self, vec: &[Float], space: &SearchSpace) -> HashMap<String, HyperparamValue> {
-        let mut params = HashMap::new();
+    fn vector_to_params(&self, vec: &[Float], space: &SearchSpace) -> ParamMap {
+        let mut params = ParamMap::new();
         let mut idx = 0;
 
         for (name, param_space) in &space.parameters {
@@ -497,11 +538,11 @@ impl BayesianOptimizer {
                 }
                 ParameterSpace::Float { min, max, log_scale } => {
                     let v = if *log_scale {
-                        exp(vec[idx] * (log(*max) - log(*min)) + log(*min))
+                        exp(vec[idx] * (log(max) - log(min)) + log(min))
                     } else {
                         vec[idx] * (max - min) + min
                     };
-                    HyperparamValue::Float(v.clamp(*min, *max))
+                    HyperparamValue::Float(v.clamp(min, max))
                 }
                 ParameterSpace::Categorical { options } => {
                     let idx = (vec[idx] * options.len() as Float) as usize;
@@ -521,7 +562,7 @@ impl BayesianOptimizer {
     }
 
     /// Optimize acquisition function
-    fn optimize_acquisition(&mut self, space: &SearchSpace) -> HashMap<String, HyperparamValue> {
+    fn optimize_acquisition(&mut self, space: &SearchSpace) -> ParamMap {
         let gp = self.gp.as_ref().unwrap();
         let y_best = self.best_score().unwrap_or(Float::NEG_INFINITY);
 
@@ -579,7 +620,7 @@ pub struct GaussianProcess {
     x_train: Vec<Vec<Float>>,
     y_train: Vec<Float>,
     alpha: Vec<Float>,        // (K + noise*I)^-1 * y
-    l_matrix: Matrix<Float>,  // Cholesky of K + noise*I
+    l_matrix: Vec<Vec<Float>>,  // Cholesky of K + noise*I
     noise: Float,
 }
 
@@ -598,7 +639,7 @@ impl GaussianProcess {
             x_train: Vec::new(),
             y_train: Vec::new(),
             alpha: Vec::new(),
-            l_matrix: Matrix::zeros(0, 0),
+            l_matrix: vec![vec![0.0; 0]; 0],
             noise: 1e-5,
         }
     }
@@ -615,12 +656,12 @@ impl GaussianProcess {
         self.y_train = y.to_vec();
 
         // Compute kernel matrix
-        let mut k = Matrix::zeros(n, n);
+        let mut k = vec![vec![0.0; n]; n];
         for i in 0..n {
             for j in 0..n {
-                k[(i, j)] = self.kernel_value(&x[i], &x[j]);
+                k[i][j] = self.kernel_value(&x[i], &x[j]);
             }
-            k[(i, i)] += self.noise;  // Add noise to diagonal
+            k[i][i] += self.noise;  // Add noise to diagonal
         }
 
         // Cholesky decomposition
@@ -663,7 +704,7 @@ impl GaussianProcess {
     /// Compute kernel value between two points
     fn kernel_value(&self, x1: &[Float], x2: &[Float]) -> Float {
         let sq_dist: Float = x1.iter().zip(x2.iter())
-            .map(|(&a, &b)| (a - b).powi(2))
+            .map(|(&a, &b)| (a - b).powf(2.0))
             .sum();
 
         match &self.kernel {
@@ -689,28 +730,28 @@ impl GaussianProcess {
             Kernel::Periodic { period, length_scale } => {
                 let r = sqrt(sq_dist);
                 let arg = 3.14159265359 * r / period;
-                exp(-2.0 * (sin(arg) / length_scale).powi(2))
+                exp(-2.0 * (sin(arg) / length_scale).powf(2.0))
             }
         }
     }
 
     /// Cholesky decomposition
-    fn cholesky(&self, a: &Matrix<Float>) -> Matrix<Float> {
-        let n = a.rows();
-        let mut l = Matrix::zeros(n, n);
+    fn cholesky(&self, a: &Vec<Vec<Float>>) -> Vec<Vec<Float>> {
+        let n = a.len();
+        let mut l = vec![vec![0.0; n]; n];
 
         for i in 0..n {
             for j in 0..=i {
-                let mut sum = a[(i, j)];
+                let mut sum = a[i][j];
                 for k in 0..j {
-                    sum -= l[(i, k)] * l[(j, k)];
+                    sum -= l[i][k] * l[j][k];
                 }
 
                 if i == j {
-                    l[(i, i)] = sqrt(max(sum, 1e-10));
+                    l[i][i] = sqrt(max(sum, 1e-10));
                 } else {
-                    l[(i, j)] = if l[(j, j)].abs() > 1e-10 {
-                        sum / l[(j, j)]
+                    l[i][j] = if l[j][j].abs() > 1e-10 {
+                        sum / l[j][j]
                     } else {
                         0.0
                     };
@@ -722,32 +763,32 @@ impl GaussianProcess {
     }
 
     /// Solve lower triangular system L * x = b
-    fn solve_lower(&self, l: &Matrix<Float>, b: &[Float]) -> Vec<Float> {
+    fn solve_lower(&self, l: &Vec<Vec<Float>>, b: &[Float]) -> Vec<Float> {
         let n = b.len();
         let mut x = vec![0.0; n];
 
         for i in 0..n {
             let mut sum = b[i];
             for j in 0..i {
-                sum -= l[(i, j)] * x[j];
+                sum -= l[i][j] * x[j];
             }
-            x[i] = if l[(i, i)].abs() > 1e-10 { sum / l[(i, i)] } else { 0.0 };
+            x[i] = if l[i][i].abs() > 1e-10 { sum / l[i][i] } else { 0.0 };
         }
 
         x
     }
 
     /// Solve L' * x = b
-    fn solve_upper_transpose(&self, l: &Matrix<Float>, b: &[Float]) -> Vec<Float> {
+    fn solve_upper_transpose(&self, l: &Vec<Vec<Float>>, b: &[Float]) -> Vec<Float> {
         let n = b.len();
         let mut x = vec![0.0; n];
 
         for i in (0..n).rev() {
             let mut sum = b[i];
             for j in (i + 1)..n {
-                sum -= l[(j, i)] * x[j];
+                sum -= l[j][i] * x[j];
             }
-            x[i] = if l[(i, i)].abs() > 1e-10 { sum / l[(i, i)] } else { 0.0 };
+            x[i] = if l[i][i].abs() > 1e-10 { sum / l[i][i] } else { 0.0 };
         }
 
         x
@@ -1047,7 +1088,7 @@ impl AutoML {
         &self,
         data: &[Float],
         model_type: ModelType,
-        params: &HashMap<String, HyperparamValue>,
+        params: &ParamMap,
         horizon: Int
     ) -> Float {
         let n = data.len() as Int;
@@ -1090,14 +1131,14 @@ impl AutoML {
         train: &[Float],
         test: &[Float],
         model_type: ModelType,
-        params: &HashMap<String, HyperparamValue>,
+        params: &ParamMap,
         horizon: Int
     ) -> Vec<Float> {
         // Simplified prediction generation
         // In practice, this would call the actual model implementations
 
         let n_test = test.len();
-        let mut predictions = Vec::with_capacity(n_test);
+        let mut predictions: Vec<Float> = Vec::with_capacity(n_test);
 
         match model_type {
             ModelType::ARIMA | ModelType::SARIMA => {
@@ -1162,13 +1203,13 @@ impl AutoML {
             }
             EvaluationMetric::MSE => {
                 let sum: Float = actual.iter().zip(predicted.iter())
-                    .map(|(&a, &p)| (a - p).powi(2))
+                    .map(|(&a, &p)| (a - p).powf(2.0))
                     .sum();
                 sum / n as Float
             }
             EvaluationMetric::RMSE => {
                 let mse: Float = actual.iter().zip(predicted.iter())
-                    .map(|(&a, &p)| (a - p).powi(2))
+                    .map(|(&a, &p)| (a - p).powf(2.0))
                     .sum::<Float>() / n as Float;
                 sqrt(mse)
             }
@@ -1201,11 +1242,11 @@ impl AutoML {
                 let mean_actual: Float = actual.iter().sum::<Float>() / n as Float;
 
                 let ss_res: Float = actual.iter().zip(predicted.iter())
-                    .map(|(&a, &p)| (a - p).powi(2))
+                    .map(|(&a, &p)| (a - p).powf(2.0))
                     .sum();
 
                 let ss_tot: Float = actual.iter()
-                    .map(|&a| (a - mean_actual).powi(2))
+                    .map(|&a| (a - mean_actual).powf(2.0))
                     .sum();
 
                 if ss_tot > 1e-10 { 1.0 - ss_res / ss_tot } else { 0.0 }
@@ -1227,7 +1268,7 @@ pub struct AutoMLResult {
 @derive(Clone, Debug)]
 pub struct ModelResult {
     pub model_type: ModelType,
-    pub hyperparameters: HashMap<String, HyperparamValue>,
+    pub hyperparameters: ParamMap,
     pub score: Float,
     pub cv_scores: Vec<Float>,
 }
@@ -1238,7 +1279,7 @@ pub struct ModelResult {
 
 /// Ensemble of multiple forecasting models
 pub struct ForecastEnsemble {
-    models: Vec<(ModelType, HashMap<String, HyperparamValue>, Float)>,
+    models: Vec<(ModelType, ParamMap, Float)>,
     combination_method: CombinationMethod,
 }
 
@@ -1260,7 +1301,7 @@ impl ForecastEnsemble {
     }
 
     /// Add a model to the ensemble
-    pub fn add_model(&mut self, model_type: ModelType, params: HashMap<String, HyperparamValue>, weight: Float) {
+    pub fn add_model(&mut self, model_type: ModelType, params: ParamMap, weight: Float) {
         self.models.push((model_type, params, weight));
     }
 
@@ -1380,7 +1421,7 @@ impl ForecastEnsemble {
         }
 
         predicted.iter().zip(actual.iter())
-            .map(|(&p, &a)| (p - a).powi(2))
+            .map(|(&p, &a)| (p - a).powf(2.0))
             .sum::<Float>() / n as Float
     }
 }
@@ -1528,8 +1569,8 @@ mod tests {
     #[test]
     fn test_ensemble() {
         let mut ensemble = ForecastEnsemble::new(CombinationMethod::SimpleAverage);
-        ensemble.add_model(ModelType::ARIMA, HashMap::new(), 1.0);
-        ensemble.add_model(ModelType::ETS, HashMap::new(), 1.0);
+        ensemble.add_model(ModelType::ARIMA, ParamMap::new(), 1.0);
+        ensemble.add_model(ModelType::ETS, ParamMap::new(), 1.0);
 
         let pred1 = vec![1.0, 2.0, 3.0];
         let pred2 = vec![1.5, 2.5, 3.5];

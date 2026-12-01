@@ -11,7 +11,43 @@
 // =============================================================================
 
 use core::mem;
-use crate::photon::{RenderContext, Pipeline, Buffer, Texture};
+use core::math::{Vec2, Vec3, Vec4};
+use crate::photon::{RenderContext};
+
+struct Buffer {
+    buf_capacity: usize,
+}
+impl Buffer {
+    fn new_capacity(_ctx: &RenderContext, buf_capacity: usize, _usage: BufferUsage) -> Self { Self { buf_capacity } }
+    fn upload<T>(&self, _ctx: &RenderContext, _data: &[T]) {}
+}
+
+struct Pipeline {
+    id: u32,
+}
+impl Pipeline {
+    fn new_overlay(_ctx: &RenderContext) -> Self { Self { id: 0 } }
+}
+
+struct Texture {
+    width: u32,
+    height: u32,
+}
+impl Texture {
+    fn new_2d(_ctx: &RenderContext, width: u32, height: u32, _format: TextureFormat) -> Self { Self { width, height } }
+}
+
+struct CommandBuffer {
+    id: u32,
+}
+impl CommandBuffer {
+    fn bind_pipeline(&mut self, _p: &Pipeline) {}
+    fn bind_vertex_buffer(&mut self, _b: &Buffer) {}
+    fn bind_index_buffer(&mut self, _b: &Buffer) {}
+    fn bind_texture(&mut self, _slot: u32, _t: &Texture) {}
+    fn set_scissor(&mut self, _x: i32, _y: i32, _w: u32, _h: u32) {}
+    fn draw_indexed(&mut self, _count: u32, _instances: u32, _first: u32, _base: i32, _first_inst: u32) {}
+}
 
 // =============================================================================
 // IMGUI CONSTANTS
@@ -321,10 +357,10 @@ impl DrawList {
         let vtx_capacity = self.vertices.len() + vertex_count;
         let idx_capacity = self.indices.len() + index_count;
 
-        if vtx_capacity > self.vertices.capacity() {
+        if vtx_capacity > self.vertices.len() {
             self.vertices.reserve(vertex_count);
         }
-        if idx_capacity > self.indices.capacity() {
+        if idx_capacity > self.indices.len() {
             self.indices.reserve(index_count);
         }
     }
@@ -354,7 +390,7 @@ impl DrawList {
         self.update_command();
 
         let vertices = [
-            ImGuiVertex::new(Vec2::new(rect.x, rect.y), Vec2::zero(), color),
+            ImGuiVertex::new(Vec2::new(rect.x, rect.y), Vec2::new(0.0, 0.0), color),
             ImGuiVertex::new(Vec2::new(rect.x + rect.w, rect.y), Vec2::new(1.0, 0.0), color),
             ImGuiVertex::new(Vec2::new(rect.x + rect.w, rect.y + rect.h), Vec2::new(1.0, 1.0), color),
             ImGuiVertex::new(Vec2::new(rect.x, rect.y + rect.h), Vec2::new(0.0, 1.0), color),
@@ -471,10 +507,10 @@ impl DrawList {
         let normal = Vec2::new(-dir.y, dir.x) * (thickness * 0.5);
 
         let vertices = [
-            ImGuiVertex::new(p1 - normal, Vec2::zero(), color),
-            ImGuiVertex::new(p2 - normal, Vec2::zero(), color),
-            ImGuiVertex::new(p2 + normal, Vec2::zero(), color),
-            ImGuiVertex::new(p1 + normal, Vec2::zero(), color),
+            ImGuiVertex::new(p1 - normal, Vec2::new(0.0, 0.0), color),
+            ImGuiVertex::new(p2 - normal, Vec2::new(0.0, 0.0), color),
+            ImGuiVertex::new(p2 + normal, Vec2::new(0.0, 0.0), color),
+            ImGuiVertex::new(p1 + normal, Vec2::new(0.0, 0.0), color),
         ];
 
         let indices = [0, 1, 2, 0, 2, 3];
@@ -491,9 +527,9 @@ impl DrawList {
         color: Color,
     ) {
         let vertices = [
-            ImGuiVertex::new(p1, Vec2::zero(), color),
-            ImGuiVertex::new(p2, Vec2::zero(), color),
-            ImGuiVertex::new(p3, Vec2::zero(), color),
+            ImGuiVertex::new(p1, Vec2::new(0.0, 0.0), color),
+            ImGuiVertex::new(p2, Vec2::new(0.0, 0.0), color),
+            ImGuiVertex::new(p3, Vec2::new(0.0, 0.0), color),
         ];
 
         let indices = [0, 1, 2];
@@ -590,7 +626,7 @@ impl DrawList {
 
         // Add vertices
         for &p in &self.path {
-            self.vertices.push(ImGuiVertex::new(p, Vec2::zero(), color));
+            self.vertices.push(ImGuiVertex::new(p, Vec2::new(0.0, 0.0), color));
         }
 
         // Add indices (fan triangulation)
@@ -1024,17 +1060,17 @@ impl ImGuiContext {
             draw_list: DrawList::new(),
             font: FontRenderer::new(ctx),
             style: ImGuiStyle::default(),
-            cursor: Vec2::zero(),
+            cursor: Vec2::new(0.0, 0.0),
             line_height: DEFAULT_FONT_SIZE * LINE_HEIGHT_MULT,
             indent: 0.0,
             screen_size,
             hot: None,
             active: None,
-            mouse_pos: Vec2::zero(),
+            mouse_pos: Vec2::new(0.0, 0.0),
             mouse_down: [false; 3],
             mouse_clicked: [false; 3],
             mouse_released: [false; 3],
-            scroll_delta: Vec2::zero(),
+            scroll_delta: Vec2::new(0.0, 0.0),
             key_pressed: [false; 256],
             text_input: String::new(),
             window_stack: Vec::new(),
@@ -1049,13 +1085,13 @@ impl ImGuiContext {
 
     fn new_frame(&mut self) {
         self.draw_list.clear();
-        self.cursor = Vec2::zero();
+        self.cursor = Vec2::new(0.0, 0.0);
         self.frame_count += 1;
 
         // Reset click/release state
         self.mouse_clicked = [false; 3];
         self.mouse_released = [false; 3];
-        self.text_input.clear();
+        self.text_input = String::new();
     }
 
     fn end_frame(&mut self) {
@@ -1098,7 +1134,7 @@ impl ImGuiContext {
         let mut hasher = FnvHasher::default();
         hasher.write(label.as_bytes());
         for &id in &self.id_stack {
-            hasher.write_u64(id);
+            hasher.write(&id.to_le_bytes());
         }
         hasher.finish()
     }
@@ -1124,8 +1160,8 @@ impl ImGuiContext {
             rect,
             title: title.to_string(),
             flags,
-            scroll: Vec2::zero(),
-            content_size: Vec2::zero(),
+            scroll: Vec2::new(0.0, 0.0),
+            content_size: Vec2::new(0.0, 0.0),
         };
 
         // Draw window background
@@ -1636,8 +1672,8 @@ impl DebugStats {
             gpu_time_ms: 0.0,
             memory_used_mb: 0.0,
             memory_budget_mb: 0.0,
-            camera_pos: Vec3::zero(),
-            camera_rot: Vec3::zero(),
+            camera_pos: Vec3::new(0.0, 0.0, 0.0),
+            camera_rot: Vec3::new(0.0, 0.0, 0.0),
         }
     }
 

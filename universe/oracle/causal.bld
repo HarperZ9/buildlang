@@ -8,9 +8,20 @@
 // ============================================================================
 
 use foundation::collections::{Vec, HashMap, HashSet, BinaryHeap};
-use foundation::math::{Matrix, Vector, sqrt, log, exp, abs, min, max, pow};
-use foundation::sync::{Arc, RwLock, Mutex};
+use foundation::math::{ sqrt, log, exp, abs, min, max, pow};
+use std::sync::{Arc, RwLock, Mutex};
 use foundation::io::{Result, Error};
+
+type Float = f64;
+type Int = i64;
+
+fn mat_eye(n: usize) -> Vec<Vec<Float>> {
+    let mut m = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        m[i][i] = 1.0;
+    }
+    m
+}
 
 // ============================================================================
 // GRANGER CAUSALITY
@@ -130,21 +141,21 @@ impl GrangerCausality {
 
         // Build design matrices
         let mut y_response = Vec::with_capacity(effective_n);
-        let mut x_restricted = Matrix::zeros(effective_n, lag);
-        let mut x_unrestricted = Matrix::zeros(effective_n, 2 * lag);
+        let mut x_restricted = vec![vec![0.0; lag]; effective_n];
+        let mut x_unrestricted = vec![vec![0.0; 2 * lag]; effective_n];
 
         for t in lag..n {
             y_response.push(y[t]);
 
             // Lagged y values
             for i in 1..=lag {
-                x_restricted[(t - lag, i - 1)] = y[t - i];
-                x_unrestricted[(t - lag, i - 1)] = y[t - i];
+                x_restricted[t - lag][i - 1] = y[t - i];
+                x_unrestricted[t - lag][i - 1] = y[t - i];
             }
 
             // Lagged x values (only in unrestricted)
             for i in 1..=lag {
-                x_unrestricted[(t - lag, lag + i - 1)] = x[t - i];
+                x_unrestricted[t - lag][lag + i - 1] = x[t - i];
             }
         }
 
@@ -162,23 +173,23 @@ impl GrangerCausality {
     }
 
     /// OLS fit using normal equations
-    fn ols_fit(&self, x: &Matrix<Float>, y: &[Float]) -> Vec<Float> {
-        let n = x.rows();
-        let p = x.cols();
+    fn ols_fit(&self, x: &Vec<Vec<Float>>, y: &[Float]) -> Vec<Float> {
+        let n = x.len();
+        let p = (if x.is_empty() { 0 } else { x[0].len() });
 
         if n < p + 1 {
             return vec![0.0; p];
         }
 
         // X'X
-        let mut xtx = Matrix::zeros(p, p);
+        let mut xtx = vec![vec![0.0; p]; p];
         for i in 0..p {
             for j in 0..p {
                 let mut sum = 0.0;
                 for k in 0..n {
-                    sum += x[(k, i)] * x[(k, j)];
+                    sum += x[k][i] * x[k][j];
                 }
-                xtx[(i, j)] = sum;
+                xtx[i][j] = sum;
             }
         }
 
@@ -187,7 +198,7 @@ impl GrangerCausality {
         for i in 0..p {
             let mut sum = 0.0;
             for k in 0..n {
-                sum += x[(k, i)] * y[k];
+                sum += x[k][i] * y[k];
             }
             xty[i] = sum;
         }
@@ -197,28 +208,28 @@ impl GrangerCausality {
     }
 
     /// Solve symmetric positive definite system
-    fn solve_symmetric(&self, a: &Matrix<Float>, b: &[Float]) -> Vec<Float> {
-        let n = a.rows();
-        let mut l = Matrix::zeros(n, n);
+    fn solve_symmetric(&self, a: &Vec<Vec<Float>>, b: &[Float]) -> Vec<Float> {
+        let n = a.len();
+        let mut l = vec![vec![0.0; n]; n];
 
         // Cholesky decomposition: A = L * L'
         for i in 0..n {
             for j in 0..=i {
-                let mut sum = a[(i, j)];
+                let mut sum = a[i][j];
                 for k in 0..j {
-                    sum -= l[(i, k)] * l[(j, k)];
+                    sum -= l[i][k] * l[j][k];
                 }
 
                 if i == j {
                     if sum <= 0.0 {
                         // Not positive definite, add regularization
-                        l[(i, i)] = sqrt(sum + 1e-6);
+                        l[i][i] = sqrt(sum + 1e-6);
                     } else {
-                        l[(i, i)] = sqrt(sum);
+                        l[i][i] = sqrt(sum);
                     }
                 } else {
-                    l[(i, j)] = if l[(j, j)].abs() > 1e-10 {
-                        sum / l[(j, j)]
+                    l[i][j] = if l[j][j].abs() > 1e-10 {
+                        sum / l[j][j]
                     } else {
                         0.0
                     };
@@ -231,9 +242,9 @@ impl GrangerCausality {
         for i in 0..n {
             let mut sum = b[i];
             for j in 0..i {
-                sum -= l[(i, j)] * z[j];
+                sum -= l[i][j] * z[j];
             }
-            z[i] = if l[(i, i)].abs() > 1e-10 { sum / l[(i, i)] } else { 0.0 };
+            z[i] = if l[i][i].abs() > 1e-10 { sum / l[i][i] } else { 0.0 };
         }
 
         // Backward substitution: L' * x = z
@@ -241,24 +252,24 @@ impl GrangerCausality {
         for i in (0..n).rev() {
             let mut sum = z[i];
             for j in (i + 1)..n {
-                sum -= l[(j, i)] * x[j];
+                sum -= l[j][i] * x[j];
             }
-            x[i] = if l[(i, i)].abs() > 1e-10 { sum / l[(i, i)] } else { 0.0 };
+            x[i] = if l[i][i].abs() > 1e-10 { sum / l[i][i] } else { 0.0 };
         }
 
         x
     }
 
     /// Compute residuals
-    fn compute_residuals(&self, x: &Matrix<Float>, y: &[Float], beta: &[Float]) -> Vec<Float> {
-        let n = x.rows();
-        let p = x.cols();
+    fn compute_residuals(&self, x: &Vec<Vec<Float>>, y: &[Float], beta: &[Float]) -> Vec<Float> {
+        let n = x.len();
+        let p = (if x.is_empty() { 0 } else { x[0].len() });
 
         let mut residuals = Vec::with_capacity(n);
         for i in 0..n {
             let mut y_pred = 0.0;
             for j in 0..p {
-                y_pred += x[(i, j)] * beta[j];
+                y_pred += x[i][j] * beta[j];
             }
             residuals.push(y[i] - y_pred);
         }
@@ -275,7 +286,7 @@ impl GrangerCausality {
         }
 
         let mean: Float = effective_y.iter().sum::<Float>() / n;
-        effective_y.iter().map(|&y| (y - mean).powi(2)).sum()
+        effective_y.iter().map(|&y| (y - mean).powf(2.0)).sum()
     }
 
     /// Approximate F-distribution p-value
@@ -879,7 +890,7 @@ impl ConvergentCrossMapping {
     fn euclidean_distance(&self, a: &[Float], b: &[Float]) -> Float {
         let mut sum = 0.0;
         for i in 0..min(a.len(), b.len()) {
-            sum += (a[i] - b[i]).powi(2);
+            sum += (a[i] - b[i]).powf(2.0);
         }
         sqrt(sum)
     }
@@ -991,13 +1002,13 @@ impl PCAlgorithm {
     }
 
     /// Discover causal graph from multivariate time series
-    pub fn discover(&self, data: &Matrix<Float>) -> CausalGraph {
-        let n_vars = data.cols();
+    pub fn discover(&self, data: &Vec<Vec<Float>>) -> CausalGraph {
+        let n_vars = (if data.is_empty() { 0 } else { data[0].len() });
 
         // Start with complete undirected graph
-        let mut adjacency = Matrix::ones(n_vars, n_vars);
+        let mut adjacency = vec![vec![1.0; n_vars]; n_vars];
         for i in 0..n_vars {
-            adjacency[(i, i)] = 0.0;  // No self-loops
+            adjacency[i][i] = 0.0;  // No self-loops
         }
 
         // Store separating sets
@@ -1007,13 +1018,13 @@ impl PCAlgorithm {
         for cond_size in 0..=self.max_condition_set as usize {
             for i in 0..n_vars {
                 for j in (i + 1)..n_vars {
-                    if adjacency[(i, j)] == 0.0 {
+                    if adjacency[i][j] == 0.0 {
                         continue;
                     }
 
                     // Get neighbors
                     let neighbors: Vec<usize> = (0..n_vars)
-                        .filter(|&k| k != i && k != j && adjacency[(i, k)] != 0.0)
+                        .filter(|&k| k != i && k != j && adjacency[i][k] != 0.0)
                         .collect();
 
                     if neighbors.len() < cond_size {
@@ -1023,8 +1034,8 @@ impl PCAlgorithm {
                     // Test all subsets of size cond_size
                     for subset in self.combinations(&neighbors, cond_size) {
                         if self.conditional_independence(data, i, j, &subset) {
-                            adjacency[(i, j)] = 0.0;
-                            adjacency[(j, i)] = 0.0;
+                            adjacency[i][j] = 0.0;
+                            adjacency[j][i] = 0.0;
                             sep_sets.insert((i, j), subset.clone());
                             sep_sets.insert((j, i), subset);
                             break;
@@ -1039,7 +1050,7 @@ impl PCAlgorithm {
 
         for k in 0..n_vars {
             let parents: Vec<usize> = (0..n_vars)
-                .filter(|&i| i != k && directed[(i, k)] != 0.0)
+                .filter(|&i| i != k && directed[i][k] != 0.0)
                 .collect();
 
             for i in 0..parents.len() {
@@ -1048,12 +1059,12 @@ impl PCAlgorithm {
                     let b = parents[j];
 
                     // Check if a-b are not adjacent and k is not in sep_set
-                    if directed[(a, b)] == 0.0 && directed[(b, a)] == 0.0 {
+                    if directed[a][b] == 0.0 && directed[b][a] == 0.0 {
                         let sep = sep_sets.get(&(a, b)).map(|s| s.as_slice()).unwrap_or(&[]);
                         if !sep.contains(&k) {
                             // Orient as collider: a -> k <- b
-                            directed[(k, a)] = 0.0;  // Remove edge k -> a
-                            directed[(k, b)] = 0.0;  // Remove edge k -> b
+                            directed[k][a] = 0.0;  // Remove edge k -> a
+                            directed[k][b] = 0.0;  // Remove edge k -> b
                         }
                     }
                 }
@@ -1064,8 +1075,8 @@ impl PCAlgorithm {
         let mut edges = Vec::new();
         for i in 0..n_vars {
             for j in 0..n_vars {
-                if i != j && directed[(i, j)] != 0.0 {
-                    if directed[(j, i)] == 0.0 {
+                if i != j && directed[i][j] != 0.0 {
+                    if directed[j][i] == 0.0 {
                         // Directed edge i -> j
                         edges.push(CausalEdge {
                             source: i,
@@ -1098,13 +1109,13 @@ impl PCAlgorithm {
     /// Test conditional independence using partial correlation
     fn conditional_independence(
         &self,
-        data: &Matrix<Float>,
+        data: &Vec<Vec<Float>>,
         i: usize,
         j: usize,
         condition: &[usize]
     ) -> Bool {
         let partial_corr = self.partial_correlation(data, i, j, condition);
-        let n = data.rows() as Float;
+        let n = data.len() as Float;
         let k = condition.len() as Float;
 
         // Fisher z-transform test
@@ -1121,7 +1132,7 @@ impl PCAlgorithm {
     /// Compute partial correlation
     fn partial_correlation(
         &self,
-        data: &Matrix<Float>,
+        data: &Vec<Vec<Float>>,
         i: usize,
         j: usize,
         condition: &[usize]
@@ -1139,10 +1150,10 @@ impl PCAlgorithm {
     }
 
     /// Compute correlation between two variables
-    fn correlation(&self, data: &Matrix<Float>, i: usize, j: usize) -> Float {
-        let n = data.rows();
-        let x: Vec<Float> = (0..n).map(|r| data[(r, i)]).collect();
-        let y: Vec<Float> = (0..n).map(|r| data[(r, j)]).collect();
+    fn correlation(&self, data: &Vec<Vec<Float>>, i: usize, j: usize) -> Float {
+        let n = data.len();
+        let x: Vec<Float> = (0..n).map(|r| data[r][i]).collect();
+        let y: Vec<Float> = (0..n).map(|r| data[r][j]).collect();
 
         self.vector_correlation(&x, &y)
     }
@@ -1171,20 +1182,20 @@ impl PCAlgorithm {
     }
 
     /// Residualize: regress variable on conditioning set
-    fn residualize(&self, data: &Matrix<Float>, var: usize, condition: &[usize]) -> Vec<Float> {
-        let n = data.rows();
+    fn residualize(&self, data: &Vec<Vec<Float>>, var: usize, condition: &[usize]) -> Vec<Float> {
+        let n = data.len();
         let k = condition.len();
 
         // Build design matrix
-        let mut x = Matrix::zeros(n, k);
+        let mut x = vec![vec![0.0; k]; n];
         for (c, &cond_var) in condition.iter().enumerate() {
             for r in 0..n {
-                x[(r, c)] = data[(r, cond_var)];
+                x[r][c] = data[r][cond_var];
             }
         }
 
         // Response
-        let y: Vec<Float> = (0..n).map(|r| data[(r, var)]).collect();
+        let y: Vec<Float> = (0..n).map(|r| data[r][var]).collect();
 
         // Fit OLS
         let beta = self.ols_fit(&x, &y);
@@ -1194,7 +1205,7 @@ impl PCAlgorithm {
         for r in 0..n {
             let mut pred = 0.0;
             for c in 0..k {
-                pred += x[(r, c)] * beta[c];
+                pred += x[r][c] * beta[c];
             }
             residuals.push(y[r] - pred);
         }
@@ -1203,23 +1214,23 @@ impl PCAlgorithm {
     }
 
     /// OLS fit
-    fn ols_fit(&self, x: &Matrix<Float>, y: &[Float]) -> Vec<Float> {
-        let n = x.rows();
-        let p = x.cols();
+    fn ols_fit(&self, x: &Vec<Vec<Float>>, y: &[Float]) -> Vec<Float> {
+        let n = x.len();
+        let p = (if x.is_empty() { 0 } else { x[0].len() });
 
         if n <= p {
             return vec![0.0; p];
         }
 
         // X'X
-        let mut xtx = Matrix::zeros(p, p);
+        let mut xtx = vec![vec![0.0; p]; p];
         for i in 0..p {
             for j in 0..p {
                 let mut sum = 0.0;
                 for k in 0..n {
-                    sum += x[(k, i)] * x[(k, j)];
+                    sum += x[k][i] * x[k][j];
                 }
-                xtx[(i, j)] = sum;
+                xtx[i][j] = sum;
             }
         }
 
@@ -1228,14 +1239,14 @@ impl PCAlgorithm {
         for i in 0..p {
             let mut sum = 0.0;
             for k in 0..n {
-                sum += x[(k, i)] * y[k];
+                sum += x[k][i] * y[k];
             }
             xty[i] = sum;
         }
 
         // Regularization
         for i in 0..p {
-            xtx[(i, i)] += 1e-6;
+            xtx[i][i] += 1e-6;
         }
 
         // Simple iterative solver
@@ -1245,10 +1256,10 @@ impl PCAlgorithm {
                 let mut sum = xty[i];
                 for j in 0..p {
                     if j != i {
-                        sum -= xtx[(i, j)] * beta[j];
+                        sum -= xtx[i][j] * beta[j];
                     }
                 }
-                beta[i] = sum / xtx[(i, i)];
+                beta[i] = sum / xtx[i][i];
             }
         }
 
@@ -1295,7 +1306,7 @@ impl PCAlgorithm {
 pub struct CausalGraph {
     pub n_variables: usize,
     pub edges: Vec<CausalEdge>,
-    pub adjacency: Matrix<Float>,
+    pub adjacency: Vec<Vec<Float>>,
 }
 
 impl CausalGraph {
@@ -1374,7 +1385,7 @@ impl DoCalculus {
     /// Using adjustment formula if valid
     pub fn estimate_effect(
         &self,
-        data: &Matrix<Float>,
+        data: &Vec<Vec<Float>>,
         treatment: usize,
         outcome: usize,
         treatment_value: Float
@@ -1434,24 +1445,24 @@ impl DoCalculus {
     /// Stratified estimation of causal effect
     fn stratified_estimate(
         &self,
-        data: &Matrix<Float>,
+        data: &Vec<Vec<Float>>,
         treatment: usize,
         outcome: usize,
         adjust: &[usize],
         treatment_value: Float
     ) -> Float {
-        let n = data.rows();
+        let n = data.len();
 
         if adjust.is_empty() {
             // Simple mean difference
             let treated: Vec<Float> = (0..n)
-                .filter(|&i| data[(i, treatment)] >= treatment_value)
-                .map(|i| data[(i, outcome)])
+                .filter(|&i| data[i][treatment] >= treatment_value)
+                .map(|i| data[i][outcome])
                 .collect();
 
             let control: Vec<Float> = (0..n)
-                .filter(|&i| data[(i, treatment)] < treatment_value)
-                .map(|i| data[(i, outcome)])
+                .filter(|&i| data[i][treatment] < treatment_value)
+                .map(|i| data[i][outcome])
                 .collect();
 
             let (mean_t, _) = compute_mean_variance(&treated);
@@ -1463,15 +1474,15 @@ impl DoCalculus {
         // Regression adjustment
         // Y = beta_0 + beta_1 * X + sum(beta_i * Z_i) + epsilon
         let p = 1 + adjust.len();
-        let mut x_mat = Matrix::zeros(n, p);
+        let mut x_mat = vec![vec![0.0; p]; n];
         let mut y_vec = Vec::with_capacity(n);
 
         for i in 0..n {
-            x_mat[(i, 0)] = data[(i, treatment)];
+            x_mat[i][0] = data[i][treatment];
             for (j, &z) in adjust.iter().enumerate() {
-                x_mat[(i, j + 1)] = data[(i, z)];
+                x_mat[i][j + 1] = data[i][z];
             }
-            y_vec.push(data[(i, outcome)]);
+            y_vec.push(data[i][outcome]);
         }
 
         let beta = self.ols_fit(&x_mat, &y_vec);
@@ -1481,25 +1492,25 @@ impl DoCalculus {
     }
 
     /// OLS fit
-    fn ols_fit(&self, x: &Matrix<Float>, y: &[Float]) -> Vec<Float> {
-        let n = x.rows();
-        let p = x.cols();
+    fn ols_fit(&self, x: &Vec<Vec<Float>>, y: &[Float]) -> Vec<Float> {
+        let n = x.len();
+        let p = (if x.is_empty() { 0 } else { x[0].len() });
 
-        let mut xtx = Matrix::zeros(p, p);
+        let mut xtx = vec![vec![0.0; p]; p];
         for i in 0..p {
             for j in 0..p {
                 let mut sum = 0.0;
                 for k in 0..n {
-                    sum += x[(k, i)] * x[(k, j)];
+                    sum += x[k][i] * x[k][j];
                 }
-                xtx[(i, j)] = sum + if i == j { 1e-6 } else { 0.0 };
+                xtx[i][j] = sum + if i == j { 1e-6 } else { 0.0 };
             }
         }
 
         let mut xty = vec![0.0; p];
         for i in 0..p {
             for k in 0..n {
-                xty[i] += x[(k, i)] * y[k];
+                xty[i] += x[k][i] * y[k];
             }
         }
 
@@ -1510,10 +1521,10 @@ impl DoCalculus {
                 let mut sum = xty[i];
                 for j in 0..p {
                     if j != i {
-                        sum -= xtx[(i, j)] * beta[j];
+                        sum -= xtx[i][j] * beta[j];
                     }
                 }
-                beta[i] = sum / xtx[(i, i)];
+                beta[i] = sum / xtx[i][i];
             }
         }
 
@@ -1523,24 +1534,25 @@ impl DoCalculus {
     /// Bootstrap confidence interval
     fn bootstrap_ci(
         &self,
-        data: &Matrix<Float>,
+        data: &Vec<Vec<Float>>,
         treatment: usize,
         outcome: usize,
         adjust: &[usize],
         treatment_value: Float
     ) -> (Float, Float) {
         let n_bootstrap = 100;
-        let n = data.rows();
+        let n = data.len();
 
         let mut effects = Vec::with_capacity(n_bootstrap);
 
         for b in 0..n_bootstrap {
             // Bootstrap sample
-            let mut boot_data = Matrix::zeros(n, data.cols());
+            let n_cols = if data.is_empty() { 0 } else { data[0].len() };
+            let mut boot_data = vec![vec![0.0; n_cols]; n];
             for i in 0..n {
                 let idx = ((b * 31 + i * 17) % n) as usize;  // Pseudo-random
-                for j in 0..data.cols() {
-                    boot_data[(i, j)] = data[(idx, j)];
+                for j in 0..(if data.is_empty() { 0 } else { data[0].len() }) {
+                    boot_data[i][j] = data[idx][j];
                 }
             }
 
@@ -1572,15 +1584,15 @@ pub struct InterventionResult {
 
 /// Impulse Response Function for VAR models
 pub struct ImpulseResponse {
-    var_coefficients: Vec<Matrix<Float>>,
+    var_coefficients: Vec<Vec<Vec<Float>>>,
     n_vars: Int,
     max_horizon: Int,
 }
 
 impl ImpulseResponse {
-    pub fn new(var_coefficients: Vec<Matrix<Float>>, max_horizon: Int) -> Self {
+    pub fn new(var_coefficients: Vec<Vec<Vec<Float>>>, max_horizon: Int) -> Self {
         let n_vars = if !var_coefficients.is_empty() {
-            var_coefficients[0].rows() as Int
+            var_coefficients[0].len() as Int
         } else {
             0
         };
@@ -1606,7 +1618,7 @@ impl ImpulseResponse {
         let companion = self.companion_form();
 
         // Compute Phi_h = A^h
-        let mut phi = Matrix::eye(k * p);
+        let mut phi = mat_eye(k * p);
         let mut irf = Vec::with_capacity(h + 1);
 
         // Initial response (h=0)
@@ -1614,7 +1626,7 @@ impl ImpulseResponse {
 
         for _ in 1..=h {
             phi = matrix_multiply(&phi, &companion);
-            irf.push(phi[(response_var as usize, shock_var as usize)]);
+            irf.push(phi[response_var as usize][shock_var as usize]);
         }
 
         irf
@@ -1623,7 +1635,7 @@ impl ImpulseResponse {
     /// Compute orthogonalized impulse response using Cholesky
     pub fn compute_orthogonalized(
         &self,
-        residual_cov: &Matrix<Float>,
+        residual_cov: &Vec<Vec<Float>>,
         shock_var: Int,
         response_var: Int
     ) -> Vec<Float> {
@@ -1636,23 +1648,23 @@ impl ImpulseResponse {
         let structural_irf = self.compute(shock_var, response_var);
 
         // Scale by Cholesky factor
-        let scale = chol[(response_var as usize, shock_var as usize)];
+        let scale = chol[response_var as usize][shock_var as usize];
 
         structural_irf.iter().map(|&x| x * scale).collect()
     }
 
     /// Companion form matrix
-    fn companion_form(&self) -> Matrix<Float> {
+    fn companion_form(&self) -> Vec<Vec<Float>> {
         let k = self.n_vars as usize;
         let p = self.var_coefficients.len();
 
-        let mut companion = Matrix::zeros(k * p, k * p);
+        let mut companion = vec![vec![0.0; k * p]; k * p];
 
         // Top rows: VAR coefficients
         for lag in 0..p {
             for i in 0..k {
                 for j in 0..k {
-                    companion[(i, lag * k + j)] = self.var_coefficients[lag][(i, j)];
+                    companion[i][lag * k + j] = self.var_coefficients[lag][i][j];
                 }
             }
         }
@@ -1660,7 +1672,7 @@ impl ImpulseResponse {
         // Identity blocks below
         for i in 0..(p - 1) {
             for j in 0..k {
-                companion[(k + i * k + j, i * k + j)] = 1.0;
+                companion[k + i * k + j][i * k + j] = 1.0;
             }
         }
 
@@ -1668,22 +1680,22 @@ impl ImpulseResponse {
     }
 
     /// Cholesky decomposition
-    fn cholesky(&self, a: &Matrix<Float>) -> Matrix<Float> {
-        let n = a.rows();
-        let mut l = Matrix::zeros(n, n);
+    fn cholesky(&self, a: &Vec<Vec<Float>>) -> Vec<Vec<Float>> {
+        let n = a.len();
+        let mut l = vec![vec![0.0; n]; n];
 
         for i in 0..n {
             for j in 0..=i {
-                let mut sum = a[(i, j)];
+                let mut sum = a[i][j];
                 for k in 0..j {
-                    sum -= l[(i, k)] * l[(j, k)];
+                    sum -= l[i][k] * l[j][k];
                 }
 
                 if i == j {
-                    l[(i, i)] = sqrt(max(sum, 1e-10));
+                    l[i][i] = sqrt(max(sum, 1e-10));
                 } else {
-                    l[(i, j)] = if l[(j, j)].abs() > 1e-10 {
-                        sum / l[(j, j)]
+                    l[i][j] = if l[j][j].abs() > 1e-10 {
+                        sum / l[j][j]
                     } else {
                         0.0
                     };
@@ -1709,7 +1721,7 @@ fn compute_mean_variance(data: &[Float]) -> (Float, Float) {
     let sum: Float = data.iter().sum();
     let mean = sum / n as Float;
 
-    let var_sum: Float = data.iter().map(|&x| (x - mean).powi(2)).sum();
+    let var_sum: Float = data.iter().map(|&x| (x - mean).powf(2.0)).sum();
     let variance = if n > 1 { var_sum / (n - 1) as Float } else { 0.0 };
 
     (mean, variance)
@@ -1783,20 +1795,20 @@ fn normal_cdf(x: Float) -> Float {
 }
 
 /// Matrix multiplication
-fn matrix_multiply(a: &Matrix<Float>, b: &Matrix<Float>) -> Matrix<Float> {
-    let m = a.rows();
-    let n = b.cols();
-    let k = a.cols();
+fn matrix_multiply(a: &Vec<Vec<Float>>, b: &Vec<Vec<Float>>) -> Vec<Vec<Float>> {
+    let m = a.len();
+    let n = (if b.is_empty() { 0 } else { b[0].len() });
+    let k = (if a.is_empty() { 0 } else { a[0].len() });
 
-    let mut c = Matrix::zeros(m, n);
+    let mut c = vec![vec![0.0; n]; m];
 
     for i in 0..m {
         for j in 0..n {
             let mut sum = 0.0;
             for l in 0..k {
-                sum += a[(i, l)] * b[(l, j)];
+                sum += a[i][l] * b[l][j];
             }
-            c[(i, j)] = sum;
+            c[i][j] = sum;
         }
     }
 

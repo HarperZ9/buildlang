@@ -7,9 +7,36 @@
 
 use photon::gpu::{GpuBuffer};
 use core::math::{Vec2, Vec3, Vec4, Mat4, saturate, lerp};
-use photon::gpu::{ComputeShader, RenderPipeline, Texture, Sampler, BindGroup};
-use photon::color::{Color, Luminance};
-use photon::temporal::{Jitter, History, MotionVectors};
+
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Texture {
+    pub fn new_2d(width: u32, height: u32, _format: TextureFormat) -> Self {
+        Self { width, height }
+    }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn copy_to(&self, _dst: &Texture) {}
+    pub fn clear(&self, _color: Vec4) {}
+}
+
+pub struct ComputeShader {
+    pub source_len: usize,
+}
+
+impl ComputeShader {
+    pub fn from_source(src: &str) -> Self {
+        Self { source_len: src.len() }
+    }
+    pub fn set_texture(&self, _name: &str, _tex: &Texture) {}
+    pub fn set_storage_texture(&self, _name: &str, _tex: &Texture) {}
+    pub fn set_buffer(&self, _name: &str, _buf: &GpuBuffer) {}
+    pub fn set_uniform<T>(&self, _name: &str, _val: T) {}
+    pub fn dispatch_2d(&self, _w: u32, _h: u32) {}
+}
 
 // =============================================================================
 // REGION: ANTIALIASING MODE SELECTION

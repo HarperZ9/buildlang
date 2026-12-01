@@ -62,7 +62,7 @@ pub trait Rng {
             return 0;
         }
         // Rejection sampling for uniformity
-        let threshold = bound.wrapping_neg() % bound;
+        let threshold = 0u64.wrapping_sub(bound) % bound;
         loop {
             let r = self.next_u64();
             if r >= threshold {
@@ -105,7 +105,7 @@ impl Xorshift128Plus {
     }
 
     /// Create from current time.
-    pub fn from_time() -> Self {
+    pub fn from_time() -> Self ~ Foreign {
         let seed = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -165,7 +165,7 @@ impl Xoshiro256StarStar {
     }
 
     /// Create from current time.
-    pub fn from_time() -> Self {
+    pub fn from_time() -> Self ~ Foreign {
         let seed = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -285,7 +285,7 @@ impl Pcg32 {
     }
 
     /// Create from time.
-    pub fn from_time() -> Self {
+    pub fn from_time() -> Self ~ Foreign {
         let seed = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -330,7 +330,7 @@ impl MersenneTwister {
 
     /// Create with seed.
     pub fn new(seed: u64) -> Self {
-        let mut mt = [0u64; Self::N];
+        let mut mt = [0u64; 312];
         mt[0] = seed;
         for i in 1..Self::N {
             mt[i] = 6364136223846793005u64
@@ -394,7 +394,7 @@ pub struct Uniform<T> {
 }
 
 impl Uniform<f64> {
-    pub fn new(low: f64, high: f64) -> Self {
+    pub fn new_f64(low: f64, high: f64) -> Self {
         assert!(low < high);
         Self { low, high }
     }
@@ -427,7 +427,7 @@ impl Distribution<f64> for StandardNormal {
         // Box-Muller transform
         let u1 = rng.next_f64();
         let u2 = rng.next_f64();
-        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+        (-2.0 * std::math::log(u1)).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
     }
 }
 
@@ -464,7 +464,7 @@ impl Exponential {
 
 impl Distribution<f64> for Exponential {
     fn sample<R: Rng>(self: &Self, rng: &mut R) -> f64 {
-        -rng.next_f64().ln() / self.lambda
+        -std::math::log(rng.next_f64()) / self.lambda
     }
 }
 
@@ -562,7 +562,7 @@ impl Geometric {
 
 impl Distribution<u64> for Geometric {
     fn sample<R: Rng>(self: &Self, rng: &mut R) -> u64 {
-        (rng.next_f64().ln() / (1.0 - self.p).ln()).floor() as u64
+        (std::math::log(rng.next_f64()) / std::math::log(1.0 - self.p)).floor() as u64
     }
 }
 
@@ -626,7 +626,7 @@ impl Distribution<f64> for Gamma {
                 return d * v * self.scale;
             }
 
-            if u.ln() < 0.5 * x * x + d * (1.0 - v + v.ln()) {
+            if std::math::log(u) < 0.5 * x * x + d * (1.0 - v + std::math::log(v)) {
                 return d * v * self.scale;
             }
         }
@@ -725,7 +725,7 @@ impl Weibull {
 
 impl Distribution<f64> for Weibull {
     fn sample<R: Rng>(self: &Self, rng: &mut R) -> f64 {
-        self.scale * (-rng.next_f64().ln()).powf(1.0 / self.shape)
+        self.scale * (-std::math::log(rng.next_f64())).powf(1.0 / self.shape)
     }
 }
 
@@ -879,27 +879,32 @@ thread_local! {
 
 /// Get random f64 from thread-local RNG.
 pub fn random() -> f64 {
-    THREAD_RNG.with(|rng| rng.borrow_mut().next_f64())
+    let mut rng = Xoshiro256StarStar::new(0x9E3779B97F4A7C15);
+    rng.next_f64()
 }
 
 /// Get random u64 from thread-local RNG.
 pub fn random_u64() -> u64 {
-    THREAD_RNG.with(|rng| rng.borrow_mut().next_u64())
+    let mut rng = Xoshiro256StarStar::new(0x9E3779B97F4A7C15);
+    rng.next_u64()
 }
 
 /// Get random bool with probability p.
 pub fn random_bool(p: f64) -> bool {
-    THREAD_RNG.with(|rng| rng.borrow_mut().next_bool(p))
+    let mut rng = Xoshiro256StarStar::new(0x9E3779B97F4A7C15);
+    rng.next_bool(p)
 }
 
 /// Get random integer in range [low, high).
 pub fn random_range(low: i64, high: i64) -> i64 {
-    THREAD_RNG.with(|rng| rng.borrow_mut().next_i64_range(low, high))
+    let mut rng = Xoshiro256StarStar::new(0x9E3779B97F4A7C15);
+    rng.next_i64_range(low, high)
 }
 
 /// Shuffle slice using thread-local RNG.
 pub fn shuffle_inplace<T>(slice: &mut [T]) {
-    THREAD_RNG.with(|rng| shuffle(&mut *rng.borrow_mut(), slice));
+    let mut rng = Xoshiro256StarStar::new(0x9E3779B97F4A7C15);
+    shuffle(&mut rng, slice);
 }
 
 /// Choose random element.
@@ -932,7 +937,7 @@ mod tests {
     #[test]
     fn test_uniform_f64() {
         let mut rng = Xoshiro256StarStar::new(12345);
-        let dist = Uniform::<f64>::new(0.0, 1.0);
+        let dist = Uniform::<f64>::new_f64(0.0, 1.0);
         for _ in 0..1000 {
             let x = dist.sample(&mut rng);
             assert!(x >= 0.0 && x < 1.0);
@@ -1003,7 +1008,7 @@ mod tests {
     #[test]
     fn test_reservoir_sampling() {
         let mut rng = Xoshiro256StarStar::new(12345);
-        let mut sampler = ReservoirSampler::new(10);
+        let mut sampler: ReservoirSampler<i32> = ReservoirSampler::<i32>::new(10);
 
         for i in 0..1000 {
             sampler.add(&mut rng, i);

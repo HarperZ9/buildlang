@@ -9,7 +9,7 @@
 module lumina::color_grading;
 
 use core::math::{Vec2, Vec3, Vec4, Mat3, Mat4, lerp, saturate, smoothstep};
-use spectrum::{ColorSpace, ColorSpaceConversion};
+use spectrum::ColorSpace;
 
 // =============================================================================
 // Color Grading Configuration
@@ -421,11 +421,7 @@ impl ChannelMixer {
 
     /// Convert to matrix
     pub fn to_matrix(&self) -> Mat3 {
-        Mat3::from_rows([
-            [self.red_out.x, self.red_out.y, self.red_out.z],
-            [self.green_out.x, self.green_out.y, self.green_out.z],
-            [self.blue_out.x, self.blue_out.y, self.blue_out.z],
-        ])
+        Mat3::from_rows(self.red_out, self.green_out, self.blue_out)
     }
 
     /// Apply channel mix
@@ -646,19 +642,19 @@ impl Lut3D {
             }
 
             if line.starts_with("TITLE") {
-                title = line.split_once('"')
-                    .and_then(|(_, rest)| rest.rsplit_once('"'))
-                    .map(|(t, _)| t.to_string())
-                    .unwrap_or_default();
+                let parts: Vec<&str> = line.split('"').collect();
+                if parts.len() >= 2 {
+                    title = parts[1].to_string();
+                }
             } else if line.starts_with("LUT_3D_SIZE") {
                 size = line.split_whitespace()
                     .nth(1)
-                    .and_then(|s| s.parse().ok())
+                    .and_then(|s| s.parse::<usize>().ok())
                     .ok_or("Invalid LUT size")?;
             } else if line.starts_with("DOMAIN_MIN") {
                 let parts: Vec<f32> = line.split_whitespace()
                     .skip(1)
-                    .filter_map(|s| s.parse().ok())
+                    .filter_map(|s| s.parse::<f32>().ok())
                     .collect();
                 if parts.len() == 3 {
                     domain_min = Vec3::new(parts[0], parts[1], parts[2]);
@@ -666,7 +662,7 @@ impl Lut3D {
             } else if line.starts_with("DOMAIN_MAX") {
                 let parts: Vec<f32> = line.split_whitespace()
                     .skip(1)
-                    .filter_map(|s| s.parse().ok())
+                    .filter_map(|s| s.parse::<f32>().ok())
                     .collect();
                 if parts.len() == 3 {
                     domain_max = Vec3::new(parts[0], parts[1], parts[2]);
@@ -770,11 +766,11 @@ impl FilmEmulation {
             toe_length: 0.4,
             shoulder_strength: 0.85,
             shoulder_length: 0.5,
-            cross_talk: Mat3::from_rows([
-                [0.95, 0.03, 0.02],
-                [0.02, 0.95, 0.03],
-                [0.03, 0.02, 0.95],
-            ]),
+            cross_talk: Mat3::from_rows(
+                Vec3::new(0.95, 0.03, 0.02),
+                Vec3::new(0.02, 0.95, 0.03),
+                Vec3::new(0.03, 0.02, 0.95),
+            ),
             saturation_curve: vec![
                 (0.0, 0.9), (0.5, 1.0), (1.0, 0.85)
             ],

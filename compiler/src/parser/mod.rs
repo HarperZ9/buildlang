@@ -118,8 +118,38 @@ impl<'a> Parser<'a> {
             // but DON'T discard parsed items
         }
         {
-            Ok(Module::new(attrs, items, span))
+            let mut module = Module::new(attrs, items, span);
+            crate::macro_expand::expand_module_macros(self.source, &mut module);
+            Ok(module)
         }
+    }
+
+    /// Parse a single expression followed by EOF (used by declarative macro expansion).
+    pub(crate) fn parse_single_expr_eof(&mut self) -> ParseResult<Expr> {
+        let expr = self.parse_expr()?;
+        if !self.is_eof() {
+            return Err(self.error_expected("end of macro expansion"));
+        }
+        Ok(expr)
+    }
+
+    /// Parse zero or more statements until EOF (used by declarative macro expansion).
+    pub(crate) fn parse_stmts_until_eof(&mut self) -> ParseResult<Vec<Stmt>> {
+        let mut stmts = Vec::new();
+        while !self.is_eof() {
+            stmts.push(self.parse_stmt()?);
+        }
+        Ok(stmts)
+    }
+
+    /// Parse zero or more items until EOF (used by declarative macro expansion).
+    pub(crate) fn parse_items_until_eof(&mut self) -> ParseResult<Vec<Item>> {
+        let mut items = Vec::new();
+        while !self.is_eof() {
+            items.push(self.parse_item()?);
+            self.drain_pending_items(&mut items);
+        }
+        Ok(items)
     }
 
     /// Get accumulated errors.

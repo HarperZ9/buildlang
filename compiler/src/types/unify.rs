@@ -43,6 +43,8 @@ fn literal_cannot_be(kind: &InferKind, ty: &TyKind) -> bool {
 pub struct Unifier {
     /// The current substitution.
     subst: Substitution,
+    /// Solved const-generic array length variables (`ConstLenVar:<id>` -> concrete length).
+    const_len_subst: std::collections::HashMap<u32, usize>,
 }
 
 impl Unifier {
@@ -50,12 +52,16 @@ impl Unifier {
     pub fn new() -> Self {
         Self {
             subst: Substitution::new(),
+            const_len_subst: std::collections::HashMap::new(),
         }
     }
 
     /// Create a unifier with an initial substitution.
     pub fn with_subst(subst: Substitution) -> Self {
-        Self { subst }
+        Self {
+            subst,
+            const_len_subst: std::collections::HashMap::new(),
+        }
     }
 
     /// Get the current substitution.
@@ -272,13 +278,54 @@ impl Unifier {
                 Ok(())
             }
 
-            // Arrays: same element type and length
+            // Arrays: same element type and length (supporting const-generic lengths)
             (TyKind::Array(elem1, len1), TyKind::Array(elem2, len2)) => {
-                if len1 != len2 {
-                    return Err(TypeError::ArrayLengthMismatch {
-                        expected: *len1,
-                        found: *len2,
-                    });
+                let const_var = |ty: &Ty| -> Option<u32> {
+                    ty.annotations
+                        .iter()
+                        .find_map(|a| a.strip_prefix("ConstLenVar:"))
+                        .and_then(|s| s.parse::<u32>().ok())
+                };
+                let has_const_param = |ty: &Ty| -> bool {
+                    ty.annotations
+                        .iter()
+                        .any(|a| a.starts_with("ConstLenParam:"))
+                };
+                let v1 = const_var(t1);
+                let v2 = const_var(t2);
+                let resolved1 = v1.and_then(|id| self.const_len_subst.get(&id).copied());
+                let resolved2 = v2.and_then(|id| self.const_len_subst.get(&id).copied());
+
+                if has_const_param(t1) || has_const_param(t2) {
+                    // Inside a generic body, a symbolic const param length is
+                    // compatible until monomorphization supplies a concrete N.
+                } else {
+                    match (v1, resolved1, v2, resolved2) {
+                        (Some(id1), None, None, _) => {
+                            self.const_len_subst.insert(id1, *len2);
+                        }
+                        (None, _, Some(id2), None) => {
+                            self.const_len_subst.insert(id2, *len1);
+                        }
+                        (Some(id1), None, Some(id2), Some(c2)) => {
+                            self.const_len_subst.insert(id1, c2);
+                            let _ = id2;
+                        }
+                        (Some(_), Some(c1), Some(id2), None) => {
+                            self.const_len_subst.insert(id2, c1);
+                        }
+                        (Some(_), None, Some(_), None) => {}
+                        _ => {
+                            let eff1 = resolved1.unwrap_or(*len1);
+                            let eff2 = resolved2.unwrap_or(*len2);
+                            if eff1 != eff2 {
+                                return Err(TypeError::ArrayLengthMismatch {
+                                    expected: eff1,
+                                    found: eff2,
+                                });
+                            }
+                        }
+                    }
                 }
                 self.unify_mode(elem1, elem2, invariant)
             }

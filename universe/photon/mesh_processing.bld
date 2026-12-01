@@ -8,8 +8,33 @@
 
 use photon::gpu::{GpuBuffer};
 use core::math::{Vec2, Vec3, Vec4, Mat4, Quaternion, Transform, Aabb, Plane};
-use core::collections::{HashMap, HashSet, PriorityQueue, SparseSet};
-use photon::gpu::{ComputeShader, GpuBuffer};
+use core::collections::{HashMap, HashSet, SparseSet};
+
+fn empty_aabb() -> Aabb {
+    Aabb { min: Vec3::splat(1.0e30), max: Vec3::splat(-1.0e30) }
+}
+
+pub struct PriorityQueue<T> {
+    items: Vec<T>,
+}
+
+impl<T> PriorityQueue<T> {
+    pub fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+    pub fn push(&mut self, v: T) {
+        self.items.push(v);
+    }
+    pub fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
 
 // =============================================================================
 // REGION: MESH DATA STRUCTURES
@@ -152,7 +177,7 @@ impl Mesh {
             vertices: Vec::new(),
             indices: Vec::new(),
             triangles: Vec::new(),
-            bounds: Aabb::empty(),
+            bounds: empty_aabb(),
             submeshes: Vec::new(),
             name: String::new(),
         }
@@ -164,7 +189,7 @@ impl Mesh {
             vertices,
             indices,
             triangles: Vec::new(),
-            bounds: Aabb::empty(),
+            bounds: empty_aabb(),
             submeshes: vec![(0, 0)],
             name: String::new(),
         };
@@ -181,18 +206,20 @@ impl Mesh {
         self.triangles.clear();
         self.triangles.reserve(self.indices.len() / 3);
 
-        for chunk in self.indices.chunks(3) {
-            if chunk.len() == 3 {
-                self.triangles.push(Triangle::new(chunk[0], chunk[1], chunk[2]));
-            }
+        let mut ci = 0;
+        while ci + 2 < self.indices.len() {
+            self.triangles.push(Triangle::new(self.indices[ci], self.indices[ci + 1], self.indices[ci + 2]));
+            ci += 3;
         }
     }
 
     /// Recalculate bounding box
     pub fn recalculate_bounds(&mut self) {
-        self.bounds = Aabb::empty();
+        self.bounds = empty_aabb();
         for vertex in &self.vertices {
-            self.bounds.expand_to_include(vertex.position);
+            let p = vertex.position;
+            self.bounds.min = Vec3::new(self.bounds.min.x.min(p.x), self.bounds.min.y.min(p.y), self.bounds.min.z.min(p.z));
+            self.bounds.max = Vec3::new(self.bounds.max.x.max(p.x), self.bounds.max.y.max(p.y), self.bounds.max.z.max(p.z));
         }
     }
 
@@ -470,14 +497,13 @@ impl MeshSimplifier {
         // Build vertex-triangle adjacency and compute quadrics
         self.vertex_triangles = vec![Vec::new(); vertex_count];
 
-        for (tri_idx, chunk) in mesh.indices.chunks(3).enumerate() {
-            if chunk.len() != 3 {
-                continue;
-            }
-
-            let v0 = chunk[0] as usize;
-            let v1 = chunk[1] as usize;
-            let v2 = chunk[2] as usize;
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let tri_idx = ci / 3;
+            let v0 = mesh.indices[ci] as usize;
+            let v1 = mesh.indices[ci + 1] as usize;
+            let v2 = mesh.indices[ci + 2] as usize;
+            ci += 3;
 
             // Add to adjacency
             self.vertex_triangles[v0].push(tri_idx as u32);
@@ -491,7 +517,7 @@ impl MeshSimplifier {
 
             let normal = (p1 - p0).cross(p2 - p0).normalize();
             let d = -normal.dot(p0);
-            let plane = Plane { normal, d };
+            let plane = Plane { normal, distance: d };
             let quadric = QuadricErrorMetric::from_plane(&plane);
 
             self.quadrics[v0] = self.quadrics[v0].add(&quadric);
@@ -508,10 +534,10 @@ impl MeshSimplifier {
         self.edges.clear();
         self.heap = PriorityQueue::new();
 
-        for chunk in mesh.indices.chunks(3) {
-            if chunk.len() != 3 {
-                continue;
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
 
             for i in 0..3 {
                 let v1 = chunk[i].min(chunk[(i + 1) % 3]);
@@ -575,7 +601,8 @@ impl MeshSimplifier {
         }
 
         // Transfer v2's triangles to v1
-        let v2_triangles = std::mem::take(&mut self.vertex_triangles[v2 as usize]);
+        let v2_triangles = self.vertex_triangles[v2 as usize].clone();
+        self.vertex_triangles[v2 as usize].clear();
         self.vertex_triangles[v1 as usize].extend(v2_triangles);
 
         removed
@@ -653,10 +680,13 @@ impl LodGenerator {
         lods.push(mesh.clone());
 
         // Generate simplified LODs
-        for &ratio in self.lod_ratios.iter().skip(1) {
+        let mut ri = 1;
+        while ri < self.lod_ratios.len() {
+            let ratio = self.lod_ratios[ri];
             let target = ((base_triangles as f32 * ratio) as usize).max(self.min_triangles as usize);
             let simplified = self.simplifier.simplify(mesh, target);
             lods.push(simplified);
+            ri += 1;
         }
 
         lods
@@ -760,10 +790,13 @@ impl VertexCacheOptimizer {
         self.triangle_added = vec![false; triangle_count];
 
         // Build vertex-triangle adjacency
-        for (tri_idx, chunk) in mesh.indices.chunks(3).enumerate() {
-            for &vertex in chunk {
-                self.vertex_triangles[vertex as usize].push(tri_idx as u32);
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let tri_idx = ci / 3;
+            self.vertex_triangles[mesh.indices[ci] as usize].push(tri_idx as u32);
+            self.vertex_triangles[mesh.indices[ci + 1] as usize].push(tri_idx as u32);
+            self.vertex_triangles[mesh.indices[ci + 2] as usize].push(tri_idx as u32);
+            ci += 3;
         }
 
         // Initial vertex scores based on valence
@@ -867,7 +900,11 @@ impl OverdrawOptimizer {
 
         let mut face_assigned = vec![false; mesh.triangle_count()];
 
-        for (face_idx, chunk) in mesh.indices.chunks(3).enumerate() {
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let face_idx = ci / 3;
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
             if face_assigned[face_idx] {
                 continue;
             }
@@ -882,7 +919,11 @@ impl OverdrawOptimizer {
             let normal = (v1 - v0).cross(v2 - v0).normalize();
 
             // Find similar faces
-            for (other_idx, other_chunk) in mesh.indices.chunks(3).enumerate() {
+            let mut oci = 0;
+            while oci + 2 < mesh.indices.len() {
+                let other_idx = oci / 3;
+                let other_chunk = [mesh.indices[oci], mesh.indices[oci + 1], mesh.indices[oci + 2]];
+                oci += 3;
                 if face_assigned[other_idx] {
                     continue;
                 }
@@ -1461,10 +1502,10 @@ impl MeshAnalyzer {
 
         // Analyze triangles
         let mut total_aspect = 0.0;
-        for chunk in mesh.indices.chunks(3) {
-            if chunk.len() != 3 {
-                continue;
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
 
             let v0 = mesh.vertices[chunk[0] as usize].position;
             let v1 = mesh.vertices[chunk[1] as usize].position;
@@ -1496,10 +1537,10 @@ impl MeshAnalyzer {
 
         // Analyze edges
         let mut edge_count: HashMap<(u32, u32), u32> = HashMap::new();
-        for chunk in mesh.indices.chunks(3) {
-            if chunk.len() != 3 {
-                continue;
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
 
             for i in 0..3 {
                 let e0 = chunk[i].min(chunk[(i + 1) % 3]);
@@ -1611,10 +1652,10 @@ impl MeshUtils {
         }
 
         // Accumulate face normals
-        for chunk in mesh.indices.chunks(3) {
-            if chunk.len() != 3 {
-                continue;
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
 
             let v0 = mesh.vertices[chunk[0] as usize].position;
             let v1 = mesh.vertices[chunk[1] as usize].position;
@@ -1732,16 +1773,19 @@ impl MeshUtils {
         let mut seen: HashSet<[u32; 3]> = HashSet::new();
         let mut new_indices = Vec::new();
 
-        for chunk in mesh.indices.chunks(3) {
-            if chunk.len() != 3 {
-                continue;
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
 
             let mut tri = [chunk[0], chunk[1], chunk[2]];
-            tri.sort();
+            if tri[0] > tri[1] { let t = tri[0]; tri[0] = tri[1]; tri[1] = t; }
+            if tri[1] > tri[2] { let t = tri[1]; tri[1] = tri[2]; tri[2] = t; }
+            if tri[0] > tri[1] { let t = tri[0]; tri[0] = tri[1]; tri[1] = t; }
 
-            if seen.insert(tri) {
-                new_indices.extend_from_slice(chunk);
+            if !seen.contains(&tri) {
+                seen.insert(tri);
+                new_indices.push(chunk[0]); new_indices.push(chunk[1]); new_indices.push(chunk[2]);
             }
         }
 
@@ -1756,10 +1800,12 @@ impl MeshUtils {
         }
 
         // Flip winding order
-        for chunk in mesh.indices.chunks_mut(3) {
-            if chunk.len() == 3 {
-                chunk.swap(1, 2);
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let tmp = mesh.indices[ci + 1];
+            mesh.indices[ci + 1] = mesh.indices[ci + 2];
+            mesh.indices[ci + 2] = tmp;
+            ci += 3;
         }
     }
 
@@ -1810,10 +1856,10 @@ impl MeshUtils {
     pub fn split_by_material(mesh: &Mesh) -> Vec<Mesh> {
         let mut material_meshes: HashMap<u32, (Vec<Vertex>, Vec<u32>)> = HashMap::new();
 
-        for chunk in mesh.indices.chunks(3) {
-            if chunk.len() != 3 {
-                continue;
-            }
+        let mut ci = 0;
+        while ci + 2 < mesh.indices.len() {
+            let chunk = [mesh.indices[ci], mesh.indices[ci + 1], mesh.indices[ci + 2]];
+            ci += 3;
 
             // Get material from first vertex or default to 0
             let material_id = 0u32; // Would come from triangle data
@@ -1923,7 +1969,7 @@ mod tests {
     fn test_quadric_error() {
         let plane = Plane {
             normal: Vec3::new(0.0, 1.0, 0.0),
-            d: 0.0,
+            distance: 0.0,
         };
 
         let quadric = QuadricErrorMetric::from_plane(&plane);

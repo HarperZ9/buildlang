@@ -1360,9 +1360,6 @@ impl ImageFilter for ColorBalance {
 pub struct Invert {}
 
 impl ImageFilter for Invert {
-}
-
-impl Invert {
     fn apply(self, image: &mut Image) {
         for y in 0..image.height {
             for x in 0..image.width {
@@ -1448,9 +1445,9 @@ impl ImageFilter for Sepia {
                 let sepia_g = pixel.r * 0.349 + pixel.g * 0.686 + pixel.b * 0.168;
                 let sepia_b = pixel.r * 0.272 + pixel.g * 0.534 + pixel.b * 0.131;
 
-                let r = pixel.r.lerp(sepia_r, self.intensity);
-                let g = pixel.g.lerp(sepia_g, self.intensity);
-                let b = pixel.b.lerp(sepia_b, self.intensity);
+                let r = pixel.r + (sepia_r - pixel.r) * self.intensity;
+                let g = pixel.g + (sepia_g - pixel.g) * self.intensity;
+                let b = pixel.b + (sepia_b - pixel.b) * self.intensity;
 
                 image.set_pixel(x, y, Pixel {
                     r: r.clamp(0.0, 1.0),
@@ -1925,9 +1922,6 @@ impl Histogram {
 pub struct HistogramEqualization {}
 
 impl ImageFilter for HistogramEqualization {
-}
-
-impl HistogramEqualization {
     fn apply(self, image: &mut Image) {
         let hist = Histogram::from_image(image);
 

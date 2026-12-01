@@ -4,7 +4,6 @@
 // ============================================================================
 
 use nexus::lib::{ModMetadata, Version};
-use nexus::compatibility::VersionRange;
 
 // ============================================================================
 // REGION: Network Error Types
@@ -776,9 +775,15 @@ impl RepositoryCache {
     }
 
     fn oldest_key(&self) -> Option<String> {
-        self.entries.iter()
-            .min_by_key(|(_, e)| e.timestamp)
-            .map(|(k, _)| k.clone())
+        let mut best_key: Option<String> = None;
+        let mut best_ts: u64 = 18446744073709551615;
+        for (k, e) in &self.entries {
+            if e.timestamp < best_ts {
+                best_ts = e.timestamp;
+                best_key = Some(k.clone());
+            }
+        }
+        best_key
     }
 
     fn invalidate(&mut self, key: &str) {
@@ -814,7 +819,7 @@ impl RepositoryClient {
         if !response.is_success() {
             return Err(NetworkError::HttpError {
                 status: response.status,
-                message: response.text().unwrap_or_default(),
+                message: match response.text() { Ok(s) => s, Err(_) => String::new() },
             });
         }
 
@@ -835,7 +840,7 @@ impl RepositoryClient {
         if !response.is_success() {
             return Err(NetworkError::HttpError {
                 status: response.status,
-                message: response.text().unwrap_or_default(),
+                message: match response.text() { Ok(s) => s, Err(_) => String::new() },
             });
         }
 
@@ -850,7 +855,7 @@ impl RepositoryClient {
         if !response.is_success() {
             return Err(NetworkError::HttpError {
                 status: response.status,
-                message: response.text().unwrap_or_default(),
+                message: match response.text() { Ok(s) => s, Err(_) => String::new() },
             });
         }
 
@@ -859,13 +864,13 @@ impl RepositoryClient {
 
     /// Get specific version
     fn get_version(&self, mod_id: &str, version: &Version) -> Result<ModVersion, NetworkError> {
-        let url = format!("/api/mods/{}/versions/{}", mod_id, version);
+        let url = format!("/api/mods/{}/versions/{}", mod_id, version.to_string());
         let response = self.http.get(&url)?;
 
         if !response.is_success() {
             return Err(NetworkError::HttpError {
                 status: response.status,
-                message: response.text().unwrap_or_default(),
+                message: match response.text() { Ok(s) => s, Err(_) => String::new() },
             });
         }
 
@@ -904,7 +909,7 @@ impl RepositoryClient {
         if !response.is_success() {
             return Err(NetworkError::HttpError {
                 status: response.status,
-                message: response.text().unwrap_or_default(),
+                message: match response.text() { Ok(s) => s, Err(_) => String::new() },
             });
         }
 

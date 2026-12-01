@@ -585,7 +585,11 @@ impl Ty {
                     .map(|t| t.substitute_params(param_substs))
                     .collect(),
             ),
-            TyKind::Array(elem, len) => Ty::array(elem.substitute_params(param_substs), *len),
+            TyKind::Array(elem, len) => {
+                let mut arr = Ty::array(elem.substitute_params(param_substs), *len);
+                arr.annotations = self.annotations.clone();
+                arr
+            }
             TyKind::Slice(elem) => Ty::slice(elem.substitute_params(param_substs)),
             TyKind::Ref(lt, m, ty) => {
                 Ty::reference(lt.clone(), *m, ty.substitute_params(param_substs))
@@ -630,7 +634,32 @@ impl Ty {
                 TyKind::Tuple(elems) => {
                     Ty::tuple(elems.iter().map(|t| freshen(t, cache)).collect())
                 }
-                TyKind::Array(elem, len) => Ty::array(freshen(elem, cache), *len),
+                TyKind::Array(elem, len) => {
+                    let mut arr = Ty::array(freshen(elem, cache), *len);
+                    if !ty.annotations.is_empty() {
+                        arr.annotations = ty
+                            .annotations
+                            .iter()
+                            .map(|ann| {
+                                if let Some(param_name) = ann.strip_prefix("ConstLenParam:") {
+                                    let key = (
+                                        Arc::from(format!("__const_len__{}", param_name)),
+                                        u32::MAX,
+                                    );
+                                    let var_ty = cache.entry(key).or_insert_with(Ty::fresh_var);
+                                    if let TyKind::Var(vid) = var_ty.kind {
+                                        Arc::from(format!("ConstLenVar:{}", vid.0))
+                                    } else {
+                                        ann.clone()
+                                    }
+                                } else {
+                                    ann.clone()
+                                }
+                            })
+                            .collect();
+                    }
+                    arr
+                }
                 TyKind::Slice(elem) => Ty::slice(freshen(elem, cache)),
                 TyKind::Ref(lt, m, inner) => Ty::reference(lt.clone(), *m, freshen(inner, cache)),
                 TyKind::Ptr(m, inner) => Ty::ptr(*m, freshen(inner, cache)),
