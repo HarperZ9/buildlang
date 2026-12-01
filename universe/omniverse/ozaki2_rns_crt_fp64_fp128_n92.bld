@@ -1,0 +1,945 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N92: Ozaki-II RNS-CRT Exact FP64 & FP128 Matrix Engine (BuildLang 2.0.0).
+// Pure integer arithmetic with ZERO floating-point drift:
+//   - Stage 1: Combinatorial Pairwise-Coprime Moduli Selector (m_i <= 255) & Exact K_max Overflow Certifier.
+//   - Stage 2: Exact INT8 RNS-CRT FP64 DGEMM Engine (16 coprime moduli, symmetric INT8 residues, 0-ULP CRT).
+//   - Stage 3: Exact FP128 Quad-Precision Extension (20 coprime moduli, M > 2^128, 0-ULP 128-bit GEMM).
+//   - Stage 4: 6/6 Fail-Closed Controls (-921..-926):
+//       -921 non-coprime moduli pair, -922 K > K_max overflow risk,
+//       -923 CRT inverse check failure, -924 residue range violation,
+//       -925 FP64/FP128 reference mismatch, -926 degenerate zero-modulus input.
+// Zero external dependencies. Zero em-dashes.
+
+// 240-bit unsigned integer represented as 8 limbs in base 2^30 (1073741824).
+// Every intermediate product of a limb by a small integer (<= 2^30) fits strictly in i64 without overflow.
+struct BigU {
+    w0: i64,
+    w1: i64,
+    w2: i64,
+    w3: i64,
+    w4: i64,
+    w5: i64,
+    w6: i64,
+    w7: i64,
+}
+
+struct BigS {
+    neg: i64,
+    mag: BigU,
+}
+
+struct DivRemResult {
+    quot: BigU,
+    rem: i64,
+}
+
+struct ModuliCert {
+    rc: i64,
+    count: i64,
+    m_bits: i64,
+    k_max: i64,
+    moduli: Vec<i64>,
+    invs: Vec<i64>,
+    m_prod: BigU,
+    m_half: BigU,
+}
+
+struct GemmResult {
+    rc: i64,
+    rows: i64,
+    cols: i64,
+    k_dim: i64,
+    max_abs_err: i64,
+    checksum: u64,
+    mac_ops: i64,
+}
+
+fn big_zero() -> BigU {
+    BigU { w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+}
+
+fn big_from_i64(v: i64) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let mut x: i64 = v;
+    if x < 0 { x = 0 - x; }
+    let l0 = x & mask;
+    x = x / base;
+    let l1 = x & mask;
+    x = x / base;
+    let l2 = x & mask;
+    BigU { w0: l0, w1: l1, w2: l2, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+}
+
+fn big_is_zero(a: &BigU) -> i64 {
+    if a.w0 == 0 && a.w1 == 0 && a.w2 == 0 && a.w3 == 0 && a.w4 == 0 && a.w5 == 0 && a.w6 == 0 && a.w7 == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn big_cmp(a: &BigU, b: &BigU) -> i64 {
+    if a.w7 != b.w7 { if a.w7 > b.w7 { return 1; } else { return -1; } }
+    if a.w6 != b.w6 { if a.w6 > b.w6 { return 1; } else { return -1; } }
+    if a.w5 != b.w5 { if a.w5 > b.w5 { return 1; } else { return -1; } }
+    if a.w4 != b.w4 { if a.w4 > b.w4 { return 1; } else { return -1; } }
+    if a.w3 != b.w3 { if a.w3 > b.w3 { return 1; } else { return -1; } }
+    if a.w2 != b.w2 { if a.w2 > b.w2 { return 1; } else { return -1; } }
+    if a.w1 != b.w1 { if a.w1 > b.w1 { return 1; } else { return -1; } }
+    if a.w0 != b.w0 { if a.w0 > b.w0 { return 1; } else { return -1; } }
+    0
+}
+
+fn big_eq(a: &BigU, b: &BigU) -> i64 {
+    if big_cmp(a, b) == 0 { 1 } else { 0 }
+}
+
+fn big_add(a: &BigU, b: &BigU) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let mut s = a.w0 + b.w0;
+    let r0 = s & mask;
+    let mut c = s / base;
+
+    s = a.w1 + b.w1 + c;
+    let r1 = s & mask;
+    c = s / base;
+
+    s = a.w2 + b.w2 + c;
+    let r2 = s & mask;
+    c = s / base;
+
+    s = a.w3 + b.w3 + c;
+    let r3 = s & mask;
+    c = s / base;
+
+    s = a.w4 + b.w4 + c;
+    let r4 = s & mask;
+    c = s / base;
+
+    s = a.w5 + b.w5 + c;
+    let r5 = s & mask;
+    c = s / base;
+
+    s = a.w6 + b.w6 + c;
+    let r6 = s & mask;
+    c = s / base;
+
+    s = a.w7 + b.w7 + c;
+    let r7 = s & mask;
+
+    BigU { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+// Requires a >= b.
+fn big_sub(a: &BigU, b: &BigU) -> BigU {
+    let base: i64 = 1073741824;
+    let mut borrow: i64 = 0;
+
+    let mut d = a.w0 - b.w0 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r0 = d;
+
+    d = a.w1 - b.w1 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r1 = d;
+
+    d = a.w2 - b.w2 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r2 = d;
+
+    d = a.w3 - b.w3 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r3 = d;
+
+    d = a.w4 - b.w4 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r4 = d;
+
+    d = a.w5 - b.w5 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r5 = d;
+
+    d = a.w6 - b.w6 - borrow;
+    if d < 0 { d = d + base; borrow = 1; } else { borrow = 0; }
+    let r6 = d;
+
+    d = a.w7 - b.w7 - borrow;
+    if d < 0 { d = d + base; }
+    let r7 = d;
+
+    BigU { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+// Multiply BigU by non-negative k <= 2^30.
+fn big_mul_small(a: &BigU, k: i64) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let mut p = a.w0 * k;
+    let r0 = p & mask;
+    let mut c = p / base;
+
+    p = a.w1 * k + c;
+    let r1 = p & mask;
+    c = p / base;
+
+    p = a.w2 * k + c;
+    let r2 = p & mask;
+    c = p / base;
+
+    p = a.w3 * k + c;
+    let r3 = p & mask;
+    c = p / base;
+
+    p = a.w4 * k + c;
+    let r4 = p & mask;
+    c = p / base;
+
+    p = a.w5 * k + c;
+    let r5 = p & mask;
+    c = p / base;
+
+    p = a.w6 * k + c;
+    let r6 = p & mask;
+    c = p / base;
+
+    p = a.w7 * k + c;
+    let r7 = p & mask;
+
+    BigU { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+// Divide BigU by positive d <= 2^30.
+fn big_divrem_small(a: &BigU, d: i64) -> DivRemResult {
+    let base: i64 = 1073741824;
+    let mut rem: i64 = 0;
+
+    let mut cur = rem * base + a.w7;
+    let q7 = cur / d;
+    rem = cur - q7 * d;
+
+    cur = rem * base + a.w6;
+    let q6 = cur / d;
+    rem = cur - q6 * d;
+
+    cur = rem * base + a.w5;
+    let q5 = cur / d;
+    rem = cur - q5 * d;
+
+    cur = rem * base + a.w4;
+    let q4 = cur / d;
+    rem = cur - q4 * d;
+
+    cur = rem * base + a.w3;
+    let q3 = cur / d;
+    rem = cur - q3 * d;
+
+    cur = rem * base + a.w2;
+    let q2 = cur / d;
+    rem = cur - q2 * d;
+
+    cur = rem * base + a.w1;
+    let q1 = cur / d;
+    rem = cur - q1 * d;
+
+    cur = rem * base + a.w0;
+    let q0 = cur / d;
+    rem = cur - q0 * d;
+
+    DivRemResult {
+        quot: BigU { w0: q0, w1: q1, w2: q2, w3: q3, w4: q4, w5: q5, w6: q6, w7: q7 },
+        rem: rem,
+    }
+}
+
+fn big_mod_small(a: &BigU, d: i64) -> i64 {
+    let dr = big_divrem_small(a, d);
+    dr.rem
+}
+
+fn big_shl_limb(a: &BigU, shift_limbs: i64) -> BigU {
+    if shift_limbs == 0 {
+        return BigU { w0: a.w0, w1: a.w1, w2: a.w2, w3: a.w3, w4: a.w4, w5: a.w5, w6: a.w6, w7: a.w7 };
+    }
+    if shift_limbs == 1 {
+        return BigU { w0: 0, w1: a.w0, w2: a.w1, w3: a.w2, w4: a.w3, w5: a.w4, w6: a.w5, w7: a.w6 };
+    }
+    if shift_limbs == 2 {
+        return BigU { w0: 0, w1: 0, w2: a.w0, w3: a.w1, w4: a.w2, w5: a.w3, w6: a.w4, w7: a.w5 };
+    }
+    if shift_limbs == 3 {
+        return BigU { w0: 0, w1: 0, w2: 0, w3: a.w0, w4: a.w1, w5: a.w2, w6: a.w3, w7: a.w4 };
+    }
+    big_zero()
+}
+
+// Multiply two non-negative i64 values into exact BigU (up to 126 bits).
+fn big_mul_i64_i64(a: i64, b: i64) -> BigU {
+    let aa = big_from_i64(a);
+    let bb = big_from_i64(b);
+    let mut acc = big_zero();
+    if bb.w0 != 0 {
+        let p0 = big_mul_small(&aa, bb.w0);
+        acc = big_add(&acc, &p0);
+    }
+    if bb.w1 != 0 {
+        let p1 = big_mul_small(&aa, bb.w1);
+        let s1 = big_shl_limb(&p1, 1);
+        acc = big_add(&acc, &s1);
+    }
+    if bb.w2 != 0 {
+        let p2 = big_mul_small(&aa, bb.w2);
+        let s2 = big_shl_limb(&p2, 2);
+        acc = big_add(&acc, &s2);
+    }
+    acc
+}
+
+fn big_bit_length(a: &BigU) -> i64 {
+    let mut top: i64 = 0;
+    let mut limb_idx: i64 = -1;
+    if a.w7 != 0 { top = a.w7; limb_idx = 7; }
+    else if a.w6 != 0 { top = a.w6; limb_idx = 6; }
+    else if a.w5 != 0 { top = a.w5; limb_idx = 5; }
+    else if a.w4 != 0 { top = a.w4; limb_idx = 4; }
+    else if a.w3 != 0 { top = a.w3; limb_idx = 3; }
+    else if a.w2 != 0 { top = a.w2; limb_idx = 2; }
+    else if a.w1 != 0 { top = a.w1; limb_idx = 1; }
+    else if a.w0 != 0 { top = a.w0; limb_idx = 0; }
+    if limb_idx < 0 { return 0; }
+    let mut bits: i64 = limb_idx * 30;
+    let mut v = top;
+    while v > 0 {
+        bits = bits + 1;
+        v = v >> 1;
+    }
+    bits
+}
+
+fn big_shl1(a: &BigU) -> BigU {
+    big_add(a, a)
+}
+
+fn big_shr1(a: &BigU) -> BigU {
+    let dr = big_divrem_small(a, 2);
+    dr.quot
+}
+
+// Compute floor(num / den) capped at 1_000_000_000 using exact binary search on BigU.
+fn big_div_capped_i64(num: &BigU, den: &BigU) -> i64 {
+    if big_is_zero(den) == 1 { return 0; }
+    if big_cmp(num, den) < 0 { return 0; }
+    let mut lo: i64 = 1;
+    let mut hi: i64 = 1000000000;
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        let prod = big_mul_small(den, mid);
+        if big_cmp(&prod, num) <= 0 {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn bigs_zero() -> BigS {
+    BigS { neg: 0, mag: big_zero() }
+}
+
+fn bigs_from_i64(v: i64) -> BigS {
+    if v < 0 {
+        BigS { neg: 1, mag: big_from_i64(0 - v) }
+    } else {
+        BigS { neg: 0, mag: big_from_i64(v) }
+    }
+}
+
+fn bigs_add(a: &BigS, b: &BigS) -> BigS {
+    if big_is_zero(&a.mag) == 1 {
+        return BigS { neg: b.neg, mag: BigU { w0: b.mag.w0, w1: b.mag.w1, w2: b.mag.w2, w3: b.mag.w3, w4: b.mag.w4, w5: b.mag.w5, w6: b.mag.w6, w7: b.mag.w7 } };
+    }
+    if big_is_zero(&b.mag) == 1 {
+        return BigS { neg: a.neg, mag: BigU { w0: a.mag.w0, w1: a.mag.w1, w2: a.mag.w2, w3: a.mag.w3, w4: a.mag.w4, w5: a.mag.w5, w6: a.mag.w6, w7: a.mag.w7 } };
+    }
+    if a.neg == b.neg {
+        return BigS { neg: a.neg, mag: big_add(&a.mag, &b.mag) };
+    }
+    let c = big_cmp(&a.mag, &b.mag);
+    if c == 0 {
+        return bigs_zero();
+    }
+    if c > 0 {
+        BigS { neg: a.neg, mag: big_sub(&a.mag, &b.mag) }
+    } else {
+        BigS { neg: b.neg, mag: big_sub(&b.mag, &a.mag) }
+    }
+}
+
+fn bigs_mul_i64_i64(a: i64, b: i64) -> BigS {
+    if a == 0 || b == 0 { return bigs_zero(); }
+    let mut neg: i64 = 0;
+    let mut aa = a;
+    let mut bb = b;
+    if aa < 0 { aa = 0 - aa; neg = 1 - neg; }
+    if bb < 0 { bb = 0 - bb; neg = 1 - neg; }
+    BigS { neg: neg, mag: big_mul_i64_i64(aa, bb) }
+}
+
+fn bigs_eq(a: &BigS, b: &BigS) -> i64 {
+    let az = big_is_zero(&a.mag);
+    let bz = big_is_zero(&b.mag);
+    if az == 1 && bz == 1 { return 1; }
+    if a.neg != b.neg { return 0; }
+    big_eq(&a.mag, &b.mag)
+}
+
+fn mix64(seed: u64) -> u64 {
+    let mut z: u64 = seed ^ 0x9e3779b97f4a7c15;
+    z = z ^ (z << 13);
+    z = z ^ (z >> 7);
+    z = z ^ (z << 17);
+    z = z ^ (z >> 31);
+    z = z ^ (z << 11);
+    z = z ^ (z >> 23);
+    z
+}
+
+fn bigs_hash(a: &BigS) -> u64 {
+    let mut h: u64 = mix64((a.neg as u64) ^ 0x1111111111111111);
+    h = mix64(h ^ (a.mag.w0 as u64));
+    h = mix64(h ^ (a.mag.w1 as u64));
+    h = mix64(h ^ (a.mag.w2 as u64));
+    h = mix64(h ^ (a.mag.w3 as u64));
+    h = mix64(h ^ (a.mag.w4 as u64));
+    h = mix64(h ^ (a.mag.w5 as u64));
+    h
+}
+
+// =========================================================================
+// Stage 1: Combinatorial Pairwise-Coprime Moduli Selector & K_max Certifier
+// =========================================================================
+
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    if a < 0 { a = 0 - a; }
+    if b < 0 { b = 0 - b; }
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+// Modular inverse of a modulo m using Extended Euclidean Algorithm. Returns -1 if gcd != 1.
+fn mod_inverse(a: i64, m: i64) -> i64 {
+    if m <= 1 { return -1; }
+    let mut t: i64 = 0;
+    let mut newt: i64 = 1;
+    let mut r: i64 = m;
+    let mut newr: i64 = a % m;
+    if newr < 0 { newr = newr + m; }
+    while newr != 0 {
+        let q = r / newr;
+        let tmp_t = t - q * newt;
+        t = newt;
+        newt = tmp_t;
+        let tmp_r = r - q * newr;
+        r = newr;
+        newr = tmp_r;
+    }
+    if r != 1 { return -1; }
+    if t < 0 { t = t + m; }
+    t
+}
+
+fn is_prime_power(n: i64) -> i64 {
+    if n < 2 { return 0; }
+    let mut p: i64 = 2;
+    let mut found_p: i64 = 0;
+    while p * p <= n {
+        if n % p == 0 {
+            found_p = p;
+            break;
+        }
+        p = p + 1;
+    }
+    if found_p == 0 { return 1; }
+    let mut x = n;
+    while x % found_p == 0 {
+        x = x / found_p;
+    }
+    if x == 1 { 1 } else { 0 }
+}
+
+// Combinatorial greedy-maximal search over prime powers <= 255 to maximize exact dynamic range M = prod(m_i).
+fn select_coprime_moduli(target_count: i64) -> Vec<i64> {
+    let mut chosen: Vec<i64> = Vec::new();
+    let mut cand: i64 = 255;
+    while cand >= 2 && (chosen.len() as i64) < target_count {
+        if is_prime_power(cand) == 1 {
+            let mut ok: i64 = 1;
+            let mut j: usize = 0;
+            while j < chosen.len() {
+                if gcd_i64(cand, chosen[j]) != 1 {
+                    ok = 0;
+                    break;
+                }
+                j = j + 1;
+            }
+            if ok == 1 {
+                chosen.push(cand);
+            }
+        }
+        cand = cand - 1;
+    }
+    chosen
+}
+
+// Certify moduli set, pairwise coprimality, exact dynamic range M, CRT inverses, and K_max.
+fn certify_moduli_set(moduli: &Vec<i64>, max_abs_a: i64, max_abs_b: i64, req_k: i64) -> ModuliCert {
+    let empty_u = big_zero();
+    let empty_v: Vec<i64> = Vec::new();
+    let empty_inv: Vec<i64> = Vec::new();
+    let n = moduli.len();
+    if n == 0 {
+        return ModuliCert { rc: -926, count: 0, m_bits: 0, k_max: 0, moduli: empty_v, invs: empty_inv, m_prod: empty_u, m_half: big_zero() };
+    }
+    // Check degenerate modulus (<= 1) or out-of-INT8-safe range (> 255).
+    let mut i: usize = 0;
+    while i < n {
+        if moduli[i] <= 1 {
+            return ModuliCert { rc: -926, count: 0, m_bits: 0, k_max: 0, moduli: empty_v, invs: empty_inv, m_prod: empty_u, m_half: big_zero() };
+        }
+        if moduli[i] > 255 {
+            return ModuliCert { rc: -924, count: 0, m_bits: 0, k_max: 0, moduli: empty_v, invs: empty_inv, m_prod: empty_u, m_half: big_zero() };
+        }
+        i = i + 1;
+    }
+    // Check pairwise coprimality: gcd(m_i, m_j) == 1 for all i < j.
+    i = 0;
+    while i < n {
+        let mut j: usize = i + 1;
+        while j < n {
+            if gcd_i64(moduli[i], moduli[j]) != 1 {
+                return ModuliCert { rc: -921, count: 0, m_bits: 0, k_max: 0, moduli: empty_v, invs: empty_inv, m_prod: empty_u, m_half: big_zero() };
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    // Compute exact dynamic range M = prod(m_i).
+    let mut m_prod = big_from_i64(1);
+    let mut out_mod: Vec<i64> = Vec::new();
+    i = 0;
+    while i < n {
+        m_prod = big_mul_small(&m_prod, moduli[i]);
+        out_mod.push(moduli[i]);
+        i = i + 1;
+    }
+    let m_half = big_shr1(&m_prod);
+    let m_bits = big_bit_length(&m_prod);
+
+    // Compute and verify CRT inverses: ((M / m_i) * inv_i) % m_i == 1.
+    let mut invs: Vec<i64> = Vec::new();
+    i = 0;
+    while i < n {
+        let mi = moduli[i];
+        let dr = big_divrem_small(&m_prod, mi);
+        let mi_big_mod = big_mod_small(&dr.quot, mi);
+        let inv = mod_inverse(mi_big_mod, mi);
+        if inv <= 0 || ((mi_big_mod * inv) % mi) != 1 {
+            return ModuliCert { rc: -923, count: 0, m_bits: m_bits, k_max: 0, moduli: out_mod, invs: invs, m_prod: m_prod, m_half: m_half };
+        }
+        invs.push(inv);
+        i = i + 1;
+    }
+
+    // Certify exact K_max = floor((M / 2) / (max_abs_a * max_abs_b)).
+    let max_prod = big_mul_i64_i64(max_abs_a, max_abs_b);
+    let k_max = big_div_capped_i64(&m_half, &max_prod);
+    if req_k > k_max {
+        return ModuliCert { rc: -922, count: n as i64, m_bits: m_bits, k_max: k_max, moduli: out_mod, invs: invs, m_prod: m_prod, m_half: m_half };
+    }
+
+    ModuliCert {
+        rc: 0,
+        count: n as i64,
+        m_bits: m_bits,
+        k_max: k_max,
+        moduli: out_mod,
+        invs: invs,
+        m_prod: m_prod,
+        m_half: m_half,
+    }
+}
+
+fn verify_crt_inverses_explicit(cert: &ModuliCert, inv_override: &Vec<i64>) -> i64 {
+    let n = cert.moduli.len();
+    if inv_override.len() != n { return -923; }
+    let mut i: usize = 0;
+    while i < n {
+        let mi = cert.moduli[i];
+        let dr = big_divrem_small(&cert.m_prod, mi);
+        let mi_big_mod = big_mod_small(&dr.quot, mi);
+        let inv = inv_override[i];
+        if inv <= 0 || ((mi_big_mod * inv) % mi) != 1 {
+            return -923;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+// =========================================================================
+// Stage 2 & 3: Exact INT8 Symmetric Residue Encoding, Residual GEMM, & CRT
+// =========================================================================
+
+// Encode signed i64 into symmetric INT8-safe residue in [-floor(m/2), floor(m/2)].
+fn encode_sym_residue(val: i64, m: i64) -> i64 {
+    let mut r = val % m;
+    if r < 0 { r = r + m; }
+    let half = m / 2;
+    if r > half { r = r - m; }
+    r
+}
+
+fn verify_residue_range(r: i64, m: i64) -> i64 {
+    if m <= 1 { return -926; }
+    if m > 255 { return -924; }
+    let half = m / 2;
+    if r < (0 - half) || r > half { return -924; }
+    0
+}
+
+// Exact CRT reconstruction from residues r_i (mod m_i) into centered signed BigS in [-M/2, M/2).
+fn crt_reconstruct(cert: &ModuliCert, residues: &Vec<i64>, m_is: &Vec<BigU>) -> BigS {
+    let n = cert.moduli.len();
+    let mut acc = big_zero();
+    let mut i: usize = 0;
+    while i < n {
+        let mi = cert.moduli[i];
+        let mut ri = residues[i] % mi;
+        if ri < 0 { ri = ri + mi; }
+        let ti = (ri * cert.invs[i]) % mi;
+        if ti != 0 {
+            let term = big_mul_small(&m_is[i], ti);
+            acc = big_add(&acc, &term);
+        }
+        i = i + 1;
+    }
+    // Reduce acc modulo M (at most n subtractions since each term < M).
+    while big_cmp(&acc, &cert.m_prod) >= 0 {
+        acc = big_sub(&acc, &cert.m_prod);
+    }
+    // Center into signed range [-M/2, M/2).
+    if big_cmp(&acc, &cert.m_half) > 0 {
+        BigS { neg: 1, mag: big_sub(&cert.m_prod, &acc) }
+    } else {
+        BigS { neg: 0, mag: acc }
+    }
+}
+
+fn precompute_m_is(cert: &ModuliCert) -> Vec<BigU> {
+    let mut out: Vec<BigU> = Vec::new();
+    let mut i: usize = 0;
+    while i < cert.moduli.len() {
+        let dr = big_divrem_small(&cert.m_prod, cert.moduli[i]);
+        out.push(dr.quot);
+        i = i + 1;
+    }
+    out
+}
+
+// Deterministic pseudo-random signed integer generator with exact bit width (bits <= 60).
+fn gen_matrix_exact(seed: u64, count: usize, bits: i64) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    let mask: u64 = ((1 as u64) << (bits as u64)) - 1;
+    let half: i64 = (1 as i64) << ((bits - 1) as u64);
+    let mut z: u64 = seed ^ 0x9e3779b97f4a7c15;
+    let mut i: usize = 0;
+    while i < count {
+        z = z ^ (z << 13);
+        z = z ^ (z >> 7);
+        z = z ^ (z << 17);
+        let raw = (z & mask) as i64;
+        out.push(raw - half);
+        i = i + 1;
+    }
+    out
+}
+
+// Run exact RNS-CRT GEMM and verify 0-ULP parity against direct BigS exact reference.
+fn run_rns_crt_gemm(
+    cert: &ModuliCert,
+    a: &Vec<i64>,
+    b: &Vec<i64>,
+    rows: usize,
+    k_dim: usize,
+    cols: usize,
+    tamper_idx: i64,
+) -> GemmResult {
+    if cert.rc != 0 {
+        return GemmResult { rc: cert.rc, rows: rows as i64, cols: cols as i64, k_dim: k_dim as i64, max_abs_err: -1, checksum: 0, mac_ops: 0 };
+    }
+    let l = cert.moduli.len();
+    let m_is = precompute_m_is(cert);
+
+    // Pre-encode A and B into symmetric INT8-safe residues for each modulus.
+    let mut a_res: Vec<i64> = Vec::new();
+    let mut b_res: Vec<i64> = Vec::new();
+    let mut r_idx: usize = 0;
+    while r_idx < l {
+        let mi = cert.moduli[r_idx];
+        let mut p: usize = 0;
+        while p < rows * k_dim {
+            let rv = encode_sym_residue(a[p], mi);
+            if verify_residue_range(rv, mi) != 0 {
+                return GemmResult { rc: -924, rows: rows as i64, cols: cols as i64, k_dim: k_dim as i64, max_abs_err: -1, checksum: 0, mac_ops: 0 };
+            }
+            a_res.push(rv);
+            p = p + 1;
+        }
+        p = 0;
+        while p < k_dim * cols {
+            let rv = encode_sym_residue(b[p], mi);
+            if verify_residue_range(rv, mi) != 0 {
+                return GemmResult { rc: -924, rows: rows as i64, cols: cols as i64, k_dim: k_dim as i64, max_abs_err: -1, checksum: 0, mac_ops: 0 };
+            }
+            b_res.push(rv);
+            p = p + 1;
+        }
+        r_idx = r_idx + 1;
+    }
+
+    // Execute L independent integer residual GEMMs (INT8-safe inputs, INT32-safe accumulators).
+    let mut c_res: Vec<i64> = Vec::new();
+    let a_stride = rows * k_dim;
+    let b_stride = k_dim * cols;
+    r_idx = 0;
+    while r_idx < l {
+        let mi = cert.moduli[r_idx];
+        let a_base = r_idx * a_stride;
+        let b_base = r_idx * b_stride;
+        let mut i: usize = 0;
+        while i < rows {
+            let mut j: usize = 0;
+            while j < cols {
+                let mut acc: i64 = 0;
+                let mut k: usize = 0;
+                while k < k_dim {
+                    acc = acc + a_res[a_base + i * k_dim + k] * b_res[b_base + k * cols + j];
+                    k = k + 1;
+                }
+                let mut rem = acc % mi;
+                if rem < 0 { rem = rem + mi; }
+                c_res.push(rem);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        r_idx = r_idx + 1;
+    }
+
+    // Reconstruct every output C[i, j] via CRT and verify 0-ULP parity against exact BigS reference.
+    let c_stride = rows * cols;
+    let mut checksum: u64 = 0xcbf29ce484222325;
+    let mut mismatches: i64 = 0;
+    let mut i: usize = 0;
+    while i < rows {
+        let mut j: usize = 0;
+        while j < cols {
+            let mut elem_res: Vec<i64> = Vec::new();
+            r_idx = 0;
+            while r_idx < l {
+                elem_res.push(c_res[r_idx * c_stride + i * cols + j]);
+                r_idx = r_idx + 1;
+            }
+            let mut crt_val = crt_reconstruct(cert, &elem_res, &m_is);
+            let flat_idx = (i * cols + j) as i64;
+            if tamper_idx >= 0 && flat_idx == tamper_idx {
+                let one = bigs_from_i64(1);
+                crt_val = bigs_add(&crt_val, &one);
+            }
+
+            // Direct exact BigS reference accumulation (zero floating-point drift).
+            let mut ref_val = bigs_zero();
+            let mut k: usize = 0;
+            while k < k_dim {
+                let prod = bigs_mul_i64_i64(a[i * k_dim + k], b[k * cols + j]);
+                ref_val = bigs_add(&ref_val, &prod);
+                k = k + 1;
+            }
+
+            if bigs_eq(&crt_val, &ref_val) == 0 {
+                mismatches = mismatches + 1;
+            }
+            checksum = mix64(checksum ^ bigs_hash(&crt_val));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+
+    let mac_ops = (rows as i64) * (cols as i64) * (k_dim as i64);
+    if mismatches > 0 {
+        return GemmResult {
+            rc: -925,
+            rows: rows as i64,
+            cols: cols as i64,
+            k_dim: k_dim as i64,
+            max_abs_err: mismatches,
+            checksum: checksum,
+            mac_ops: mac_ops,
+        };
+    }
+
+    GemmResult {
+        rc: 0,
+        rows: rows as i64,
+        cols: cols as i64,
+        k_dim: k_dim as i64,
+        max_abs_err: 0,
+        checksum: checksum,
+        mac_ops: mac_ops,
+    }
+}
+
+// =========================================================================
+// Stage 4: 6/6 Fail-Closed Controls (-921..-926)
+// =========================================================================
+
+fn verify_planted_controls(cert_fp64: &ModuliCert, a: &Vec<i64>, b: &Vec<i64>) -> i64 {
+    // Control 1 (-921): Reject non-coprime moduli pair (255 and 243 share factor 3).
+    let mut bad_coprime: Vec<i64> = Vec::new();
+    bad_coprime.push(251);
+    bad_coprime.push(243);
+    bad_coprime.push(255);
+    let c1 = certify_moduli_set(&bad_coprime, 1024, 1024, 4);
+    if c1.rc != -921 { return 11; }
+
+    // Control 2 (-922): Reject K > K_max overflow risk.
+    let max53: i64 = 9007199254740991;
+    let c2 = certify_moduli_set(&cert_fp64.moduli, max53, max53, cert_fp64.k_max + 1);
+    if c2.rc != -922 { return 12; }
+
+    // Control 3 (-923): Reject CRT inverse check failure (corrupted inverse).
+    let mut bad_invs: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < cert_fp64.invs.len() {
+        let mut inv_v = cert_fp64.invs[i];
+        if i == 0 { inv_v = inv_v + 1; }
+        bad_invs.push(inv_v);
+        i = i + 1;
+    }
+    if verify_crt_inverses_explicit(cert_fp64, &bad_invs) != -923 { return 13; }
+
+    // Control 4 (-924): Reject residue range violation (residue > m/2 or modulus > 255).
+    if verify_residue_range(128, 251) != -924 { return 14; }
+    let mut bad_range: Vec<i64> = Vec::new();
+    bad_range.push(257);
+    let c4 = certify_moduli_set(&bad_range, 1024, 1024, 4);
+    if c4.rc != -924 { return 14; }
+
+    // Control 5 (-925): Reject FP64/FP128 reference mismatch (tampered CRT element 0).
+    let c5 = run_rns_crt_gemm(cert_fp64, a, b, 4, 8, 4, 0);
+    if c5.rc != -925 { return 15; }
+
+    // Control 6 (-926): Reject degenerate zero-modulus input.
+    let mut bad_zero: Vec<i64> = Vec::new();
+    bad_zero.push(251);
+    bad_zero.push(0);
+    let c6 = certify_moduli_set(&bad_zero, 1024, 1024, 4);
+    if c6.rc != -926 { return 16; }
+
+    0
+}
+
+fn parse_i64_arg(s: String, default_val: i64) -> i64 {
+    let raw = s.as_bytes();
+    if raw.len() == 0 { return default_val; }
+    let mut acc: i64 = 0;
+    let mut i: usize = 0;
+    while i < raw.len() {
+        let ch = raw[i] as i64;
+        if ch < 48 || ch > 57 { return default_val; }
+        acc = acc * 10 + (ch - 48);
+        i = i + 1;
+    }
+    if acc <= 0 { default_val } else { acc }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    // Stage 1 + Stage 2: Exact FP64 (53-bit signed mantissas, 16 coprime INT8-safe moduli).
+    let mods16 = select_coprime_moduli(16);
+    let max53: i64 = 9007199254740991;
+    let cert64 = certify_moduli_set(&mods16, max53, max53, 8);
+    if cert64.rc != 0 { return 1; }
+
+    let a64 = gen_matrix_exact(0x9201, 4 * 8, 53);
+    let b64 = gen_matrix_exact(0x9202, 8 * 4, 53);
+    let g64 = run_rns_crt_gemm(&cert64, &a64, &b64, 4, 8, 4, -1);
+    if g64.rc != 0 || g64.max_abs_err != 0 { return 2; }
+
+    // Stage 3: Exact FP128 quad-precision extension (60-bit mantissas -> >124-bit exact sums, 20 coprime moduli, M > 2^128).
+    let mods20 = select_coprime_moduli(20);
+    let max60: i64 = 1152921504606846975;
+    let cert128 = certify_moduli_set(&mods20, max60, max60, 8);
+    if cert128.rc != 0 || cert128.m_bits <= 128 { return 3; }
+
+    let a128 = gen_matrix_exact(0x9211, 4 * 8, 60);
+    let b128 = gen_matrix_exact(0x9212, 8 * 4, 60);
+    let g128 = run_rns_crt_gemm(&cert128, &a128, &b128, 4, 8, 4, -1);
+    if g128.rc != 0 || g128.max_abs_err != 0 { return 4; }
+
+    // Stage 4: 6/6 Fail-Closed Controls (-921..-926).
+    let c_rc = verify_planted_controls(&cert64, &a64, &b64);
+    if c_rc != 0 { return c_rc; }
+
+    println!(
+        "PASS: ozaki2_rns_crt_fp64_fp128_n92 green (fp64_moduli={} fp64_M_bits={} fp64_K_max={} fp64_err={} fp128_moduli={} fp128_M_bits={} fp128_K_max={} fp128_err={} controls=6/6)",
+        cert64.count, cert64.m_bits, cert64.k_max, g64.max_abs_err,
+        cert128.count, cert128.m_bits, cert128.k_max, g128.max_abs_err
+    );
+    0
+}
+
+fn main() ~ Console + Environment {
+    let nargs = args_count();
+    if nargs >= 5 && args_get(1) == "--bench" {
+        let rows = parse_i64_arg(args_get(2), 16) as usize;
+        let k_dim = parse_i64_arg(args_get(3), 32) as usize;
+        let cols = parse_i64_arg(args_get(4), 16) as usize;
+
+        let mods16 = select_coprime_moduli(16);
+        let max53: i64 = 9007199254740991;
+        let cert64 = certify_moduli_set(&mods16, max53, max53, k_dim as i64);
+        let a64 = gen_matrix_exact(0x92a1, rows * k_dim, 53);
+        let b64 = gen_matrix_exact(0x92a2, k_dim * cols, 53);
+        let g64 = run_rns_crt_gemm(&cert64, &a64, &b64, rows, k_dim, cols, -1);
+
+        let mods20 = select_coprime_moduli(20);
+        let max60: i64 = 1152921504606846975;
+        let cert128 = certify_moduli_set(&mods20, max60, max60, k_dim as i64);
+        let a128 = gen_matrix_exact(0x92b1, rows * k_dim, 60);
+        let b128 = gen_matrix_exact(0x92b2, k_dim * cols, 60);
+        let g128 = run_rns_crt_gemm(&cert128, &a128, &b128, rows, k_dim, cols, -1);
+
+        if g64.rc != 0 || g128.rc != 0 {
+            println!("FAIL: ozaki2 bench rc64={} rc128={}", g64.rc, g128.rc);
+        } else {
+            println!(
+                "BENCH: ozaki2_rns_crt_fp64_fp128_n92 (shape={}x{}x{} fp64_M_bits={} fp64_K_max={} fp64_err={} fp64_macs={} fp64_hash={} fp128_M_bits={} fp128_K_max={} fp128_err={} fp128_macs={} fp128_hash={})",
+                rows, k_dim, cols, cert64.m_bits, cert64.k_max, g64.max_abs_err, g64.mac_ops, g64.checksum,
+                cert128.m_bits, cert128.k_max, g128.max_abs_err, g128.mac_ops, g128.checksum
+            );
+        }
+    } else {
+        let rc = run_self_test();
+        if rc != 0 {
+            println!("FAIL: N92 self_test rc={}", rc);
+        }
+    }
+}
