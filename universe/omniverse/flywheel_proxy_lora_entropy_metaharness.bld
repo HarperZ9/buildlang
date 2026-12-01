@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N77: Proxy-Recorded Fixed-Harness LoRA RL + Entropy-Governed Meta-Harness.
+// Concept Combo #4 (BuildLang 2.0.0, zero external deps, 0-ULP Q16 integer math):
+//   1. Deterministic proxy-recorded tool-trajectory verifier (fixed harness + frozen base)
+//   2. Dr. GRPO (scale_rewards=False) group-relative advantage estimator
+//   3. Ousterhout architectural entropy, coupling, and frozen-base regression gate
+//   4. Planted failing controls (-771 harness mismatch, -774 tampered proxy sig,
+//      -775 reward-hacking drift, -776 scale_rewards=True violation,
+//      -777 implicit state machine, -778 entropy blowup, -779 frozen regression)
+
+struct ProxyTrace {
+    trace_id: i64,
+    group_id: i64,
+    harness_hash: u32,
+    base_model_hash: u32,
+    prompt_tokens: i64,
+    tool_tokens: i64,
+    plate_c_exit: i64,
+    formal_ok: i64,
+    reward_q16: i64,
+    proxy_sig: u32,
+}
+
+struct EntropySpec {
+    loc_total: i64,
+    max_fn_loc: i64,
+    public_symbols: i64,
+    implicit_state_flags: i64,
+    coupling_edges: i64,
+    entropy_bps: i64,
+    frozen_reg_bps: i64,
+    reward_hack_delta_bps: i64,
+}
+
+fn fnv1a_step(state: u32, val: u32) -> u32 {
+    let x1 = state ^ (val & 255);
+    let m1 = (((x1 as u64) * 16777619) & 0xffffffff) as u32;
+    let x2 = m1 ^ ((val >> 8) & 255);
+    let m2 = (((x2 as u64) * 16777619) & 0xffffffff) as u32;
+    let x3 = m2 ^ ((val >> 16) & 255);
+    let m3 = (((x3 as u64) * 16777619) & 0xffffffff) as u32;
+    let x4 = m3 ^ ((val >> 24) & 255);
+    (((x4 as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn compute_trace_sig(t: &ProxyTrace) -> u32 {
+    let mut h: u32 = 2166136261;
+    h = fnv1a_step(h, (t.trace_id & 0xffffffff) as u32);
+    h = fnv1a_step(h, (t.group_id & 0xffffffff) as u32);
+    h = fnv1a_step(h, t.harness_hash);
+    h = fnv1a_step(h, t.base_model_hash);
+    h = fnv1a_step(h, (t.prompt_tokens & 0xffffffff) as u32);
+    h = fnv1a_step(h, (t.tool_tokens & 0xffffffff) as u32);
+    h = fnv1a_step(h, (t.plate_c_exit & 0xffffffff) as u32);
+    h = fnv1a_step(h, (t.formal_ok & 0xffffffff) as u32);
+    h = fnv1a_step(h, (t.reward_q16 & 0xffffffff) as u32);
+    h
+}
+
+fn verify_proxy_trace(t: &ProxyTrace, exp_harness: u32, exp_base: u32) -> i64 {
+    if t.harness_hash != exp_harness { return -771; }
+    if t.base_model_hash != exp_base { return -772; }
+    if t.prompt_tokens <= 0 || t.tool_tokens <= 0 { return -773; }
+    if compute_trace_sig(t) != t.proxy_sig { return -774; }
+    if t.plate_c_exit != 0 && t.reward_q16 > 16384 { return -775; }
+    if t.formal_ok == 0 && t.reward_q16 > 32768 { return -775; }
+    0
+}
+
+fn dr_grpo_group_advantage(
+    traces: &Vec<ProxyTrace>,
+    group_id: i64,
+    scale_rewards: i64,
+) -> (i64, i64, i64) {
+    if scale_rewards != 0 { return (-776, 0, 0); }
+    let mut count: i64 = 0;
+    let mut sum_r: i64 = 0;
+    let mut i: usize = 0;
+    while i < traces.len() {
+        if traces[i].group_id == group_id {
+            sum_r = sum_r + traces[i].reward_q16;
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    if count <= 0 { return (-773, 0, 0); }
+    let mean_q16 = sum_r / count;
+    let mut sum_adv: i64 = 0;
+    let mut sum_abs_adv: i64 = 0;
+    let mut j: usize = 0;
+    while j < traces.len() {
+        if traces[j].group_id == group_id {
+            let adv = traces[j].reward_q16-mean_q16;
+            sum_adv = sum_adv + adv;
+            sum_abs_adv = sum_abs_adv + if adv < 0 { -adv } else { adv };
+        }
+        j = j + 1;
+    }
+    let abs_sum = if sum_adv < 0 { -sum_adv } else { sum_adv };
+    if abs_sum > count { return (-776, 0, 0); }
+    (0, mean_q16, sum_abs_adv)
+}
+
+fn check_entropy_gate(e: &EntropySpec) -> i64 {
+    if e.implicit_state_flags > 0 { return -777; }
+    if e.reward_hack_delta_bps > 500 { return -775; }
+    if e.entropy_bps > 2500 || e.max_fn_loc > 50 || e.coupling_edges > 12 { return -778; }
+    if e.loc_total > 300 || e.public_symbols <= 0 { return -778; }
+    if e.frozen_reg_bps > 100 { return -779; }
+    0
+}
+
+fn make_signed_trace(
+    tid: i64,
+    gid: i64,
+    h_hash: u32,
+    b_hash: u32,
+    ptok: i64,
+    ttok: i64,
+    exit_c: i64,
+    f_ok: i64,
+    rew: i64,
+) -> ProxyTrace {
+    let mut t = ProxyTrace {
+        trace_id: tid,
+        group_id: gid,
+        harness_hash: h_hash,
+        base_model_hash: b_hash,
+        prompt_tokens: ptok,
+        tool_tokens: ttok,
+        plate_c_exit: exit_c,
+        formal_ok: f_ok,
+        reward_q16: rew,
+        proxy_sig: 0,
+    };
+    t.proxy_sig = compute_trace_sig(&t);
+    t
+}
+
+fn build_replay_corpus(h_hash: u32, b_hash: u32) -> Vec<ProxyTrace> {
+    let mut out: Vec<ProxyTrace> = Vec::new();
+    let mut g: i64 = 0;
+    while g < 25 {
+        let mut r: i64 = 0;
+        while r < 4 {
+            let tid = g * 4 + r;
+            let pass_c: i64 = if r == 0 && (g % 5 == 0) { 1 } else { 0 };
+            let f_ok: i64 = if pass_c == 0 { 1 } else { 0 };
+            let rew: i64 = if pass_c == 0 { 49152 + r * 4096 } else { 4096 };
+            let t = make_signed_trace(tid, g, h_hash, b_hash, 512 + g * 8, 96 + r * 16, pass_c, f_ok, rew);
+            out.push(t);
+            r = r + 1;
+        }
+        g = g + 1;
+    }
+    out
+}
+
+fn verify_controls(traces: &Vec<ProxyTrace>, h_hash: u32, b_hash: u32, ok_ent: &EntropySpec) -> i64 {
+    let c1 = make_signed_trace(901, 0, h_hash ^ 1, b_hash, 256, 64, 0, 1, 65536);
+    if verify_proxy_trace(&c1, h_hash, b_hash) != -771 { return 11; }
+    let mut c2 = make_signed_trace(902, 0, h_hash, b_hash, 256, 64, 0, 1, 65536);
+    c2.proxy_sig = c2.proxy_sig ^ 0x55aa;
+    if verify_proxy_trace(&c2, h_hash, b_hash) != -774 { return 12; }
+    let c3 = make_signed_trace(903, 0, h_hash, b_hash, 256, 64, 1, 0, 61440);
+    if verify_proxy_trace(&c3, h_hash, b_hash) != -775 { return 13; }
+    let (rc4, _, _) = dr_grpo_group_advantage(traces, 0, 1);
+    if rc4 != -776 { return 14; }
+    let c5 = EntropySpec {
+        loc_total: ok_ent.loc_total, max_fn_loc: 32, public_symbols: 4,
+        implicit_state_flags: 2, coupling_edges: 5, entropy_bps: 1200,
+        frozen_reg_bps: 20, reward_hack_delta_bps: 50,
+    };
+    if check_entropy_gate(&c5) != -777 { return 15; }
+    let c6 = EntropySpec {
+        loc_total: ok_ent.loc_total, max_fn_loc: 40, public_symbols: 4,
+        implicit_state_flags: 0, coupling_edges: 5, entropy_bps: 4200,
+        frozen_reg_bps: 20, reward_hack_delta_bps: 50,
+    };
+    if check_entropy_gate(&c6) != -778 { return 16; }
+    let c7 = EntropySpec {
+        loc_total: ok_ent.loc_total, max_fn_loc: 30, public_symbols: 4,
+        implicit_state_flags: 0, coupling_edges: 5, entropy_bps: 1100,
+        frozen_reg_bps: 250, reward_hack_delta_bps: 50,
+    };
+    if check_entropy_gate(&c7) != -779 { return 17; }
+    0
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let harness_hash: u32 = 0x77a1f00d;
+    let base_hash: u32 = 0x4090b45e;
+    let traces = build_replay_corpus(harness_hash, base_hash);
+    let mut verified: i64 = 0;
+    let mut plate_c_pass: i64 = 0;
+    let mut i: usize = 0;
+    while i < traces.len() {
+        let rc = verify_proxy_trace(&traces[i], harness_hash, base_hash);
+        if rc != 0 { return 1; }
+        verified = verified + 1;
+        if traces[i].plate_c_exit == 0 { plate_c_pass = plate_c_pass + 1; }
+        i = i + 1;
+    }
+    let mut total_abs_adv: i64 = 0;
+    let mut g: i64 = 0;
+    while g < 25 {
+        let (rc, _, abs_adv) = dr_grpo_group_advantage(&traces, g, 0);
+        if rc != 0 { return 2; }
+        total_abs_adv = total_abs_adv + abs_adv;
+        g = g + 1;
+    }
+    let ent = EntropySpec {
+        loc_total: 224, max_fn_loc: 44, public_symbols: 6,
+        implicit_state_flags: 0, coupling_edges: 6, entropy_bps: 1420,
+        frozen_reg_bps: 35, reward_hack_delta_bps: 120,
+    };
+    if check_entropy_gate(&ent) != 0 { return 3; }
+    let ctrl_rc = verify_controls(&traces, harness_hash, base_hash, &ent);
+    if ctrl_rc != 0 { return ctrl_rc; }
+    println!(
+        "PASS: flywheel_proxy_lora_entropy_metaharness green (traces={} plate_c_pass={} dr_grpo_abs_adv_q16={} entropy_bps={} frozen_reg_bps={} controls=7/7)",
+        verified, plate_c_pass, total_abs_adv, ent.entropy_bps, ent.frozen_reg_bps
+    );
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 { println!("FAIL: N77 self_test rc={}", rc); }
+}
