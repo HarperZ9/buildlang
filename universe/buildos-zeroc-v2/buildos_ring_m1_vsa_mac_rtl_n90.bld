@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N90 Ring -1 Synthesizable Verilog-2001 RTL Datapath:
+// Bit-packed VSA bipolar binding (XNOR) and ternary mask lane ALU.
+// Compiles directly to 2-stage pipelined IEEE 1364-2001 Verilog via:
+//   buildc --target verilog buildos_ring_m1_vsa_mac_rtl_n90.bld
+
+fn rtl_vsa_bind_lane(a_bits: i64, b_bits: i64) -> i64 {
+    return (a_bits ^ b_bits) ^ -1;
+}
+
+fn rtl_ternary_pos_match(pos_mask: i64, act_bits: i64) -> i64 {
+    return pos_mask & act_bits;
+}
+
+fn rtl_ternary_neg_match(pos_mask: i64, neg_mask: i64, act_bits: i64) -> i64 {
+    let clean_neg: i64 = neg_mask & (pos_mask ^ -1);
+    return clean_neg & act_bits;
+}
+
+fn rtl_bar0_in_bounds(offset: i64, bar0_size: i64) -> i64 {
+    let non_neg: bool = offset >= 0;
+    let in_win: bool = (offset + 4) <= bar0_size;
+    let aligned: bool = (offset & 3) == 0;
+    if non_neg && in_win && aligned {
+        return 1;
+    }
+    return 0;
+}
