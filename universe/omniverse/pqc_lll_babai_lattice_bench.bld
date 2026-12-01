@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// N86 Slice 1: Deterministic 0-ULP Q16 LLL + Gram-Schmidt + Babai Nearest-Plane Lattice Kernel.
+// Benchmarks lattice reduction on synthetic open-challenge-style skewed bases,
+// verifying Lovasz condition (delta = 3/4), Hermite delta / shortest-vector reduction,
+// exact Babai CVP recovery, and planted non-reduced basis fail-closed control.
+
+struct LllMetrics {
+    init_norm_sq: i64,
+    reduced_norm_sq: i64,
+    swaps: i64,
+    lovasz_ok: i64,
+    size_red_ok: i64,
+    babai_exact: i64,
+}
+
+fn abs_i64(x: i64) -> i64 { if x < 0 { -x } else { x } }
+
+fn fnv_step_u32(seal: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seal ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+// Nearest integer to Q16 fixed-point number (half away from zero).
+fn round_q16_to_int(x_q16: i64) -> i64 {
+    if x_q16 >= 0 {
+        (x_q16 + 32768) / 65536
+    } else {
+        -(((-x_q16) + 32768) / 65536)
+    }
+}
+
+fn dot_int_row(b: &Vec<i64>, dim: usize, r1: usize, r2: usize) -> i64 {
+    let mut acc: i64 = 0;
+    let mut c: usize = 0;
+    while c < dim {
+        acc = acc + b[r1 * dim + c] * b[r2 * dim + c];
+        c = c + 1;
+    }
+    acc
+}
+
+// Compute Gram-Schmidt orthogonalization in Q16 fixed-point.
+// b_star_q16: dim x dim (scaled by 2^16)
+// mu_q16: dim x dim (scaled by 2^16)
+// norm_sq_q16: dim (||b*_i||^2 scaled by 2^16)
+fn compute_gso_q16(
+    b: &Vec<i64>,
+    dim: usize,
+    b_star_q16: &mut Vec<i64>,
+    mu_q16: &mut Vec<i64>,
+    norm_sq_q16: &mut Vec<i64>,
+) {
+    let mut i: usize = 0;
+    while i < dim {
+        let mut c: usize = 0;
+        while c < dim {
+            b_star_q16[i * dim + c] = b[i * dim + c] * 65536;
+            mu_q16[i * dim + c] = 0;
+            c = c + 1;
+        }
+        mu_q16[i * dim + i] = 65536;
+
+        let mut j: usize = 0;
+        while j < i {
+            let mut dot_q16: i64 = 0;
+            let mut k: usize = 0;
+            while k < dim {
+                dot_q16 = dot_q16 + b[i * dim + k] * b_star_q16[j * dim + k];
+                k = k + 1;
+            }
+            let denom = norm_sq_q16[j];
+            let m = if denom > 0 { (dot_q16 * 65536) / denom } else { 0 };
+            mu_q16[i * dim + j] = m;
+            let mut k2: usize = 0;
+            while k2 < dim {
+                b_star_q16[i * dim + k2] = b_star_q16[i * dim + k2] - (m * b_star_q16[j * dim + k2]) / 65536;
+                k2 = k2 + 1;
+            }
+            j = j + 1;
+        }
+
+        let mut nsq: i64 = 0;
+        let mut k3: usize = 0;
+        while k3 < dim {
+            let v = b_star_q16[i * dim + k3];
+            nsq = nsq + (v * v) / 65536;
+            k3 = k3 + 1;
+        }
+        norm_sq_q16[i] = nsq;
+        i = i + 1;
+    }
+}
+
+// Verify Lovasz condition (delta = 3/4) and size-reduction (|mu| <= 0.5 + 1/64 tol) fail-closed.
+// Returns 0 if reduced, 1 if size-reduction fails, 2 if Lovasz fails.
+fn verify_lll_reduced(b: &Vec<i64>, dim: usize) -> i64 {
+    let mut b_star: Vec<i64> = Vec::new();
+    let mut mu: Vec<i64> = Vec::new();
+    let mut nsq: Vec<i64> = Vec::new();
+    let mut z: usize = 0;
+    while z < dim * dim {
+        b_star.push(0);
+        mu.push(0);
+        z = z + 1;
+    }
+    let mut z2: usize = 0;
+    while z2 < dim {
+        nsq.push(0);
+        z2 = z2 + 1;
+    }
+    compute_gso_q16(b, dim, &mut b_star, &mut mu, &mut nsq);
+
+    let mut k: usize = 1;
+    while k < dim {
+        let mut j: usize = 0;
+        while j < k {
+            if abs_i64(mu[k * dim + j]) > 33792 {
+                return 1;
+            }
+            j = j + 1;
+        }
+        let m_prev = mu[k * dim + (k - 1)];
+        let m2_q16 = (m_prev * m_prev) / 65536;
+        // delta = 3/4 = 49152 in Q16; allow tiny Q16 rounding slack (48128 ~ 0.734)
+        let lhs = (48128 * nsq[k - 1]) / 65536;
+        let rhs = nsq[k] + (m2_q16 * nsq[k - 1]) / 65536;
+        if rhs < lhs {
+            return 2;
+        }
+        k = k + 1;
+    }
+    0
+}
+
+// Deterministic LLL reduction with delta = 3/4 (49152 in Q16). Returns swap count.
+fn lll_reduce(b: &mut Vec<i64>, dim: usize) -> i64 {
+    let mut b_star: Vec<i64> = Vec::new();
+    let mut mu: Vec<i64> = Vec::new();
+    let mut nsq: Vec<i64> = Vec::new();
+    let mut z: usize = 0;
+    while z < dim * dim {
+        b_star.push(0);
+        mu.push(0);
+        z = z + 1;
+    }
+    let mut z2: usize = 0;
+    while z2 < dim {
+        nsq.push(0);
+        z2 = z2 + 1;
+    }
+    compute_gso_q16(b, dim, &mut b_star, &mut mu, &mut nsq);
+
+    let mut swaps: i64 = 0;
+    let mut k: usize = 1;
+    let mut iter: i64 = 0;
+    while k < dim && iter < 4096 {
+        iter = iter + 1;
+        // Size reduction for j = k-1 down to 0
+        let mut j_idx: i64 = (k as i64) - 1;
+        while j_idx >= 0 {
+            let j: usize = j_idx as usize;
+            let q = round_q16_to_int(mu[k * dim + j]);
+            if q != 0 {
+                let mut c: usize = 0;
+                while c < dim {
+                    b[k * dim + c] = b[k * dim + c] - q * b[j * dim + c];
+                    c = c + 1;
+                }
+                compute_gso_q16(b, dim, &mut b_star, &mut mu, &mut nsq);
+            }
+            j_idx = j_idx - 1;
+        }
+
+        // Lovasz condition check (delta = 3/4 = 49152 in Q16)
+        let m_prev = mu[k * dim + (k - 1)];
+        let m2_q16 = (m_prev * m_prev) / 65536;
+        let lhs = (49152 * nsq[k - 1]) / 65536;
+        let rhs = nsq[k] + (m2_q16 * nsq[k - 1]) / 65536;
+        if rhs >= lhs {
+            k = k + 1;
+        } else {
+            let mut c: usize = 0;
+            while c < dim {
+                let tmp = b[k * dim + c];
+                b[k * dim + c] = b[(k - 1) * dim + c];
+                b[(k - 1) * dim + c] = tmp;
+                c = c + 1;
+            }
+            swaps = swaps + 1;
+            compute_gso_q16(b, dim, &mut b_star, &mut mu, &mut nsq);
+            if k > 1 { k = k - 1; }
+        }
+    }
+    swaps
+}
+
+// Babai's Nearest-Plane CVP algorithm using LLL-reduced basis.
+fn babai_nearest_plane(b: &Vec<i64>, dim: usize, target: &Vec<i64>) -> Vec<i64> {
+    let mut b_star: Vec<i64> = Vec::new();
+    let mut mu: Vec<i64> = Vec::new();
+    let mut nsq: Vec<i64> = Vec::new();
+    let mut z: usize = 0;
+    while z < dim * dim {
+        b_star.push(0);
+        mu.push(0);
+        z = z + 1;
+    }
+    let mut z2: usize = 0;
+    while z2 < dim {
+        nsq.push(0);
+        z2 = z2 + 1;
+    }
+    compute_gso_q16(b, dim, &mut b_star, &mut mu, &mut nsq);
+
+    let mut w: Vec<i64> = Vec::new();
+    let mut res: Vec<i64> = Vec::new();
+    let mut c: usize = 0;
+    while c < dim {
+        w.push(target[c]);
+        res.push(0);
+        c = c + 1;
+    }
+
+    let mut i_idx: i64 = (dim as i64) - 1;
+    while i_idx >= 0 {
+        let i: usize = i_idx as usize;
+        let mut dot_q16: i64 = 0;
+        let mut k: usize = 0;
+        while k < dim {
+            dot_q16 = dot_q16 + w[k] * b_star[i * dim + k];
+            k = k + 1;
+        }
+        let coeff_q16 = if nsq[i] > 0 { (dot_q16 * 65536) / nsq[i] } else { 0 };
+        let l = round_q16_to_int(coeff_q16);
+        let mut k2: usize = 0;
+        while k2 < dim {
+            let step = l * b[i * dim + k2];
+            res[k2] = res[k2] + step;
+            w[k2] = w[k2] - step;
+            k2 = k2 + 1;
+        }
+        i_idx = i_idx - 1;
+    }
+    res
+}
+
+fn run_self_test() -> i64 ~ Console {
+    // 4D skewed unimodular-transformed synthetic lattice basis (open-challenge style).
+    // Underlying short orthogonal-ish basis U = diag(3, 5, 7, 11) skewed by unimodular T.
+    let dim: usize = 4;
+    let mut basis: Vec<i64> = Vec::new();
+    // Row 0: [3, 15, 49, 121]
+    basis.push(3); basis.push(15); basis.push(49); basis.push(121);
+    // Row 1: [6, 35, 112, 264]
+    basis.push(6); basis.push(35); basis.push(112); basis.push(264);
+    // Row 2: [9, 55, 182, 418]
+    basis.push(9); basis.push(55); basis.push(182); basis.push(418);
+    // Row 3: [12, 75, 245, 572]
+    basis.push(12); basis.push(75); basis.push(245); basis.push(572);
+
+    // 1. Planted non-reduced basis failure control: unreduced basis MUST fail verifier!
+    let ctrl_unreduced = verify_lll_reduced(&basis, dim);
+    if ctrl_unreduced == 0 { return 1; }
+
+    let init_norm_sq = dot_int_row(&basis, dim, 0, 0);
+    let swaps = lll_reduce(&mut basis, dim);
+
+    // 2. Verify reduced basis passes Lovasz + size-reduction checks
+    let red_check = verify_lll_reduced(&basis, dim);
+    if red_check != 0 { return 2; }
+
+    let red_norm_sq = dot_int_row(&basis, dim, 0, 0);
+    // Shortest vector norm^2 must drop dramatically (from 17276 down to <= 25)
+    if red_norm_sq >= init_norm_sq || red_norm_sq > 25 { return 3; }
+
+    // 3. Babai Nearest-Plane CVP test: target = v + e where v = 2*b_0 - 3*b_1 + b_2 + 2*b_3
+    let mut true_v: Vec<i64> = Vec::new();
+    let mut target: Vec<i64> = Vec::new();
+    let mut err_vec: Vec<i64> = Vec::new();
+    err_vec.push(1); err_vec.push(-1); err_vec.push(1); err_vec.push(-1);
+    let mut c: usize = 0;
+    while c < dim {
+        let v_c = 2 * basis[0 * dim + c] - 3 * basis[1 * dim + c] + basis[2 * dim + c] + 2 * basis[3 * dim + c];
+        true_v.push(v_c);
+        target.push(v_c + err_vec[c]);
+        c = c + 1;
+    }
+    let recovered = babai_nearest_plane(&basis, dim, &target);
+    let mut cvp_err: i64 = 0;
+    let mut k: usize = 0;
+    while k < dim {
+        if recovered[k] != true_v[k] {
+            cvp_err = cvp_err + 1;
+        }
+        k = k + 1;
+    }
+    if cvp_err != 0 { return 4; }
+
+    let mut seal: u32 = 2166136261;
+    let mut si: usize = 0;
+    while si < dim * dim {
+        seal = fnv_step_u32(seal, basis[si]);
+        si = si + 1;
+    }
+    seal = fnv_step_u32(seal, swaps);
+
+    let metrics = LllMetrics {
+        init_norm_sq: init_norm_sq,
+        reduced_norm_sq: red_norm_sq,
+        swaps: swaps,
+        lovasz_ok: 1,
+        size_red_ok: 1,
+        babai_exact: 1,
+    };
+
+    println!("PASS\tPQC_LLL_BABAI_LATTICE_BENCH\tdim=4\tinit_norm_sq={}\tred_norm_sq={}\tswaps={}\tctrl_unreduced_code={}\tbabai_exact={}\tseal={}",
+        metrics.init_norm_sq, metrics.reduced_norm_sq, metrics.swaps, ctrl_unreduced, metrics.babai_exact, seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tPQC_LLL_BABAI_SELF_TEST_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}

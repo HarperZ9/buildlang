@@ -1,0 +1,287 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// N86 Slice 1: Defensive PQC Galactic Crossover Estimator Kernel (0-ULP Q16).
+// Computes concrete log2 operation counts, memory footprints, and crossover
+// bit-lengths N* across classical (Pollard-rho, GNFS, BKZ Core-SVP) and
+// quantum (Grover-SVP, Shor/Gidney-Ekera, Regev) models vs galactic baselines.
+
+struct CostEstimate {
+    ops_log2_q16: i64,
+    mem_log2_q16: i64,
+    valid: i64,
+}
+
+struct CrossoverResult {
+    crossover_bits: i64,
+    baseline_ops_q16: i64,
+    challenger_ops_q16: i64,
+    found: i64,
+}
+
+fn fnv_step_u32(seal: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seal ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+// 0-ULP integer cube root of n >= 0 using binary search.
+fn icbrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut lo: i64 = 0;
+    let mut hi: i64 = 2097151;
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        let sq = mid * mid;
+        if sq <= n / mid {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+// 0-ULP integer square root of n >= 0.
+fn isqrt_i64(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+// Deterministic Q16 log2(x) for positive integer x >= 1.
+// Uses integer bit-length + 4-term minimax/Pade rational approximation on [1, 2).
+fn log2_int_q16(x: i64) -> i64 {
+    if x <= 1 { return 0; }
+    let mut k: i64 = 0;
+    let mut tmp = x;
+    while tmp >= 2 {
+        tmp = tmp / 2;
+        k = k + 1;
+    }
+    // Scale mantissa m = (x << 16) / (1 << k) in [65536, 131071]
+    let mut p2: i64 = 1;
+    let mut j: i64 = 0;
+    while j < k {
+        p2 = p2 * 2;
+        j = j + 1;
+    }
+    let m_q16 = (x * 65536) / p2;
+    // u = (m - 1) / (m + 1) in Q16; ln(m) = 2 * (u + u^3/3 + u^5/5)
+    let num = (m_q16 - 65536) * 65536;
+    let den = m_q16 + 65536;
+    let u = num / den;
+    let u2 = (u * u) / 65536;
+    let u3 = (u2 * u) / 65536;
+    let u5 = (u3 * u2) / 65536;
+    let ln_m_q16 = 2 * (u + u3 / 3 + u5 / 5);
+    // log2(m) = ln(m) / ln(2); 1/ln(2) = 1.44269504 -> 94548 in Q16
+    let frac_q16 = (ln_m_q16 * 94548) / 65536;
+    k * 65536 + frac_q16
+}
+
+// Deterministic Q16 ln(x) for x >= 1. ln(2) = 0.69314718 -> 45426 in Q16.
+fn ln_int_q16(x: i64) -> i64 {
+    (log2_int_q16(x) * 45426) / 65536
+}
+
+// 1. Classical Pollard-rho for n-bit elliptic curve discrete log.
+fn cost_pollard_rho(n_bits: i64) -> CostEstimate {
+    if n_bits <= 0 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    // log2(sqrt(pi * 2^n / 2)) approx n/2 + 0.3257 -> + 21345 in Q16
+    let ops = n_bits * 32768 + 21345;
+    let mem = log2_int_q16(n_bits) + 32 * 65536;
+    CostEstimate { ops_log2_q16: ops, mem_log2_q16: mem, valid: 1 }
+}
+
+// 2. Classical General Number Field Sieve (GNFS) for N-bit RSA modulus.
+// log2(L_N[1/3, c]) = (c / ln 2) * (ln N)^(1/3) * (ln ln N)^(2/3), c = (64/9)^(1/3).
+// c / ln 2 = 2.774302 -> 181817 in Q16.
+fn cost_gnfs_rsa(n_bits: i64) -> CostEstimate {
+    if n_bits < 64 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    // ln(2^N) = N * ln(2) in Q16: ln_n_int = (n_bits * 45426) / 65536
+    let ln_n_q16 = n_bits * 45426;
+    let ln_n_int = ln_n_q16 / 65536;
+    if ln_n_int < 4 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    // Scale ln_n_q16 (ln_n * 2^16) by 2^20 -> ln_n * 2^36 -> cbrt is Q12.
+    let cbrt_ln_q12 = icbrt_i64(ln_n_q16 * 1048576);
+    let cbrt_ln_q16 = cbrt_ln_q12 * 16;
+
+    // ln(ln N) in Q16:
+    let ln_ln_q16 = ln_int_q16(ln_n_int);
+    // (ln ln N)^(2/3) in Q16: cbrt(ln_ln_q16 * 2^20) gives Q12 -> square / 4096 -> Q12 * 16 = Q16.
+    let cbrt_lnln_q12 = icbrt_i64(ln_ln_q16 * 1048576);
+    let pow23_lnln_q16 = ((cbrt_lnln_q12 * cbrt_lnln_q12) / 4096) * 16;
+
+    let prod_q16 = (cbrt_ln_q16 * pow23_lnln_q16) / 65536;
+    let ops_q16 = (181817 * prod_q16) / 65536;
+    let mem_q16 = ops_q16 / 2;
+    CostEstimate { ops_log2_q16: ops_q16, mem_log2_q16: mem_q16, valid: 1 }
+}
+
+// 3. BKZ Core-SVP Lattice Sieving (ADPS16 / BDGL16 classical & Laarhoven quantum).
+// mode = 0: classical (0.292 * beta + 16.4), mode = 1: quantum (0.265 * beta + 16.4).
+fn cost_bkz_core_svp(beta: i64, quantum_mode: i64) -> CostEstimate {
+    if beta < 50 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    let slope_q16 = if quantum_mode == 1 { 17367 } else { 19136 };
+    let ops_q16 = slope_q16 * beta + 1074790;
+    let mem_q16 = 13599 * beta;
+    CostEstimate { ops_log2_q16: ops_q16, mem_log2_q16: mem_q16, valid: 1 }
+}
+
+// 4. Fault-Tolerant Quantum Shor (Gidney-Ekera 2021) vs Regev (2023) Factoring.
+// Shor Toffoli: ~ 0.3 * N^3 -> log2 = 3*log2(N) - 1.737 (-113836 in Q16)
+// Shor physical qubits (1000x surface-code overhead on 2*N logical): log2(2000 * N)
+fn cost_shor_ftqc(n_bits: i64) -> CostEstimate {
+    if n_bits < 64 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    let lg_n = log2_int_q16(n_bits);
+    let ops_q16 = 3 * lg_n - 113836;
+    // Physical qubit footprint log2(2000 * n_bits)
+    let mem_q16 = log2_int_q16(2000 * n_bits);
+    CostEstimate { ops_log2_q16: ops_q16, mem_log2_q16: mem_q16, valid: 1 }
+}
+
+// Regev (2023): ~ C_reg * N^(3/2) gates per circuit, sqrt(N) runs -> ~ C_reg * N^2 total gates,
+// with O(N^(3/2)) logical qubits (higher memory footprint than Shor's 2N).
+// Concrete gate constant C_reg ~ 2^14 for multi-dim modular exp + LLL post-processing.
+fn cost_regev_ftqc(n_bits: i64) -> CostEstimate {
+    if n_bits < 64 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    let lg_n = log2_int_q16(n_bits);
+    let ops_q16 = 2 * lg_n + 14 * 65536;
+    // Physical qubits: 1000 * 4 * N^(3/2) -> log2(4000) + 1.5 * log2(N)
+    let mem_q16 = log2_int_q16(4000) + (3 * lg_n) / 2;
+    CostEstimate { ops_log2_q16: ops_q16, mem_log2_q16: mem_q16, valid: 1 }
+}
+
+// 5. Hypothetical Subexponential / Galactic Algorithm L[1/2, c] with overhead 2^k0.
+// log2(ops) = k0 + (c / ln 2) * sqrt(ln N * ln ln N).
+// Models galactic algorithms whose asymptotic slope beats Pollard-rho (n/2)
+// only above a concrete crossover threshold N*.
+fn cost_galactic_subexp(n_bits: i64, c_q16: i64, overhead_bits: i64) -> CostEstimate {
+    if n_bits < 16 || c_q16 <= 0 || overhead_bits < 0 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    let ln_n_int = (n_bits * 45426) / 65536;
+    if ln_n_int < 4 {
+        return CostEstimate { ops_log2_q16: 0, mem_log2_q16: 0, valid: 0 };
+    }
+    let ln_ln_q16 = ln_int_q16(ln_n_int);
+    // sqrt(ln_n_int * ln_ln_q16) * 256 -> Q16
+    let prod = ln_n_int * ln_ln_q16;
+    let root_q16 = isqrt_i64(prod) * 256;
+    // Multiply by c / ln(2): (c_q16 * 94548) / 65536
+    let c_over_ln2_q16 = (c_q16 * 94548) / 65536;
+    let ops_q16 = overhead_bits * 65536 + (c_over_ln2_q16 * root_q16) / 65536;
+    let mem_q16 = ops_q16 / 2;
+    CostEstimate { ops_log2_q16: ops_q16, mem_log2_q16: mem_q16, valid: 1 }
+}
+
+// Find exact crossover bit-length N* where challenger beats baseline (ops_challenger < ops_baseline).
+// kind = 0: Galactic L[1/2, c=2.0, k0=40] vs Pollard-rho
+// kind = 1: Regev FTQC vs Shor FTQC (gate count crossover)
+fn find_crossover_bits(kind: i64, start_bits: i64, max_bits: i64, step_bits: i64) -> CrossoverResult {
+    if start_bits <= 0 || max_bits <= start_bits || step_bits <= 0 {
+        return CrossoverResult { crossover_bits: 0, baseline_ops_q16: 0, challenger_ops_q16: 0, found: 0 };
+    }
+    let mut n = start_bits;
+    while n <= max_bits {
+        let base = if kind == 0 { cost_pollard_rho(n) } else { cost_shor_ftqc(n) };
+        let chal = if kind == 0 { cost_galactic_subexp(n, 2 * 65536, 48) } else { cost_regev_ftqc(n) };
+        if base.valid == 1 && chal.valid == 1 && chal.ops_log2_q16 < base.ops_log2_q16 {
+            return CrossoverResult {
+                crossover_bits: n,
+                baseline_ops_q16: base.ops_log2_q16,
+                challenger_ops_q16: chal.ops_log2_q16,
+                found: 1,
+            };
+        }
+        n = n + step_bits;
+    }
+    CrossoverResult { crossover_bits: 0, baseline_ops_q16: 0, challenger_ops_q16: 0, found: 0 }
+}
+
+// Fail-closed monotonicity & physical-bound verifier.
+fn verify_cost_curve(ops_small_q16: i64, ops_large_q16: i64, mem_q16: i64, crossover_n: i64) -> i64 {
+    if ops_small_q16 <= 0 || ops_large_q16 <= 0 { return 1; }
+    if ops_large_q16 <= ops_small_q16 { return 2; }
+    if mem_q16 <= 0 { return 3; }
+    if crossover_n <= 0 { return 4; }
+    0
+}
+
+fn run_self_test() -> i64 ~ Console {
+    // 1. Verify GNFS RSA-2048 (~116 bits) and RSA-3072 (~138 bits)
+    let rsa2048 = cost_gnfs_rsa(2048);
+    let rsa3072 = cost_gnfs_rsa(3072);
+    if rsa2048.valid != 1 || rsa3072.valid != 1 { return 1; }
+    let rsa2048_bits = rsa2048.ops_log2_q16 / 65536;
+    let rsa3072_bits = rsa3072.ops_log2_q16 / 65536;
+    if rsa2048_bits < 105 || rsa2048_bits > 130 { return 2; }
+    if rsa3072_bits <= rsa2048_bits || rsa3072_bits > 155 { return 3; }
+
+    // 2. Verify BKZ Core-SVP for ML-KEM-512 (beta=406), ML-KEM-768 (beta=625), ML-KEM-1024 (beta=873)
+    let kem512_c = cost_bkz_core_svp(406, 0);
+    let kem512_q = cost_bkz_core_svp(406, 1);
+    let kem768_c = cost_bkz_core_svp(625, 0);
+    let kem1024_c = cost_bkz_core_svp(873, 0);
+    if kem512_c.ops_log2_q16 / 65536 < 130 || kem512_q.ops_log2_q16 / 65536 < 120 { return 4; }
+    if kem768_c.ops_log2_q16 <= kem512_c.ops_log2_q16 || kem1024_c.ops_log2_q16 <= kem768_c.ops_log2_q16 { return 5; }
+
+    // 3. Compute crossover N* for Galactic L[1/2, 2.0, k0=40] vs Pollard-rho
+    let x_gal = find_crossover_bits(0, 64, 4096, 1);
+    if x_gal.found != 1 || x_gal.crossover_bits < 256 || x_gal.crossover_bits > 2048 { return 6; }
+
+    // 4. Compute crossover N* for Regev FTQC vs Shor FTQC gate count
+    let x_regev = find_crossover_bits(1, 256, 131072, 64);
+    if x_regev.found != 1 || x_regev.crossover_bits < 4096 { return 7; }
+
+    // 5. Verify positive curve passes verifier
+    if verify_cost_curve(rsa2048.ops_log2_q16, rsa3072.ops_log2_q16, rsa2048.mem_log2_q16, x_gal.crossover_bits) != 0 {
+        return 8;
+    }
+
+    // 6. Planted failing controls: inverted monotonicity & unphysical crossover MUST fail-closed
+    let ctrl_inv = verify_cost_curve(rsa3072.ops_log2_q16, rsa2048.ops_log2_q16, rsa2048.mem_log2_q16, x_gal.crossover_bits);
+    let ctrl_zero_n = verify_cost_curve(rsa2048.ops_log2_q16, rsa3072.ops_log2_q16, rsa2048.mem_log2_q16, 0);
+    let ctrl_neg_mem = verify_cost_curve(rsa2048.ops_log2_q16, rsa3072.ops_log2_q16, -65536, x_gal.crossover_bits);
+    if ctrl_inv != 2 || ctrl_zero_n != 4 || ctrl_neg_mem != 3 { return 9; }
+
+    let mut seal: u32 = 2166136261;
+    seal = fnv_step_u32(seal, rsa2048.ops_log2_q16);
+    seal = fnv_step_u32(seal, kem512_c.ops_log2_q16);
+    seal = fnv_step_u32(seal, kem768_c.ops_log2_q16);
+    seal = fnv_step_u32(seal, kem1024_c.ops_log2_q16);
+    seal = fnv_step_u32(seal, x_gal.crossover_bits);
+    seal = fnv_step_u32(seal, x_regev.crossover_bits);
+
+    println!("PASS\tPQC_GALACTIC_CROSSOVER\trsa2048_log2={}\trsa3072_log2={}\tkem512_c={}\tkem512_q={}\tkem768_c={}\tkem1024_c={}\tx_gal_bits={}\tx_regev_bits={}\tctrl_reject=3/3\tseal={}",
+        rsa2048_bits, rsa3072_bits,
+        kem512_c.ops_log2_q16 / 65536, kem512_q.ops_log2_q16 / 65536,
+        kem768_c.ops_log2_q16 / 65536, kem1024_c.ops_log2_q16 / 65536,
+        x_gal.crossover_bits, x_regev.crossover_bits, seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    let rc = run_self_test();
+    if rc != 0 {
+        println!("ERROR:\tPQC_GALACTIC_CROSSOVER_SELF_TEST_FAILED\tcode={}", rc);
+        process_exit(1);
+    }
+    process_exit(0);
+}

@@ -1,0 +1,295 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// N86 Slice 1: Constant-Time 0-ULP ML-KEM (FIPS 203) Montgomery/Barrett + Radix-2 NTT/INTT Kernel.
+// Prime q = 3329, ring Z_q[X]/(X^256 + 1), primitive 256th root zeta = 17.
+// Verifies exact round-trip INTT(NTT(a)) == a (mod 3329), NTT-domain negacyclic
+// multiplication vs schoolbook reference, and planted corrupted-coefficient fail-closed control.
+
+fn fnv_step_u32(seal: u32, val: i64) -> u32 {
+    let b: u32 = (val & 255) as u32;
+    ((((seal ^ b) as u64) * 16777619) & 0xffffffff) as u32
+}
+
+// Branchless constant-time signed 16-bit wrap.
+fn wrap_i16(x: i64) -> i64 {
+    ((x & 65535) ^ 32768) - 32768
+}
+
+// Constant-time Montgomery reduction: given 32-bit a, returns r == a * 2^-16 (mod 3329).
+// Q = 3329, QINV = -3327 (3329 * (-3327) == 1 mod 65536).
+fn montgomery_reduce(a: i64) -> i64 {
+    let t = wrap_i16(wrap_i16(a) * (-3327));
+    (a - t * 3329) >> 16
+}
+
+fn fqmul(a: i64, b: i64) -> i64 {
+    montgomery_reduce(a * b)
+}
+
+// Constant-time Barrett reduction modulo q = 3329.
+// v = floor((2^26 + 3329/2) / 3329) = 20159.
+fn barrett_reduce(a: i64) -> i64 {
+    let t = (20159 * a + 33554432) >> 26;
+    a - t * 3329
+}
+
+// Constant-time canonical reduction to [0, 3328].
+fn canonical_mod_q(a: i64) -> i64 {
+    let r0 = barrett_reduce(a);
+    let m1 = (r0 >> 63) & 3329;
+    let r1 = r0 + m1;
+    let r2 = r1 - 3329;
+    let m2 = (r2 >> 63) & 3329;
+    r2 + m2
+}
+
+fn bitrev7(x: i64) -> i64 {
+    let b0 = (x >> 0) & 1;
+    let b1 = (x >> 1) & 1;
+    let b2 = (x >> 2) & 1;
+    let b3 = (x >> 3) & 1;
+    let b4 = (x >> 4) & 1;
+    let b5 = (x >> 5) & 1;
+    let b6 = (x >> 6) & 1;
+    (b0 << 6) | (b1 << 5) | (b2 << 4) | (b3 << 3) | (b4 << 2) | (b5 << 1) | b6
+}
+
+fn mod_pow_q(base: i64, exp: i64) -> i64 {
+    let mut res: i64 = 1;
+    let mut b = canonical_mod_q(base);
+    let mut e = exp;
+    while e > 0 {
+        if (e & 1) == 1 {
+            res = canonical_mod_q(res * b);
+        }
+        b = canonical_mod_q(b * b);
+        e = e >> 1;
+    }
+    res
+}
+
+// Build FIPS 203 Montgomery-form twiddle table: zetas[i] = 17^(bitrev7(i)) * 2^16 mod 3329 (centered).
+fn build_zetas() -> Vec<i64> {
+    let mut z: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < 128 {
+        let p = mod_pow_q(17, bitrev7(i));
+        let m = canonical_mod_q(p * 65536);
+        let centered = if m > 1664 { m - 3329 } else { m };
+        z.push(centered);
+        i = i + 1;
+    }
+    z
+}
+
+// FIPS 203 Forward 7-layer Cooley-Tukey NTT over Z_3329[X]/(X^256 + 1).
+fn mlkem_ntt(r: &mut Vec<i64>, zetas: &Vec<i64>) {
+    let mut k: usize = 1;
+    let mut len: usize = 128;
+    while len >= 2 {
+        let mut start: usize = 0;
+        while start < 256 {
+            let zeta = zetas[k];
+            k = k + 1;
+            let mut j: usize = start;
+            while j < start + len {
+                let t = fqmul(zeta, r[j + len]);
+                let a = r[j];
+                r[j + len] = a - t;
+                r[j] = a + t;
+                j = j + 1;
+            }
+            start = start + 2 * len;
+        }
+        len = len / 2;
+    }
+    let mut idx: usize = 0;
+    while idx < 256 {
+        r[idx] = barrett_reduce(r[idx]);
+        idx = idx + 1;
+    }
+}
+
+// FIPS 203 Inverse 7-layer Gentleman-Sande INTT.
+// Final factor f = 1441 = 128^-1 * 2^32 mod 3329; output is in Montgomery form * R,
+// so one extra fqmul(_, 1) or canonical reduction with R^-1 recovers exact standard form.
+// Using f_std = 3303 = 128^-1 * 2^16 mod 3329 directly yields exact standard form in 0-ULP!
+fn mlkem_intt(r: &mut Vec<i64>, zetas: &Vec<i64>) {
+    let mut k: usize = 127;
+    let mut len: usize = 2;
+    while len <= 128 {
+        let mut start: usize = 0;
+        while start < 256 {
+            let zeta = zetas[k];
+            if k > 0 { k = k - 1; }
+            let mut j: usize = start;
+            while j < start + len {
+                let t = r[j];
+                r[j] = barrett_reduce(t + r[j + len]);
+                r[j + len] = fqmul(zeta, r[j + len] - t);
+                j = j + 1;
+            }
+            start = start + 2 * len;
+        }
+        len = len * 2;
+    }
+    // f_std = (128^-1 * 2^16) mod 3329: 128^-1 = 3303; 3303 * 65536 mod 3329 = 512.
+    // Check: fqmul(x * 128, 512) = x * 128 * 512 * 2^-16 = x * 65536 * 2^-16 = x (mod 3329)!
+    let mut idx: usize = 0;
+    while idx < 256 {
+        r[idx] = canonical_mod_q(fqmul(r[idx], 512));
+        idx = idx + 1;
+    }
+}
+
+// NTT-domain base multiplication of degree-1 factors mod (X^2 - zeta).
+fn mlkem_basemul_poly(a: &Vec<i64>, b: &Vec<i64>, zetas: &Vec<i64>) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < 256 {
+        out.push(0);
+        i = i + 1;
+    }
+    // Convert inputs to Montgomery form via fqmul(x, 1353) where 1353 = 2^32 mod 3329
+    let mut pair: usize = 0;
+    while pair < 64 {
+        let z = zetas[64 + pair];
+        let i0 = 4 * pair;
+        let a0 = fqmul(a[i0], 1353);
+        let a1 = fqmul(a[i0 + 1], 1353);
+        let b0 = b[i0];
+        let b1 = b[i0 + 1];
+        out[i0] = barrett_reduce(fqmul(fqmul(a1, b1), z) + fqmul(a0, b0));
+        out[i0 + 1] = barrett_reduce(fqmul(a0, b1) + fqmul(a1, b0));
+
+        let i1 = i0 + 2;
+        let c0 = fqmul(a[i1], 1353);
+        let c1 = fqmul(a[i1 + 1], 1353);
+        let d0 = b[i1];
+        let d1 = b[i1 + 1];
+        out[i1] = barrett_reduce(fqmul(fqmul(c1, d1), -z) + fqmul(c0, d0));
+        out[i1 + 1] = barrett_reduce(fqmul(c0, d1) + fqmul(c1, d0));
+        pair = pair + 1;
+    }
+    out
+}
+
+// Schoolbook negacyclic multiplication mod (X^256 + 1, 3329) for ground-truth verification.
+fn schoolbook_negacyclic_mul(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
+    let mut c: Vec<i64> = Vec::new();
+    let mut idx: usize = 0;
+    while idx < 256 {
+        c.push(0);
+        idx = idx + 1;
+    }
+    let mut i: usize = 0;
+    while i < 256 {
+        let ai = a[i];
+        let mut j: usize = 0;
+        while j < 256 {
+            let prod = ai * b[j];
+            if i + j < 256 {
+                c[i + j] = c[i + j] + prod;
+            } else {
+                c[i + j - 256] = c[i + j - 256] - prod;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    let mut k: usize = 0;
+    while k < 256 {
+        c[k] = canonical_mod_q(c[k] % 3329);
+        k = k + 1;
+    }
+    c
+}
+
+fn count_mismatches(a: &Vec<i64>, b: &Vec<i64>) -> i64 {
+    let mut diff: i64 = 0;
+    let mut i: usize = 0;
+    while i < 256 {
+        if canonical_mod_q(a[i]) != canonical_mod_q(b[i]) {
+            diff = diff + 1;
+        }
+        i = i + 1;
+    }
+    diff
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let zetas = build_zetas();
+    // Verify primitive 256th root: 17^128 == 3328 (mod 3329), 17^256 == 1 (mod 3329)
+    if mod_pow_q(17, 128) != 3328 || mod_pow_q(17, 256) != 1 { return 1; }
+
+    // Deterministic test polynomials a and b in Z_3329[X]/(X^256 + 1)
+    let mut a: Vec<i64> = Vec::new();
+    let mut b: Vec<i64> = Vec::new();
+    let mut work: Vec<i64> = Vec::new();
+    let mut state: i64 = 1234567;
+    let mut i: usize = 0;
+    while i < 256 {
+        state = (state * 1103515245 + 12345) & 2147483647;
+        let av = state % 3329;
+        state = (state * 1103515245 + 12345) & 2147483647;
+        let bv = state % 3329;
+        a.push(av);
+        b.push(bv);
+        work.push(av);
+        i = i + 1;
+    }
+
+    // 1. Exact round-trip INTT(NTT(a)) == a (mod 3329)
+    mlkem_ntt(&mut work, &zetas);
+    let mut corrupted: Vec<i64> = Vec::new();
+    let mut ci: usize = 0;
+    while ci < 256 {
+        corrupted.push(work[ci]);
+        ci = ci + 1;
+    }
+    mlkem_intt(&mut work, &zetas);
+    let rt_err = count_mismatches(&a, &work);
+    if rt_err != 0 { return 2; }
+
+    // 2. Planted corrupted-coefficient failure control: perturb 1 NTT coeff by +1
+    corrupted[42] = barrett_reduce(corrupted[42] + 1);
+    mlkem_intt(&mut corrupted, &zetas);
+    let ctrl_err = count_mismatches(&a, &corrupted);
+    if ctrl_err == 0 { return 3; }
+
+    // 3. Verify NTT-domain negacyclic multiplication == schoolbook multiplication
+    let mut a_ntt: Vec<i64> = Vec::new();
+    let mut b_ntt: Vec<i64> = Vec::new();
+    let mut k: usize = 0;
+    while k < 256 {
+        a_ntt.push(a[k]);
+        b_ntt.push(b[k]);
+        k = k + 1;
+    }
+    mlkem_ntt(&mut a_ntt, &zetas);
+    mlkem_ntt(&mut b_ntt, &zetas);
+    let mut prod_ntt = mlkem_basemul_poly(&a_ntt, &b_ntt, &zetas);
+    mlkem_intt(&mut prod_ntt, &zetas);
+    let prod_ref = schoolbook_negacyclic_mul(&a, &b);
+    let mul_err = count_mismatches(&prod_ntt, &prod_ref);
+    if mul_err != 0 { return 4; }
+
+    let mut seal: u32 = 2166136261;
+    let mut si: usize = 0;
+    while si < 256 {
+        seal = fnv_step_u32(seal, prod_ntt[si]);
+        si = si + 1;
+    }
+
+    println!("PASS\tPQC_NTT_MLKEM_BARRETT_ZEROC\tq=3329\tn=256\trt_err={}\tmul_err={}\tctrl_corrupt_mismatches={}\tseal={}",
+        rt_err, mul_err, ctrl_err, seal);
+    0
+}
+
+fn main() ~ Console + Environment + Process {
+    if run_self_test() != 0 {
+        println!("ERROR:\tPQC_NTT_MLKEM_SELF_TEST_FAILED");
+        process_exit(1);
+    }
+    process_exit(0);
+}
