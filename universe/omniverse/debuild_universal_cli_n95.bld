@@ -1,0 +1,1465 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N95: Debuild Universal Point-and-Run CLI (debuild <target>) in native BuildLang 2.0.0.
+// Pure integer/bit-packed universal format auto-detector, structural extractor,
+// deterministic pipeline router, fixed-point Q16 Shannon entropy analyzer, and
+// NIST FIPS 180-4 SHA-256 receipt emitter.
+//
+// Strict Scope:
+//   - Legitimate general-purpose binary analysis, source transpilation routing (buildc port),
+//     read-only archive inspection (.zip, .tar.zst, .gz), and database header inspection ONLY.
+//   - Zero LLM tokens, zero network calls, zero interactive prompts, zero external dependencies.
+//   - Zero em-dashes, zero local paths.
+//
+// Stage 1: Zero-Dependency Magic-Byte Sniffer
+//   PE64 (101), ELF64 (102), Mach-O (103), WASM (104), ZIP (201), ZSTD (202),
+//   GZIP (203), SQLite3/BuildDB (204), Source Code (301..310: BuildLang/C/C++/Rust/TS/Py/HLSL/GLSL/WGSL/Lua).
+// Stage 2: Deterministic Format-Specific Structural Extractor & Lifting Router
+//   - PE64/ELF64/Mach-O/WASM: sections, entry point, arch, imports/exports/funcs, Q16 entropy, lifted descriptor.
+//   - ZIP/ZSTD/GZIP: header/central-directory counts, frame content size, Q16 compression ratio, zip-slip guard.
+//   - Source: language detection, LOC/item counts, buildc port / buildc check route.
+// Stage 3: 6/6 Fail-Closed Safety Controls (-951..-956)
+//   -951: Truncated header
+//   -952: Invalid magic or corrupt PE/ELF offset
+//   -953: Zip-slip path traversal (../)
+//   -954: Integer-overflow or out-of-bounds section size
+//   -955: Zero-byte empty target
+//   -956: Digest mismatch
+
+struct InspectResult {
+    rc: i64,
+    fmt_id: i64,
+    fmt_name: String,
+    arch_name: String,
+    route_name: String,
+    file_bytes: i64,
+    sections: i64,
+    entry_rva: u64,
+    imports: i64,
+    exports: i64,
+    funcs_or_items: i64,
+    loc_or_entries: i64,
+    uncompressed_bytes: u64,
+    ratio_q16: i64,
+    entropy_q16: i64,
+    packed_flag: i64,
+    lifted_desc: String,
+    sha256_hex: String,
+    receipt_sha256: String,
+    elapsed_us: i64,
+}
+
+// ============================================================================
+// Pure Integer Byte & Little/Big-Endian Readers
+// ============================================================================
+fn str_to_bytes(s: String) -> Vec<i64> {
+    let raw = s.as_bytes();
+    let mut out: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < raw.len() {
+        out.push((raw[i] as i64) & 255);
+        i = i + 1;
+    }
+    out
+}
+
+fn rd_u16_le(b: &Vec<i64>, off: usize) -> u64 {
+    let b0 = (b[off] & 255) as u64;
+    let b1 = (b[off + 1] & 255) as u64;
+    b0 | (b1 << 8)
+}
+
+fn rd_u16_be(b: &Vec<i64>, off: usize) -> u64 {
+    let b0 = (b[off] & 255) as u64;
+    let b1 = (b[off + 1] & 255) as u64;
+    (b0 << 8) | b1
+}
+
+fn rd_u32_le(b: &Vec<i64>, off: usize) -> u64 {
+    let b0 = (b[off] & 255) as u64;
+    let b1 = (b[off + 1] & 255) as u64;
+    let b2 = (b[off + 2] & 255) as u64;
+    let b3 = (b[off + 3] & 255) as u64;
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn rd_u32_be(b: &Vec<i64>, off: usize) -> u64 {
+    let b0 = (b[off] & 255) as u64;
+    let b1 = (b[off + 1] & 255) as u64;
+    let b2 = (b[off + 2] & 255) as u64;
+    let b3 = (b[off + 3] & 255) as u64;
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+fn rd_u64_le(b: &Vec<i64>, off: usize) -> u64 {
+    let lo = rd_u32_le(b, off);
+    let hi = rd_u32_le(b, off + 4);
+    lo | (hi << 32)
+}
+
+fn read_uleb128(b: &Vec<i64>, pos: usize) -> (u64, usize, i64) {
+    let mut val: u64 = 0u64;
+    let mut shift: u64 = 0u64;
+    let mut cur = pos;
+    let mut count: i64 = 0;
+    while cur < b.len() && count < 10 {
+        let byte = (b[cur] & 255) as u64;
+        cur = cur + 1;
+        count = count + 1;
+        val = val | ((byte & 127u64) << shift);
+        if (byte & 128u64) == 0u64 {
+            return (val, cur, 0);
+        }
+        shift = shift + 7u64;
+    }
+    (0u64, cur, -951)
+}
+
+fn match_ascii(b: &Vec<i64>, off: usize, pat: String) -> bool {
+    let pb = pat.as_bytes();
+    if off + pb.len() > b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < pb.len() {
+        if (b[off + i] & 255) != ((pb[i] as i64) & 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+fn contains_ascii(b: &Vec<i64>, limit: usize, pat: String) -> bool {
+    let pb = pat.as_bytes();
+    let max_n = if limit < b.len() { limit } else { b.len() };
+    if pb.len() == 0 || pb.len() > max_n {
+        return false;
+    }
+    let mut i: usize = 0;
+    let end = max_n - pb.len() + 1;
+    while i < end {
+        if match_ascii(b, i, pat) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn ends_with_ci(path: String, suffix: String) -> bool {
+    let pb = path.as_bytes();
+    let sb = suffix.as_bytes();
+    if sb.len() > pb.len() {
+        return false;
+    }
+    let start = pb.len() - sb.len();
+    let mut i: usize = 0;
+    while i < sb.len() {
+        let mut c1 = (pb[start + i] as i64) & 255;
+        let mut c2 = (sb[i] as i64) & 255;
+        if c1 >= 65 && c1 <= 90 { c1 = c1 + 32; }
+        if c2 >= 65 && c2 <= 90 { c2 = c2 + 32; }
+        if c1 != c2 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// ============================================================================
+// Pure Integer NIST FIPS 180-4 SHA-256
+// ============================================================================
+fn rotr32(x: u64, n: u64) -> u64 {
+    let v = x & 4294967295u64;
+    ((v >> n) | (v << (32u64 - n))) & 4294967295u64
+}
+
+fn sha256_k(idx: usize) -> u64 {
+    let k: Vec<u64> = vec![
+        1116352408u64, 1899447441u64, 3049323471u64, 3921009573u64,
+        961987163u64,  1508970993u64, 2453635748u64, 2870763221u64,
+        3624381080u64, 310598401u64,  607225278u64,  1426881987u64,
+        1925078388u64, 2162078206u64, 2614888103u64, 3248222580u64,
+        3835390401u64, 4022224774u64, 264347078u64,  604807628u64,
+        770255983u64,  1249150122u64, 1555081692u64, 1996064986u64,
+        2554220882u64, 2821834349u64, 2952996808u64, 3210313671u64,
+        3336571891u64, 3584528711u64, 113926993u64,  338241895u64,
+        666307205u64,  773529912u64,  1294757372u64, 1396182291u64,
+        1695183700u64, 1986661051u64, 2177026350u64, 2456956037u64,
+        2730485921u64, 2820302411u64, 3259730800u64, 3345764771u64,
+        3516065817u64, 3600352804u64, 4094571909u64, 275423344u64,
+        430227734u64,  506948616u64,  659060556u64,  883997877u64,
+        958139571u64,  1322822218u64, 1537002063u64, 1747873779u64,
+        1955562222u64, 2024104815u64, 2227730452u64, 2361852424u64,
+        2428436474u64, 2756734187u64, 3204031479u64, 3329325298u64
+    ];
+    k[idx]
+}
+
+fn hex_nibble(n: u64) -> String {
+    let v = n & 15u64;
+    if v == 0u64 { return "0".to_string(); }
+    if v == 1u64 { return "1".to_string(); }
+    if v == 2u64 { return "2".to_string(); }
+    if v == 3u64 { return "3".to_string(); }
+    if v == 4u64 { return "4".to_string(); }
+    if v == 5u64 { return "5".to_string(); }
+    if v == 6u64 { return "6".to_string(); }
+    if v == 7u64 { return "7".to_string(); }
+    if v == 8u64 { return "8".to_string(); }
+    if v == 9u64 { return "9".to_string(); }
+    if v == 10u64 { return "a".to_string(); }
+    if v == 11u64 { return "b".to_string(); }
+    if v == 12u64 { return "c".to_string(); }
+    if v == 13u64 { return "d".to_string(); }
+    if v == 14u64 { return "e".to_string(); }
+    "f".to_string()
+}
+
+fn u32_to_hex(v: u64) -> String {
+    format!(
+        "{}{}{}{}{}{}{}{}",
+        hex_nibble(v >> 28), hex_nibble(v >> 24),
+        hex_nibble(v >> 20), hex_nibble(v >> 16),
+        hex_nibble(v >> 12), hex_nibble(v >> 8),
+        hex_nibble(v >> 4),  hex_nibble(v)
+    )
+}
+
+fn sha256_bytes(data: &Vec<i64>) -> String {
+    let k: Vec<u64> = vec![
+        1116352408u64, 1899447441u64, 3049323471u64, 3921009573u64,
+        961987163u64,  1508970993u64, 2453635748u64, 2870763221u64,
+        3624381080u64, 310598401u64,  607225278u64,  1426881987u64,
+        1925078388u64, 2162078206u64, 2614888103u64, 3248222580u64,
+        3835390401u64, 4022224774u64, 264347078u64,  604807628u64,
+        770255983u64,  1249150122u64, 1555081692u64, 1996064986u64,
+        2554220882u64, 2821834349u64, 2952996808u64, 3210313671u64,
+        3336571891u64, 3584528711u64, 113926993u64,  338241895u64,
+        666307205u64,  773529912u64,  1294757372u64, 1396182291u64,
+        1695183700u64, 1986661051u64, 2177026350u64, 2456956037u64,
+        2730485921u64, 2820302411u64, 3259730800u64, 3345764771u64,
+        3516065817u64, 3600352804u64, 4094571909u64, 275423344u64,
+        430227734u64,  506948616u64,  659060556u64,  883997877u64,
+        958139571u64,  1322822218u64, 1537002063u64, 1747873779u64,
+        1955562222u64, 2024104815u64, 2227730452u64, 2361852424u64,
+        2428436474u64, 2756734187u64, 3204031479u64, 3329325298u64
+    ];
+    let mut h0: u64 = 1779033703u64;
+    let mut h1: u64 = 3144134277u64;
+    let mut h2: u64 = 1013904242u64;
+    let mut h3: u64 = 2773480762u64;
+    let mut h4: u64 = 1359893119u64;
+    let mut h5: u64 = 2600822924u64;
+    let mut h6: u64 = 528734635u64;
+    let mut h7: u64 = 1541459225u64;
+
+    let orig_len = data.len();
+    let bit_len: u64 = (orig_len as u64) * 8u64;
+    let full_blocks = orig_len / 64;
+    let rem = orig_len % 64;
+    let tail_blocks: usize = if rem + 9 <= 64 { 1 } else { 2 };
+    let total_blocks = full_blocks + tail_blocks;
+
+    let mut w: Vec<u64> = Vec::new();
+    let mut wi: usize = 0;
+    while wi < 64 {
+        w.push(0u64);
+        wi = wi + 1;
+    }
+
+    let mut tail: Vec<i64> = Vec::new();
+    let mut ti: usize = 0;
+    while ti < tail_blocks * 64 {
+        tail.push(0);
+        ti = ti + 1;
+    }
+    let mut ri: usize = 0;
+    while ri < rem {
+        tail[ri] = data[full_blocks * 64 + ri] & 255;
+        ri = ri + 1;
+    }
+    tail[rem] = 128;
+    let len_off = tail_blocks * 64 - 8;
+    tail[len_off]     = ((bit_len >> 56) & 255u64) as i64;
+    tail[len_off + 1] = ((bit_len >> 48) & 255u64) as i64;
+    tail[len_off + 2] = ((bit_len >> 40) & 255u64) as i64;
+    tail[len_off + 3] = ((bit_len >> 32) & 255u64) as i64;
+    tail[len_off + 4] = ((bit_len >> 24) & 255u64) as i64;
+    tail[len_off + 5] = ((bit_len >> 16) & 255u64) as i64;
+    tail[len_off + 6] = ((bit_len >> 8) & 255u64) as i64;
+    tail[len_off + 7] = (bit_len & 255u64) as i64;
+
+    let mut blk: usize = 0;
+    while blk < total_blocks {
+        let mut i: usize = 0;
+        if blk < full_blocks {
+            let base = blk * 64;
+            while i < 16 {
+                let off = base + i * 4;
+                w[i] = (((data[off] & 255) as u64) << 24)
+                    | (((data[off + 1] & 255) as u64) << 16)
+                    | (((data[off + 2] & 255) as u64) << 8)
+                    | ((data[off + 3] & 255) as u64);
+                i = i + 1;
+            }
+        } else {
+            let base = (blk - full_blocks) * 64;
+            while i < 16 {
+                let off = base + i * 4;
+                w[i] = (((tail[off] & 255) as u64) << 24)
+                    | (((tail[off + 1] & 255) as u64) << 16)
+                    | (((tail[off + 2] & 255) as u64) << 8)
+                    | ((tail[off + 3] & 255) as u64);
+                i = i + 1;
+            }
+        }
+
+        let mut j: usize = 16;
+        while j < 64 {
+            let w15 = w[j - 15];
+            let s0 = rotr32(w15, 7u64) ^ rotr32(w15, 18u64) ^ (w15 >> 3);
+            let w2 = w[j - 2];
+            let s1 = rotr32(w2, 17u64) ^ rotr32(w2, 19u64) ^ (w2 >> 10);
+            w[j] = (w[j - 16] + s0 + w[j - 7] + s1) & 4294967295u64;
+            j = j + 1;
+        }
+
+        let mut a = h0;
+        let mut b = h1;
+        let mut c = h2;
+        let mut d = h3;
+        let mut e = h4;
+        let mut f = h5;
+        let mut g = h6;
+        let mut h = h7;
+
+        let mut r: usize = 0;
+        while r < 64 {
+            let s1 = rotr32(e, 6u64) ^ rotr32(e, 11u64) ^ rotr32(e, 25u64);
+            let ch = (e & f) ^ (((e ^ 4294967295u64) & 4294967295u64) & g);
+            let temp1 = (h + s1 + ch + k[r] + w[r]) & 4294967295u64;
+            let s0 = rotr32(a, 2u64) ^ rotr32(a, 13u64) ^ rotr32(a, 22u64);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = (s0 + maj) & 4294967295u64;
+
+            h = g;
+            g = f;
+            f = e;
+            e = (d + temp1) & 4294967295u64;
+            d = c;
+            c = b;
+            b = a;
+            a = (temp1 + temp2) & 4294967295u64;
+            r = r + 1;
+        }
+
+        h0 = (h0 + a) & 4294967295u64;
+        h1 = (h1 + b) & 4294967295u64;
+        h2 = (h2 + c) & 4294967295u64;
+        h3 = (h3 + d) & 4294967295u64;
+        h4 = (h4 + e) & 4294967295u64;
+        h5 = (h5 + f) & 4294967295u64;
+        h6 = (h6 + g) & 4294967295u64;
+        h7 = (h7 + h) & 4294967295u64;
+        blk = blk + 1;
+    }
+
+    format!(
+        "{}{}{}{}{}{}{}{}",
+        u32_to_hex(h0), u32_to_hex(h1), u32_to_hex(h2), u32_to_hex(h3),
+        u32_to_hex(h4), u32_to_hex(h5), u32_to_hex(h6), u32_to_hex(h7)
+    )
+}
+
+fn sha256_str(s: String) -> String {
+    let b = str_to_bytes(s);
+    sha256_bytes(&b)
+}
+
+// ============================================================================
+// Pure Integer Fixed-Point Q16.16 Shannon Byte Entropy
+// ============================================================================
+fn log2_q16(val: u64) -> u64 {
+    if val <= 1u64 {
+        return 0u64;
+    }
+    let mut k: u64 = 0u64;
+    let mut tmp = val;
+    while tmp > 1u64 {
+        tmp = tmp >> 1;
+        k = k + 1u64;
+    }
+    // Normalize mantissa m in [65536, 131072) representing [1.0, 2.0) in Q16.16
+    let mut m: u64 = if k >= 16u64 {
+        val >> (k - 16u64)
+    } else {
+        val << (16u64 - k)
+    };
+    let mut frac: u64 = 0u64;
+    let mut bit: u64 = 32768u64;
+    let mut step: i64 = 0;
+    while step < 16 {
+        m = (m * m) >> 16;
+        if m >= 131072u64 {
+            frac = frac | bit;
+            m = m >> 1;
+        }
+        bit = bit >> 1;
+        step = step + 1;
+    }
+    (k << 16) + frac
+}
+
+fn shannon_entropy_q16(buf: &Vec<i64>, start: usize, len: usize) -> i64 {
+    if len == 0 || start >= buf.len() {
+        return 0;
+    }
+    let mut end = start + len;
+    if end > buf.len() {
+        end = buf.len();
+    }
+    let n = end - start;
+    if n == 0 {
+        return 0;
+    }
+    let mut hist: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < 256 {
+        hist.push(0u64);
+        i = i + 1;
+    }
+    let mut p = start;
+    while p < end {
+        let bv = (buf[p] & 255) as usize;
+        hist[bv] = hist[bv] + 1u64;
+        p = p + 1;
+    }
+    let n_u64 = n as u64;
+    let log_n = log2_q16(n_u64);
+    let mut sum_c_logc: u64 = 0u64;
+    let mut b: usize = 0;
+    while b < 256 {
+        let c = hist[b];
+        if c > 0u64 {
+            sum_c_logc = sum_c_logc + c * log2_q16(c);
+        }
+        b = b + 1;
+    }
+    let avg_logc = sum_c_logc / n_u64;
+    if log_n >= avg_logc {
+        (log_n - avg_logc) as i64
+    } else {
+        0
+    }
+}
+
+// ============================================================================
+// Stage 1: Zero-Dependency Magic-Byte Sniffer
+// ============================================================================
+fn is_likely_text(buf: &Vec<i64>) -> bool {
+    let lim = if buf.len() < 4096 { buf.len() } else { 4096 };
+    let mut i: usize = 0;
+    let mut bad: i64 = 0;
+    while i < lim {
+        let c = buf[i] & 255;
+        if c == 0 {
+            return false;
+        }
+        if c < 9 || (c > 13 && c < 32) {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    bad * 20 <= (lim as i64)
+}
+
+fn classify_source_lang(buf: &Vec<i64>, path: String) -> (i64, String) {
+    if ends_with_ci(path, ".bld".to_string()) { return (301, "SRC_BUILDLANG".to_string()); }
+    if ends_with_ci(path, ".c".to_string()) || ends_with_ci(path, ".h".to_string()) { return (302, "SRC_C".to_string()); }
+    if ends_with_ci(path, ".cpp".to_string()) || ends_with_ci(path, ".cc".to_string()) || ends_with_ci(path, ".cxx".to_string()) || ends_with_ci(path, ".hpp".to_string()) {
+        return (303, "SRC_CPP".to_string());
+    }
+    if ends_with_ci(path, ".rs".to_string()) { return (304, "SRC_RUST".to_string()); }
+    if ends_with_ci(path, ".ts".to_string()) || ends_with_ci(path, ".tsx".to_string()) { return (305, "SRC_TYPESCRIPT".to_string()); }
+    if ends_with_ci(path, ".py".to_string()) { return (306, "SRC_PYTHON".to_string()); }
+    if ends_with_ci(path, ".hlsl".to_string()) || ends_with_ci(path, ".fx".to_string()) { return (307, "SRC_HLSL".to_string()); }
+    if ends_with_ci(path, ".glsl".to_string()) || ends_with_ci(path, ".vert".to_string()) || ends_with_ci(path, ".frag".to_string()) || ends_with_ci(path, ".comp".to_string()) {
+        return (308, "SRC_GLSL".to_string());
+    }
+    if ends_with_ci(path, ".wgsl".to_string()) { return (309, "SRC_WGSL".to_string()); }
+    if ends_with_ci(path, ".lua".to_string()) { return (310, "SRC_LUA".to_string()); }
+
+    // Content-based fallback (works even on extensionless files / in-memory buffers)
+    if contains_ascii(buf, 4096, "fn main() ~".to_string()) || contains_ascii(buf, 4096, "~ Console".to_string()) {
+        return (301, "SRC_BUILDLANG".to_string());
+    }
+    if contains_ascii(buf, 4096, "@compute".to_string()) || contains_ascii(buf, 4096, "@vertex".to_string()) || contains_ascii(buf, 4096, "@fragment".to_string()) {
+        return (309, "SRC_WGSL".to_string());
+    }
+    if contains_ascii(buf, 4096, "#version ".to_string()) {
+        return (308, "SRC_GLSL".to_string());
+    }
+    if contains_ascii(buf, 4096, "cbuffer ".to_string()) || contains_ascii(buf, 4096, "SV_Position".to_string()) {
+        return (307, "SRC_HLSL".to_string());
+    }
+    if contains_ascii(buf, 4096, "std::".to_string()) || contains_ascii(buf, 4096, "namespace ".to_string()) {
+        return (303, "SRC_CPP".to_string());
+    }
+    if contains_ascii(buf, 4096, "#include ".to_string()) {
+        return (302, "SRC_C".to_string());
+    }
+    if contains_ascii(buf, 4096, "pub fn ".to_string()) || contains_ascii(buf, 4096, "use std::".to_string()) {
+        return (304, "SRC_RUST".to_string());
+    }
+    if contains_ascii(buf, 4096, "interface ".to_string()) || contains_ascii(buf, 4096, "export const ".to_string()) {
+        return (305, "SRC_TYPESCRIPT".to_string());
+    }
+    if contains_ascii(buf, 4096, "def ".to_string()) || contains_ascii(buf, 4096, "import ".to_string()) {
+        return (306, "SRC_PYTHON".to_string());
+    }
+    if contains_ascii(buf, 4096, "local function ".to_string()) || contains_ascii(buf, 4096, "elseif ".to_string()) {
+        return (310, "SRC_LUA".to_string());
+    }
+    (300, "SRC_TEXT".to_string())
+}
+
+fn sniff_magic(buf: &Vec<i64>, path: String) -> (i64, String) {
+    let n = buf.len();
+    if n == 0 {
+        return (-955, "EMPTY".to_string());
+    }
+    // 1. PE / MZ
+    if n >= 2 && buf[0] == 77 && buf[1] == 90 {
+        return (101, "PE64".to_string());
+    }
+    // 2. ELF (\x7fELF)
+    if n >= 4 && buf[0] == 127 && buf[1] == 69 && buf[2] == 76 && buf[3] == 70 {
+        return (102, "ELF64".to_string());
+    }
+    // 3. Mach-O (64-bit / 32-bit / Fat)
+    if n >= 4 {
+        let m_be = rd_u32_be(buf, 0);
+        if m_be == 4277009103u64 || m_be == 3489328638u64 || m_be == 4277009102u64 || m_be == 3472551422u64 || m_be == 3405691582u64 || m_be == 3200171722u64 {
+            return (103, "MACHO".to_string());
+        }
+    }
+    // 4. WASM (\0asm)
+    if n >= 4 && buf[0] == 0 && buf[1] == 97 && buf[2] == 115 && buf[3] == 109 {
+        return (104, "WASM".to_string());
+    }
+    // 5. ZIP (PK\x03\x04 or PK\x05\x06)
+    if n >= 4 && buf[0] == 80 && buf[1] == 75 && ((buf[2] == 3 && buf[3] == 4) || (buf[2] == 5 && buf[3] == 6)) {
+        return (201, "ZIP".to_string());
+    }
+    // 6. ZSTD (0x28 0xb5 0x2f 0xfd or skippable 0x50..0x5f 0x2a 0x4d 0x18)
+    if n >= 4 && buf[0] == 40 && buf[1] == 181 && buf[2] == 47 && buf[3] == 253 {
+        return (202, "ZSTD".to_string());
+    }
+    if n >= 4 && (buf[0] >= 80 && buf[0] <= 95) && buf[1] == 42 && buf[2] == 77 && buf[3] == 24 {
+        return (202, "ZSTD".to_string());
+    }
+    // 7. GZIP (0x1f 0x8b)
+    if n >= 2 && buf[0] == 31 && buf[1] == 139 {
+        return (203, "GZIP".to_string());
+    }
+    // 8. SQLite3 / BuildDB
+    if n >= 16 && match_ascii(buf, 0, "SQLite format 3".to_string()) && buf[15] == 0 {
+        return (204, "SQLITE3".to_string());
+    }
+    if n >= 4 && (match_ascii(buf, 0, "QDB1".to_string()) || match_ascii(buf, 0, "BLDB".to_string())) {
+        return (204, "BUILDDB".to_string());
+    }
+    // 9. Source code / text
+    if is_likely_text(buf) {
+        return classify_source_lang(buf, path);
+    }
+    (-952, "UNKNOWN_BINARY".to_string())
+}
+
+// ============================================================================
+// Stage 2: Format-Specific Structural Extractors (Fail-Closed -951..-956)
+// ============================================================================
+fn make_err(rc: i64, fmt_id: i64, fmt_name: String, file_bytes: i64, elapsed_us: i64) -> InspectResult {
+    InspectResult {
+        rc: rc,
+        fmt_id: fmt_id,
+        fmt_name: fmt_name,
+        arch_name: "none".to_string(),
+        route_name: "fail_closed".to_string(),
+        file_bytes: file_bytes,
+        sections: 0,
+        entry_rva: 0u64,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: 0,
+        loc_or_entries: 0,
+        uncompressed_bytes: 0u64,
+        ratio_q16: 0,
+        entropy_q16: 0,
+        packed_flag: 0,
+        lifted_desc: "".to_string(),
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: elapsed_us,
+    }
+}
+
+fn finalize_receipt(mut res: InspectResult, buf: &Vec<i64>, expected_sha: String) -> InspectResult {
+    let digest = sha256_bytes(buf);
+    if expected_sha.len() > 0 && digest != expected_sha {
+        res.rc = -956;
+        res.route_name = "fail_closed_digest_mismatch".to_string();
+        res.sha256_hex = digest;
+        return res;
+    }
+    res.sha256_hex = digest;
+    let payload = format!(
+        "n95|fmt={}|arch={}|route={}|bytes={}|sec={}|ent={}|sha256={}",
+        res.fmt_name, res.arch_name, res.route_name, res.file_bytes,
+        res.sections, res.entropy_q16, res.sha256_hex
+    );
+    res.receipt_sha256 = sha256_str(payload);
+    res
+}
+
+fn inspect_pe64(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 64 {
+        return make_err(-951, 101, "PE64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let lfanew = rd_u32_le(buf, 60);
+    if lfanew > 1048576u64 || (lfanew as usize) + 24 > n {
+        return make_err(-952, 101, "PE64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let pe = lfanew as usize;
+    if buf[pe] != 80 || buf[pe + 1] != 69 || buf[pe + 2] != 0 || buf[pe + 3] != 0 {
+        return make_err(-952, 101, "PE64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let machine = rd_u16_le(buf, pe + 4);
+    let arch = if machine == 34404u64 { "x86_64".to_string() }
+        else if machine == 43620u64 { "arm64".to_string() }
+        else if machine == 332u64 { "x86".to_string() }
+        else { format!("mach_{}", machine) };
+    let num_sec = rd_u16_le(buf, pe + 6) as usize;
+    let opt_sz = rd_u16_le(buf, pe + 20) as usize;
+    let opt_off = pe + 24;
+    if opt_off + opt_sz > n || opt_sz < 24 {
+        return make_err(-951, 101, "PE64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let opt_magic = rd_u16_le(buf, opt_off);
+    let entry_rva = rd_u32_le(buf, opt_off + 16);
+    let mut exports_cnt: i64 = 0;
+    let mut imports_cnt: i64 = 0;
+    if opt_magic == 523u64 && opt_sz >= 128 {
+        // PE32+ DataDirectory[0]=Export, DataDirectory[1]=Import at opt_off + 112
+        let exp_rva = rd_u32_le(buf, opt_off + 112);
+        let exp_sz = rd_u32_le(buf, opt_off + 116);
+        let imp_rva = rd_u32_le(buf, opt_off + 120);
+        let imp_sz = rd_u32_le(buf, opt_off + 124);
+        if exp_rva > 0u64 && exp_sz > 0u64 { exports_cnt = 1; }
+        if imp_rva > 0u64 && imp_sz > 0u64 { imports_cnt = (imp_sz / 20u64) as i64; }
+    } else if opt_magic == 267u64 && opt_sz >= 112 {
+        let exp_rva = rd_u32_le(buf, opt_off + 96);
+        let exp_sz = rd_u32_le(buf, opt_off + 100);
+        let imp_rva = rd_u32_le(buf, opt_off + 104);
+        let imp_sz = rd_u32_le(buf, opt_off + 108);
+        if exp_rva > 0u64 && exp_sz > 0u64 { exports_cnt = 1; }
+        if imp_rva > 0u64 && imp_sz > 0u64 { imports_cnt = (imp_sz / 20u64) as i64; }
+    }
+
+    let sec_tbl = opt_off + opt_sz;
+    if num_sec > 256 || sec_tbl + num_sec * 40 > n {
+        return make_err(-951, 101, "PE64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+
+    let mut exec_secs: i64 = 0;
+    let mut max_ent: i64 = 0;
+    let mut si: usize = 0;
+    while si < num_sec {
+        let sh = sec_tbl + si * 40;
+        let raw_sz = rd_u32_le(buf, sh + 16);
+        let raw_ptr = rd_u32_le(buf, sh + 20);
+        let chars = rd_u32_le(buf, sh + 36);
+        // Fail closed on integer overflow or out-of-bounds raw section extent
+        if raw_sz > 0u64 {
+            if raw_ptr > (n as u64) || raw_sz > (n as u64) || raw_ptr + raw_sz > (n as u64) {
+                return make_err(-954, 101, "PE64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+            }
+            let sample_len = if (raw_sz as usize) > 65536 { 65536 } else { raw_sz as usize };
+            let se = shannon_entropy_q16(buf, raw_ptr as usize, sample_len);
+            if se > max_ent { max_ent = se; }
+        }
+        if (chars & 536870912u64) != 0u64 {
+            exec_secs = exec_secs + 1;
+        }
+        si = si + 1;
+    }
+
+    let whole_sample = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, whole_sample);
+    let eff_ent = if max_ent > ent { max_ent } else { ent };
+    let packed = if eff_ent >= 471859 { 1 } else { 0 };
+    let desc = format!(
+        "pe64(arch={},sections={},exec_sec={},entry=0x{:x},imp_desc={},exp_dir={},ent_q16={})",
+        arch, num_sec, exec_secs, entry_rva, imports_cnt, exports_cnt, eff_ent
+    );
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 101,
+        fmt_name: "PE64".to_string(),
+        arch_name: arch,
+        route_name: "debuild_pe64_lifter+n93".to_string(),
+        file_bytes: n as i64,
+        sections: num_sec as i64,
+        entry_rva: entry_rva,
+        imports: imports_cnt,
+        exports: exports_cnt,
+        funcs_or_items: exec_secs,
+        loc_or_entries: num_sec as i64,
+        uncompressed_bytes: n as u64,
+        ratio_q16: 65536,
+        entropy_q16: eff_ent,
+        packed_flag: packed,
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_elf64(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 64 {
+        return make_err(-951, 102, "ELF64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let ei_class = buf[4];
+    let ei_data = buf[5];
+    if ei_class != 2 || ei_data != 1 {
+        return make_err(-952, 102, "ELF64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let e_machine = rd_u16_le(buf, 18);
+    let arch = if e_machine == 62u64 { "x86_64".to_string() }
+        else if e_machine == 183u64 { "aarch64".to_string() }
+        else if e_machine == 243u64 { "riscv64".to_string() }
+        else { format!("elf_mach_{}", e_machine) };
+    let e_entry = rd_u64_le(buf, 24);
+    let e_shoff = rd_u64_le(buf, 40);
+    let e_shentsize = rd_u16_le(buf, 58) as usize;
+    let e_shnum = rd_u16_le(buf, 60) as usize;
+
+    let mut sym_secs: i64 = 0;
+    if e_shoff > 0u64 && e_shnum > 0 {
+        if e_shentsize < 64 || e_shnum > 1024 || e_shoff > (n as u64) || e_shoff + ((e_shnum * e_shentsize) as u64) > (n as u64) {
+            return make_err(-952, 102, "ELF64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+        let mut si: usize = 0;
+        while si < e_shnum {
+            let sh = (e_shoff as usize) + si * e_shentsize;
+            let sh_type = rd_u32_le(buf, sh + 4);
+            let sh_offset = rd_u64_le(buf, sh + 24);
+            let sh_size = rd_u64_le(buf, sh + 32);
+            // SHT_NOBITS = 8 has no file backing
+            if sh_type != 8u64 && sh_size > 0u64 {
+                if sh_offset > (n as u64) || sh_size > (n as u64) || sh_offset + sh_size > (n as u64) {
+                    return make_err(-954, 102, "ELF64".to_string(), n as i64, (clock_ns() - t0) / 1000);
+                }
+            }
+            if sh_type == 2u64 || sh_type == 11u64 {
+                sym_secs = sym_secs + 1;
+            }
+            si = si + 1;
+        }
+    }
+
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let packed = if ent >= 471859 { 1 } else { 0 };
+    let desc = format!("elf64(arch={},sections={},entry=0x{:x},sym_secs={},ent_q16={})", arch, e_shnum, e_entry, sym_secs, ent);
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 102,
+        fmt_name: "ELF64".to_string(),
+        arch_name: arch,
+        route_name: "debuild_elf64_lifter".to_string(),
+        file_bytes: n as i64,
+        sections: e_shnum as i64,
+        entry_rva: e_entry,
+        imports: sym_secs,
+        exports: 0,
+        funcs_or_items: sym_secs,
+        loc_or_entries: e_shnum as i64,
+        uncompressed_bytes: n as u64,
+        ratio_q16: 65536,
+        entropy_q16: ent,
+        packed_flag: packed,
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_macho(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 32 {
+        return make_err(-951, 103, "MACHO".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let m_be = rd_u32_be(buf, 0);
+    let is_le = m_be == 3489328638u64 || m_be == 3472551422u64;
+    let cputype = if is_le { rd_u32_le(buf, 4) } else { rd_u32_be(buf, 4) };
+    let ncmds = if is_le { rd_u32_le(buf, 16) } else { rd_u32_be(buf, 16) };
+    let sizeofcmds = if is_le { rd_u32_le(buf, 20) } else { rd_u32_be(buf, 20) };
+    if 32u64 + sizeofcmds > (n as u64) {
+        return make_err(-954, 103, "MACHO".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let arch = if cputype == 16777223u64 { "x86_64".to_string() }
+        else if cputype == 16777228u64 { "arm64".to_string() }
+        else { format!("cpu_{}", cputype) };
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let packed = if ent >= 471859 { 1 } else { 0 };
+    let desc = format!("macho(arch={},ncmds={},sizeofcmds={},ent_q16={})", arch, ncmds, sizeofcmds, ent);
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 103,
+        fmt_name: "MACHO".to_string(),
+        arch_name: arch,
+        route_name: "debuild_macho_lifter".to_string(),
+        file_bytes: n as i64,
+        sections: ncmds as i64,
+        entry_rva: 0u64,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: ncmds as i64,
+        loc_or_entries: ncmds as i64,
+        uncompressed_bytes: n as u64,
+        ratio_q16: 65536,
+        entropy_q16: ent,
+        packed_flag: packed,
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_wasm(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 8 {
+        return make_err(-951, 104, "WASM".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let ver = rd_u32_le(buf, 4);
+    if ver != 1u64 {
+        return make_err(-952, 104, "WASM".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let mut pos: usize = 8;
+    let mut sec_cnt: i64 = 0;
+    let mut imp_cnt: i64 = 0;
+    let mut func_cnt: i64 = 0;
+    let mut exp_cnt: i64 = 0;
+    let mut start_idx: u64 = 0u64;
+
+    while pos < n {
+        let sec_id = buf[pos] & 255;
+        pos = pos + 1;
+        let (sec_sz, next_pos, rc) = read_uleb128(buf, pos);
+        if rc != 0 {
+            return make_err(-951, 104, "WASM".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+        if sec_sz > (n as u64) || (next_pos as u64) + sec_sz > (n as u64) {
+            return make_err(-954, 104, "WASM".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+        sec_cnt = sec_cnt + 1;
+        if sec_sz > 0u64 {
+            if sec_id == 2 {
+                let (cnt, _, r2) = read_uleb128(buf, next_pos);
+                if r2 == 0 { imp_cnt = cnt as i64; }
+            } else if sec_id == 3 {
+                let (cnt, _, r3) = read_uleb128(buf, next_pos);
+                if r3 == 0 { func_cnt = cnt as i64; }
+            } else if sec_id == 7 {
+                let (cnt, _, r7) = read_uleb128(buf, next_pos);
+                if r7 == 0 { exp_cnt = cnt as i64; }
+            } else if sec_id == 8 {
+                let (idx, _, r8) = read_uleb128(buf, next_pos);
+                if r8 == 0 { start_idx = idx; }
+            }
+        }
+        pos = next_pos + (sec_sz as usize);
+    }
+
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let packed = if ent >= 471859 { 1 } else { 0 };
+    let desc = format!(
+        "wasm32(ver=1,sections={},imports={},funcs={},exports={},ent_q16={})",
+        sec_cnt, imp_cnt, func_cnt, exp_cnt, ent
+    );
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 104,
+        fmt_name: "WASM".to_string(),
+        arch_name: "wasm32".to_string(),
+        route_name: "debuild_wasm_lifter".to_string(),
+        file_bytes: n as i64,
+        sections: sec_cnt,
+        entry_rva: start_idx,
+        imports: imp_cnt,
+        exports: exp_cnt,
+        funcs_or_items: func_cnt,
+        loc_or_entries: sec_cnt,
+        uncompressed_bytes: n as u64,
+        ratio_q16: 65536,
+        entropy_q16: ent,
+        packed_flag: packed,
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn has_zip_slip(buf: &Vec<i64>, start: usize, len: usize) -> bool {
+    if len == 0 || start + len > buf.len() {
+        return false;
+    }
+    // Reject absolute paths starting with / or \ or Windows drive prefix X:
+    if buf[start] == 47 || buf[start] == 92 {
+        return true;
+    }
+    if len >= 2 && buf[start + 1] == 58 {
+        return true;
+    }
+    let mut i: usize = 0;
+    while i + 2 <= len {
+        // Check for ".." followed by / or \ or end-of-name, preceded by start or / or \
+        if buf[start + i] == 46 && buf[start + i + 1] == 46 {
+            let left_ok = i == 0 || buf[start + i - 1] == 47 || buf[start + i - 1] == 92;
+            let right_ok = (i + 2 == len) || buf[start + i + 2] == 47 || buf[start + i + 2] == 92;
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn inspect_zip(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 22 {
+        return make_err(-951, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    // Locate End of Central Directory (PK\x05\x06) scanning backwards from end
+    let min_eocd = if n > 65557 { n - 65557 } else { 0 };
+    let mut eocd_off: usize = 0;
+    let mut found_eocd: i64 = 0;
+    let mut pos: usize = n - 22;
+    let mut scanning: i64 = 1;
+    while scanning == 1 {
+        if buf[pos] == 80 && buf[pos + 1] == 75 && buf[pos + 2] == 5 && buf[pos + 3] == 6 {
+            eocd_off = pos;
+            found_eocd = 1;
+            scanning = 0;
+        } else if pos <= min_eocd {
+            scanning = 0;
+        } else {
+            pos = pos - 1;
+        }
+    }
+    if found_eocd == 0 {
+        return make_err(-951, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+
+    let cd_entries = rd_u16_le(buf, eocd_off + 10) as usize;
+    let cd_size = rd_u32_le(buf, eocd_off + 12);
+    let cd_offset = rd_u32_le(buf, eocd_off + 16);
+    if cd_offset > (n as u64) || cd_size > (n as u64) || cd_offset + cd_size > (n as u64) {
+        return make_err(-954, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+
+    let mut cur: usize = cd_offset as usize;
+    let cd_end = cur + (cd_size as usize);
+    let mut total_comp: u64 = 0u64;
+    let mut total_uncomp: u64 = 0u64;
+    let mut parsed_entries: i64 = 0;
+
+    while cur + 46 <= cd_end && (parsed_entries as usize) < cd_entries {
+        if buf[cur] != 80 || buf[cur + 1] != 75 || buf[cur + 2] != 1 || buf[cur + 3] != 2 {
+            return make_err(-952, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+        let comp_sz = rd_u32_le(buf, cur + 20);
+        let uncomp_sz = rd_u32_le(buf, cur + 24);
+        let name_len = rd_u16_le(buf, cur + 28) as usize;
+        let extra_len = rd_u16_le(buf, cur + 30) as usize;
+        let comm_len = rd_u16_le(buf, cur + 32) as usize;
+        if cur + 46 + name_len + extra_len + comm_len > cd_end {
+            return make_err(-951, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+        // Fail-closed zip-slip guard (-953)
+        if has_zip_slip(buf, cur + 46, name_len) {
+            return make_err(-953, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+        total_comp = total_comp + comp_sz;
+        total_uncomp = total_uncomp + uncomp_sz;
+        parsed_entries = parsed_entries + 1;
+        cur = cur + 46 + name_len + extra_len + comm_len;
+    }
+
+    // Also verify first local file header name if present
+    if n >= 30 && buf[0] == 80 && buf[1] == 75 && buf[2] == 3 && buf[3] == 4 {
+        let l_name_len = rd_u16_le(buf, 26) as usize;
+        if 30 + l_name_len <= n && has_zip_slip(buf, 30, l_name_len) {
+            return make_err(-953, 201, "ZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+        }
+    }
+
+    let ratio_q16: i64 = if total_comp > 0u64 {
+        ((total_uncomp * 65536u64) / total_comp) as i64
+    } else {
+        65536
+    };
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let desc = format!(
+        "zip(entries={},comp={},uncomp={},ratio_q16={},zip_slip=SAFE)",
+        parsed_entries, total_comp, total_uncomp, ratio_q16
+    );
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 201,
+        fmt_name: "ZIP".to_string(),
+        arch_name: "archive".to_string(),
+        route_name: "debuild_zip_readonly_inspector".to_string(),
+        file_bytes: n as i64,
+        sections: parsed_entries,
+        entry_rva: 0u64,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: parsed_entries,
+        loc_or_entries: parsed_entries,
+        uncompressed_bytes: total_uncomp,
+        ratio_q16: ratio_q16,
+        entropy_q16: ent,
+        packed_flag: if ent >= 471859 { 1 } else { 0 },
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_zstd(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 6 {
+        return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let fhd = buf[4] & 255;
+    let fcs_flag = (fhd >> 6) & 3;
+    let single_seg = (fhd >> 5) & 1;
+    let content_csum = (fhd >> 2) & 1;
+    let did_flag = fhd & 3;
+
+    let mut pos: usize = 5;
+    if single_seg == 0 {
+        if pos >= n { return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000); }
+        pos = pos + 1; // Window_Descriptor
+    }
+    let did_bytes: usize = if did_flag == 0 { 0 } else if did_flag == 1 { 1 } else if did_flag == 2 { 2 } else { 4 };
+    if pos + did_bytes > n {
+        return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    pos = pos + did_bytes;
+
+    let mut fcs: u64 = 0u64;
+    if fcs_flag == 0 {
+        if single_seg == 1 {
+            if pos + 1 > n { return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000); }
+            fcs = (buf[pos] & 255) as u64;
+        }
+    } else if fcs_flag == 1 {
+        if pos + 2 > n { return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000); }
+        fcs = rd_u16_le(buf, pos) + 256u64;
+    } else if fcs_flag == 2 {
+        if pos + 4 > n { return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000); }
+        fcs = rd_u32_le(buf, pos);
+    } else {
+        if pos + 8 > n { return make_err(-951, 202, "ZSTD".to_string(), n as i64, (clock_ns() - t0) / 1000); }
+        fcs = rd_u64_le(buf, pos);
+    }
+
+    let ratio_q16: i64 = if fcs > 0u64 {
+        ((fcs * 65536u64) / (n as u64)) as i64
+    } else {
+        65536
+    };
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let desc = format!(
+        "zstd(single_seg={},csum={},fcs={},comp={},ratio_q16={})",
+        single_seg, content_csum, fcs, n, ratio_q16
+    );
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 202,
+        fmt_name: "ZSTD".to_string(),
+        arch_name: "archive".to_string(),
+        route_name: "debuild_zstd_readonly_inspector".to_string(),
+        file_bytes: n as i64,
+        sections: 1,
+        entry_rva: 0u64,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: 1,
+        loc_or_entries: 1,
+        uncompressed_bytes: fcs,
+        ratio_q16: ratio_q16,
+        entropy_q16: ent,
+        packed_flag: if ent >= 471859 { 1 } else { 0 },
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_gzip(buf: &Vec<i64>, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    if n < 18 {
+        return make_err(-951, 203, "GZIP".to_string(), n as i64, (clock_ns() - t0) / 1000);
+    }
+    let isize_val = rd_u32_le(buf, n - 4);
+    let ratio_q16 = ((isize_val * 65536u64) / (n as u64)) as i64;
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let desc = format!("gzip(comp={},isize={},ratio_q16={})", n, isize_val, ratio_q16);
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 203,
+        fmt_name: "GZIP".to_string(),
+        arch_name: "archive".to_string(),
+        route_name: "debuild_gzip_readonly_inspector".to_string(),
+        file_bytes: n as i64,
+        sections: 1,
+        entry_rva: 0u64,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: 1,
+        loc_or_entries: 1,
+        uncompressed_bytes: isize_val,
+        ratio_q16: ratio_q16,
+        entropy_q16: ent,
+        packed_flag: if ent >= 471859 { 1 } else { 0 },
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_sqlite(buf: &Vec<i64>, fmt_name: String, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    let page_sz = if n >= 18 { rd_u16_be(buf, 16) } else { 4096u64 };
+    let page_cnt = if n >= 32 { rd_u32_be(buf, 28) } else { 0u64 };
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let desc = format!("db(fmt={},page_sz={},pages={})", fmt_name, page_sz, page_cnt);
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: 204,
+        fmt_name: fmt_name,
+        arch_name: "database".to_string(),
+        route_name: "buildc_bql_inspector".to_string(),
+        file_bytes: n as i64,
+        sections: page_cnt as i64,
+        entry_rva: page_sz,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: page_cnt as i64,
+        loc_or_entries: page_cnt as i64,
+        uncompressed_bytes: n as u64,
+        ratio_q16: 65536,
+        entropy_q16: ent,
+        packed_flag: 0,
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_source(buf: &Vec<i64>, fmt_id: i64, fmt_name: String, expected_sha: String, t0: i64) -> InspectResult ~ Clock {
+    let n = buf.len();
+    let mut loc: i64 = 1;
+    let mut items: i64 = 0;
+    let mut i: usize = 0;
+    let mut at_line_start: i64 = 1;
+    while i < n {
+        let c = buf[i] & 255;
+        if at_line_start == 1 && (c != 32 && c != 9) {
+            if match_ascii(buf, i, "fn ".to_string())
+                || match_ascii(buf, i, "pub fn ".to_string())
+                || match_ascii(buf, i, "struct ".to_string())
+                || match_ascii(buf, i, "def ".to_string())
+                || match_ascii(buf, i, "class ".to_string())
+                || match_ascii(buf, i, "function ".to_string())
+                || match_ascii(buf, i, "static ".to_string())
+                || match_ascii(buf, i, "int ".to_string())
+                || match_ascii(buf, i, "void ".to_string())
+                || match_ascii(buf, i, "uint".to_string())
+                || match_ascii(buf, i, "local function ".to_string())
+            {
+                items = items + 1;
+            }
+            at_line_start = 0;
+        }
+        if c == 10 {
+            loc = loc + 1;
+            at_line_start = 1;
+        }
+        i = i + 1;
+    }
+    let sample_n = if n > 131072 { 131072 } else { n };
+    let ent = shannon_entropy_q16(buf, 0, sample_n);
+    let route = if fmt_id == 301 { "buildc_check_superopt".to_string() } else { "buildc_port_transpile".to_string() };
+    let desc = format!("src(lang={},loc={},items={},route={})", fmt_name, loc, items, route);
+    let res = InspectResult {
+        rc: 0,
+        fmt_id: fmt_id,
+        fmt_name: fmt_name,
+        arch_name: "source".to_string(),
+        route_name: route,
+        file_bytes: n as i64,
+        sections: 1,
+        entry_rva: 0u64,
+        imports: 0,
+        exports: 0,
+        funcs_or_items: items,
+        loc_or_entries: loc,
+        uncompressed_bytes: n as u64,
+        ratio_q16: 65536,
+        entropy_q16: ent,
+        packed_flag: 0,
+        lifted_desc: desc,
+        sha256_hex: "".to_string(),
+        receipt_sha256: "".to_string(),
+        elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    finalize_receipt(res, buf, expected_sha)
+}
+
+fn inspect_buffer(buf: &Vec<i64>, path: String, expected_sha: String) -> InspectResult ~ Clock {
+    let t0 = clock_ns();
+    if buf.len() == 0 {
+        return make_err(-955, 0, "EMPTY".to_string(), 0, (clock_ns() - t0) / 1000);
+    }
+    let (fmt_id, fmt_name) = sniff_magic(buf, path);
+    if fmt_id < 0 {
+        return make_err(fmt_id, 0, fmt_name, buf.len() as i64, (clock_ns() - t0) / 1000);
+    }
+    if fmt_id == 101 { return inspect_pe64(buf, expected_sha, t0); }
+    if fmt_id == 102 { return inspect_elf64(buf, expected_sha, t0); }
+    if fmt_id == 103 { return inspect_macho(buf, expected_sha, t0); }
+    if fmt_id == 104 { return inspect_wasm(buf, expected_sha, t0); }
+    if fmt_id == 201 { return inspect_zip(buf, expected_sha, t0); }
+    if fmt_id == 202 { return inspect_zstd(buf, expected_sha, t0); }
+    if fmt_id == 203 { return inspect_gzip(buf, expected_sha, t0); }
+    if fmt_id == 204 { return inspect_sqlite(buf, fmt_name, expected_sha, t0); }
+    inspect_source(buf, fmt_id, fmt_name, expected_sha, t0)
+}
+
+fn format_result_json(r: &InspectResult) -> String {
+    format!(
+        "{{\"rc\":{},\"format\":\"{}\",\"fmt_id\":{},\"arch\":\"{}\",\"route\":\"{}\",\"bytes\":{},\"sections\":{},\"entry_rva\":{},\"imports\":{},\"exports\":{},\"items\":{},\"loc_or_entries\":{},\"uncompressed_bytes\":{},\"ratio_q16\":{},\"entropy_q16\":{},\"packed\":{},\"lifted\":\"{}\",\"sha256\":\"{}\",\"receipt_sha256\":\"{}\",\"elapsed_us\":{}}}",
+        r.rc, r.fmt_name, r.fmt_id, r.arch_name, r.route_name, r.file_bytes,
+        r.sections, r.entry_rva, r.imports, r.exports, r.funcs_or_items,
+        r.loc_or_entries, r.uncompressed_bytes, r.ratio_q16, r.entropy_q16,
+        r.packed_flag, r.lifted_desc, r.sha256_hex, r.receipt_sha256, r.elapsed_us
+    )
+}
+
+// ============================================================================
+// Stage 3: 6/6 Fail-Closed Safety Controls (-951..-956) & Self-Test
+// ============================================================================
+fn verify_planted_controls() -> i64 ~ Clock {
+    // 0. Verify NIST FIPS 180-4 SHA-256 test vectors
+    let empty_sha = sha256_str("".to_string());
+    if empty_sha != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+        return 1;
+    }
+    let abc_sha = sha256_str("abc".to_string());
+    if abc_sha != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {
+        return 2;
+    }
+
+    // Control 1 (-951): Truncated header (4-byte WASM without version)
+    let mut c1: Vec<i64> = Vec::new();
+    c1.push(0); c1.push(97); c1.push(115); c1.push(109);
+    let r1 = inspect_buffer(&c1, "trunc.wasm".to_string(), "".to_string());
+    if r1.rc != -951 { return 11; }
+
+    // Control 2 (-952): Invalid magic / corrupt PE offset (MZ + out-of-bounds e_lfanew)
+    let mut c2: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < 80 { c2.push(0); i = i + 1; }
+    c2[0] = 77; c2[1] = 90;
+    c2[60] = 200; c2[61] = 0; c2[62] = 0; c2[63] = 0; // e_lfanew=200 > 80
+    let r2 = inspect_buffer(&c2, "corrupt.exe".to_string(), "".to_string());
+    if r2.rc != -952 { return 12; }
+
+    // Control 3 (-953): Zip-slip path traversal (../evil.txt in ZIP CD)
+    let mut c3: Vec<i64> = Vec::new();
+    // Minimal ZIP: 1 CD entry at offset 0 (46 + 11 bytes = 57) + EOCD at offset 57 (22 bytes)
+    let mut z3: usize = 0;
+    while z3 < 79 { c3.push(0); z3 = z3 + 1; }
+    // Fake local header not needed since EOCD points to CD, wait: sniff_magic needs PK\x03\x04 or PK\x05\x06 at 0!
+    // Put a 30-byte local header with "../evil.txt" (11 bytes) = 41 bytes, then CD at 41 (57 bytes), then EOCD at 98 (22 bytes) = 120 bytes
+    let mut c3b: Vec<i64> = Vec::new();
+    let mut k3: usize = 0;
+    while k3 < 120 { c3b.push(0); k3 = k3 + 1; }
+    // Local header at 0
+    c3b[0] = 80; c3b[1] = 75; c3b[2] = 3; c3b[3] = 4;
+    c3b[26] = 11; // name_len = 11
+    // "../evil.txt" at 30..41
+    c3b[30] = 46; c3b[31] = 46; c3b[32] = 47; c3b[33] = 101; c3b[34] = 118; c3b[35] = 105; c3b[36] = 108; c3b[37] = 46; c3b[38] = 116; c3b[39] = 120; c3b[40] = 116;
+    // Central directory at 41
+    c3b[41] = 80; c3b[42] = 75; c3b[43] = 1; c3b[44] = 2;
+    c3b[41 + 28] = 11; // name_len = 11
+    let mut m3: usize = 0;
+    while m3 < 11 { c3b[41 + 46 + m3] = c3b[30 + m3]; m3 = m3 + 1; }
+    // EOCD at 98
+    c3b[98] = 80; c3b[99] = 75; c3b[100] = 5; c3b[101] = 6;
+    c3b[98 + 10] = 1;  // cd_entries = 1
+    c3b[98 + 12] = 57; // cd_size = 57
+    c3b[98 + 16] = 41; // cd_offset = 41
+    let r3 = inspect_buffer(&c3b, "slip.zip".to_string(), "".to_string());
+    if r3.rc != -953 { return 13; }
+
+    // Control 4 (-954): Integer-overflow / OOB section size in WASM
+    let mut c4: Vec<i64> = Vec::new();
+    c4.push(0); c4.push(97); c4.push(115); c4.push(109);
+    c4.push(1); c4.push(0); c4.push(0); c4.push(0);
+    c4.push(1); // Type section
+    c4.push(255); c4.push(255); c4.push(255); c4.push(255); c4.push(15); // Huge LEB128 size > file_len
+    let r4 = inspect_buffer(&c4, "ovf.wasm".to_string(), "".to_string());
+    if r4.rc != -954 { return 14; }
+
+    // Control 5 (-955): Zero-byte empty target
+    let c5: Vec<i64> = Vec::new();
+    let r5 = inspect_buffer(&c5, "empty.bin".to_string(), "".to_string());
+    if r5.rc != -955 { return 15; }
+
+    // Control 6 (-956): Digest mismatch on valid BuildLang source
+    let c6 = str_to_bytes("fn main() ~ Console { println!(\"ok\"); }\n".to_string());
+    let r6 = inspect_buffer(&c6, "test.bld".to_string(), "0000000000000000000000000000000000000000000000000000000000000000".to_string());
+    if r6.rc != -956 { return 16; }
+
+    // Positive smoke check: valid WASM + valid ZSTD + valid BuildLang
+    let mut ok_wasm: Vec<i64> = Vec::new();
+    ok_wasm.push(0); ok_wasm.push(97); ok_wasm.push(115); ok_wasm.push(109);
+    ok_wasm.push(1); ok_wasm.push(0); ok_wasm.push(0); ok_wasm.push(0);
+    let rw = inspect_buffer(&ok_wasm, "ok.wasm".to_string(), "".to_string());
+    if rw.rc != 0 || rw.fmt_id != 104 { return 21; }
+
+    let mut ok_zstd: Vec<i64> = Vec::new();
+    ok_zstd.push(40); ok_zstd.push(181); ok_zstd.push(47); ok_zstd.push(253);
+    ok_zstd.push(32); ok_zstd.push(16); // single_seg=1, fcs=16
+    let rz = inspect_buffer(&ok_zstd, "ok.tar.zst".to_string(), "".to_string());
+    if rz.rc != 0 || rz.fmt_id != 202 || rz.uncompressed_bytes != 16u64 { return 22; }
+
+    let rb = inspect_buffer(&c6, "ok.bld".to_string(), "".to_string());
+    if rb.rc != 0 || rb.fmt_id != 301 || rb.sha256_hex.len() != 64 || rb.receipt_sha256.len() != 64 { return 23; }
+
+    0
+}
+
+fn run_target(target_path: String, json_mode: i64, receipt_out: String) -> i64 ~ Console + Clock + FileSystem {
+    let raw_str = read_bytes(target_path);
+    let buf = str_to_bytes(raw_str);
+    let res = inspect_buffer(&buf, target_path, "".to_string());
+    if receipt_out.len() > 0 && res.rc == 0 {
+        let j = format_result_json(&res);
+        let _w = write_file(receipt_out, j);
+    }
+    if json_mode == 1 {
+        println!("{}", format_result_json(&res));
+    } else if res.rc == 0 {
+        println!(
+            "DEBUILD_OK fmt={} arch={} route={} bytes={} sections={} items={} loc_or_entries={} uncomp={} ratio_q16={} entropy_q16={} packed={} elapsed_us={} sha256={} receipt_sha256={} lifted=\"{}\"",
+            res.fmt_name, res.arch_name, res.route_name, res.file_bytes,
+            res.sections, res.funcs_or_items, res.loc_or_entries,
+            res.uncompressed_bytes, res.ratio_q16, res.entropy_q16,
+            res.packed_flag, res.elapsed_us, res.sha256_hex, res.receipt_sha256, res.lifted_desc
+        );
+    } else {
+        println!("DEBUILD_FAIL rc={} fmt={} bytes={}", res.rc, res.fmt_name, res.file_bytes);
+    }
+    res.rc
+}
+
+fn main() ~ Console + Clock + Environment + FileSystem + Process {
+    let nargs = args_count();
+    if nargs <= 1 || args_get(1) == "--self-test" || args_get(1) == "--verify-controls" {
+        let t0 = clock_ns();
+        let rc = verify_planted_controls();
+        let dt_us = (clock_ns() - t0) / 1000;
+        if rc != 0 {
+            println!("FAIL: debuild_universal_cli_n95 controls rc={}", rc);
+            process_exit(1);
+        }
+        println!("PASS: debuild_universal_cli_n95 green (sha256_nist=OK controls=6/6 elapsed_us={})", dt_us);
+        process_exit(0);
+    }
+
+    let a1 = args_get(1);
+    if a1 == "--help" || a1 == "-h" {
+        println!("debuild 2.0.0 (N95 Universal Point-and-Run CLI)");
+        println!("Usage: debuild <target> [--json] [--emit-receipt <out.json>]");
+        println!("       debuild --verify-controls");
+        process_exit(0);
+    }
+    if a1 == "--version" || a1 == "-V" {
+        println!("debuild 2.0.0 (BuildLang N95)");
+        process_exit(0);
+    }
+
+    let mut target = "".to_string();
+    let mut json_mode: i64 = 0;
+    let mut receipt_out = "".to_string();
+    let mut i: i64 = 1;
+    while i < nargs {
+        let arg = args_get(i);
+        if arg == "--json" {
+            json_mode = 1;
+        } else if arg == "--emit-receipt" && i + 1 < nargs {
+            i = i + 1;
+            receipt_out = args_get(i);
+        } else if target.len() == 0 {
+            target = arg;
+        }
+        i = i + 1;
+    }
+
+    if target.len() == 0 {
+        println!("DEBUILD_FAIL rc=-955 fmt=EMPTY bytes=0");
+        process_exit(1);
+    }
+
+    let rc = run_target(target, json_mode, receipt_out);
+    if rc != 0 {
+        process_exit(1);
+    }
+    process_exit(0);
+}
