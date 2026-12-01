@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: Limit Order Book (LOB) Hawkes intensity kernel.
+// Updates bivariate self-exciting and cross-exciting bid/ask order-flow Hawkes intensities
+// with exponential decay and emits instantaneous order-flow imbalance ratio.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_lob_hawkes_intensity(
+    mu_b: f32,
+    mu_a: f32,
+    alpha_self: f32,
+    alpha_cross: f32,
+    beta_decay: f32,
+    eps: f32,
+    dt_buf: &[f32],
+    rb_prev_buf: &[f32],
+    ra_prev_buf: &[f32],
+    ev_b_buf: &[f32],
+    ev_a_buf: &[f32],
+    lam_b_out: &mut [f32],
+    lam_a_out: &mut [f32],
+    imb_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let bdt: f32 = beta_decay * dt_buf[i];
+    let decay: f32 = 1.0 / (1.0 + bdt + 0.5 * bdt * bdt + 0.16666667 * bdt * bdt * bdt);
+
+    let ev_b: f32 = ev_b_buf[i];
+    let ev_a: f32 = ev_a_buf[i];
+
+    let rb_new: f32 = rb_prev_buf[i] * decay + alpha_self * ev_b + alpha_cross * ev_a;
+    let ra_new: f32 = ra_prev_buf[i] * decay + alpha_self * ev_a + alpha_cross * ev_b;
+
+    let lam_b: f32 = mu_b + rb_new;
+    let lam_a: f32 = mu_a + ra_new;
+    let imb: f32 = (lam_b - lam_a) / (lam_b + lam_a + eps);
+
+    lam_b_out[i] = lam_b;
+    lam_a_out[i] = lam_a;
+    imb_out[i] = imb;
+}

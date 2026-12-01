@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: Front-to-back alpha-composited 3D Gaussian splat tile rasterizer.
+// Evaluates elliptical 2D Mahalanobis Gaussian falloff using inverse conic covariance (a, b, c),
+// clamps splat opacity to 0.99, and composites RGB color plus residual transmittance T.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gaussian_splat_tile_blend_gpu(
+    max_alpha: f32,
+    dx_buf: &[f32],
+    dy_buf: &[f32],
+    conic_a_buf: &[f32],
+    conic_b_buf: &[f32],
+    conic_c_buf: &[f32],
+    opac_buf: &[f32],
+    col_r_buf: &[f32],
+    col_g_buf: &[f32],
+    t_prev_buf: &[f32],
+    acc_r_prev_buf: &[f32],
+    acc_g_prev_buf: &[f32],
+    t_out: &mut [f32],
+    acc_r_out: &mut [f32],
+    acc_g_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let dx: f32 = dx_buf[i];
+    let dy: f32 = dy_buf[i];
+
+    let mut power: f32 = 0.5 * (conic_a_buf[i] * dx * dx + conic_c_buf[i] * dy * dy)
+        + conic_b_buf[i] * dx * dy;
+    if power < 0.0 {
+        power = 0.0;
+    }
+
+    let gauss: f32 = 1.0 / (1.0 + power + 0.5 * power * power + 0.16666667 * power * power * power);
+    let mut alpha: f32 = opac_buf[i] * gauss;
+    if alpha > max_alpha {
+        alpha = max_alpha;
+    }
+
+    let t_prev: f32 = t_prev_buf[i];
+    let w: f32 = t_prev * alpha;
+    t_out[i] = t_prev * (1.0 - alpha);
+    acc_r_out[i] = acc_r_prev_buf[i] + w * col_r_buf[i];
+    acc_g_out[i] = acc_g_prev_buf[i] + w * col_g_buf[i];
+}

@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: 3D Navier-Stokes curl vorticity confinement turbulence kernel.
+// Computes normalized vorticity-magnitude gradient N, applies Fedkiw-Stam-Jensen confinement
+// force eps * h * (N x omega) to restore dissipated fine-scale eddies, and updates velocity.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn navier_stokes_vorticity_conf_gpu(
+    dt: f32,
+    vort_eps: f32,
+    cell_h: f32,
+    wx_buf: &[f32],
+    wy_buf: &[f32],
+    wz_buf: &[f32],
+    gx_buf: &[f32],
+    gy_buf: &[f32],
+    gz_buf: &[f32],
+    ux_buf: &[f32],
+    uy_buf: &[f32],
+    uz_buf: &[f32],
+    ux_out: &mut [f32],
+    uy_out: &mut [f32],
+    uz_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let wx: f32 = wx_buf[i];
+    let wy: f32 = wy_buf[i];
+    let wz: f32 = wz_buf[i];
+
+    let gx: f32 = gx_buf[i];
+    let gy: f32 = gy_buf[i];
+    let gz: f32 = gz_buf[i];
+    let g2: f32 = gx * gx + gy * gy + gz * gz + 0.000001;
+
+    let mut gn: f32 = 0.5 * (g2 + 1.0);
+    gn = 0.5 * (gn + g2 / gn);
+    gn = 0.5 * (gn + g2 / gn);
+    let inv_gn: f32 = 1.0 / (gn + 0.000001);
+
+    let nx: f32 = gx * inv_gn;
+    let ny: f32 = gy * inv_gn;
+    let nz: f32 = gz * inv_gn;
+
+    let fx: f32 = ny * wz - nz * wy;
+    let fy: f32 = nz * wx - nx * wz;
+    let fz: f32 = nx * wy - ny * wx;
+
+    let scale: f32 = dt * vort_eps * cell_h;
+    ux_out[i] = ux_buf[i] + scale * fx;
+    uy_out[i] = uy_buf[i] + scale * fy;
+    uz_out[i] = uz_buf[i] + scale * fz;
+}

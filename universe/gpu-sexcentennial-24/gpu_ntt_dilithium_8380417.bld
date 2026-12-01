@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: FIPS 204 ML-DSA (Dilithium) q=8380417 NTT Cooley-Tukey butterfly kernel.
+// Performs overflow-safe 12-bit split modular multiplication modulo q = 8380417 using
+// explicit wrapping u32 modular arithmetic, followed by canonical Cooley-Tukey butterfly.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_ntt_dilithium_8380417(
+    q_mod: u32,
+    a_buf: &[u32],
+    b_buf: &[u32],
+    zeta_buf: &[u32],
+    a_out: &mut [u32],
+    b_out: &mut [u32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let a: u32 = a_buf[i] % q_mod;
+    let b: u32 = b_buf[i] % q_mod;
+    let z: u32 = zeta_buf[i] % q_mod;
+
+    let b_lo: u32 = b & 4095;
+    let b_hi: u32 = b >> 12;
+    let z_lo: u32 = z & 4095;
+    let z_hi: u32 = z >> 12;
+
+    let p0: u32 = b_lo.wrapping_mul(z_lo) % q_mod;
+    let p1: u32 = b_lo.wrapping_mul(z_hi).wrapping_add(b_hi.wrapping_mul(z_lo)) % q_mod;
+    let p2: u32 = b_hi.wrapping_mul(z_hi) % q_mod;
+
+    let mut t1: u32 = p1;
+    let mut s1: u32 = 0;
+    while s1 < 12 {
+        t1 = t1 << 1;
+        if t1 >= q_mod {
+            t1 = t1.wrapping_sub(q_mod);
+        }
+        s1 = s1.wrapping_add(1);
+    }
+
+    let mut t2: u32 = p2;
+    let mut s2: u32 = 0;
+    while s2 < 24 {
+        t2 = t2 << 1;
+        if t2 >= q_mod {
+            t2 = t2.wrapping_sub(q_mod);
+        }
+        s2 = s2.wrapping_add(1);
+    }
+
+    let mut t: u32 = p0.wrapping_add(t1);
+    if t >= q_mod { t = t.wrapping_sub(q_mod); }
+    t = t.wrapping_add(t2);
+    if t >= q_mod { t = t.wrapping_sub(q_mod); }
+
+    let mut sum_ab: u32 = a.wrapping_add(t);
+    if sum_ab >= q_mod {
+        sum_ab = sum_ab.wrapping_sub(q_mod);
+    }
+    let diff_ab: u32 = if a >= t { a.wrapping_sub(t) } else { a.wrapping_add(q_mod).wrapping_sub(t) };
+
+    a_out[i] = sum_ab;
+    b_out[i] = diff_ab;
+}

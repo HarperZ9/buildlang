@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: FIPS 202 SHA-3/Keccak bit-sliced Theta-Rho-Pi-Chi round kernel.
+// Executes a 5-lane Keccak row slice combining Theta column parity diffusion, Rho bit
+// rotations, Chi nonlinear NOT-AND mixing, and Iota round-constant injection in u32.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn keccak_f1600_theta_rho_gpu(
+    rc_iota: u32,
+    a0_buf: &[u32],
+    a1_buf: &[u32],
+    a2_buf: &[u32],
+    a3_buf: &[u32],
+    a4_buf: &[u32],
+    o0_out: &mut [u32],
+    o1_out: &mut [u32],
+    o2_out: &mut [u32],
+    o3_out: &mut [u32],
+    o4_out: &mut [u32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let a0: u32 = a0_buf[i];
+    let a1: u32 = a1_buf[i];
+    let a2: u32 = a2_buf[i];
+    let a3: u32 = a3_buf[i];
+    let a4: u32 = a4_buf[i];
+
+    // Theta column diffusion across 5 lanes
+    let d0: u32 = a4 ^ ((a1 << 1) | (a1 >> 31));
+    let d1: u32 = a0 ^ ((a2 << 1) | (a2 >> 31));
+    let d2: u32 = a1 ^ ((a3 << 1) | (a3 >> 31));
+    let d3: u32 = a2 ^ ((a4 << 1) | (a4 >> 31));
+    let d4: u32 = a3 ^ ((a0 << 1) | (a0 >> 31));
+
+    // Rho rotations + Pi permutation
+    let t0: u32 = a0 ^ d0;
+    let t1: u32 = a1 ^ d1;
+    let t2: u32 = a2 ^ d2;
+    let t3: u32 = a3 ^ d3;
+    let t4: u32 = a4 ^ d4;
+
+    let b0: u32 = t0;
+    let b1: u32 = (t1 << 1) | (t1 >> 31);
+    let b2: u32 = (t2 << 3) | (t2 >> 29);
+    let b3: u32 = (t3 << 6) | (t3 >> 26);
+    let b4: u32 = (t4 << 10) | (t4 >> 22);
+
+    // Chi nonlinear mixing + Iota round constant (using XOR with 0xffffffff for bitwise NOT)
+    let all1: u32 = 4294967295;
+    o0_out[i] = (b0 ^ ((b1 ^ all1) & b2)) ^ rc_iota;
+    o1_out[i] = b1 ^ ((b2 ^ all1) & b3);
+    o2_out[i] = b2 ^ ((b3 ^ all1) & b4);
+    o3_out[i] = b3 ^ ((b4 ^ all1) & b0);
+    o4_out[i] = b4 ^ ((b0 ^ all1) & b1);
+}

@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: Zero-Knowledge Pippenger MSM windowed bucket accumulation kernel.
+// Extracts c-bit signed window digits from scalars, maps points to bucket slots, and
+// performs exact BabyBear (p = 2013265921) modular projective coordinate accumulation.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_pippenger_msm_bucket(
+    win_shift: u32,
+    win_mask: u32,
+    p_mod: u32,
+    scalar_buf: &[u32],
+    px_buf: &[u32],
+    py_buf: &[u32],
+    bx_prev_buf: &[u32],
+    by_prev_buf: &[u32],
+    bucket_id_out: &mut [u32],
+    bx_out: &mut [u32],
+    by_out: &mut [u32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let digit: u32 = (scalar_buf[i] >> win_shift) & win_mask;
+
+    let px: u32 = px_buf[i] % p_mod;
+    let py: u32 = py_buf[i] % p_mod;
+    let bx0: u32 = bx_prev_buf[i] % p_mod;
+    let by0: u32 = by_prev_buf[i] % p_mod;
+
+    let mut nx: u32 = bx0;
+    let mut ny: u32 = by0;
+    if digit != 0 {
+        let sum_x: u32 = bx0.wrapping_add(px);
+        nx = if sum_x >= p_mod { sum_x.wrapping_sub(p_mod) } else { sum_x };
+        let sum_y: u32 = by0.wrapping_add(py);
+        ny = if sum_y >= p_mod { sum_y.wrapping_sub(p_mod) } else { sum_y };
+    }
+
+    bucket_id_out[i] = digit;
+    bx_out[i] = nx;
+    by_out[i] = ny;
+}

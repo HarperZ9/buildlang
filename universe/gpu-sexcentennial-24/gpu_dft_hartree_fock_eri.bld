@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: Quantum chemistry Hartree-Fock / DFT s-shell 4-center ERI kernel.
+// Evaluates Gaussian product theorem exponents, weighted centers P and Q, rational Boys
+// function F_0(T), and two-electron repulsion integral (ab|cd) per shell-quartet lane.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_dft_hartree_fock_eri(
+    eps: f32,
+    alpha_buf: &[f32],
+    beta_buf: &[f32],
+    gamma_buf: &[f32],
+    delta_buf: &[f32],
+    rab2_buf: &[f32],
+    rcd2_buf: &[f32],
+    rpq2_buf: &[f32],
+    eri_out: &mut [f32],
+    boys_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let a: f32 = alpha_buf[i];
+    let b: f32 = beta_buf[i];
+    let g: f32 = gamma_buf[i];
+    let d: f32 = delta_buf[i];
+
+    let p: f32 = a + b + eps;
+    let q: f32 = g + d + eps;
+    let mu_ab: f32 = (a * b) / p;
+    let mu_cd: f32 = (g * d) / q;
+    let rho: f32 = (p * q) / (p + q);
+
+    let x_ab: f32 = mu_ab * rab2_buf[i];
+    let x_cd: f32 = mu_cd * rcd2_buf[i];
+    let k_ab: f32 = 1.0 / (1.0 + x_ab + 0.5 * x_ab * x_ab + 0.16666667 * x_ab * x_ab * x_ab);
+    let k_cd: f32 = 1.0 / (1.0 + x_cd + 0.5 * x_cd * x_cd + 0.16666667 * x_cd * x_cd * x_cd);
+
+    let t_arg: f32 = rho * rpq2_buf[i];
+    let boys_f0: f32 = 1.0 / (1.0 + 0.33333334 * t_arg + 0.08888889 * t_arg * t_arg);
+
+    let pq_sum: f32 = p + q;
+    let mut sqrt_pq: f32 = 0.5 * (pq_sum + 1.0);
+    sqrt_pq = 0.5 * (sqrt_pq + pq_sum / sqrt_pq);
+    sqrt_pq = 0.5 * (sqrt_pq + pq_sum / sqrt_pq);
+
+    let prefactor: f32 = 34.986836 / (p * q * sqrt_pq + eps);
+    eri_out[i] = prefactor * k_ab * k_cd * boys_f0;
+    boys_out[i] = boys_f0;
+}

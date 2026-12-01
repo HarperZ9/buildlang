@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: Neural audio codec RVQ codebook lookup kernel.
+// Evaluates squared L2 distance from a 2D latent frame to three codebook centroids,
+// selects the nearest codeword index, and emits residual vector plus commitment loss.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_neural_codec_rvq_lookup(
+    beta_commit: f32,
+    x0_buf: &[f32],
+    x1_buf: &[f32],
+    c0x_buf: &[f32],
+    c0y_buf: &[f32],
+    c1x_buf: &[f32],
+    c1y_buf: &[f32],
+    c2x_buf: &[f32],
+    c2y_buf: &[f32],
+    res0_out: &mut [f32],
+    res1_out: &mut [f32],
+    idx_out: &mut [f32],
+    loss_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let x0: f32 = x0_buf[i];
+    let x1: f32 = x1_buf[i];
+
+    let d0x: f32 = x0 - c0x_buf[i];
+    let d0y: f32 = x1 - c0y_buf[i];
+    let mut best_d2: f32 = d0x * d0x + d0y * d0y;
+    let mut best_rx: f32 = d0x;
+    let mut best_ry: f32 = d0y;
+    let mut best_idx: f32 = 0.0;
+
+    let d1x: f32 = x0 - c1x_buf[i];
+    let d1y: f32 = x1 - c1y_buf[i];
+    let d2_1: f32 = d1x * d1x + d1y * d1y;
+    if d2_1 < best_d2 {
+        best_d2 = d2_1;
+        best_rx = d1x;
+        best_ry = d1y;
+        best_idx = 1.0;
+    }
+
+    let d2x: f32 = x0 - c2x_buf[i];
+    let d2y: f32 = x1 - c2y_buf[i];
+    let d2_2: f32 = d2x * d2x + d2y * d2y;
+    if d2_2 < best_d2 {
+        best_d2 = d2_2;
+        best_rx = d2x;
+        best_ry = d2y;
+        best_idx = 2.0;
+    }
+
+    res0_out[i] = best_rx;
+    res1_out[i] = best_ry;
+    idx_out[i] = best_idx;
+    loss_out[i] = beta_commit * best_d2;
+}

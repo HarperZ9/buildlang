@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: Canonical Huffman prefix-code parallel bit-packing kernel.
+// Packs two variable-length canonical Huffman codewords into a 32-bit bitstream word with
+// spill overflow handling and reports total packed bit count for parallel prefix scan.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn huffman_canonical_bitpack_gpu(
+    max_len: u32,
+    code0_buf: &[u32],
+    len0_buf: &[u32],
+    code1_buf: &[u32],
+    len1_buf: &[u32],
+    bit_off_buf: &[u32],
+    word_lo_out: &mut [u32],
+    word_hi_out: &mut [u32],
+    bits_total_out: &mut [u32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let mut l0: u32 = len0_buf[i] & 15;
+    if l0 > max_len {
+        l0 = max_len;
+    }
+    let mut l1: u32 = len1_buf[i] & 15;
+    if l1 > max_len {
+        l1 = max_len;
+    }
+
+    let m0: u32 = (1 << l0) - 1;
+    let m1: u32 = (1 << l1) - 1;
+    let c0: u32 = code0_buf[i] & m0;
+    let c1: u32 = code1_buf[i] & m1;
+
+    let packed: u32 = c0 | (c1 << l0);
+    let shift: u32 = bit_off_buf[i] & 31;
+    let inv_shift: u32 = (32 - shift) & 31;
+
+    let w_lo: u32 = packed << shift;
+    let w_hi: u32 = if shift == 0 { 0 } else { packed >> inv_shift };
+
+    word_lo_out[i] = w_lo;
+    word_hi_out[i] = w_hi;
+    bits_total_out[i] = l0 + l1;
+}

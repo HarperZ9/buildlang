@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: Sparse 2x2 Block-Jacobi preconditioner solve and update kernel.
+// Analytically inverts each regularized 2x2 diagonal block D_ii, applies z = D_ii^{-1} r,
+// advances damped Jacobi iterate x_next = x + omega * z, and reports residual norm squared.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_sparse_block_jacobi(
+    omega: f32,
+    reg_eps: f32,
+    a00_buf: &[f32],
+    a01_buf: &[f32],
+    a10_buf: &[f32],
+    a11_buf: &[f32],
+    r0_buf: &[f32],
+    r1_buf: &[f32],
+    x0_buf: &[f32],
+    x1_buf: &[f32],
+    x0_out: &mut [f32],
+    x1_out: &mut [f32],
+    rnorm2_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let a00: f32 = a00_buf[i];
+    let a01: f32 = a01_buf[i];
+    let a10: f32 = a10_buf[i];
+    let a11: f32 = a11_buf[i];
+    let r0: f32 = r0_buf[i];
+    let r1: f32 = r1_buf[i];
+
+    let mut det: f32 = a00 * a11 - a01 * a10;
+    if det >= 0.0 && det < reg_eps {
+        det = reg_eps;
+    }
+    if det < 0.0 && det > -reg_eps {
+        det = -reg_eps;
+    }
+    let inv_det: f32 = 1.0 / det;
+
+    let z0: f32 = (a11 * r0 - a01 * r1) * inv_det;
+    let z1: f32 = (-a10 * r0 + a00 * r1) * inv_det;
+
+    x0_out[i] = x0_buf[i] + omega * z0;
+    x1_out[i] = x1_buf[i] + omega * z1;
+    rnorm2_out[i] = r0 * r0 + r1 * r1;
+}

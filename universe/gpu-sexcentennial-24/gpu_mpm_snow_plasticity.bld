@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: 3D MPM snow elastoplasticity yield-surface and PK1 stress kernel.
+// Projects three trial singular values onto [1 - theta_c, 1 + theta_s], updates plastic
+// determinant J_p and Lame hardening moduli, and computes principal Kirchhoff stresses.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_mpm_snow_plasticity(
+    theta_c: f32,
+    theta_s: f32,
+    xi_hard: f32,
+    mu0: f32,
+    lam0: f32,
+    s0_buf: &[f32],
+    s1_buf: &[f32],
+    s2_buf: &[f32],
+    jp_prev_buf: &[f32],
+    tau0_out: &mut [f32],
+    tau1_out: &mut [f32],
+    tau2_out: &mut [f32],
+    jp_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let lo: f32 = 1.0 - theta_c;
+    let hi: f32 = 1.0 + theta_s;
+
+    let t0: f32 = s0_buf[i];
+    let t1: f32 = s1_buf[i];
+    let t2: f32 = s2_buf[i];
+
+    let mut e0: f32 = t0;
+    if e0 < lo { e0 = lo; }
+    if e0 > hi { e0 = hi; }
+
+    let mut e1: f32 = t1;
+    if e1 < lo { e1 = lo; }
+    if e1 > hi { e1 = hi; }
+
+    let mut e2: f32 = t2;
+    if e2 < lo { e2 = lo; }
+    if e2 > hi { e2 = hi; }
+
+    let je: f32 = e0 * e1 * e2 + 0.000001;
+    let mut jp_new: f32 = jp_prev_buf[i] * ((t0 * t1 * t2) / je);
+    if jp_new < 0.1 { jp_new = 0.1; }
+    if jp_new > 10.0 { jp_new = 10.0; }
+
+    let mut z: f32 = xi_hard * (1.0 - jp_new);
+    if z < -2.0 { z = -2.0; }
+    if z > 2.0 { z = 2.0; }
+    let mut h_fac: f32 = 1.0 + z + 0.5 * z * z + 0.16666667 * z * z * z;
+    if h_fac < 0.25 { h_fac = 0.25; }
+    if h_fac > 8.0 { h_fac = 8.0; }
+
+    let mu: f32 = mu0 * h_fac;
+    let lam: f32 = lam0 * h_fac;
+    let vol: f32 = lam * (je - 1.0) * je;
+
+    tau0_out[i] = 2.0 * mu * (e0 - 1.0) * e0 + vol;
+    tau1_out[i] = 2.0 * mu * (e1 - 1.0) * e1 + vol;
+    tau2_out[i] = 2.0 * mu * (e2 - 1.0) * e2 + vol;
+    jp_out[i] = jp_new;
+}

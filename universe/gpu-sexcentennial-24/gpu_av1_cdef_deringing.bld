@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: AV1 Constrained Directional Enhancement Filter (CDEF) deringing kernel.
+// Applies AV1 nonlinear constrain(d, strength, damping) across primary and secondary
+// directional filter taps and clamps reconstructed luma within local neighborhood bounds.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_av1_cdef_deringing(
+    pri_str: f32,
+    sec_str: f32,
+    inv_damp: f32,
+    px_buf: &[f32],
+    p0_buf: &[f32],
+    p1_buf: &[f32],
+    s0_buf: &[f32],
+    s1_buf: &[f32],
+    out_px: &mut [f32],
+    delta_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let x: f32 = px_buf[i];
+    let p0: f32 = p0_buf[i];
+    let p1: f32 = p1_buf[i];
+    let s0: f32 = s0_buf[i];
+    let s1: f32 = s1_buf[i];
+
+    let dp0: f32 = p0 - x;
+    let adp0: f32 = if dp0 < 0.0 { -dp0 } else { dp0 };
+    let mut cp0: f32 = pri_str - adp0 * inv_damp;
+    if cp0 < 0.0 { cp0 = 0.0; }
+    if adp0 < cp0 { cp0 = adp0; }
+    let fp0: f32 = if dp0 < 0.0 { -cp0 } else { cp0 };
+
+    let dp1: f32 = p1 - x;
+    let adp1: f32 = if dp1 < 0.0 { -dp1 } else { dp1 };
+    let mut cp1: f32 = pri_str - adp1 * inv_damp;
+    if cp1 < 0.0 { cp1 = 0.0; }
+    if adp1 < cp1 { cp1 = adp1; }
+    let fp1: f32 = if dp1 < 0.0 { -cp1 } else { cp1 };
+
+    let ds0: f32 = s0 - x;
+    let ads0: f32 = if ds0 < 0.0 { -ds0 } else { ds0 };
+    let mut cs0: f32 = sec_str - ads0 * inv_damp;
+    if cs0 < 0.0 { cs0 = 0.0; }
+    if ads0 < cs0 { cs0 = ads0; }
+    let fs0: f32 = if ds0 < 0.0 { -cs0 } else { cs0 };
+
+    let ds1: f32 = s1 - x;
+    let ads1: f32 = if ds1 < 0.0 { -ds1 } else { ds1 };
+    let mut cs1: f32 = sec_str - ads1 * inv_damp;
+    if cs1 < 0.0 { cs1 = 0.0; }
+    if ads1 < cs1 { cs1 = ads1; }
+    let fs1: f32 = if ds1 < 0.0 { -cs1 } else { cs1 };
+
+    let delta: f32 = 0.0625 * (4.0 * (fp0 + fp1) + 2.0 * (fs0 + fs1));
+    let mut res: f32 = x + delta;
+
+    let mut lo: f32 = x;
+    if p0 < lo { lo = p0; }
+    if p1 < lo { lo = p1; }
+    let mut hi: f32 = x;
+    if p0 > hi { hi = p0; }
+    if p1 > hi { hi = p1; }
+
+    if res < lo { res = lo; }
+    if res > hi { res = hi; }
+
+    out_px[i] = res;
+    delta_out[i] = delta;
+}

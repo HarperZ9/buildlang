@@ -59,6 +59,10 @@ pub mod lower;
 pub mod runtime;
 pub mod superopt;
 
+pub use analysis::arith_safety_audit::{
+    audit_mir_arith_safety, compute_arith_manifest_sha256, ArithManifest, ArithViolation,
+    ArithViolationKind, FunctionArithRecord, ARITH_MANIFEST_SCHEMA,
+};
 pub use analysis::cap_effect_audit::{
     audit_module as audit_mir_effects, compute_manifest_sha256, CapEffect, EffectManifest,
     EffectViolation, FunctionEffectRecord, EFFECT_MANIFEST_SCHEMA,
