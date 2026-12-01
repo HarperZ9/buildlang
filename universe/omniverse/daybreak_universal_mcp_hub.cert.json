@@ -1,0 +1,113 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "7a49e4e69f642da578dc0223699f8c2d5ac5c8f4e5cdc27e540b111d40190a69",
+  "mir_after_sha256": "0eb98c851fdcd6c118c07bef17e8dbcbe5944db4c0972fa3784d52c8777f93ac",
+  "functions_visited": 19,
+  "rewrites_applied": 3,
+  "total_cost_before": 6,
+  "total_cost_after": 0,
+  "verified": true,
+  "steps": [
+    {
+      "function": "verify_plugin_manifest",
+      "block_id": 18,
+      "stmt_index": 0,
+      "dest_local": 20,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 0
+          },
+          "field_name": "declared_caps"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 17,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 0
+              },
+              "field_name": "declared_caps"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "dispatch_mcp_request",
+      "block_id": 18,
+      "stmt_index": 1,
+      "dest_local": 30,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 1
+          },
+          "field_name": "tenant_id"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 26,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 1
+              },
+              "field_name": "tenant_id"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "dispatch_mcp_request",
+      "block_id": 30,
+      "stmt_index": 6,
+      "dest_local": 47,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 2
+          },
+          "field_name": "req_caps"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 45,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 2
+              },
+              "field_name": "req_caps"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "1ea0fbbd27be07745b687a2956e5f96acf6661d883c7fca95e95d505b17d53bc"
+}
