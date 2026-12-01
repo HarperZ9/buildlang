@@ -1,0 +1,118 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "34d8175045354649b392fd2b265593027305ca17b9c99241b4a69da485312088",
+  "mir_after_sha256": "7286af1218ed72e268975fc313cfcf8435109aa77c0e75e9de3ba14b7cc17a07",
+  "functions_visited": 23,
+  "rewrites_applied": 3,
+  "total_cost_before": 6,
+  "total_cost_after": 0,
+  "verified": true,
+  "steps": [
+    {
+      "function": "compute_price_cents",
+      "block_id": 26,
+      "stmt_index": 13,
+      "dest_local": 39,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Local": 27
+          },
+          "right": {
+            "Local": 30
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 32,
+          "equivalent": {
+            "BinOp": {
+              "op": "Sub",
+              "left": {
+                "Local": 27
+              },
+              "right": {
+                "Local": 30
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "compute_price_cents",
+      "block_id": 26,
+      "stmt_index": 14,
+      "dest_local": 40,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 32
+          },
+          "right": {
+            "Local": 35
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 37,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 32
+              },
+              "right": {
+                "Local": 35
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "compute_price_cents",
+      "block_id": 26,
+      "stmt_index": 15,
+      "dest_local": 41,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ne",
+          "left": {
+            "Local": 37
+          },
+          "right": {
+            "Local": 37
+          }
+        }
+      },
+      "after": {
+        "Bool": false
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "5b96ae5927942079bc507bb5b56ab7dca3b82dc3fdf9959db2deea88839ece5f"
+}

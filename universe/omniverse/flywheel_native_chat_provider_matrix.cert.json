@@ -1,0 +1,100 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "6e569b35355f0f20735bce2b1a3c5cb97e0590a27477bab63def8c1082d6cbb4",
+  "mir_after_sha256": "0b66a49ba926fc80d78fdf2a95511ab9726aff6b11e3ee3c22246a8dbf8ce158",
+  "functions_visited": 19,
+  "rewrites_applied": 2,
+  "total_cost_before": 5,
+  "total_cost_after": 0,
+  "verified": true,
+  "steps": [
+    {
+      "function": "verify_endpoint",
+      "block_id": 6,
+      "stmt_index": 0,
+      "dest_local": 14,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 0
+          },
+          "field_name": "p99_frame_us"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 11,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 0
+              },
+              "field_name": "p99_frame_us"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_test",
+      "block_id": 39,
+      "stmt_index": 4,
+      "dest_local": 52,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 28
+          },
+          "index": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 50,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 28
+              },
+              "index": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I32",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "a14d646e302d02a3fe8fc71daaa8f9212c1579ea960cb27c2b41b8e2a385fc3c"
+}
