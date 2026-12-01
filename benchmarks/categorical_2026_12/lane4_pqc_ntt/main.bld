@@ -1,0 +1,144 @@
+// Lane 4: Cryptography / PQC ML-KEM (q=3329, n=256) Radix-2 NTT/INTT (BuildLang 2.0.0)
+// Primitive 256th root omega=17, omega_inv=1175, n_inv=3316 mod 3329.
+
+fn bit_reverse_permute(a: &mut Vec<i64>) {
+    let mut j: i64 = 0;
+    let mut i: i64 = 1;
+    while i < 256 {
+        let mut bit: i64 = 128;
+        while (j & bit) != 0 {
+            j = j ^ bit;
+            bit = bit / 2;
+        }
+        j = j ^ bit;
+        if i < j {
+            let tmp = a[i];
+            a[i] = a[j];
+            a[j] = tmp;
+        }
+        i = i + 1;
+    }
+}
+
+fn ntt_256(a: &mut Vec<i64>, roots: &Vec<i64>) {
+    let q: i64 = 3329;
+    bit_reverse_permute(a);
+    let mut len: i64 = 2;
+    while len <= 256 {
+        let half = len / 2;
+        let step = 256 / len;
+        let mut start: i64 = 0;
+        while start < 256 {
+            let mut k: i64 = 0;
+            while k < half {
+                let u = a[start + k];
+                let w = roots[k * step];
+                let v = (a[start + k + half] * w) % q;
+                let mut t0 = u + v;
+                if t0 >= q { t0 = t0 - q; }
+                let mut t1 = u - v;
+                if t1 < 0 { t1 = t1 + q; }
+                a[start + k] = t0;
+                a[start + k + half] = t1;
+                k = k + 1;
+            }
+            start = start + len;
+        }
+        len = len * 2;
+    }
+}
+
+fn intt_256(a: &mut Vec<i64>, inv_roots: &Vec<i64>) {
+    let q: i64 = 3329;
+    let n_inv: i64 = 3316; // 256 * 3316 = 1 mod 3329
+    bit_reverse_permute(a);
+    let mut len: i64 = 2;
+    while len <= 256 {
+        let half = len / 2;
+        let step = 256 / len;
+        let mut start: i64 = 0;
+        while start < 256 {
+            let mut k: i64 = 0;
+            while k < half {
+                let u = a[start + k];
+                let w = inv_roots[k * step];
+                let v = (a[start + k + half] * w) % q;
+                let mut t0 = u + v;
+                if t0 >= q { t0 = t0 - q; }
+                let mut t1 = u - v;
+                if t1 < 0 { t1 = t1 + q; }
+                a[start + k] = t0;
+                a[start + k + half] = t1;
+                k = k + 1;
+            }
+            start = start + len;
+        }
+        len = len * 2;
+    }
+    let mut i: i64 = 0;
+    while i < 256 {
+        a[i] = (a[i] * n_inv) % q;
+        i = i + 1;
+    }
+}
+
+fn run_ntt_bench() ~ Console {
+    let q: i64 = 3329;
+    let omega: i64 = 17;
+    let omega_inv: i64 = 1175;
+    let mod_mask: i64 = 2147483647;
+
+    let mut roots: Vec<i64> = Vec::new();
+    let mut inv_roots: Vec<i64> = Vec::new();
+    let mut pw: i64 = 1;
+    let mut piw: i64 = 1;
+    let mut i: i64 = 0;
+    while i < 256 {
+        roots.push(pw);
+        inv_roots.push(piw);
+        pw = (pw * omega) % q;
+        piw = (piw * omega_inv) % q;
+        i = i + 1;
+    }
+
+    let mut orig: Vec<i64> = Vec::new();
+    let mut poly: Vec<i64> = Vec::new();
+    i = 0;
+    while i < 256 {
+        orig.push(0);
+        poly.push(0);
+        i = i + 1;
+    }
+
+    let mut seed: i64 = 135792468;
+    let mut verified: i64 = 0;
+    let mut checksum: i64 = 0;
+    let mut iter: i64 = 0;
+    while iter < 2000 {
+        i = 0;
+        while i < 256 {
+            seed = (seed * 1103515245 + 12345) & mod_mask;
+            let c = (seed / 256) % q;
+            orig[i] = c;
+            poly[i] = c;
+            i = i + 1;
+        }
+        ntt_256(&mut poly, &roots);
+        checksum = (checksum * 31 + poly[0] + poly[127] * 7 + poly[255] * 13) & mod_mask;
+        intt_256(&mut poly, &inv_roots);
+
+        let mut ok = true;
+        i = 0;
+        while i < 256 {
+            if poly[i] != orig[i] { ok = false; }
+            i = i + 1;
+        }
+        if ok { verified = verified + 1; }
+        iter = iter + 1;
+    }
+    println!("{} {}", verified, checksum);
+}
+
+fn main() ~ Console {
+    run_ntt_bench();
+}

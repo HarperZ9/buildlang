@@ -643,7 +643,7 @@ fn extract_kernel_with_runtime(c_source: &str, entry: &str) -> Option<String> {
 fn compile_c(c_path: &Path, exe_path: &Path) -> Result<(), String> {
     let compiler = crate::find_c_compiler()
         .ok_or_else(|| "no C compiler found to build the CPU reference".to_string())?;
-    crate::invoke_c_compiler(&compiler, c_path, exe_path, false, &[])
+    crate::invoke_c_compiler(&compiler, c_path, exe_path, 0, &[])
         .map_err(|code| format!("C compiler failed (exit {code}) building the CPU reference"))
 }
 

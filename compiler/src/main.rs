@@ -7566,19 +7566,20 @@ fn find_msvc_cl() -> Option<String> {
 
 /// Build the argument list for the chosen C compiler and invoke it.
 ///
-/// `c_file`  - path to the generated `.c` source
-/// `exe_file` - desired output executable path
-/// `release` - if true, pass `-O2`; otherwise pass `-g`
-/// `compiler` - the C compiler command (e.g. "gcc", "cl.exe")
+/// `c_file`    - path to the generated `.c` source
+/// `exe_file`  - desired output executable path
+/// `opt_level` - optimization level (0 = debug `-g`, 1 = `-O1`, 2 = `-O2` + vectorize, 3+ = `-O3` + vectorize)
+/// `compiler`  - the C compiler command (e.g. "gcc", "cl.exe")
 ///
 /// Returns `Ok(())` on success, `Err(code)` on failure.
 fn invoke_c_compiler(
     compiler: &str,
     c_file: &std::path::Path,
     exe_file: &std::path::Path,
-    release: bool,
+    opt_level: u8,
     user_libs: &[String],
 ) -> Result<(), i32> {
+    let release = opt_level > 0;
     let is_msvc =
         compiler.starts_with("cl") || compiler.ends_with("cl.exe") || compiler.ends_with("cl");
 
@@ -7649,11 +7650,21 @@ fn invoke_c_compiler(
         cmd.arg(exe_file);
         cmd.arg("-std=c99");
         cmd.args(c_fp_flags(false));
-        if release {
-            cmd.arg("-O2");
-            cmd.args(c_vector_flags(compiler));
-        } else {
-            cmd.arg("-g");
+        match opt_level {
+            0 => {
+                cmd.arg("-g");
+            }
+            1 => {
+                cmd.arg("-O1");
+            }
+            2 => {
+                cmd.arg("-O2");
+                cmd.args(c_vector_flags(compiler));
+            }
+            _ => {
+                cmd.arg("-O3");
+                cmd.args(c_vector_flags(compiler));
+            }
         }
         cmd.args(host_c_link_libraries(false));
         cmd.args(user_link_flags(user_libs, false));
@@ -7989,6 +8000,7 @@ fn cmd_build(
     // Code generation - pass source for macro string extraction
     let mut codegen = CodeGenerator::with_source(&ctx, target, Arc::from(source_file.source()));
     codegen.set_stdio_mode(stdio_mode);
+    codegen.opt_level = if release { 3 } else { 0 };
     codegen.superopt = superopt;
     codegen.gpu_tv = emit_gpu_cert.is_some();
     codegen.subgroup_strict_bit_exact = subgroup_strict_bit_exact;
@@ -8356,7 +8368,7 @@ fn cmd_build(
         &compiler,
         &c_output_file,
         &exe_output_file,
-        release,
+        if release { 3 } else { 0 },
         &output.link_libraries,
     )?;
 
@@ -8598,7 +8610,7 @@ fn compile_program_to_exe(
     file: &Path,
     stdio_mode: StdioMode,
     compiler_override: Option<&str>,
-    release: bool,
+    opt_level: u8,
     superopt: bool,
     emit_cert: Option<&Path>,
 ) -> Result<CompiledProgram, i32> {
@@ -8656,6 +8668,7 @@ fn compile_program_to_exe(
     // Generate C code - pass source for macro string extraction
     let mut codegen = CodeGenerator::with_source(&ctx, Target::C, Arc::from(source_file.source()));
     codegen.set_stdio_mode(stdio_mode);
+    codegen.opt_level = opt_level;
     codegen.superopt = superopt;
     let generated = codegen.generate(&ast);
     let output = generated.map_err(|e| {
@@ -8718,7 +8731,7 @@ fn compile_program_to_exe(
         &compiler,
         &c_file,
         &exe_file,
-        release,
+        opt_level,
         &output.link_libraries,
     )?;
 
@@ -8758,7 +8771,7 @@ fn compile_and_capture_run(
     seed: Option<u64>,
 ) -> Result<CapturedRun, i32> {
     let CompiledProgram { temp_dir, exe_file } =
-        compile_program_to_exe(file, stdio_mode, compiler_override, false, false, None)?;
+        compile_program_to_exe(file, stdio_mode, compiler_override, 0, false, None)?;
 
     // Hash the produced executable BEFORE running (the temp dir is removed
     // after the run). FAIL CLOSED on a read failure: a receipt must never
@@ -9392,8 +9405,14 @@ fn cmd_run(
     // invariant, seal, and write.
     let Some(receipt_path) = emit_receipt else {
         // No receipt: compile, then run with inherited stdout via `.status()`.
-        let CompiledProgram { temp_dir, exe_file } =
-            compile_program_to_exe(file, stdio_mode, None, release, superopt, emit_cert)?;
+        let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe(
+            file,
+            stdio_mode,
+            None,
+            if release { 3 } else { 0 },
+            superopt,
+            emit_cert,
+        )?;
         let status = {
             let mut run_cmd = std::process::Command::new(&exe_file);
             run_cmd.args(args);
@@ -9891,7 +9910,7 @@ fn cmd_test(
             std::fs::write(&c_file, &output.data).map_err(|e| format!("write: {}", e))?;
 
             let compiler = find_c_compiler().ok_or_else(|| "no C compiler".to_string())?;
-            invoke_c_compiler(&compiler, &c_file, &exe_file, false, &output.link_libraries)
+            invoke_c_compiler(&compiler, &c_file, &exe_file, 0, &output.link_libraries)
                 .map_err(|_| "cc".to_string())?;
 
             // MSVC bat outputs temp.exe in the c_file directory
@@ -11881,14 +11900,8 @@ fn cmd_compile(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         }) {
-            let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe(
-                input,
-                stdio_mode,
-                None,
-                opt_level > 0,
-                superopt,
-                emit_cert,
-            )?;
+            let CompiledProgram { temp_dir, exe_file } =
+                compile_program_to_exe(input, stdio_mode, None, opt_level, superopt, emit_cert)?;
             let copied = std::fs::copy(&exe_file, dest);
             let _ = std::fs::remove_dir_all(&temp_dir);
             copied.map_err(|e| {
@@ -11914,6 +11927,7 @@ fn cmd_compile(
     codegen.wasm_text = wants_wat;
     codegen.entry = entry.map(str::to_string);
     codegen.set_stdio_mode(stdio_mode);
+    codegen.opt_level = opt_level;
     codegen.superopt = superopt;
     codegen.gpu_tv = emit_gpu_cert.is_some();
     codegen.subgroup_strict_bit_exact = subgroup_strict_bit_exact;

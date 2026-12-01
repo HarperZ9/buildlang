@@ -26,6 +26,7 @@ mod aggregates;
 mod array_params;
 mod globals;
 mod header;
+mod int_range;
 pub(crate) mod lowlevel;
 mod parallel;
 mod places;
@@ -65,6 +66,18 @@ pub struct CBackend {
     temp_counter: u32,
     /// Runtime stdio policy for generated programs.
     stdio_mode: StdioMode,
+    /// Optimization level (0-3). When `>= 1`, enables sound interval-proven
+    /// elimination of redundant arithmetic overflow/div-by-zero checks.
+    opt_level: u8,
+    /// Module-wide proven-safe integer ops (`fn_name -> (block_id, stmt_idx) -> SafeOp`).
+    module_safe_ops: std::collections::HashMap<
+        String,
+        std::collections::HashMap<(u32, usize), int_range::SafeOp>,
+    >,
+    /// Proven-safe integer ops for the current function (`(block_id, stmt_idx) -> SafeOp`).
+    current_safe_ops: std::collections::HashMap<(u32, usize), int_range::SafeOp>,
+    /// Proven-safe lowering for the statement currently being emitted.
+    current_stmt_safe: Option<int_range::SafeOp>,
     /// Function parameter types - indexed by function name, stores param types.
     fn_params: std::collections::HashMap<String, Vec<MirType>>,
     /// Return type of the current function being generated.
@@ -154,6 +167,10 @@ impl CBackend {
             indent: 0,
             temp_counter: 0,
             stdio_mode: StdioMode::Native,
+            opt_level: 0,
+            module_safe_ops: std::collections::HashMap::new(),
+            current_safe_ops: std::collections::HashMap::new(),
+            current_stmt_safe: None,
             fn_params: std::collections::HashMap::new(),
             current_ret_ty: MirType::Void,
             current_fn_name: None,
@@ -183,6 +200,11 @@ impl CBackend {
         let mut backend = Self::new();
         backend.stdio_mode = stdio_mode;
         backend
+    }
+
+    /// Set the optimization level (0-3).
+    pub fn set_opt_level(&mut self, opt_level: u8) {
+        self.opt_level = opt_level;
     }
 
     /// Whether the experimental deterministic-free path is enabled. Off by
@@ -1624,9 +1646,14 @@ impl CBackend {
         self.generate_par_wrappers(module);
 
         // Function definitions
-        self.vector_free_fns = vec_hoist::vector_free_functions(module);
         self.plain_structs = vec_hoist_stores::plain_structs(module);
+        self.vector_free_fns = vec_hoist::vector_free_functions(module, &self.plain_structs);
         self.struct_fields = aggregates::struct_fields(module);
+        self.module_safe_ops = if self.opt_level >= 1 {
+            int_range::analyze_module(module)
+        } else {
+            std::collections::HashMap::new()
+        };
         for func in &module.functions {
             if !func.is_declaration() {
                 self.generate_function(func)?;
@@ -2677,6 +2704,14 @@ impl CBackend {
             self.output.push('\n');
         }
 
+        // Sound interval range analysis results at -O1..3.
+        self.current_safe_ops = self
+            .module_safe_ops
+            .get(func.name.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        self.current_stmt_safe = None;
+
         // Generate basic blocks (all labels emitted; trivial goto→label pairs
         // are cleaned up by eliminate_trivial_gotos after generation).
         if let Some(blocks) = &func.blocks {
@@ -2715,9 +2750,11 @@ impl CBackend {
                 }
 
                 // Generate statements
-                for stmt in &block.stmts {
+                for (si, stmt) in block.stmts.iter().enumerate() {
+                    self.current_stmt_safe = self.current_safe_ops.get(&(block.id.0, si)).copied();
                     self.generate_statement(stmt, &func.locals)?;
                 }
+                self.current_stmt_safe = None;
 
                 // Generate terminator
                 if let Some(term) = &block.terminator {
@@ -4983,6 +5020,16 @@ impl CBackend {
                         return Ok(format!("{}{}({}, {})", stem, suffix, l, r));
                     }
                     if let Some(stem) = Self::checked_int_binop_helper(*op, signed) {
+                        if self.current_stmt_safe == Some(int_range::SafeOp::PlainArith) {
+                            let op_str = self.binop_to_c(*op)?;
+                            return Ok(match size {
+                                IntSize::I8 | IntSize::I16 => {
+                                    let ct = self.type_to_c(&MirType::Int(size, signed));
+                                    format!("(({})({} {} {}))", ct, l, op_str, r)
+                                }
+                                _ => format!("({} {} {})", l, op_str, r),
+                            });
+                        }
                         let suffix = Self::int_runtime_suffix(size, signed);
                         return Ok(format!("{}{}({}, {})", stem, suffix, l, r));
                     }
@@ -5016,6 +5063,42 @@ impl CBackend {
                 // handled by the fmod block above, so neither reaches here.
                 if *op == BinOp::Div || *op == BinOp::Rem {
                     if let Some((size, signed)) = self.preferred_int_type(left, right, locals) {
+                        match self.current_stmt_safe {
+                            Some(int_range::SafeOp::UnsignedShiftDiv(shift))
+                                if *op == BinOp::Div && signed =>
+                            {
+                                return Ok(match size {
+                                    IntSize::I64 => {
+                                        format!("((int64_t)((uint64_t)({}) >> {}))", l, shift)
+                                    }
+                                    IntSize::I32 => {
+                                        format!("((int32_t)((uint32_t)({}) >> {}))", l, shift)
+                                    }
+                                    IntSize::ISize => {
+                                        format!("((intptr_t)((uintptr_t)({}) >> {}))", l, shift)
+                                    }
+                                    _ => format!("({} / {})", l, r),
+                                });
+                            }
+                            Some(int_range::SafeOp::UnsignedConstRem(c))
+                                if *op == BinOp::Rem && signed =>
+                            {
+                                return Ok(match size {
+                                    IntSize::I64 => {
+                                        format!("((int64_t)((uint64_t)({}) % {}ULL))", l, c)
+                                    }
+                                    IntSize::I32 => {
+                                        format!("((int32_t)((uint32_t)({}) % {}U))", l, c)
+                                    }
+                                    _ => format!("({} % {})", l, r),
+                                });
+                            }
+                            Some(int_range::SafeOp::PlainDivRem) => {
+                                let op_str = if *op == BinOp::Div { "/" } else { "%" };
+                                return Ok(format!("({} {} {})", l, op_str, r));
+                            }
+                            _ => {}
+                        }
                         let suffix = Self::int_runtime_suffix(size, signed);
                         let stem = if signed {
                             if *op == BinOp::Div {
@@ -5104,6 +5187,9 @@ impl CBackend {
                 let v = self.value_to_c(operand, locals);
                 if *op == UnaryOp::Neg {
                     if let Some((size, true)) = self.value_int_type(operand, locals) {
+                        if self.current_stmt_safe == Some(int_range::SafeOp::PlainArith) {
+                            return Ok(format!("(-({}))", v));
+                        }
                         let suffix = Self::int_runtime_suffix(size, true);
                         return Ok(format!("bl_ineg_{}({})", suffix, v));
                     }

@@ -1,0 +1,984 @@
+{
+  "schema": "buildlang.categorical-benchmark/v1",
+  "generated_utc": "2026-12-01T17:20:43Z",
+  "config": {
+    "warmup": 2,
+    "runs": 11,
+    "seed": 20261201
+  },
+  "hardware": {
+    "cpu": "13th Gen Intel(R) Core(TM) i7-13700KF",
+    "logical_cpus": 24,
+    "os": "Windows 11 (AMD64)"
+  },
+  "toolchains": {
+    "buildc": "buildc 2.0.0",
+    "gcc": "gcc (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r8) 13.2.0",
+    "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+    "node": "v25.2.1",
+    "python": "Python 3.12.10",
+    "sqlite3": "3.49.1"
+  },
+  "lanes": [
+    {
+      "id": "lane1_fsm_audit",
+      "title": "Lane 1: Systems / FSM & Contract Audit",
+      "workload_desc": "4,000,000 deterministic 8-state protocol FSM + contract invariant events",
+      "ops": 4000000,
+      "unit": "events/s",
+      "parity_verified": true,
+      "verified_stdout": "2715460 1284540 5 9998 503712205",
+      "stdout_sha256": "4a35d21d6a6ecf47bb7aed788c799bbc6b333cae76f4b2d63bf60c2919650c4f",
+      "measurements": {
+        "buildlang": {
+          "p50_ms": 15.959,
+          "p95_ms": 16.504,
+          "min_ms": 15.571,
+          "max_ms": 16.611,
+          "throughput_p50": 250635989.1,
+          "ratio_vs_buildlang": 1.0,
+          "binary_bytes": 65761,
+          "samples_ms": [
+            15.959,
+            15.82,
+            15.571,
+            15.976,
+            15.925,
+            15.999,
+            16.398,
+            15.916,
+            16.611,
+            15.76,
+            16.196
+          ]
+        },
+        "c": {
+          "p50_ms": 13.329,
+          "p95_ms": 14.337,
+          "min_ms": 12.684,
+          "max_ms": 14.63,
+          "throughput_p50": 300093029.3,
+          "ratio_vs_buildlang": 0.835,
+          "binary_bytes": 64404,
+          "samples_ms": [
+            13.403,
+            13.165,
+            13.391,
+            12.684,
+            13.436,
+            13.253,
+            14.63,
+            13.298,
+            14.045,
+            13.329,
+            13.17
+          ]
+        },
+        "rust": {
+          "p50_ms": 15.01,
+          "p95_ms": 15.228,
+          "min_ms": 14.525,
+          "max_ms": 15.246,
+          "throughput_p50": 266496109.7,
+          "ratio_vs_buildlang": 0.94,
+          "binary_bytes": 133120,
+          "samples_ms": [
+            15.17,
+            15.01,
+            14.628,
+            14.683,
+            14.525,
+            14.796,
+            14.74,
+            15.092,
+            15.092,
+            15.21,
+            15.246
+          ]
+        },
+        "nodejs": {
+          "p50_ms": 57.664,
+          "p95_ms": 61.378,
+          "min_ms": 53.906,
+          "max_ms": 62.734,
+          "throughput_p50": 69367369.6,
+          "ratio_vs_buildlang": 3.613,
+          "binary_bytes": null,
+          "samples_ms": [
+            60.023,
+            57.453,
+            53.906,
+            55.39,
+            54.213,
+            58.896,
+            59.004,
+            56.982,
+            62.734,
+            57.664,
+            58.487
+          ]
+        },
+        "python": {
+          "p50_ms": 1440.561,
+          "p95_ms": 1477.546,
+          "min_ms": 1415.104,
+          "max_ms": 1482.07,
+          "throughput_p50": 2776697.0,
+          "ratio_vs_buildlang": 90.264,
+          "binary_bytes": null,
+          "samples_ms": [
+            1422.239,
+            1463.677,
+            1419.967,
+            1415.104,
+            1440.561,
+            1482.07,
+            1451.885,
+            1428.139,
+            1473.021,
+            1424.376,
+            1467.544
+          ]
+        }
+      }
+    },
+    {
+      "id": "lane2_q16_math",
+      "title": "Lane 2: Numeric / 0-ULP Q16.16 Math",
+      "workload_desc": "500,000 x 4 Q16.16 fixed-point ops (exp2, sin, atan2, rsqrt; 2,000,000 total calls)",
+      "ops": 2000000,
+      "unit": "math-ops/s",
+      "parity_verified": true,
+      "verified_stdout": "1123105400 2120927044 134606517 1891851703",
+      "stdout_sha256": "0db15dd8d86ca9c9d0c04ca890f09952c34875f8c88419bfff87e0ddd3f57bdb",
+      "measurements": {
+        "buildlang": {
+          "p50_ms": 14.81,
+          "p95_ms": 15.518,
+          "min_ms": 14.316,
+          "max_ms": 15.918,
+          "throughput_p50": 135047536.0,
+          "ratio_vs_buildlang": 1.0,
+          "binary_bytes": 66273,
+          "samples_ms": [
+            15.918,
+            14.999,
+            14.696,
+            15.118,
+            14.81,
+            14.517,
+            15.013,
+            14.325,
+            14.316,
+            14.662,
+            14.89
+          ]
+        },
+        "c": {
+          "p50_ms": 13.811,
+          "p95_ms": 14.248,
+          "min_ms": 13.651,
+          "max_ms": 14.313,
+          "throughput_p50": 144807911.8,
+          "ratio_vs_buildlang": 0.933,
+          "binary_bytes": 64404,
+          "samples_ms": [
+            13.795,
+            13.793,
+            14.313,
+            14.049,
+            13.721,
+            13.651,
+            14.063,
+            14.135,
+            14.183,
+            13.808,
+            13.811
+          ]
+        },
+        "rust": {
+          "p50_ms": 14.273,
+          "p95_ms": 14.688,
+          "min_ms": 13.932,
+          "max_ms": 14.79,
+          "throughput_p50": 140123729.7,
+          "ratio_vs_buildlang": 0.964,
+          "binary_bytes": 133632,
+          "samples_ms": [
+            14.79,
+            14.453,
+            14.273,
+            14.178,
+            14.021,
+            14.585,
+            14.325,
+            14.104,
+            14.417,
+            13.932,
+            13.932
+          ]
+        },
+        "nodejs": {
+          "p50_ms": 84.919,
+          "p95_ms": 86.765,
+          "min_ms": 82.682,
+          "max_ms": 87.395,
+          "throughput_p50": 23551772.1,
+          "ratio_vs_buildlang": 5.734,
+          "binary_bytes": null,
+          "samples_ms": [
+            82.682,
+            85.287,
+            84.59,
+            84.919,
+            87.395,
+            83.441,
+            85.427,
+            85.436,
+            86.135,
+            83.079,
+            84.049
+          ]
+        },
+        "python": {
+          "p50_ms": 944.452,
+          "p95_ms": 958.853,
+          "min_ms": 935.499,
+          "max_ms": 959.383,
+          "throughput_p50": 2117631.2,
+          "ratio_vs_buildlang": 63.773,
+          "binary_bytes": null,
+          "samples_ms": [
+            954.128,
+            959.383,
+            937.741,
+            958.324,
+            935.499,
+            936.715,
+            944.657,
+            938.926,
+            957.789,
+            936.122,
+            944.452
+          ]
+        }
+      }
+    },
+    {
+      "id": "lane3_wand_retrieval",
+      "title": "Lane 3: Data / BuildDB / WAND Top-K Retrieval",
+      "workload_desc": "400 3-term top-10 queries over 209,838 postings (128 terms, 20,000 docs)",
+      "ops": 400,
+      "unit": "queries/s",
+      "parity_verified": true,
+      "verified_stdout": "209838 1754245431",
+      "stdout_sha256": "88b8c79d147d058c6d575504d9ab5595772f4d402545e6fc11bee0c14c6c91f4",
+      "measurements": {
+        "buildlang": {
+          "p50_ms": 30.472,
+          "p95_ms": 31.207,
+          "min_ms": 30.077,
+          "max_ms": 31.225,
+          "throughput_p50": 13126.6,
+          "ratio_vs_buildlang": 1.0,
+          "binary_bytes": 70954,
+          "samples_ms": [
+            30.335,
+            30.472,
+            30.435,
+            30.446,
+            31.225,
+            30.398,
+            30.508,
+            30.077,
+            31.188,
+            30.699,
+            30.491
+          ]
+        },
+        "sqlite3": {
+          "p50_ms": 462.965,
+          "p95_ms": 472.757,
+          "min_ms": 460.211,
+          "max_ms": 476.243,
+          "throughput_p50": 864.0,
+          "ratio_vs_buildlang": 15.193,
+          "binary_bytes": null,
+          "samples_ms": [
+            461.571,
+            468.164,
+            461.043,
+            476.243,
+            460.739,
+            462.965,
+            463.803,
+            465.843,
+            460.235,
+            469.272,
+            460.211
+          ]
+        },
+        "nodejs": {
+          "p50_ms": 85.846,
+          "p95_ms": 88.414,
+          "min_ms": 82.978,
+          "max_ms": 89.103,
+          "throughput_p50": 4659.5,
+          "ratio_vs_buildlang": 2.817,
+          "binary_bytes": null,
+          "samples_ms": [
+            85.493,
+            82.978,
+            89.103,
+            86.144,
+            87.608,
+            85.067,
+            85.108,
+            86.282,
+            87.726,
+            85.846,
+            85.742
+          ]
+        },
+        "python": {
+          "p50_ms": 541.676,
+          "p95_ms": 545.491,
+          "min_ms": 533.0,
+          "max_ms": 545.934,
+          "throughput_p50": 738.4,
+          "ratio_vs_buildlang": 17.776,
+          "binary_bytes": null,
+          "samples_ms": [
+            545.048,
+            541.676,
+            540.771,
+            535.605,
+            542.122,
+            545.934,
+            542.189,
+            534.601,
+            533.0,
+            544.779,
+            540.2
+          ]
+        }
+      }
+    },
+    {
+      "id": "lane4_pqc_ntt",
+      "title": "Lane 4: Cryptography / PQC ML-KEM NTT/INTT",
+      "workload_desc": "2,000 ML-KEM (q=3329, n=256) forward NTT + inverse INTT roundtrips with verification",
+      "ops": 2000,
+      "unit": "roundtrips/s",
+      "parity_verified": true,
+      "verified_stdout": "2000 1012819743",
+      "stdout_sha256": "ac3b8cb0213a5bae9c4012441f9d6920912611d4eceeea806caa807784c6cc81",
+      "measurements": {
+        "buildlang": {
+          "p50_ms": 12.671,
+          "p95_ms": 13.188,
+          "min_ms": 12.223,
+          "max_ms": 13.192,
+          "throughput_p50": 157837.0,
+          "ratio_vs_buildlang": 1.0,
+          "binary_bytes": 68049,
+          "samples_ms": [
+            13.056,
+            13.184,
+            12.601,
+            12.223,
+            12.671,
+            13.192,
+            13.075,
+            12.452,
+            12.463,
+            12.281,
+            13.126
+          ]
+        },
+        "c": {
+          "p50_ms": 10.723,
+          "p95_ms": 11.114,
+          "min_ms": 10.409,
+          "max_ms": 11.128,
+          "throughput_p50": 186509.8,
+          "ratio_vs_buildlang": 0.846,
+          "binary_bytes": 64916,
+          "samples_ms": [
+            10.927,
+            10.723,
+            11.1,
+            10.721,
+            10.597,
+            10.676,
+            10.856,
+            11.128,
+            10.409,
+            10.819,
+            10.615
+          ]
+        },
+        "rust": {
+          "p50_ms": 11.698,
+          "p95_ms": 12.829,
+          "min_ms": 11.137,
+          "max_ms": 13.664,
+          "throughput_p50": 170967.9,
+          "ratio_vs_buildlang": 0.923,
+          "binary_bytes": 134656,
+          "samples_ms": [
+            11.679,
+            11.944,
+            11.137,
+            11.689,
+            11.995,
+            11.698,
+            13.664,
+            11.636,
+            11.496,
+            11.903,
+            11.71
+          ]
+        },
+        "nodejs": {
+          "p50_ms": 83.372,
+          "p95_ms": 86.273,
+          "min_ms": 80.569,
+          "max_ms": 86.495,
+          "throughput_p50": 23989.0,
+          "ratio_vs_buildlang": 6.58,
+          "binary_bytes": null,
+          "samples_ms": [
+            84.877,
+            83.372,
+            82.214,
+            80.569,
+            80.99,
+            85.248,
+            86.495,
+            83.457,
+            86.05,
+            82.194,
+            82.961
+          ]
+        },
+        "python": {
+          "p50_ms": 917.941,
+          "p95_ms": 930.517,
+          "min_ms": 912.24,
+          "max_ms": 936.493,
+          "throughput_p50": 2178.8,
+          "ratio_vs_buildlang": 72.442,
+          "binary_bytes": null,
+          "samples_ms": [
+            913.96,
+            936.493,
+            912.24,
+            924.229,
+            921.841,
+            913.644,
+            912.789,
+            916.336,
+            924.541,
+            923.877,
+            917.941
+          ]
+        }
+      }
+    },
+    {
+      "id": "lane5_sdf_octahull",
+      "title": "Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG",
+      "workload_desc": "500,000 3D Q16.16 octa-hull culling + smooth-min CSG SDF evaluations",
+      "ops": 500000,
+      "unit": "samples/s",
+      "parity_verified": true,
+      "verified_stdout": "440128 29310 690410035",
+      "stdout_sha256": "9df7a8edac3e911e58f1b5f60ee9acf58d13950630630a193e29e1ea7d339273",
+      "measurements": {
+        "buildlang": {
+          "p50_ms": 11.571,
+          "p95_ms": 15.027,
+          "min_ms": 10.814,
+          "max_ms": 17.662,
+          "throughput_p50": 43210356.7,
+          "ratio_vs_buildlang": 1.0,
+          "binary_bytes": 66412,
+          "samples_ms": [
+            17.662,
+            11.196,
+            11.987,
+            11.498,
+            11.571,
+            10.814,
+            11.347,
+            12.331,
+            11.774,
+            12.392,
+            11.062
+          ]
+        },
+        "c": {
+          "p50_ms": 9.298,
+          "p95_ms": 10.615,
+          "min_ms": 8.445,
+          "max_ms": 11.253,
+          "throughput_p50": 53776162.0,
+          "ratio_vs_buildlang": 0.804,
+          "binary_bytes": 64404,
+          "samples_ms": [
+            9.978,
+            8.445,
+            9.695,
+            8.884,
+            9.146,
+            11.253,
+            9.443,
+            9.202,
+            9.298,
+            9.31,
+            9.236
+          ]
+        },
+        "rust": {
+          "p50_ms": 10.433,
+          "p95_ms": 11.434,
+          "min_ms": 9.957,
+          "max_ms": 11.479,
+          "throughput_p50": 47923476.1,
+          "ratio_vs_buildlang": 0.902,
+          "binary_bytes": 134656,
+          "samples_ms": [
+            11.479,
+            10.112,
+            10.739,
+            9.957,
+            10.546,
+            10.057,
+            10.234,
+            11.158,
+            10.433,
+            10.39,
+            11.389
+          ]
+        },
+        "nodejs": {
+          "p50_ms": 60.555,
+          "p95_ms": 66.66,
+          "min_ms": 57.768,
+          "max_ms": 66.974,
+          "throughput_p50": 8257011.0,
+          "ratio_vs_buildlang": 5.233,
+          "binary_bytes": null,
+          "samples_ms": [
+            60.329,
+            60.555,
+            66.346,
+            57.768,
+            62.124,
+            63.216,
+            61.505,
+            66.974,
+            59.185,
+            58.063,
+            59.896
+          ]
+        },
+        "python": {
+          "p50_ms": 501.031,
+          "p95_ms": 512.988,
+          "min_ms": 485.927,
+          "max_ms": 513.685,
+          "throughput_p50": 997941.6,
+          "ratio_vs_buildlang": 43.299,
+          "binary_bytes": null,
+          "samples_ms": [
+            512.291,
+            485.927,
+            488.256,
+            506.82,
+            497.744,
+            513.685,
+            501.031,
+            500.829,
+            505.224,
+            507.313,
+            498.013
+          ]
+        }
+      }
+    },
+    {
+      "id": "lane6_ternary_matvec",
+      "title": "Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)",
+      "workload_desc": "400 recurrent steps x 256x256 2-bit packed ternary shift-add matvec (26.2M MACs)",
+      "ops": 26214400,
+      "unit": "ternary-ops/s",
+      "parity_verified": true,
+      "verified_stdout": "412941153",
+      "stdout_sha256": "f16e1b0ebda3afa31f4ddfef94810630c7bd145bc89559e40839204c2dd59f02",
+      "measurements": {
+        "buildlang": {
+          "p50_ms": 95.001,
+          "p95_ms": 98.748,
+          "min_ms": 90.656,
+          "max_ms": 99.331,
+          "throughput_p50": 275938148.1,
+          "ratio_vs_buildlang": 1.0,
+          "binary_bytes": 66816,
+          "samples_ms": [
+            91.439,
+            95.683,
+            90.656,
+            91.077,
+            99.331,
+            94.921,
+            95.001,
+            96.835,
+            94.464,
+            98.165,
+            95.442
+          ]
+        },
+        "c": {
+          "p50_ms": 93.912,
+          "p95_ms": 97.171,
+          "min_ms": 92.076,
+          "max_ms": 97.176,
+          "throughput_p50": 279138808.2,
+          "ratio_vs_buildlang": 0.989,
+          "binary_bytes": 63920,
+          "samples_ms": [
+            92.21,
+            92.076,
+            93.695,
+            93.93,
+            93.147,
+            97.167,
+            93.912,
+            94.094,
+            96.744,
+            97.176,
+            92.906
+          ]
+        },
+        "rust": {
+          "p50_ms": 94.151,
+          "p95_ms": 99.697,
+          "min_ms": 91.672,
+          "max_ms": 103.514,
+          "throughput_p50": 278427853.2,
+          "ratio_vs_buildlang": 0.991,
+          "binary_bytes": 134144,
+          "samples_ms": [
+            95.453,
+            95.879,
+            92.272,
+            92.835,
+            95.047,
+            94.093,
+            94.936,
+            91.672,
+            91.823,
+            103.514,
+            94.151
+          ]
+        },
+        "nodejs": {
+          "p50_ms": 147.213,
+          "p95_ms": 152.172,
+          "min_ms": 144.118,
+          "max_ms": 152.47,
+          "throughput_p50": 178071472.1,
+          "ratio_vs_buildlang": 1.55,
+          "binary_bytes": null,
+          "samples_ms": [
+            146.108,
+            144.118,
+            150.285,
+            145.893,
+            146.151,
+            146.836,
+            151.092,
+            147.213,
+            152.47,
+            151.875,
+            148.352
+          ]
+        },
+        "python": {
+          "p50_ms": 1558.743,
+          "p95_ms": 1601.854,
+          "min_ms": 1546.968,
+          "max_ms": 1604.325,
+          "throughput_p50": 16817650.5,
+          "ratio_vs_buildlang": 16.408,
+          "binary_bytes": null,
+          "samples_ms": [
+            1553.61,
+            1546.968,
+            1550.638,
+            1552.833,
+            1604.325,
+            1558.743,
+            1557.016,
+            1565.936,
+            1599.383,
+            1565.024,
+            1565.545
+          ]
+        }
+      }
+    }
+  ],
+  "lane7_determinism_footprint": {
+    "kernels": [
+      {
+        "id": "lane1_fsm_audit",
+        "superopt": {
+          "schema": "buildlang.superopt-cert/v1",
+          "functions_visited": 3,
+          "rewrites_applied": 0,
+          "total_cost_before": 0,
+          "total_cost_after": 0,
+          "cost_reduction_pct": 0.0,
+          "cert_verified": true,
+          "cert_sha256": "8fc869c317511d132127994a44886563f03ece5c266ea90011d25916a69f0b77",
+          "mir_before_sha256": "d0ef3e00dc7fae8df7a21f64af72d5f51182157571d85c02af3a96b989728b8a",
+          "mir_after_sha256": "d0ef3e00dc7fae8df7a21f64af72d5f51182157571d85c02af3a96b989728b8a"
+        },
+        "build_hash": {
+          "runs": 3,
+          "deterministic": true,
+          "c_sha256": "bbdf7ec7d9e9d8f6dc7c25a81e7066cf1531bcf9c32600ad258d0371da9d3573",
+          "source_sha256": "23758320952bb53f34d7799e9757b52e7bdb6f4066655031a284d50e41be4a9c"
+        },
+        "buildlang_binary_bytes": 65761,
+        "rust_binary_bytes": 133120,
+        "c_binary_bytes": 64404,
+        "rust_over_buildlang_size": 2.024
+      },
+      {
+        "id": "lane2_q16_math",
+        "superopt": {
+          "schema": "buildlang.superopt-cert/v1",
+          "functions_visited": 13,
+          "rewrites_applied": 4,
+          "total_cost_before": 12,
+          "total_cost_after": 4,
+          "cost_reduction_pct": 66.67,
+          "cert_verified": true,
+          "cert_sha256": "6d298fd5dc88be6b4a206c419128e6bebae2937f3a93f87c904f92a5bdf9061e",
+          "mir_before_sha256": "2d2224e93e60efdfc4af2351ab3b9474b2cf8e0e21fd6c973db94a8faa67227d",
+          "mir_after_sha256": "6b1eed045aa2ce7a0691d80f3918a2c16bff2724d130aa99b644aad04ac5a626"
+        },
+        "build_hash": {
+          "runs": 3,
+          "deterministic": true,
+          "c_sha256": "f15e73aa5c0b93e070a4ebeaee343f455e9660df31b750e3c99cace670823ae4",
+          "source_sha256": "5bc57c0336d58a41ba9f7de9ba2e4fa6d9f5753861bf72b6b403d16b47d535c6"
+        },
+        "buildlang_binary_bytes": 66273,
+        "rust_binary_bytes": 133632,
+        "c_binary_bytes": 64404,
+        "rust_over_buildlang_size": 2.016
+      },
+      {
+        "id": "lane3_wand_retrieval",
+        "superopt": {
+          "schema": "buildlang.superopt-cert/v1",
+          "functions_visited": 5,
+          "rewrites_applied": 8,
+          "total_cost_before": 16,
+          "total_cost_after": 1,
+          "cost_reduction_pct": 93.75,
+          "cert_verified": true,
+          "cert_sha256": "1f4144f3121ba611575706c43af488b1cf35e33bdde612434dcbced91465c0d8",
+          "mir_before_sha256": "d3bfdb364d18e35149ec782b792bb55a40a49619b07c94893e690044209d1f3e",
+          "mir_after_sha256": "b41e7b4a050e4491c780a8ad5f67aa12782c478d121f3b1f6217a50155b08dfc"
+        },
+        "build_hash": {
+          "runs": 3,
+          "deterministic": true,
+          "c_sha256": "cf66362fa74a3ee726a5eb169f5d3bd114d264817e796fd7fe60b4587ef65f66",
+          "source_sha256": "277ecda1bc878667fc6d72de26b3b8b1aaa126dba509e3e487b5238ab98b03fa"
+        },
+        "buildlang_binary_bytes": 70954,
+        "rust_binary_bytes": null,
+        "c_binary_bytes": null,
+        "rust_over_buildlang_size": null
+      },
+      {
+        "id": "lane4_pqc_ntt",
+        "superopt": {
+          "schema": "buildlang.superopt-cert/v1",
+          "functions_visited": 9,
+          "rewrites_applied": 11,
+          "total_cost_before": 20,
+          "total_cost_after": 2,
+          "cost_reduction_pct": 90.0,
+          "cert_verified": true,
+          "cert_sha256": "53a4f714cdebaf68b1b35a54c899044f2603ffc56c675aff5a8a9480ce1ed6ae",
+          "mir_before_sha256": "3fbfb8a28d30d861226f3598e8f8c4d90f93e8f31b2f40529df3eff0f29c0636",
+          "mir_after_sha256": "869bc2f37ffc0c7c75f7ac98cf1eef4e7afed5fa47651a03f2791101126c2f0a"
+        },
+        "build_hash": {
+          "runs": 3,
+          "deterministic": true,
+          "c_sha256": "21f6524dcd1607b30d569fdd64285aa94abd4313000abb55e733dd6cec532b77",
+          "source_sha256": "5a11dc7962f19cf8c6b4bcef48823e00d5e728db2818ed532e2bba347f0695e7"
+        },
+        "buildlang_binary_bytes": 68049,
+        "rust_binary_bytes": 134656,
+        "c_binary_bytes": 64916,
+        "rust_over_buildlang_size": 1.979
+      },
+      {
+        "id": "lane5_sdf_octahull",
+        "superopt": {
+          "schema": "buildlang.superopt-cert/v1",
+          "functions_visited": 15,
+          "rewrites_applied": 2,
+          "total_cost_before": 6,
+          "total_cost_after": 1,
+          "cost_reduction_pct": 83.33,
+          "cert_verified": true,
+          "cert_sha256": "e33d993d3738e6866e79b8d0275bb902f0c722c524d2026afc448341a2dec7b2",
+          "mir_before_sha256": "6d39395515ce82b4d9ce3ceb33fd75ea28b167172966d522e141efe3e0d6a021",
+          "mir_after_sha256": "ffb298dcd4934c05ae227ff18882489ca0ee24d8ec6fa82e224cecf6fc8c5828"
+        },
+        "build_hash": {
+          "runs": 3,
+          "deterministic": true,
+          "c_sha256": "fdd01bba84554eae928ef2742ee0b8b3263726092ae8b3fc4d54b8befaa6e60c",
+          "source_sha256": "2ff42f628ec513a675fda21d939144e7aed4d78cccdffc9e5bae3cb96961f0fe"
+        },
+        "buildlang_binary_bytes": 66412,
+        "rust_binary_bytes": 134656,
+        "c_binary_bytes": 64404,
+        "rust_over_buildlang_size": 2.028
+      },
+      {
+        "id": "lane6_ternary_matvec",
+        "superopt": {
+          "schema": "buildlang.superopt-cert/v1",
+          "functions_visited": 3,
+          "rewrites_applied": 5,
+          "total_cost_before": 15,
+          "total_cost_after": 2,
+          "cost_reduction_pct": 86.67,
+          "cert_verified": true,
+          "cert_sha256": "0d88c7f901964bd2954e13ce08315e9d063b91e17802a7091401709ad501f186",
+          "mir_before_sha256": "c84c7371301c3837edbba57460403cb912025bead86809e5784c72a5d788957d",
+          "mir_after_sha256": "6c34bac8ef702dd178762890a39cd7835cb22a8a6f9c88a86853152b5ed4cdd2"
+        },
+        "build_hash": {
+          "runs": 3,
+          "deterministic": true,
+          "c_sha256": "40814f843fd498da05293dded7a17b872cc8edfdf13a1e80fff5747a8d2ef1e4",
+          "source_sha256": "02e94bf439bba3b6bfa79002b404145c76327f03e662156876d7328f4830c31f"
+        },
+        "buildlang_binary_bytes": 66816,
+        "rust_binary_bytes": 134144,
+        "c_binary_bytes": 63920,
+        "rust_over_buildlang_size": 2.008
+      }
+    ],
+    "aggregate": {
+      "kernel_count": 6,
+      "total_rewrites": 30,
+      "total_cost_before": 69,
+      "total_cost_after": 10,
+      "overall_cost_reduction_pct": 85.51,
+      "certs_verified": 6,
+      "deterministic_kernels": 6,
+      "shared_compiled_lanes": 5,
+      "mean_buildlang_bytes": 66662.2,
+      "mean_rust_bytes": 134041.6,
+      "mean_c_bytes": 64409.6,
+      "mean_rust_over_buildlang_size": 2.011
+    }
+  },
+  "buildc_optimization_targets": [
+    {
+      "lane": "Lane 1: Systems / FSM & Contract Audit",
+      "faster_toolchain": "c",
+      "ratio_vs_buildlang": 0.835,
+      "buildlang_p50_ms": 15.959,
+      "other_p50_ms": 13.329,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 1: Systems / FSM & Contract Audit",
+      "faster_toolchain": "rust",
+      "ratio_vs_buildlang": 0.94,
+      "buildlang_p50_ms": 15.959,
+      "other_p50_ms": 15.01,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 2: Numeric / 0-ULP Q16.16 Math",
+      "faster_toolchain": "c",
+      "ratio_vs_buildlang": 0.933,
+      "buildlang_p50_ms": 14.81,
+      "other_p50_ms": 13.811,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 2: Numeric / 0-ULP Q16.16 Math",
+      "faster_toolchain": "rust",
+      "ratio_vs_buildlang": 0.964,
+      "buildlang_p50_ms": 14.81,
+      "other_p50_ms": 14.273,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 4: Cryptography / PQC ML-KEM NTT/INTT",
+      "faster_toolchain": "c",
+      "ratio_vs_buildlang": 0.846,
+      "buildlang_p50_ms": 12.671,
+      "other_p50_ms": 10.723,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 4: Cryptography / PQC ML-KEM NTT/INTT",
+      "faster_toolchain": "rust",
+      "ratio_vs_buildlang": 0.923,
+      "buildlang_p50_ms": 12.671,
+      "other_p50_ms": 11.698,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG",
+      "faster_toolchain": "c",
+      "ratio_vs_buildlang": 0.804,
+      "buildlang_p50_ms": 11.571,
+      "other_p50_ms": 9.298,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG",
+      "faster_toolchain": "rust",
+      "ratio_vs_buildlang": 0.902,
+      "buildlang_p50_ms": 11.571,
+      "other_p50_ms": 10.433,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)",
+      "faster_toolchain": "c",
+      "ratio_vs_buildlang": 0.989,
+      "buildlang_p50_ms": 95.001,
+      "other_p50_ms": 93.912,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    },
+    {
+      "lane": "Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)",
+      "faster_toolchain": "rust",
+      "ratio_vs_buildlang": 0.991,
+      "buildlang_p50_ms": 95.001,
+      "other_p50_ms": 94.151,
+      "note": "Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc."
+    }
+  ]
+}
