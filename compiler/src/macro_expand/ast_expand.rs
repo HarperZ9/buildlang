@@ -77,10 +77,7 @@ struct CompiledRule {
 
 #[derive(Debug, Clone)]
 enum MatchVal {
-    Single {
-        tokens: Vec<Token>,
-        is_expr: bool,
-    },
+    Single { tokens: Vec<Token>, is_expr: bool },
     Repeated(Vec<MatchVal>),
 }
 
@@ -272,10 +269,8 @@ fn parse_pat_elems(source: &SourceFile, trees: &[Tree]) -> Option<Vec<PatElem>> 
                                     RepetitionKind::ZeroOrOne
                                 }
                                 _ => {
-                                    sep = Some((
-                                        rt.kind.clone(),
-                                        source.slice(rt.span).to_string(),
-                                    ));
+                                    sep =
+                                        Some((rt.kind.clone(), source.slice(rt.span).to_string()));
                                     i += 1;
                                     match trees.get(i) {
                                         Some(Tree::Tok(rt2)) => match rt2.kind {
@@ -657,11 +652,7 @@ fn match_metavar(
             let mut cur = pos;
             while cur < input.len() {
                 if cur > start {
-                    if let Some(PatElem::Literal {
-                        kind: lk,
-                        text: lt,
-                    }) = next_elem
-                    {
+                    if let Some(PatElem::Literal { kind: lk, text: lt }) = next_elem {
                         if let Tree::Tok(t) = &input[cur] {
                             if tok_matches_lit(source, t, lk, lt) {
                                 break;

@@ -869,7 +869,9 @@ impl<'ctx> MirLowerer<'ctx> {
                         const_params.iter().find(|(n, _, _)| n.as_ref() == name)
                     {
                         let val = match cty {
-                            MirType::Int(_, true) => MirConst::Int(*actual_len as i128, cty.clone()),
+                            MirType::Int(_, true) => {
+                                MirConst::Int(*actual_len as i128, cty.clone())
+                            }
                             _ => MirConst::Uint(*actual_len as u128, cty.clone()),
                         };
                         out.entry(cname.clone()).or_insert(val);
@@ -1375,10 +1377,7 @@ impl<'ctx> MirLowerer<'ctx> {
                 if !const_subst.contains_key(cname) {
                     if let Some(def_expr) = default {
                         if let Some(val) = self.try_const_eval(def_expr) {
-                            const_subst.insert(
-                                cname.clone(),
-                                Self::coerce_const_to_type(val, cty),
-                            );
+                            const_subst.insert(cname.clone(), Self::coerce_const_to_type(val, cty));
                         }
                     }
                 }
@@ -1423,8 +1422,7 @@ impl<'ctx> MirLowerer<'ctx> {
             let mut body_subst = subst.clone();
             body_subst.extend(fn_subst.iter().map(|(k, v)| (k.clone(), v.clone())));
             let saved_subst = std::mem::replace(&mut self.type_param_subst, body_subst);
-            let saved_const_params =
-                std::mem::replace(&mut self.const_param_values, const_subst);
+            let saved_const_params = std::mem::replace(&mut self.const_param_values, const_subst);
             // Inside the specialisation a captured value is one of its own
             // parameters; the caller's view of the closure comes back after.
             let saved_captures: Vec<_> = closure_params

@@ -1414,7 +1414,9 @@ impl<'ctx> MirLowerer<'ctx> {
 
             ExprKind::Try(inner) => self.lower_try(inner),
             ExprKind::Await(inner) => self.lower_expr(inner),
-            ExprKind::Async { body, .. } => Ok(self.lower_block(body)?.unwrap_or_else(values::unit)),
+            ExprKind::Async { body, .. } => {
+                Ok(self.lower_block(body)?.unwrap_or_else(values::unit))
+            }
 
             ExprKind::Range {
                 start,
