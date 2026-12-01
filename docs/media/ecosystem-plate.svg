@@ -79,7 +79,7 @@
   <text x="62.0" y="235" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.2" fill="#4A4F58">buildc 2.0.0 + port + Debuild</text>
   <line x1="62.0" y1="248" x2="252.0" y2="248" stroke="#13161B" stroke-width="0.9" stroke-opacity="0.22"/>
   <rect x="62.0" y="264" width="4" height="4" fill="#D97706"/>
-  <text x="73.0" y="270" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#13161B">Systems language &amp; compiler</text>
+  <text x="73.0" y="270" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#13161B">Self-hosted BuildLang 2.0.0</text>
   <rect x="62.0" y="287" width="4" height="4" fill="#D97706"/>
   <text x="73.0" y="293" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#13161B">12-language source migration</text>
   <rect x="62.0" y="310" width="4" height="4" fill="#D97706"/>
