@@ -117,8 +117,7 @@ pub(crate) fn cmd_bench(
     }
 
     // Compile in release mode (with optional --superopt) into a temporary directory.
-    let compiled =
-        crate::compile_program_to_exe(file, StdioMode::Native, None, 3, superopt, None)?;
+    let compiled = crate::compile_program_to_exe(file, StdioMode::Native, None, 3, superopt, None)?;
     let _guard = TempDirGuard(compiled.temp_dir);
 
     let bin_bytes = std::fs::read(&compiled.exe_file).map_err(|e| {

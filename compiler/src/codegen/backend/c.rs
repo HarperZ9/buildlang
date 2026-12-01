@@ -26,8 +26,8 @@ mod aggregates;
 mod array_params;
 mod globals;
 mod header;
-pub(crate) mod lowlevel;
 mod int_range;
+pub(crate) mod lowlevel;
 mod parallel;
 mod places;
 mod vec_hoist;
@@ -70,8 +70,10 @@ pub struct CBackend {
     /// elimination of redundant arithmetic overflow/div-by-zero checks.
     opt_level: u8,
     /// Module-wide proven-safe integer ops (`fn_name -> (block_id, stmt_idx) -> SafeOp`).
-    module_safe_ops:
-        std::collections::HashMap<String, std::collections::HashMap<(u32, usize), int_range::SafeOp>>,
+    module_safe_ops: std::collections::HashMap<
+        String,
+        std::collections::HashMap<(u32, usize), int_range::SafeOp>,
+    >,
     /// Proven-safe integer ops for the current function (`(block_id, stmt_idx) -> SafeOp`).
     current_safe_ops: std::collections::HashMap<(u32, usize), int_range::SafeOp>,
     /// Proven-safe lowering for the statement currently being emitted.

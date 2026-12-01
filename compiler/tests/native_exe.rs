@@ -56,9 +56,19 @@ fn result(out: &Output) -> (String, Option<i32>) {
 }
 
 fn run_exe(exe: &Path) -> Output {
-    Command::new(exe)
-        .output()
-        .unwrap_or_else(|e| panic!("could not start {}: {e}", exe.display()))
+    // On Linux, a concurrent test thread calling fork/exec can briefly hold a
+    // duplicated writable fd to a freshly written executable, producing ETXTBSY
+    // (os error 26) until the child completes execve. Retry briefly on ETXTBSY.
+    for attempt in 0..10 {
+        match Command::new(exe).output() {
+            Ok(out) => return out,
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 9 => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => panic!("could not start {}: {e}", exe.display()),
+        }
+    }
+    unreachable!()
 }
 
 /// `buildc run` through the C backend, or None when no C toolchain works here.

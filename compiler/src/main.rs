@@ -9361,8 +9361,14 @@ fn cmd_run(
     // invariant, seal, and write.
     let Some(receipt_path) = emit_receipt else {
         // No receipt: compile, then run with inherited stdout via `.status()`.
-        let CompiledProgram { temp_dir, exe_file } =
-            compile_program_to_exe(file, stdio_mode, None, if release { 3 } else { 0 }, superopt, emit_cert)?;
+        let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe(
+            file,
+            stdio_mode,
+            None,
+            if release { 3 } else { 0 },
+            superopt,
+            emit_cert,
+        )?;
         let status = {
             let mut run_cmd = std::process::Command::new(&exe_file);
             run_cmd.args(args);
@@ -11850,14 +11856,8 @@ fn cmd_compile(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         }) {
-            let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe(
-                input,
-                stdio_mode,
-                None,
-                opt_level,
-                superopt,
-                emit_cert,
-            )?;
+            let CompiledProgram { temp_dir, exe_file } =
+                compile_program_to_exe(input, stdio_mode, None, opt_level, superopt, emit_cert)?;
             let copied = std::fs::copy(&exe_file, dest);
             let _ = std::fs::remove_dir_all(&temp_dir);
             copied.map_err(|e| {

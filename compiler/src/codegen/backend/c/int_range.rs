@@ -361,10 +361,13 @@ fn eval_binop(
         }
         BinOp::Div => {
             let div_nonzero = r.lo > 0 || r.hi < 0;
-            let no_min_neg1 =
-                !signed || !(l.lo <= bounds.lo && r.lo <= -1 && r.hi >= -1);
+            let no_min_neg1 = !signed || !(l.lo <= bounds.lo && r.lo <= -1 && r.hi >= -1);
             let safe = if div_nonzero && no_min_neg1 {
-                if signed && l.lo >= 0 && r.lo == r.hi && r.lo > 0 && (r.lo as u128).is_power_of_two()
+                if signed
+                    && l.lo >= 0
+                    && r.lo == r.hi
+                    && r.lo > 0
+                    && (r.lo as u128).is_power_of_two()
                 {
                     let shift = (r.lo as u128).trailing_zeros();
                     if shift < int_bit_width(size) {
@@ -389,8 +392,7 @@ fn eval_binop(
         }
         BinOp::Rem => {
             let div_nonzero = r.lo > 0 || r.hi < 0;
-            let no_min_neg1 =
-                !signed || !(l.lo <= bounds.lo && r.lo <= -1 && r.hi >= -1);
+            let no_min_neg1 = !signed || !(l.lo <= bounds.lo && r.lo <= -1 && r.hi >= -1);
             let safe = if div_nonzero && no_min_neg1 {
                 if signed && l.lo >= 0 && r.lo == r.hi && r.lo > 0 {
                     Some(SafeOp::UnsignedConstRem(r.lo as u128))
@@ -505,10 +507,24 @@ fn cmp_facts(
                 if let Some(hi) = rv.hi.checked_sub(1) {
                     push_ref(&mut t_refs, *lid, Interval { lo: i128::MIN, hi });
                 }
-                push_ref(&mut f_refs, *lid, Interval { lo: rv.lo, hi: i128::MAX });
+                push_ref(
+                    &mut f_refs,
+                    *lid,
+                    Interval {
+                        lo: rv.lo,
+                        hi: i128::MAX,
+                    },
+                );
             }
             BinOp::Le => {
-                push_ref(&mut t_refs, *lid, Interval { lo: i128::MIN, hi: rv.hi });
+                push_ref(
+                    &mut t_refs,
+                    *lid,
+                    Interval {
+                        lo: i128::MIN,
+                        hi: rv.hi,
+                    },
+                );
                 if let Some(lo) = rv.lo.checked_add(1) {
                     push_ref(&mut f_refs, *lid, Interval { lo, hi: i128::MAX });
                 }
@@ -517,10 +533,24 @@ fn cmp_facts(
                 if let Some(lo) = rv.lo.checked_add(1) {
                     push_ref(&mut t_refs, *lid, Interval { lo, hi: i128::MAX });
                 }
-                push_ref(&mut f_refs, *lid, Interval { lo: i128::MIN, hi: rv.hi });
+                push_ref(
+                    &mut f_refs,
+                    *lid,
+                    Interval {
+                        lo: i128::MIN,
+                        hi: rv.hi,
+                    },
+                );
             }
             BinOp::Ge => {
-                push_ref(&mut t_refs, *lid, Interval { lo: rv.lo, hi: i128::MAX });
+                push_ref(
+                    &mut t_refs,
+                    *lid,
+                    Interval {
+                        lo: rv.lo,
+                        hi: i128::MAX,
+                    },
+                );
                 if let Some(hi) = rv.hi.checked_sub(1) {
                     push_ref(&mut f_refs, *lid, Interval { lo: i128::MIN, hi });
                 }
@@ -540,10 +570,24 @@ fn cmp_facts(
                 if let Some(lo) = lv.lo.checked_add(1) {
                     push_ref(&mut t_refs, *rid, Interval { lo, hi: i128::MAX });
                 }
-                push_ref(&mut f_refs, *rid, Interval { lo: i128::MIN, hi: lv.hi });
+                push_ref(
+                    &mut f_refs,
+                    *rid,
+                    Interval {
+                        lo: i128::MIN,
+                        hi: lv.hi,
+                    },
+                );
             }
             BinOp::Le => {
-                push_ref(&mut t_refs, *rid, Interval { lo: lv.lo, hi: i128::MAX });
+                push_ref(
+                    &mut t_refs,
+                    *rid,
+                    Interval {
+                        lo: lv.lo,
+                        hi: i128::MAX,
+                    },
+                );
                 if let Some(hi) = lv.hi.checked_sub(1) {
                     push_ref(&mut f_refs, *rid, Interval { lo: i128::MIN, hi });
                 }
@@ -552,10 +596,24 @@ fn cmp_facts(
                 if let Some(hi) = lv.hi.checked_sub(1) {
                     push_ref(&mut t_refs, *rid, Interval { lo: i128::MIN, hi });
                 }
-                push_ref(&mut f_refs, *rid, Interval { lo: lv.lo, hi: i128::MAX });
+                push_ref(
+                    &mut f_refs,
+                    *rid,
+                    Interval {
+                        lo: lv.lo,
+                        hi: i128::MAX,
+                    },
+                );
             }
             BinOp::Ge => {
-                push_ref(&mut t_refs, *rid, Interval { lo: i128::MIN, hi: lv.hi });
+                push_ref(
+                    &mut t_refs,
+                    *rid,
+                    Interval {
+                        lo: i128::MIN,
+                        hi: lv.hi,
+                    },
+                );
                 if let Some(lo) = lv.lo.checked_add(1) {
                     push_ref(&mut f_refs, *rid, Interval { lo, hi: i128::MAX });
                 }
@@ -648,7 +706,12 @@ fn step_stmt(
     };
 
     let (next_iv, safe_op) = match value {
-        MirRValue::Use(v) => (eval_value(v, state, tops).unwrap_or(dest_top).clamp(dest_top), None),
+        MirRValue::Use(v) => (
+            eval_value(v, state, tops)
+                .unwrap_or(dest_top)
+                .clamp(dest_top),
+            None,
+        ),
         MirRValue::BinaryOp { op, left, right } => {
             if let Some((sz, signed)) = preferred_int_ty(left, right, func) {
                 if let (Some(bounds), Some(lv), Some(rv)) = (
@@ -925,8 +988,12 @@ fn analyze_function_with(
                         .get(id)
                         .cloned()
                         .unwrap_or_else(|| (BoolFact::top(), BoolFact::top())),
-                    MirValue::Const(MirConst::Bool(true)) => (BoolFact::top(), BoolFact::Impossible),
-                    MirValue::Const(MirConst::Bool(false)) => (BoolFact::Impossible, BoolFact::top()),
+                    MirValue::Const(MirConst::Bool(true)) => {
+                        (BoolFact::top(), BoolFact::Impossible)
+                    }
+                    MirValue::Const(MirConst::Bool(false)) => {
+                        (BoolFact::Impossible, BoolFact::top())
+                    }
                     _ => (BoolFact::top(), BoolFact::top()),
                 };
                 let mut t_state = state.clone();
@@ -1026,10 +1093,8 @@ fn analyze_function_with(
                 func: callee, args, ..
             }) => {
                 if let Some(name) = callee_fn_name(callee) {
-                    let arg_ivs: Vec<Option<Interval>> = args
-                        .iter()
-                        .map(|a| eval_value(a, &state, &tops))
-                        .collect();
+                    let arg_ivs: Vec<Option<Interval>> =
+                        args.iter().map(|a| eval_value(a, &state, &tops)).collect();
                     calls.push((name.to_string(), arg_ivs));
                 }
             }
@@ -1100,9 +1165,7 @@ fn collect_addr_taken_fns(module: &MirModule) -> HashSet<String> {
 
 /// Sound module-wide interval analysis with inter-procedural parameter and return summaries
 /// for module-closed internal functions.
-pub(super) fn analyze_module(
-    module: &MirModule,
-) -> HashMap<String, HashMap<(u32, usize), SafeOp>> {
+pub(super) fn analyze_module(module: &MirModule) -> HashMap<String, HashMap<(u32, usize), SafeOp>> {
     let addr_taken = collect_addr_taken_fns(module);
     let closed_fns: HashSet<String> = module
         .functions
