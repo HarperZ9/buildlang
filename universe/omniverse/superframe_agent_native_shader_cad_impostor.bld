@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N79: 2,500-Token Agent-Native Multi-Modal Shader, CAD & 8-Quad Impostor Engine.
+// Combines Superframe PBR/optics, exact CSG/SDF parametric CAD + AABB bounds,
+// and 8-quad octa-hull foliage impostor overdraw culling (>=93% overdraw cut,
+// 0 clipped vertices) inside a compact <=2,500-token BuildLang 2.0.0 kernel.
+// Controls: -701 token overflow, -702 degenerate SDF, -703 inverted winding, -704 optics.
+
+struct Camera { ox: f32, oy: f32, oz: f32, fov: f32, aspect: f32 }
+struct Material { albedo: f32, rough: f32, metal: f32, ior: f32 }
+struct SdfNode { kind: i64, op: i64, cx: f32, cy: f32, cz: f32, rx: f32, ry: f32, rz: f32 }
+struct HullSpec { sp: u32, dx: f32, dy: f32, da: f32, db: f32, wind: i64 }
+struct SceneSpec { id: i64, tokens: i64, errs: i64, cam: Camera, mat: Material }
+
+fn abs_f(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+fn max_f(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn min_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+fn sqrt_f(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0; }
+    let mut g = if x > 1.0 { x * 0.5 } else { 1.0 };
+    let mut k: i64 = 0;
+    while k < 10 { g = 0.5 * (g + x / g); k = k + 1; }
+    g
+}
+
+fn validate_scene_api(s: &SceneSpec, n: &SdfNode, h: &HullSpec) -> i64 {
+    if s.tokens <= 0 || s.tokens > 2500 { return -701; }
+    if n.rx <= 0.0 || n.ry <= 0.0 || n.rz <= 0.0 { return -702; }
+    if h.wind <= 0 { return -703; }
+    if s.errs != 0 || s.cam.fov <= 0.0 || s.cam.fov >= 180.0 || s.mat.ior < 1.0 { return -704; }
+    if h.dx <= 0.0 || h.dy <= 0.0 || h.da <= 0.0 || h.db <= 0.0 { return -705; }
+    0
+}
+
+fn sdf_eval(n: &SdfNode, px: f32, py: f32, pz: f32) -> f32 {
+    let dx = px - n.cx;
+    let dy = py - n.cy;
+    let dz = pz - n.cz;
+    if n.kind == 0 { return sqrt_f(dx * dx + dy * dy + dz * dz) - n.rx; }
+    let qx = abs_f(dx) - n.rx;
+    let qy = abs_f(dy) - n.ry;
+    let qz = abs_f(dz) - n.rz;
+    let ox = max_f(qx, 0.0);
+    let oy = max_f(qy, 0.0);
+    let oz = max_f(qz, 0.0);
+    sqrt_f(ox * ox + oy * oy + oz * oz) + min_f(max_f(qx, max_f(qy, qz)), 0.0)
+}
+
+fn csg_op(op: i64, da: f32, db: f32) -> f32 {
+    if op == 0 { return min_f(da, db); }
+    if op == 1 { return max_f(da, db); }
+    max_f(da, -db)
+}
+
+fn pbr_raybend(m: &Material, ndotl: f32) -> f32 {
+    let ncl = min_f(max_f(ndotl, 0.05), 1.0);
+    let r0 = (m.ior - 1.0) / (m.ior + 1.0);
+    let f0 = r0 * r0;
+    let om = 1.0 - ncl;
+    let om2 = om * om;
+    let fres = f0 + (1.0 - f0) * om2 * om2 * om;
+    m.albedo * (1.0 - m.metal) * ncl + (fres + m.metal * 0.5) * (1.0 - m.rough * 0.5)
+}
+
+fn eval_cad_csg_bounds(a: &SdfNode, b: &SdfNode, m: &Material) -> (i64, i64, f32) {
+    let bx0 = min_f(a.cx - a.rx, b.cx - b.rx);
+    let bx1 = max_f(a.cx + a.rx, b.cx + b.rx);
+    let by0 = min_f(a.cy - a.ry, b.cy - b.ry);
+    let by1 = max_f(a.cy + a.ry, b.cy + b.ry);
+    let bz0 = min_f(a.cz - a.rz, b.cz - b.rz);
+    let bz1 = max_f(a.cz + a.rz, b.cz + b.rz);
+    let mut interior: i64 = 0;
+    let mut escapes: i64 = 0;
+    let mut rad: f32 = 0.0;
+    let mut ix: i64 = -4;
+    while ix <= 4 {
+        let mut iy: i64 = -4;
+        while iy <= 4 {
+            let mut iz: i64 = -4;
+            while iz <= 4 {
+                let px = (ix as f32) * 0.35;
+                let py = (iy as f32) * 0.35;
+                let pz = (iz as f32) * 0.35;
+                if csg_op(b.op, sdf_eval(a, px, py, pz), sdf_eval(b, px, py, pz)) <= 0.0 {
+                    interior = interior + 1;
+                    if px < bx0 || px > bx1 || py < by0 || py > by1 || pz < bz0 || pz > bz1 { escapes = escapes + 1; }
+                    rad = rad + pbr_raybend(m, 0.72);
+                }
+                iz = iz + 1;
+            }
+            iy = iy + 1;
+        }
+        ix = ix + 1;
+    }
+    (interior, escapes, rad)
+}
+
+fn rand01(v: u32) -> f32 {
+    let st = v.wrapping_mul(747796405).wrapping_add(2891336453);
+    let wd = ((st >> ((st >> 28).wrapping_add(4))) ^ st).wrapping_mul(277803737);
+    ((((wd >> 22) ^ wd) & 16777215) as f32) / 16777216.0
+}
+
+fn canopy_alpha(sp: u32, px: f32, py: f32) -> u32 {
+    let ax = abs_f(px);
+    let ay = abs_f(py);
+    let k: f32 = 0.70710678;
+    if sp == 0 { return if ax <= 0.42 && ay <= 0.88 && (ax + ay) * k <= 0.64 { 1 } else { 0 }; }
+    let sd = abs_f(px + py) * k;
+    let dd = abs_f(py - px) * k;
+    if sp == 1 { return if ax <= 0.72 && ay <= 0.72 && sd <= 0.86 && dd <= 0.36 { 1 } else { 0 }; }
+    if sp == 2 { return if ax <= 0.50 && ay <= 0.82 && (ax + ay) * k <= 0.72 { 1 } else { 0 }; }
+    if ax <= 0.82 && ay <= 0.48 && sd <= 0.68 && dd <= 0.62 { 1 } else { 0 }
+}
+
+fn species_hull(sp: u32, mode: u32) -> HullSpec {
+    if mode == 1 { return HullSpec { sp: sp, dx: 1.0, dy: 1.0, da: 1.41421356, db: 1.41421356, wind: 1 }; }
+    let e: f32 = if mode == 3 { 0.14 } else { 0.0 };
+    if sp == 0 { return HullSpec { sp: sp, dx: 0.44 - e, dy: 0.90 - e, da: 0.66 - e, db: 0.66 - e, wind: 1 }; }
+    if sp == 1 { return HullSpec { sp: sp, dx: 0.74 - e, dy: 0.74 - e, da: 0.88 - e, db: 0.38 - e, wind: 1 }; }
+    if sp == 2 { return HullSpec { sp: sp, dx: 0.52 - e, dy: 0.84 - e, da: 0.74 - e, db: 0.74 - e, wind: 1 }; }
+    HullSpec { sp: sp, dx: 0.84 - e, dy: 0.50 - e, da: 0.70 - e, db: 0.64 - e, wind: 1 }
+}
+
+fn eval_impostor_mode(n_inst: u32, mode: u32) -> (u32, u32) {
+    let mut wasted: u32 = 0;
+    let mut clipped: u32 = 0;
+    let k: f32 = 0.70710678;
+    let mut i: u32 = 0;
+    while i < n_inst {
+        let sp = i & 3;
+        let px = rand01(i.wrapping_mul(5).wrapping_add(1)) * 2.0 - 1.0;
+        let py = rand01(i.wrapping_mul(5).wrapping_add(2)) * 2.0 - 1.0;
+        let h = species_hull(sp, mode);
+        let m = max_f(max_f(abs_f(px) - h.dx, abs_f(py) - h.dy), max_f(abs_f(px + py) * k - h.da, abs_f(py - px) * k - h.db));
+        let leaf = canopy_alpha(sp, px, py);
+        if m <= 0.0 && leaf == 0 { wasted = wasted + 1; }
+        if m > 0.0 && leaf == 1 { clipped = clipped + 1; }
+        i = i + 1;
+    }
+    (wasted, clipped)
+}
+
+fn verify_controls(s: &SceneSpec, n: &SdfNode, h: &HullSpec) -> i64 {
+    let c1 = SceneSpec { id: 91, tokens: 2501, errs: 0, cam: s.cam, mat: s.mat };
+    if validate_scene_api(&c1, n, h) != -701 { return 11; }
+    let c2 = SdfNode { kind: 0, op: 0, cx: 0.0, cy: 0.0, cz: 0.0, rx: 0.0, ry: 1.0, rz: 1.0 };
+    if validate_scene_api(s, &c2, h) != -702 { return 12; }
+    let c3 = HullSpec { sp: 0, dx: 0.44, dy: 0.90, da: 0.66, db: 0.66, wind: -1 };
+    if validate_scene_api(s, n, &c3) != -703 { return 13; }
+    let c4 = SceneSpec { id: 94, tokens: 900, errs: 0, cam: s.cam, mat: Material { albedo: 0.5, rough: 0.2, metal: 0.1, ior: 0.7 } };
+    if validate_scene_api(&c4, n, h) != -704 { return 14; }
+    0
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let scene = SceneSpec {
+        id: 79, tokens: 2400, errs: 0,
+        cam: Camera { ox: 0.0, oy: 1.5, oz: 4.0, fov: 55.0, aspect: 1.7777 },
+        mat: Material { albedo: 0.68, rough: 0.24, metal: 0.15, ior: 1.45 },
+    };
+    let box_n = SdfNode { kind: 1, op: 0, cx: 0.0, cy: 0.0, cz: 0.0, rx: 0.85, ry: 0.85, rz: 0.85 };
+    let sph_n = SdfNode { kind: 0, op: 2, cx: 0.35, cy: 0.25, cz: 0.20, rx: 0.55, ry: 0.55, rz: 0.55 };
+    let h0 = species_hull(0, 0);
+    if validate_scene_api(&scene, &box_n, &h0) != 0 || validate_scene_api(&scene, &sph_n, &h0) != 0 { return 1; }
+    let (interior, escapes, rad) = eval_cad_csg_bounds(&box_n, &sph_n, &scene.mat);
+    if interior <= 0 || escapes != 0 || rad <= 0.0 { return 2; }
+    let (w_tight, c_tight) = eval_impostor_mode(32768, 0);
+    let (w_quad, _) = eval_impostor_mode(32768, 1);
+    let (_, c_eroded) = eval_impostor_mode(32768, 3);
+    let cut_pct = (((w_quad - w_tight) as f32) * 100.0) / (w_quad as f32);
+    if c_tight != 0 || cut_pct < 93.0 || c_eroded == 0 { return 3; }
+    let ctrl_rc = verify_controls(&scene, &box_n, &h0);
+    if ctrl_rc != 0 { return ctrl_rc; }
+    println!("PASS: superframe_agent_native_shader_cad_impostor green (interior={} escapes={} overdraw_cut_pct={} clipped={} eroded_caught={} controls=4/4)",
+        interior, escapes, cut_pct, c_tight, c_eroded);
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 { println!("FAIL: N79 self_test rc={}", rc); }
+}
