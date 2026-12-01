@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// Antigravity Downloads + Desktop Hot Signal Query & Index Kernel (BuildLang 2.0.0)
+// Provides deterministic FNV-1a-64 pointer hashing, deduplication byte conservation,
+// 4-drive free-space floor enforcement, semantic signal scoring, and inverted-index
+// query ranking for C:/dev/state/antigravity-bdb/downloads_hot_signal.qdb.
+
+fn fnv1a_byte(h: i64, b: i64) -> i64 {
+    let x = h ^ b;
+    let p: i64 = 1099511628211;
+    x.wrapping_mul(p)
+}
+
+fn fnv1a_bytes(xs: &Vec<i64>) -> i64 {
+    let mut h: i64 = -3750763034362895579;
+    let mut i: i64 = 0;
+    let n = xs.len() as i64;
+    while i < n {
+        h = fnv1a_byte(h, xs[i as usize] & 255);
+        i = i + 1;
+    }
+    h
+}
+
+fn verify_dedup_conservation(total_bytes: i64, unique_bytes: i64, dup_bytes: i64) -> bool {
+    if total_bytes < 0 || unique_bytes < 0 || dup_bytes < 0 {
+        return false;
+    }
+    unique_bytes + dup_bytes == total_bytes
+}
+
+fn verify_vault_pack(raw_bytes: i64, compressed_bytes: i64, verified: i64) -> bool {
+    if raw_bytes < 0 || compressed_bytes < 0 || verified != 1 {
+        return false;
+    }
+    if raw_bytes == 0 {
+        return compressed_bytes >= 0;
+    }
+    compressed_bytes > 0
+}
+
+// Enforce 4-drive free-space floors in basis points (10000 = 100.00%):
+// C: >= 2000 bps (20.00%), D:/E:/H: >= 1200 bps (12.00%).
+fn verify_drive_floors(c_bps: i64, d_bps: i64, e_bps: i64, h_bps: i64) -> bool {
+    c_bps >= 2000 && d_bps >= 1200 && e_bps >= 1200 && h_bps >= 1200
+}
+
+// Compute semantic signal score (q10 scale, 0..2500) for BuildDB terms indexing.
+// modality_code: 1=code/shader/lut, 2=document/data, 3=config, 4=media, 5=archive/installer, 0=other
+fn score_signal_q10(modality_code: i64, is_active_live: i64, has_urls: i64, has_comments: i64) -> i64 {
+    let mut base: i64 = 300;
+    if modality_code == 1 {
+        base = 820;
+    } else if modality_code == 2 {
+        base = 640;
+    } else if modality_code == 3 {
+        base = 520;
+    } else if modality_code == 4 {
+        base = 440;
+    } else if modality_code == 5 {
+        base = 380;
+    }
+    if is_active_live == 1 {
+        base = base + 250;
+    }
+    if has_urls == 1 {
+        base = base + 90;
+    }
+    if has_comments == 1 {
+        base = base + 60;
+    }
+    if base > 2500 {
+        return 2500;
+    }
+    base
+}
+
+// Compute compression ratio in basis points (10000 = 1.00x, 25000 = 2.50x).
+fn compression_ratio_bps(raw_bytes: i64, compressed_bytes: i64) -> i64 {
+    if raw_bytes <= 0 || compressed_bytes <= 0 {
+        return 0;
+    }
+    (raw_bytes * 10000) / compressed_bytes
+}
+
+// Deterministic inverted-index query accumulator: returns max-scoring doc_id from postings.
+fn query_top_hit(doc_ids: &Vec<i64>, weights: &Vec<i64>) -> i64 {
+    let n = doc_ids.len() as i64;
+    if n == 0 || n != (weights.len() as i64) {
+        return -1;
+    }
+    let mut best_id: i64 = doc_ids[0];
+    let mut best_w: i64 = weights[0];
+    let mut i: i64 = 1;
+    while i < n {
+        let w = weights[i as usize];
+        let id = doc_ids[i as usize];
+        if w > best_w || (w == best_w && id < best_id) {
+            best_w = w;
+            best_id = id;
+        }
+        i = i + 1;
+    }
+    best_id
+}
+
+fn main() ~ Console {
+    let mut failures: i64 = 0;
+
+    // Test 1: canonical FNV-1a-64 over "qdb" [113, 100, 98]
+    let mut tag: Vec<i64> = Vec::new();
+    tag.push(113);
+    tag.push(100);
+    tag.push(98);
+    let h1 = fnv1a_bytes(&tag);
+    let mut tag_flip: Vec<i64> = Vec::new();
+    tag_flip.push(113);
+    tag_flip.push(100);
+    tag_flip.push(99);
+    let h2 = fnv1a_bytes(&tag_flip);
+    if h1 == h2 {
+        println!("FAIL fnv1a_collision");
+        failures = failures + 1;
+    }
+
+    // Test 2: deduplication byte conservation + planted imbalance rejection
+    if !verify_dedup_conservation(136671100000, 128000000000, 8671100000) {
+        println!("FAIL dedup_conservation_valid");
+        failures = failures + 1;
+    }
+    if verify_dedup_conservation(136671100000, 128000000000, 8671100001) {
+        println!("FAIL planted_dedup_imbalance");
+        failures = failures + 1;
+    }
+
+    // Test 3: vault verification gate rejects unverified packs
+    if !verify_vault_pack(31290000000, 21500000000, 1) {
+        println!("FAIL vault_pack_valid");
+        failures = failures + 1;
+    }
+    if verify_vault_pack(31290000000, 21500000000, 0) {
+        println!("FAIL unverified_vault_pack_not_rejected");
+        failures = failures + 1;
+    }
+
+    // Test 4: 4-drive free-space floor enforcement + planted floor violation
+    if !verify_drive_floors(2875, 7103, 1290, 2093) {
+        println!("FAIL drive_floors_valid");
+        failures = failures + 1;
+    }
+    if verify_drive_floors(1999, 7103, 1290, 2093) {
+        println!("FAIL planted_c_floor_violation");
+        failures = failures + 1;
+    }
+    if verify_drive_floors(2875, 7103, 1199, 2093) {
+        println!("FAIL planted_e_floor_violation");
+        failures = failures + 1;
+    }
+
+    // Test 5: semantic signal scoring monotonic for live + shader + urls
+    let s_live_shader = score_signal_q10(1, 1, 1, 1);
+    let s_archive = score_signal_q10(5, 0, 0, 0);
+    if s_live_shader <= s_archive || s_live_shader != 1220 {
+        println!("FAIL signal_score got {}", s_live_shader);
+        failures = failures + 1;
+    }
+
+    // Test 6: compression ratio basis points (30 GB raw / 20 GB zstd = 15000 bps = 1.50x)
+    let ratio = compression_ratio_bps(30000000000, 20000000000);
+    if ratio != 15000 {
+        println!("FAIL compression_ratio_bps got {}", ratio);
+        failures = failures + 1;
+    }
+
+    // Test 7: deterministic inverted-index top hit selection
+    let mut ids: Vec<i64> = Vec::new();
+    ids.push(4201);
+    ids.push(1088);
+    ids.push(9912);
+    let mut ws: Vec<i64> = Vec::new();
+    ws.push(640);
+    ws.push(1220);
+    ws.push(1220);
+    let top_id = query_top_hit(&ids, &ws);
+    if top_id != 1088 {
+        println!("FAIL query_top_hit got {}", top_id);
+        failures = failures + 1;
+    }
+
+    if failures == 0 {
+        println!(
+            "DOWNLOADS_SIGNAL_QUERY PASS checks=7 failures=0 fnv1a_qdb={} top_hit={} ratio_bps={}",
+            h1, top_id, ratio
+        );
+    } else {
+        println!("DOWNLOADS_SIGNAL_QUERY FAIL failures={}", failures);
+    }
+}

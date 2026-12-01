@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //
 // port/universal/multi_lang_lift.bld: Pure-BuildLang unified multi-language lifter.
-// Supports: js | rs | zig | go | rb | spvasm -> BuildLang (.bld)
-// Handles typed/untyped functions, local variables, arithmetic, while/for loops, if/else,
-// returns, print -> Console effect, SPIR-V SSA compute kernels, and exact line-numbered refusals.
+// Supports: js | rs | zig | go | rb | spvasm | cpp | ts | shader | lua -> BuildLang (.bld)
+// Handles typed/untyped functions, local variables, structs/interfaces, arithmetic, while/for loops,
+// if/else, returns, print -> Console effect, SPIR-V SSA compute kernels, HLSL/GLSL/WGSL pure
+// compute shaders, and exact line-numbered refusals.
 // Exit status: 0 written, 2 refused (line-numbered constructs, nothing written), 1 bad arguments.
 
 fn split_lines(src: String, out: Vec<String>) {
@@ -108,6 +109,47 @@ fn check_refusal(lang: String, line: String) -> String {
         if line.contains("OpImageSample") { return "SPIR-V texture sampler op"; }
         if line.contains("OpAtomic") { return "SPIR-V cross-lane atomic op"; }
         if line.contains("OpRayQuery") { return "SPIR-V ray query hardware op"; }
+    } else if lang == "cpp" {
+        if line.contains("reinterpret_cast") { return "C++ reinterpret_cast raw type punning"; }
+        if line.contains("malloc(") || line.contains("free(") { return "C++ raw heap malloc/free"; }
+        if line.contains("asm(") || line.contains("__asm") { return "C++ inline assembly"; }
+        if line.contains("->") { return "C++ raw pointer dereference"; }
+        if line.contains("int*") || line.contains("int *") || line.contains("int64_t*") || line.contains("int64_t *")
+            || line.contains("void*") || line.contains("void *") || line.contains("char*") || line.contains("char *")
+            || line.contains("*(ptr") || line.contains("*ptr") {
+            return "C++ raw pointer type or arithmetic";
+        }
+    } else if lang == "ts" {
+        if line.contains(": any") || line.contains("as any") || line.contains("<any>") { return "TypeScript unsound any type"; }
+        if line.contains("eval(") { return "TypeScript dynamic eval()"; }
+        if line.contains("new Function") { return "TypeScript dynamic Function()"; }
+        if line.contains("new Proxy") { return "TypeScript Proxy metaprogramming"; }
+        if line.starts_with("async ") { return "TypeScript async/Promise runtime"; }
+    } else if lang == "shader" {
+        if line.contains("Texture2D") || line.contains("Texture3D") || line.contains("sampler2D")
+            || line.contains("texture_2d") || line.contains("tex2D(") || line.contains("texture(")
+            || line.contains("textureSample(") {
+            return "shader unbound texture sampler op";
+        }
+        if line.contains("InterlockedAdd") || line.contains("Interlocked") || line.contains("atomicAdd")
+            || line.contains("atomicExchange") || line.contains("atomicStore") {
+            return "shader cross-lane atomic side-effect";
+        }
+        if line.contains("imageStore") || line.contains("storageBarrier") || line.contains("workgroupBarrier")
+            || line.contains("GroupMemoryBarrier") {
+            return "shader memory barrier or UAV side-effect";
+        }
+    } else if lang == "lua" {
+        if line.contains("loadstring(") || line.contains("load(") || line.contains("dofile(") {
+            return "Lua dynamic loadstring/load";
+        }
+        if line.contains("setmetatable(") || line.contains("getmetatable(") {
+            return "Lua metatable dynamic dispatch";
+        }
+        if line.contains("os.execute(") || line.contains("io.popen(") {
+            return "Lua ambient OS shell escape";
+        }
+        if line.contains("debug.") { return "Lua debug VM reflection"; }
     }
     return "";
 }
@@ -465,13 +507,855 @@ fn lift_imperative(lang: String, lines: Vec<String>, out: Vec<String>) -> i32 ~ 
     return refused;
 }
 
+fn replace_all(s: String, from: String, to: String) -> String {
+    let flen: usize = from.len();
+    if flen == 0 || flen > s.len() { return s; }
+    let mut res: String = String::new();
+    let mut i: usize = 0;
+    let n: usize = s.len();
+    while i < n {
+        if i + flen <= n && s.substring(i, flen) == from {
+            res = res + to;
+            i = i + flen;
+        } else {
+            res = res + s.substring(i, 1);
+            i = i + 1;
+        }
+    }
+    return res;
+}
+
+fn split_sep(s: String, sep: u8, out: Vec<String>) {
+    let b = s.as_bytes();
+    let n: usize = s.len();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if b[i] == sep {
+            let part: String = s.substring(start, i - start).trim();
+            if part != "" { out.push(part); }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if start < n {
+        let part: String = s.substring(start, n - start).trim();
+        if part != "" { out.push(part); }
+    }
+}
+
+fn normalize_step(raw: String) -> String {
+    let s: String = strip_trailing_semi(raw);
+    if s.ends_with("++") && s.len() > 2 {
+        let v: String = s.substring(0, s.len() - 2).trim();
+        return v + " = " + v + " + 1";
+    }
+    if s.ends_with("--") && s.len() > 2 {
+        let v: String = s.substring(0, s.len() - 2).trim();
+        return v + " = " + v + " - 1";
+    }
+    if s.contains("+=") {
+        let p: i32 = find_char(s, 43);
+        if p > 0 {
+            let lhs: String = s.substring(0, p as usize).trim();
+            let rhs: String = s.substring((p as usize) + 2, s.len() - (p as usize) - 2).trim();
+            return lhs + " = " + lhs + " + " + rhs;
+        }
+    }
+    if s.contains("-=") {
+        let p: i32 = find_char(s, 45);
+        if p > 0 {
+            let lhs: String = s.substring(0, p as usize).trim();
+            let rhs: String = s.substring((p as usize) + 2, s.len() - (p as usize) - 2).trim();
+            return lhs + " = " + lhs + " - " + rhs;
+        }
+    }
+    return s;
+}
+
+fn stack_push(stk: Vec<String>, sp: usize, val: String) -> usize {
+    if sp < stk.len() {
+        stk[sp] = val;
+    } else {
+        stk.push(val);
+    }
+    return sp + 1;
+}
+
+fn map_named_type(ty: String, structs: Vec<String>) -> String {
+    let t: String = ty.trim();
+    if t == "double" || t == "float" || t == "f32" || t == "f64" { return "f64"; }
+    if t == "bool" || t == "boolean" { return "bool"; }
+    if t == "float3" || t == "vec3" || t == "vec3<f32>" || t == "Vec3" { return "Vec3"; }
+    if vec_has(structs, t) { return t; }
+    return "i64";
+}
+
+fn format_cpp_params(raw_params: String, structs: Vec<String>) -> String {
+    let parts: Vec<String> = Vec::new();
+    split_csv(raw_params, parts);
+    let mut res: String = String::new();
+    let mut i: usize = 0;
+    while i < parts.len() {
+        let mut p: String = parts[i].trim();
+        if p.starts_with("const ") { p = p.substring(6, p.len() - 6).trim(); }
+        let ws: Vec<String> = Vec::new();
+        split_ws(p, ws);
+        if ws.len() >= 2 {
+            let pname: String = ws[ws.len() - 1];
+            let pty: String = map_named_type(ws[0], structs);
+            if i > 0 { res = res + ", "; }
+            res = res + pname + ": " + pty;
+        }
+        i = i + 1;
+    }
+    return res;
+}
+
+fn rewrite_cpp_init(rhs: String) -> String {
+    if !rhs.contains("{") || !rhs.contains(".") { return rhs; }
+    let b = rhs.as_bytes();
+    let n: usize = rhs.len();
+    let mut res: String = String::new();
+    let mut i: usize = 0;
+    while i < n {
+        if b[i] == 46 {
+            let mut j: usize = i + 1;
+            while j < n && b[j] != 32 && b[j] != 61 && b[j] != 44 && b[j] != 125 { j = j + 1; }
+            let mut k: usize = j;
+            while k < n && b[k] == 32 { k = k + 1; }
+            if k < n && b[k] == 61 && j > i + 1 {
+                res = res + rhs.substring(i + 1, j - i - 1) + ":";
+                i = k + 1;
+                continue;
+            }
+        }
+        res = res + rhs.substring(i, 1);
+        i = i + 1;
+    }
+    return res;
+}
+
+fn lift_cpp(lines: Vec<String>, out: Vec<String>) -> i32 ~ Console {
+    let mut refused: i32 = 0;
+    let structs: Vec<String> = Vec::new();
+    let step_stk: Vec<String> = Vec::new();
+    let mut sp: usize = 0;
+    let mut in_struct: bool = false;
+    let mut in_main: bool = false;
+    let mut i: usize = 0;
+    while i < lines.len() {
+        let ln_num: i32 = (i as i32) + 1;
+        let t: String = lines[i].trim();
+        if t == "" || t.starts_with("//") || t.starts_with("#include") || t.starts_with("using namespace") {
+            i = i + 1;
+            continue;
+        }
+        let why: String = check_refusal("cpp", t);
+        if why != "" {
+            println!("  line {}: {}", ln_num, why);
+            refused = refused + 1;
+            i = i + 1;
+            continue;
+        }
+        if in_struct {
+            if t == "};" || t == "}" {
+                out.push("}");
+                in_struct = false;
+                i = i + 1;
+                continue;
+            }
+            let clean: String = strip_trailing_semi(t);
+            let ws: Vec<String> = Vec::new();
+            split_ws(clean, ws);
+            if ws.len() >= 2 {
+                let fty: String = map_named_type(ws[0], structs);
+                let fname: String = ws[ws.len() - 1];
+                out.push("    " + fname + ": " + fty + ",");
+                i = i + 1;
+                continue;
+            }
+        }
+        if t.starts_with("struct ") && t.ends_with("{") {
+            let ws: Vec<String> = Vec::new();
+            split_ws(t.substring(7, t.len() - 8).trim(), ws);
+            if ws.len() >= 1 {
+                structs.push(ws[0]);
+                out.push("struct " + ws[0] + " {");
+                in_struct = true;
+                i = i + 1;
+                continue;
+            }
+        }
+        if t == "}" {
+            if sp > 0 {
+                sp = sp - 1;
+                if step_stk[sp] != "" { out.push("        " + step_stk[sp] + ";"); }
+            }
+            if sp == 0 { in_main = false; }
+            out.push("}");
+            i = i + 1;
+            continue;
+        }
+        if t == "} else {" {
+            out.push("} else {");
+            i = i + 1;
+            continue;
+        }
+        // Function header: [constexpr|inline|static] <type> <name>(<params>) {
+        if t.ends_with("{") && !t.starts_with("if ") && !t.starts_with("if(")
+            && !t.starts_with("while ") && !t.starts_with("while(")
+            && !t.starts_with("for ") && !t.starts_with("for(")
+            && !t.starts_with("else") {
+            let mut hdr: String = t.substring(0, t.len() - 1).trim();
+            if hdr.starts_with("constexpr ") { hdr = hdr.substring(10, hdr.len() - 10).trim(); }
+            if hdr.starts_with("inline ") { hdr = hdr.substring(7, hdr.len() - 7).trim(); }
+            if hdr.starts_with("static ") { hdr = hdr.substring(7, hdr.len() - 7).trim(); }
+            let lp: i32 = find_char(hdr, 40);
+            let rp: i32 = find_char(hdr, 41);
+            if lp > 0 && rp > lp {
+                let before: String = hdr.substring(0, lp as usize).trim();
+                let raw_p: String = hdr.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let ws: Vec<String> = Vec::new();
+                split_ws(before, ws);
+                if ws.len() >= 2 {
+                    let fname: String = ws[ws.len() - 1];
+                    let rty: String = map_named_type(ws[0], structs);
+                    let p_str: String = format_cpp_params(raw_p, structs);
+                    sp = stack_push(step_stk, sp, "");
+                    if fname == "main" {
+                        in_main = true;
+                        out.push("fn main() ~ Console {");
+                    } else {
+                        out.push("fn " + fname + "(" + p_str + ") -> " + rty + " {");
+                    }
+                    i = i + 1;
+                    continue;
+                }
+            }
+        }
+        if t.starts_with("std::cout <<") {
+            let mut rest: String = strip_trailing_semi(t.substring(12, t.len() - 12));
+            if rest.ends_with("<< \"\\n\"") { rest = rest.substring(0, rest.len() - 7).trim(); }
+            if rest.ends_with("<< std::endl") { rest = rest.substring(0, rest.len() - 12).trim(); }
+            out.push("    println!(\"{}\", " + rest + ");");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("for (") || t.starts_with("for(") {
+            let lp: i32 = find_char(t, 40);
+            let rp: i32 = find_char(t, 41);
+            if lp > 0 && rp > lp {
+                let inner: String = t.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let parts: Vec<String> = Vec::new();
+                split_sep(inner, 59, parts);
+                if parts.len() == 3 {
+                    let init_s: String = parts[0];
+                    let cond_s: String = parts[1];
+                    let step_s: String = normalize_step(parts[2]);
+                    let eq: i32 = find_char(init_s, 61);
+                    if eq > 0 {
+                        let lhs_w: Vec<String> = Vec::new();
+                        split_ws(init_s.substring(0, eq as usize).trim(), lhs_w);
+                        let vname: String = lhs_w[lhs_w.len() - 1];
+                        let rhs: String = init_s.substring((eq as usize) + 1, init_s.len() - (eq as usize) - 1).trim();
+                        out.push("    let mut " + vname + ": i64 = " + rhs + ";");
+                    }
+                    out.push("    while " + cond_s + " {");
+                    sp = stack_push(step_stk, sp, step_s);
+                    i = i + 1;
+                    continue;
+                }
+            }
+        }
+        if t.starts_with("while ") || t.starts_with("while(") {
+            let mut rest: String = t.substring(5, t.len() - 5).trim();
+            if rest.ends_with("{") { rest = rest.substring(0, rest.len() - 1).trim(); }
+            out.push("    while " + strip_parens(rest) + " {");
+            sp = stack_push(step_stk, sp, "");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("if ") || t.starts_with("if(") {
+            let mut rest: String = t.substring(2, t.len() - 2).trim();
+            if rest.ends_with("{") { rest = rest.substring(0, rest.len() - 1).trim(); }
+            out.push("    if " + strip_parens(rest) + " {");
+            sp = stack_push(step_stk, sp, "");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("return ") {
+            if !in_main {
+                out.push("    return " + strip_trailing_semi(t.substring(7, t.len() - 7)) + ";");
+            }
+            i = i + 1;
+            continue;
+        }
+        if t.contains("+=") || t.contains("-=") || t.ends_with("++;") || t.ends_with("--;") {
+            out.push("    " + normalize_step(t) + ";");
+            i = i + 1;
+            continue;
+        }
+        // Typed local declaration: [constexpr|const] <type> <name> = <expr>;
+        let eq: i32 = find_char(t, 61);
+        if eq > 0 && !t.contains("==") && !t.contains("!=") && !t.contains("<=") && !t.contains(">=") {
+            let mut lhs: String = t.substring(0, eq as usize).trim();
+            let rhs: String = rewrite_cpp_init(strip_trailing_semi(t.substring((eq as usize) + 1, t.len() - (eq as usize) - 1)));
+            let mut is_const: bool = false;
+            if lhs.starts_with("constexpr ") { lhs = lhs.substring(10, lhs.len() - 10).trim(); is_const = true; }
+            else if lhs.starts_with("const ") { lhs = lhs.substring(6, lhs.len() - 6).trim(); is_const = true; }
+            let ws: Vec<String> = Vec::new();
+            split_ws(lhs, ws);
+            if ws.len() >= 2 {
+                let vty: String = map_named_type(ws[0], structs);
+                let vname: String = ws[ws.len() - 1];
+                let kw: String = if is_const { "let " } else { "let mut " };
+                out.push("    " + kw + vname + ": " + vty + " = " + rhs + ";");
+                i = i + 1;
+                continue;
+            }
+            out.push("    " + normalize_step(t) + ";");
+            i = i + 1;
+            continue;
+        }
+        println!("  line {}: unsupported cpp construct `{}`", ln_num, t);
+        refused = refused + 1;
+        i = i + 1;
+    }
+    return refused;
+}
+
+fn format_ts_params(raw_params: String, ifaces: Vec<String>) -> String {
+    let parts: Vec<String> = Vec::new();
+    split_csv(raw_params, parts);
+    let mut res: String = String::new();
+    let mut i: usize = 0;
+    while i < parts.len() {
+        let p: String = parts[i].trim();
+        let col: i32 = find_char(p, 58);
+        let mut entry: String = p + ": i64";
+        if col > 0 {
+            let pname: String = p.substring(0, col as usize).trim();
+            let pty: String = map_named_type(p.substring((col as usize) + 1, p.len() - (col as usize) - 1).trim(), ifaces);
+            entry = pname + ": " + pty;
+        }
+        if i > 0 { res = res + ", "; }
+        res = res + entry;
+        i = i + 1;
+    }
+    return res;
+}
+
+fn lift_ts(lines: Vec<String>, out: Vec<String>) -> i32 ~ Console {
+    let mut refused: i32 = 0;
+    let ifaces: Vec<String> = Vec::new();
+    let step_stk: Vec<String> = Vec::new();
+    let mut sp: usize = 0;
+    let mut in_iface: bool = false;
+    let mut i: usize = 0;
+    while i < lines.len() {
+        let ln_num: i32 = (i as i32) + 1;
+        let mut t: String = lines[i].trim();
+        if t.starts_with("export ") { t = t.substring(7, t.len() - 7).trim(); }
+        if t == "" || t.starts_with("//") {
+            i = i + 1;
+            continue;
+        }
+        let why: String = check_refusal("ts", t);
+        if why != "" {
+            println!("  line {}: {}", ln_num, why);
+            refused = refused + 1;
+            i = i + 1;
+            continue;
+        }
+        if in_iface {
+            if t == "}" {
+                out.push("}");
+                in_iface = false;
+                i = i + 1;
+                continue;
+            }
+            let clean: String = strip_trailing_semi(t);
+            let col: i32 = find_char(clean, 58);
+            if col > 0 {
+                let fname: String = clean.substring(0, col as usize).trim();
+                let fty: String = map_named_type(clean.substring((col as usize) + 1, clean.len() - (col as usize) - 1).trim(), ifaces);
+                out.push("    " + fname + ": " + fty + ",");
+                i = i + 1;
+                continue;
+            }
+        }
+        if t.starts_with("interface ") && t.ends_with("{") {
+            let iname: String = t.substring(10, t.len() - 11).trim();
+            ifaces.push(iname);
+            out.push("struct " + iname + " {");
+            in_iface = true;
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("function ") {
+            let lp: i32 = find_char(t, 40);
+            let rp: i32 = find_char(t, 41);
+            if lp > 9 && rp > lp {
+                let fname: String = t.substring(9, (lp as usize) - 9).trim();
+                let raw_p: String = t.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let after: String = t.substring((rp as usize) + 1, t.len() - (rp as usize) - 1).trim();
+                let mut rty: String = "i64";
+                let col: i32 = find_char(after, 58);
+                if col >= 0 {
+                    let mut raw_r: String = after.substring((col as usize) + 1, after.len() - (col as usize) - 1).trim();
+                    if raw_r.ends_with("{") { raw_r = raw_r.substring(0, raw_r.len() - 1).trim(); }
+                    if raw_r != "void" { rty = map_named_type(raw_r, ifaces); }
+                }
+                let p_str: String = format_ts_params(raw_p, ifaces);
+                sp = stack_push(step_stk, sp, "");
+                if fname == "main" {
+                    out.push("fn main() ~ Console {");
+                } else {
+                    out.push("fn " + fname + "(" + p_str + ") -> " + rty + " {");
+                }
+                i = i + 1;
+                continue;
+            }
+        }
+        if t == "}" {
+            if sp > 0 {
+                sp = sp - 1;
+                if step_stk[sp] != "" { out.push("        " + step_stk[sp] + ";"); }
+            }
+            out.push("}");
+            i = i + 1;
+            continue;
+        }
+        if t == "} else {" {
+            out.push("} else {");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("console.log(") {
+            let lp: i32 = find_char(t, 40);
+            let inner: String = strip_trailing_semi(t);
+            let arg: String = inner.substring((lp as usize) + 1, inner.len() - (lp as usize) - 2).trim();
+            out.push("    println!(\"{}\", " + arg + ");");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("for (") || t.starts_with("for(") {
+            let lp: i32 = find_char(t, 40);
+            let rp: i32 = find_char(t, 41);
+            if lp > 0 && rp > lp {
+                let inner: String = t.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let parts: Vec<String> = Vec::new();
+                split_sep(inner, 59, parts);
+                if parts.len() == 3 {
+                    let mut init_s: String = parts[0];
+                    if init_s.starts_with("let ") { init_s = init_s.substring(4, init_s.len() - 4).trim(); }
+                    let eq: i32 = find_char(init_s, 61);
+                    if eq > 0 {
+                        let lhs_raw: String = init_s.substring(0, eq as usize).trim();
+                        let col: i32 = find_char(lhs_raw, 58);
+                        let vname: String = if col > 0 { lhs_raw.substring(0, col as usize).trim() } else { lhs_raw };
+                        let rhs: String = init_s.substring((eq as usize) + 1, init_s.len() - (eq as usize) - 1).trim();
+                        out.push("    let mut " + vname + ": i64 = " + rhs + ";");
+                    }
+                    out.push("    while " + parts[1] + " {");
+                    sp = stack_push(step_stk, sp, normalize_step(parts[2]));
+                    i = i + 1;
+                    continue;
+                }
+            }
+        }
+        if t.starts_with("while ") || t.starts_with("while(") {
+            let mut rest: String = t.substring(5, t.len() - 5).trim();
+            if rest.ends_with("{") { rest = rest.substring(0, rest.len() - 1).trim(); }
+            out.push("    while " + strip_parens(rest) + " {");
+            sp = stack_push(step_stk, sp, "");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("if ") || t.starts_with("if(") {
+            let mut rest: String = t.substring(2, t.len() - 2).trim();
+            if rest.ends_with("{") { rest = rest.substring(0, rest.len() - 1).trim(); }
+            out.push("    if " + strip_parens(rest) + " {");
+            sp = stack_push(step_stk, sp, "");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("return ") {
+            out.push("    return " + strip_trailing_semi(t.substring(7, t.len() - 7)) + ";");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("let ") || t.starts_with("const ") {
+            let is_const: bool = t.starts_with("const ");
+            let mut rest: String = strip_trailing_semi(t);
+            if is_const { rest = rest.substring(6, rest.len() - 6).trim(); }
+            else { rest = rest.substring(4, rest.len() - 4).trim(); }
+            let eq: i32 = find_char(rest, 61);
+            if eq > 0 {
+                let lhs_raw: String = rest.substring(0, eq as usize).trim();
+                let mut rhs: String = rest.substring((eq as usize) + 1, rest.len() - (eq as usize) - 1).trim();
+                let col: i32 = find_char(lhs_raw, 58);
+                let mut vname: String = lhs_raw;
+                let mut vty: String = "i64";
+                if col > 0 {
+                    vname = lhs_raw.substring(0, col as usize).trim();
+                    vty = map_named_type(lhs_raw.substring((col as usize) + 1, lhs_raw.len() - (col as usize) - 1).trim(), ifaces);
+                }
+                if vec_has(ifaces, vty) && rhs.starts_with("{") {
+                    rhs = vty + " " + rhs;
+                }
+                let kw: String = if is_const { "let " } else { "let mut " };
+                out.push("    " + kw + vname + ": " + vty + " = " + rhs + ";");
+                i = i + 1;
+                continue;
+            }
+        }
+        if t.contains("=") && !t.contains("==") {
+            out.push("    " + normalize_step(t) + ";");
+            i = i + 1;
+            continue;
+        }
+        if t == "main();" {
+            i = i + 1;
+            continue;
+        }
+        println!("  line {}: unsupported ts construct `{}`", ln_num, t);
+        refused = refused + 1;
+        i = i + 1;
+    }
+    return refused;
+}
+
+fn shader_rewrite_expr(s: String) -> String {
+    let mut r: String = replace_all(s, "vec3<f32>(", "vec3(");
+    r = replace_all(r, "float3(", "vec3(");
+    r = replace_all(r, "mad(", "fma(");
+    return r;
+}
+
+fn emit_shader_run(expr: String, run_idx: usize, out: Vec<String>) {
+    let mut cur: String = expr;
+    let mut v_idx: usize = 0;
+    while cur.contains("vec3(") {
+        let mut pos: usize = 0;
+        let n: usize = cur.len();
+        while pos + 5 <= n && cur.substring(pos, 5) != "vec3(" { pos = pos + 1; }
+        let mut end: usize = pos + 5;
+        let b = cur.as_bytes();
+        while end < n && b[end] != 41 { end = end + 1; }
+        let args_s: String = cur.substring(pos + 5, end - (pos + 5));
+        let comps: Vec<String> = Vec::new();
+        split_csv(args_s, comps);
+        if comps.len() == 3 {
+            let vname: String = "_v" + run_idx.to_string() + "_" + v_idx.to_string();
+            out.push("    let " + vname + ": Vec3 = Vec3 { x: " + comps[0] + ", y: " + comps[1] + ", z: " + comps[2] + " };");
+            cur = cur.substring(0, pos) + vname + cur.substring(end + 1, n - end - 1);
+            v_idx = v_idx + 1;
+        } else {
+            break;
+        }
+    }
+    out.push("    println!(\"{}\", ((" + cur + ") * 1000.0) as i64);");
+}
+
+fn lift_shader(lines: Vec<String>, out: Vec<String>) -> i32 ~ Console {
+    let mut refused: i32 = 0;
+    let dummy_structs: Vec<String> = Vec::new();
+    let run_exprs: Vec<String> = Vec::new();
+    let body: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < lines.len() {
+        let ln_num: i32 = (i as i32) + 1;
+        let t: String = lines[i].trim();
+        if t.starts_with("// @run ") {
+            run_exprs.push(shader_rewrite_expr(t.substring(8, t.len() - 8).trim()));
+            i = i + 1;
+            continue;
+        }
+        if t == "" || t.starts_with("//") || t.starts_with("#version") || t.starts_with("precision ") {
+            i = i + 1;
+            continue;
+        }
+        let why: String = check_refusal("shader", t);
+        if why != "" {
+            println!("  line {}: {}", ln_num, why);
+            refused = refused + 1;
+            i = i + 1;
+            continue;
+        }
+        if t == "}" { body.push("}"); i = i + 1; continue; }
+        if t == "} else {" { body.push("} else {"); i = i + 1; continue; }
+        // WGSL function header: fn name(a: vec3<f32>, b: f32) -> f32 {
+        if t.starts_with("fn ") && t.ends_with("{") {
+            let lp: i32 = find_char(t, 40);
+            let rp: i32 = find_char(t, 41);
+            if lp > 3 && rp > lp {
+                let fname: String = t.substring(3, (lp as usize) - 3).trim();
+                let raw_p: String = t.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let p_str: String = format_ts_params(raw_p, dummy_structs);
+                let after: String = t.substring((rp as usize) + 1, t.len() - (rp as usize) - 2).trim();
+                let mut rty: String = "f64";
+                if after.starts_with("->") {
+                    rty = map_named_type(after.substring(2, after.len() - 2).trim(), dummy_structs);
+                }
+                body.push("fn " + fname + "(" + p_str + ") -> " + rty + " {");
+                i = i + 1;
+                continue;
+            }
+        }
+        // HLSL / GLSL function header: float name(float3 a, float b) {
+        if (t.starts_with("float ") || t.starts_with("float3 ") || t.starts_with("vec3 ")) && t.ends_with("{") {
+            let lp: i32 = find_char(t, 40);
+            let rp: i32 = find_char(t, 41);
+            if lp > 0 && rp > lp {
+                let before: String = t.substring(0, lp as usize).trim();
+                let raw_p: String = t.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let ws: Vec<String> = Vec::new();
+                split_ws(before, ws);
+                if ws.len() >= 2 {
+                    let rty: String = map_named_type(ws[0], dummy_structs);
+                    let fname: String = ws[1];
+                    let p_str: String = format_cpp_params(raw_p, dummy_structs);
+                    body.push("fn " + fname + "(" + p_str + ") -> " + rty + " {");
+                    i = i + 1;
+                    continue;
+                }
+            }
+        }
+        if t.starts_with("if ") || t.starts_with("if(") {
+            let mut rest: String = t.substring(2, t.len() - 2).trim();
+            if rest.ends_with("{") { rest = rest.substring(0, rest.len() - 1).trim(); }
+            body.push("    if " + shader_rewrite_expr(strip_parens(rest)) + " {");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("return ") {
+            let expr: String = shader_rewrite_expr(strip_trailing_semi(t.substring(7, t.len() - 7)));
+            body.push("    return " + expr + ";");
+            i = i + 1;
+            continue;
+        }
+        // WGSL let / var local
+        if t.starts_with("let ") || t.starts_with("var ") {
+            let is_var: bool = t.starts_with("var ");
+            let rest: String = strip_trailing_semi(t.substring(4, t.len() - 4));
+            let eq: i32 = find_char(rest, 61);
+            if eq > 0 {
+                let lhs_raw: String = rest.substring(0, eq as usize).trim();
+                let rhs: String = shader_rewrite_expr(rest.substring((eq as usize) + 1, rest.len() - (eq as usize) - 1).trim());
+                let col: i32 = find_char(lhs_raw, 58);
+                let mut vname: String = lhs_raw;
+                let mut vty: String = "f64";
+                if col > 0 {
+                    vname = lhs_raw.substring(0, col as usize).trim();
+                    vty = map_named_type(lhs_raw.substring((col as usize) + 1, lhs_raw.len() - (col as usize) - 1).trim(), dummy_structs);
+                } else if rhs.starts_with("vec3(") {
+                    vty = "Vec3";
+                }
+                let kw: String = if is_var { "let mut " } else { "let " };
+                body.push("    " + kw + vname + ": " + vty + " = " + rhs + ";");
+                i = i + 1;
+                continue;
+            }
+        }
+        // HLSL / GLSL typed local: [const] float|float3|vec3 name = expr;
+        let eq: i32 = find_char(t, 61);
+        if eq > 0 && !t.contains("==") {
+            let mut lhs: String = t.substring(0, eq as usize).trim();
+            let rhs: String = shader_rewrite_expr(strip_trailing_semi(t.substring((eq as usize) + 1, t.len() - (eq as usize) - 1)));
+            if lhs.starts_with("const ") { lhs = lhs.substring(6, lhs.len() - 6).trim(); }
+            let ws: Vec<String> = Vec::new();
+            split_ws(lhs, ws);
+            if ws.len() >= 2 {
+                let vty: String = map_named_type(ws[0], dummy_structs);
+                let vname: String = ws[ws.len() - 1];
+                body.push("    let mut " + vname + ": " + vty + " = " + rhs + ";");
+                i = i + 1;
+                continue;
+            }
+            body.push("    " + lhs + " = " + rhs + ";");
+            i = i + 1;
+            continue;
+        }
+        println!("  line {}: unsupported shader construct `{}`", ln_num, t);
+        refused = refused + 1;
+        i = i + 1;
+    }
+    out.push("struct Vec3 {");
+    out.push("    x: f64,");
+    out.push("    y: f64,");
+    out.push("    z: f64,");
+    out.push("}");
+    out.push("fn vec3(x: f64, y: f64, z: f64) -> Vec3 { return Vec3 { x: x, y: y, z: z }; }");
+    out.push("fn dot(a: Vec3, b: Vec3) -> f64 { return a.x * b.x + a.y * b.y + a.z * b.z; }");
+    out.push("fn clamp(v: f64, lo: f64, hi: f64) -> f64 {");
+    out.push("    if v < lo { return lo; }");
+    out.push("    if v > hi { return hi; }");
+    out.push("    return v;");
+    out.push("}");
+    out.push("fn fma(a: f64, b: f64, c: f64) -> f64 { return a * b + c; }");
+    out.push("");
+    let mut k: usize = 0;
+    while k < body.len() { out.push(body[k]); k = k + 1; }
+    out.push("");
+    out.push("fn main() ~ Console {");
+    let mut r: usize = 0;
+    while r < run_exprs.len() {
+        emit_shader_run(run_exprs[r], r, out);
+        r = r + 1;
+    }
+    out.push("}");
+    return refused;
+}
+
+fn lua_rewrite_expr(s: String) -> String {
+    let mut r: String = replace_all(s, "~=", "!=");
+    r = replace_all(r, " and ", " && ");
+    r = replace_all(r, " or ", " || ");
+    r = replace_all(r, " // ", " / ");
+    return r;
+}
+
+fn lift_lua(lines: Vec<String>, out: Vec<String>) -> i32 ~ Console {
+    let mut refused: i32 = 0;
+    let step_stk: Vec<String> = Vec::new();
+    let mut sp: usize = 0;
+    let mut i: usize = 0;
+    while i < lines.len() {
+        let ln_num: i32 = (i as i32) + 1;
+        let t: String = lines[i].trim();
+        if t == "" || t.starts_with("--") {
+            i = i + 1;
+            continue;
+        }
+        let why: String = check_refusal("lua", t);
+        if why != "" {
+            println!("  line {}: {}", ln_num, why);
+            refused = refused + 1;
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("local function ") || t.starts_with("function ") {
+            let kw_end: usize = if t.starts_with("local function ") { 15 } else { 9 };
+            let lp: i32 = find_char(t, 40);
+            let rp: i32 = find_char(t, 41);
+            if lp > 0 && rp > lp {
+                let fname: String = t.substring(kw_end, (lp as usize) - kw_end).trim();
+                let raw_p: String = t.substring((lp as usize) + 1, (rp as usize) - (lp as usize) - 1).trim();
+                let p_str: String = format_params("js", raw_p);
+                sp = stack_push(step_stk, sp, "");
+                if fname == "main" {
+                    out.push("fn main() ~ Console {");
+                } else {
+                    out.push("fn " + fname + "(" + p_str + ") -> i64 {");
+                }
+                i = i + 1;
+                continue;
+            }
+        }
+        if t == "end" {
+            if sp > 0 {
+                sp = sp - 1;
+                if step_stk[sp] != "" { out.push("        " + step_stk[sp] + ";"); }
+            }
+            out.push("}");
+            i = i + 1;
+            continue;
+        }
+        if t == "else" {
+            out.push("} else {");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("elseif ") && t.ends_with(" then") {
+            let cond: String = lua_rewrite_expr(t.substring(7, t.len() - 12).trim());
+            out.push("} else if " + cond + " {");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("if ") && t.ends_with(" then") {
+            let cond: String = lua_rewrite_expr(t.substring(3, t.len() - 8).trim());
+            out.push("    if " + cond + " {");
+            sp = stack_push(step_stk, sp, "");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("while ") && t.ends_with(" do") {
+            let cond: String = lua_rewrite_expr(t.substring(6, t.len() - 9).trim());
+            out.push("    while " + cond + " {");
+            sp = stack_push(step_stk, sp, "");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("for ") && t.ends_with(" do") {
+            let inner: String = t.substring(4, t.len() - 7).trim();
+            let eq: i32 = find_char(inner, 61);
+            if eq > 0 {
+                let vname: String = inner.substring(0, eq as usize).trim();
+                let bounds: Vec<String> = Vec::new();
+                split_csv(inner.substring((eq as usize) + 1, inner.len() - (eq as usize) - 1).trim(), bounds);
+                if bounds.len() >= 2 {
+                    let start_e: String = lua_rewrite_expr(bounds[0]);
+                    let stop_e: String = lua_rewrite_expr(bounds[1]);
+                    let step_e: String = if bounds.len() >= 3 { lua_rewrite_expr(bounds[2]) } else { "1" };
+                    let cmp_op: String = if step_e.starts_with("-") { ">=" } else { "<=" };
+                    out.push("    let mut " + vname + ": i64 = " + start_e + ";");
+                    out.push("    while " + vname + " " + cmp_op + " " + stop_e + " {");
+                    sp = stack_push(step_stk, sp, vname + " = " + vname + " + (" + step_e + ")");
+                    i = i + 1;
+                    continue;
+                }
+            }
+        }
+        if t.starts_with("print(") && t.ends_with(")") {
+            let arg: String = lua_rewrite_expr(t.substring(6, t.len() - 7).trim());
+            out.push("    println!(\"{}\", " + arg + ");");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("return ") {
+            out.push("    return " + lua_rewrite_expr(t.substring(7, t.len() - 7).trim()) + ";");
+            i = i + 1;
+            continue;
+        }
+        if t.starts_with("local ") {
+            let rest: String = t.substring(6, t.len() - 6).trim();
+            let eq: i32 = find_char(rest, 61);
+            if eq > 0 {
+                let vname: String = rest.substring(0, eq as usize).trim();
+                let rhs: String = lua_rewrite_expr(rest.substring((eq as usize) + 1, rest.len() - (eq as usize) - 1).trim());
+                out.push("    let mut " + vname + ": i64 = " + rhs + ";");
+                i = i + 1;
+                continue;
+            }
+        }
+        if t.contains("=") && !t.contains("==") && !t.contains("~=") {
+            out.push("    " + lua_rewrite_expr(t) + ";");
+            i = i + 1;
+            continue;
+        }
+        if t == "main()" {
+            i = i + 1;
+            continue;
+        }
+        println!("  line {}: unsupported lua construct `{}`", ln_num, t);
+        refused = refused + 1;
+        i = i + 1;
+    }
+    return refused;
+}
+
 fn main() ~ Console + FileSystem + Environment + Process {
     if args_count() != 4 {
-        println!("usage: multi_lang_lift <js|rs|zig|go|rb|spvasm> input output.bld");
+        println!("usage: multi_lang_lift <js|rs|zig|go|rb|spvasm|cpp|ts|shader|lua> input output.bld");
         exit(1);
     }
     let lang: String = args_get(1);
-    if lang != "js" && lang != "rs" && lang != "zig" && lang != "go" && lang != "rb" && lang != "spvasm" {
+    let known: bool = lang == "js" || lang == "rs" || lang == "zig" || lang == "go"
+        || lang == "rb" || lang == "spvasm" || lang == "cpp" || lang == "ts"
+        || lang == "shader" || lang == "lua";
+    if !known {
         println!("unsupported language: {}", lang);
         exit(1);
     }
@@ -482,7 +1366,12 @@ fn main() ~ Console + FileSystem + Environment + Process {
     out.push("// SPDX-License-Identifier: MIT");
     out.push("// Lifted from " + lang + " by port/universal/multi_lang_lift.bld");
     out.push("");
-    let refused: i32 = if lang == "spvasm" { lift_spvasm(lines, out) } else { lift_imperative(lang, lines, out) };
+    let refused: i32 = if lang == "spvasm" { lift_spvasm(lines, out) }
+        else if lang == "cpp" { lift_cpp(lines, out) }
+        else if lang == "ts" { lift_ts(lines, out) }
+        else if lang == "shader" { lift_shader(lines, out) }
+        else if lang == "lua" { lift_lua(lines, out) }
+        else { lift_imperative(lang, lines, out) };
     if refused > 0 {
         println!("refused: {} construct(s) outside the {} subset; nothing written", refused, lang);
         exit(2);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Universal Hourglass Lifter Verification Harness (port/universal/check.sh)
 # Builds all 3 pure-BuildLang lifters (wasm_lift.bld, asm_riscv_lift.bld, multi_lang_lift.bld),
-# lifts every corpus fixture across wat, riscv, js, rs, zig, go, rb, and spvasm, compiles and
+# lifts every corpus fixture across wat, riscv, js, rs, zig, go, rb, spvasm, cpp, ts, shader, and lua, compiles and
 # executes each lifted .bld binary via buildc run, verifies byte-for-byte output parity against
 # golden references (and live node for JS when available), verifies exact refusal line numbers,
 # and runs a planted-mismatch control that MUST fail.
@@ -106,11 +106,12 @@ for f in "$HERE"/corpus/riscv/refused/*.s; do
   run_refuse "riscv_$n" "$f" "${f%.s}.lines" "$RISCV_LIFT"
 done
 
-# 3. Multi-language corpus (js, rs, zig, go, rb, spvasm)
-for spec in "js:js" "rs:rs" "zig:zig" "go:go" "rb:rb" "spvasm:spvasm"; do
+# 3. Multi-language corpus (js, rs, zig, go, rb, spvasm, cpp, ts, lua)
+for spec in "js:js" "rs:rs" "zig:zig" "go:go" "rb:rb" "spvasm:spvasm" "cpp:cpp" "ts:ts" "lua:lua"; do
   lang="${spec%%:*}"
   ext="${spec##*:}"
   for f in "$HERE/corpus/$lang"/*."$ext"; do
+    [ -e "$f" ] || continue
     n="$(basename "$f" ".$ext")"
     run_accept "${lang}_$n" "$f" "${f%."$ext"}.want" "$MULTI_LIFT" "$lang"
     if [ "$lang" = "js" ] && command -v node >/dev/null 2>&1; then
@@ -123,8 +124,23 @@ for spec in "js:js" "rs:rs" "zig:zig" "go:go" "rb:rb" "spvasm:spvasm"; do
     fi
   done
   for f in "$HERE/corpus/$lang/refused"/*."$ext"; do
+    [ -e "$f" ] || continue
     n="$(basename "$f" ".$ext")"
     run_refuse "${lang}_$n" "$f" "${f%."$ext"}.lines" "$MULTI_LIFT" "$lang"
+  done
+done
+
+# 3b. Shader corpus (HLSL / GLSL / WGSL)
+for ext in hlsl glsl wgsl; do
+  for f in "$HERE"/corpus/shader/*."$ext"; do
+    [ -e "$f" ] || continue
+    n="$(basename "$f" ".$ext")"
+    run_accept "shader_${ext}_$n" "$f" "${f%."$ext"}.want" "$MULTI_LIFT" "shader"
+  done
+  for f in "$HERE"/corpus/shader/refused/*."$ext"; do
+    [ -e "$f" ] || continue
+    n="$(basename "$f" ".$ext")"
+    run_refuse "shader_${ext}_$n" "$f" "${f%."$ext"}.lines" "$MULTI_LIFT" "shader"
   done
 done
 
