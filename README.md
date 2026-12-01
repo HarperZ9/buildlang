@@ -342,8 +342,6 @@ BuildLang 2.0.0 (`buildc 2.0.0`). The C backend, effect checking, HLSL and GLSL 
 - Editor support: [editors/](editors/) holds the VS Code extensions and TextMate grammar;
   [editors/README.md](editors/README.md) says what each folder is and what is published where
 
-<p align="center"><img src=".github/assets/banner.svg" alt="buildlang: A real systems language: typed capability effects, sum and linear types, C FFI, native binaries." width="100%"></p>
-
 Contributor checks before changing public behavior: `cargo test` and
 `cargo fmt --check` from `compiler/`, `buildc doctor`, and
 `buildc corpus verify`. See [CONTRIBUTING.md](CONTRIBUTING.md).
