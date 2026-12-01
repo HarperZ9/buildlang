@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N80 + N81: Process-as-Product Un-Agentic Local Commons & WebGPU Proof Workbench Kernel.
+// Concept Combo #6 (BuildLang 2.0.0, zero external deps, 0-ULP integer math):
+//   1. Deterministic un-agentic local process-as-product provenance hash chain
+//      (append-only build/study/capture/null ledger, binary Merkle root, zero telemetry)
+//   2. Deterministic WebGPU shader/proof-step witness verifier
+//      (WGSL workgroup/dispatch bounds, storage buffer bounds, frame budget, witness checksum)
+//   3. Planted failing controls rejected fail-closed:
+//      -801 tampered provenance step, -802 external telemetry/egress leak,
+//      -811 out-of-bounds WebGPU dispatch, -812 storage buffer bounds overflow,
+//      -813 missing WebGPU proof witness, -814 tampered witness checksum/root
+// Zero external dependencies. <= 300 LOC, <= 50 LOC/fn, zero em-dashes.
+
+struct ProcessStep {
+    step_id: i64,
+    stage_kind: i64,
+    input_hash: u32,
+    artifact_hash: u32,
+    egress_bytes: i64,
+    prev_chain_hash: u32,
+    step_hash: u32,
+}
+
+struct WebGpuProofStep {
+    proof_id: i64,
+    dispatch_x: u32,
+    dispatch_y: u32,
+    dispatch_z: u32,
+    wg_x: u32,
+    wg_y: u32,
+    wg_z: u32,
+    buffer_bytes: u64,
+    elem_stride: u64,
+    elem_count: u64,
+    frame_time_us: i64,
+    has_witness: i64,
+    merkle_root_ref: u32,
+    witness_checksum: u32,
+}
+
+fn fnv1a_step(state: u32, val: u32) -> u32 {
+    let x1 = state ^ (val & 255);
+    let m1 = (((x1 as u64) * 16777619) & 0xffffffff) as u32;
+    let x2 = m1 ^ ((val >> 8) & 255);
+    let m2 = (((x2 as u64) * 16777619) & 0xffffffff) as u32;
+    let x3 = m2 ^ ((val >> 16) & 255);
+    let m3 = (((x3 as u64) * 16777619) & 0xffffffff) as u32;
+    let x4 = m3 ^ ((val >> 24) & 255);
+    (((x4 as u64) * 16777619) & 0xffffffff) as u32
+}
+
+fn compute_step_hash(s: &ProcessStep) -> u32 {
+    let mut h: u32 = 2166136261;
+    h = fnv1a_step(h, (s.step_id & 0xffffffff) as u32);
+    h = fnv1a_step(h, (s.stage_kind & 0xffffffff) as u32);
+    h = fnv1a_step(h, s.input_hash);
+    h = fnv1a_step(h, s.artifact_hash);
+    h = fnv1a_step(h, (s.egress_bytes & 0xffffffff) as u32);
+    h = fnv1a_step(h, s.prev_chain_hash);
+    h
+}
+
+fn merkle_pair(left: u32, right: u32) -> u32 {
+    let h1 = fnv1a_step(2166136261, left);
+    fnv1a_step(h1, right)
+}
+
+fn compute_merkle_root(leaves: &Vec<u32>) -> u32 {
+    if leaves.len() == 0 {
+        return 0;
+    }
+    let mut level: Vec<u32> = Vec::new();
+    let mut i: usize = 0;
+    while i < leaves.len() {
+        level.push(leaves[i]);
+        i = i + 1;
+    }
+    while level.len() > 1 {
+        let mut next: Vec<u32> = Vec::new();
+        let mut idx: usize = 0;
+        while idx < level.len() {
+            let left = level[idx];
+            let right = if idx + 1 < level.len() { level[idx + 1] } else { left };
+            next.push(merkle_pair(left, right));
+            idx = idx + 2;
+        }
+        level = next;
+    }
+    level[0]
+}
+
+fn verify_provenance_chain(steps: &Vec<ProcessStep>, genesis_hash: u32) -> (i64, u32) {
+    if steps.len() == 0 {
+        return (-800, 0);
+    }
+    let mut leaves: Vec<u32> = Vec::new();
+    let mut expected_prev: u32 = genesis_hash;
+    let mut i: usize = 0;
+    while i < steps.len() {
+        let s = &steps[i];
+        if s.egress_bytes != 0 {
+            return (-802, 0);
+        }
+        if s.step_id != (i as i64) + 1 {
+            return (-801, 0);
+        }
+        if s.stage_kind < 1 || s.stage_kind > 4 {
+            return (-801, 0);
+        }
+        if s.prev_chain_hash != expected_prev {
+            return (-801, 0);
+        }
+        let calc = compute_step_hash(s);
+        if calc != s.step_hash {
+            return (-801, 0);
+        }
+        leaves.push(s.step_hash);
+        expected_prev = s.step_hash;
+        i = i + 1;
+    }
+    (0, compute_merkle_root(&leaves))
+}
+
+fn compute_witness_checksum(w: &WebGpuProofStep) -> u32 {
+    let mut h: u32 = 2166136261;
+    h = fnv1a_step(h, (w.proof_id & 0xffffffff) as u32);
+    h = fnv1a_step(h, w.dispatch_x);
+    h = fnv1a_step(h, w.dispatch_y);
+    h = fnv1a_step(h, w.dispatch_z);
+    h = fnv1a_step(h, w.wg_x);
+    h = fnv1a_step(h, w.wg_y);
+    h = fnv1a_step(h, w.wg_z);
+    h = fnv1a_step(h, (w.buffer_bytes & 0xffffffff) as u32);
+    h = fnv1a_step(h, (w.elem_stride & 0xffffffff) as u32);
+    h = fnv1a_step(h, (w.elem_count & 0xffffffff) as u32);
+    h = fnv1a_step(h, w.merkle_root_ref);
+    h
+}
+
+fn verify_webgpu_proof_step(w: &WebGpuProofStep, expected_root: u32) -> i64 {
+    if w.has_witness != 1 {
+        return -813;
+    }
+    if w.wg_x == 0 || w.wg_y == 0 || w.wg_z == 0 {
+        return -811;
+    }
+    let wg_threads = (w.wg_x as u64) * (w.wg_y as u64) * (w.wg_z as u64);
+    if wg_threads > 256 {
+        return -811;
+    }
+    if w.dispatch_x == 0 || w.dispatch_y == 0 || w.dispatch_z == 0 {
+        return -811;
+    }
+    if w.dispatch_x > 65535 || w.dispatch_y > 65535 || w.dispatch_z > 65535 {
+        return -811;
+    }
+    if w.elem_stride == 0 || w.elem_count == 0 {
+        return -812;
+    }
+    let required_bytes = w.elem_count * w.elem_stride;
+    if required_bytes > w.buffer_bytes || w.buffer_bytes > 268435456 {
+        return -812;
+    }
+    let total_groups = (w.dispatch_x as u64) * (w.dispatch_y as u64) * (w.dispatch_z as u64);
+    let total_invocations = total_groups * wg_threads;
+    if total_invocations < w.elem_count || total_invocations > w.elem_count + wg_threads {
+        return -811;
+    }
+    if w.frame_time_us <= 0 || w.frame_time_us > 16000 {
+        return -815;
+    }
+    if w.merkle_root_ref != expected_root {
+        return -814;
+    }
+    if compute_witness_checksum(w) != w.witness_checksum {
+        return -814;
+    }
+    0
+}
+
+fn make_step(id: i64, kind: i64, in_h: u32, art_h: u32, egress: i64, prev: u32) -> ProcessStep {
+    let mut s = ProcessStep {
+        step_id: id,
+        stage_kind: kind,
+        input_hash: in_h,
+        artifact_hash: art_h,
+        egress_bytes: egress,
+        prev_chain_hash: prev,
+        step_hash: 0,
+    };
+    s.step_hash = compute_step_hash(&s);
+    s
+}
+
+fn make_proof_step(
+    pid: i64, dx: u32, dy: u32, dz: u32,
+    wx: u32, wy: u32, wz: u32,
+    buf_b: u64, stride: u64, count: u64,
+    frame_us: i64, has_w: i64, root: u32,
+) -> WebGpuProofStep {
+    let mut w = WebGpuProofStep {
+        proof_id: pid,
+        dispatch_x: dx, dispatch_y: dy, dispatch_z: dz,
+        wg_x: wx, wg_y: wy, wg_z: wz,
+        buffer_bytes: buf_b, elem_stride: stride, elem_count: count,
+        frame_time_us: frame_us, has_witness: has_w,
+        merkle_root_ref: root, witness_checksum: 0,
+    };
+    w.witness_checksum = compute_witness_checksum(&w);
+    w
+}
+
+fn build_local_commons_ledger(genesis: u32) -> Vec<ProcessStep> {
+    let mut ledger: Vec<ProcessStep> = Vec::new();
+    let mut prev: u32 = genesis;
+    let mut i: i64 = 1;
+    while i <= 8 {
+        let kind: i64 = ((i-1) % 4) + 1;
+        let in_h: u32 = fnv1a_step(0x80010000, i as u32);
+        let art_h: u32 = fnv1a_step(in_h, (kind as u32) * 17);
+        let st = make_step(i, kind, in_h, art_h, 0, prev);
+        prev = st.step_hash;
+        ledger.push(st);
+        i = i + 1;
+    }
+    ledger
+}
+
+fn verify_planted_controls(ledger: &Vec<ProcessStep>, genesis: u32, root: u32) -> i64 {
+    // Control 1: Tampered provenance step hash rejected fail-closed (-801)
+    let mut bad_chain: Vec<ProcessStep> = Vec::new();
+    let mut i: usize = 0;
+    while i < ledger.len() {
+        let mut s = ProcessStep {
+            step_id: ledger[i].step_id, stage_kind: ledger[i].stage_kind,
+            input_hash: ledger[i].input_hash, artifact_hash: ledger[i].artifact_hash,
+            egress_bytes: ledger[i].egress_bytes, prev_chain_hash: ledger[i].prev_chain_hash,
+            step_hash: ledger[i].step_hash,
+        };
+        if i == 3 { s.step_hash = s.step_hash ^ 0x1337; }
+        bad_chain.push(s);
+        i = i + 1;
+    }
+    let (rc1, _) = verify_provenance_chain(&bad_chain, genesis);
+    if rc1 != -801 { return 11; }
+    // Control 2: Non-zero external telemetry egress rejected fail-closed (-802)
+    let mut leak_chain: Vec<ProcessStep> = Vec::new();
+    leak_chain.push(make_step(1, 1, 0x1111, 0x2222, 64, genesis));
+    let (rc2, _) = verify_provenance_chain(&leak_chain, genesis);
+    if rc2 != -802 { return 12; }
+    // Control 3: Out-of-bounds WebGPU dispatch (>65535) rejected fail-closed (-811)
+    let bad_disp = make_proof_step(91, 70000, 1, 1, 64, 1, 1, 67108864, 16, 100000, 4200, 1, root);
+    if verify_webgpu_proof_step(&bad_disp, root) != -811 { return 13; }
+    // Control 4: Storage buffer bounds overflow rejected fail-closed (-812)
+    let bad_buf = make_proof_step(92, 1563, 1, 1, 64, 1, 1, 1024000, 16, 100000, 4200, 1, root);
+    if verify_webgpu_proof_step(&bad_buf, root) != -812 { return 14; }
+    // Control 5: Missing WebGPU proof witness rejected fail-closed (-813)
+    let no_wit = make_proof_step(93, 1563, 1, 1, 64, 1, 1, 2097152, 16, 100000, 4200, 0, root);
+    if verify_webgpu_proof_step(&no_wit, root) != -813 { return 15; }
+    // Control 6: Tampered witness checksum rejected fail-closed (-814)
+    let mut bad_wit = make_proof_step(94, 1563, 1, 1, 64, 1, 1, 2097152, 16, 100000, 4200, 1, root);
+    bad_wit.witness_checksum = bad_wit.witness_checksum ^ 0xbeef;
+    if verify_webgpu_proof_step(&bad_wit, root) != -814 { return 16; }
+    0
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let genesis: u32 = 0xc0008081;
+    let ledger = build_local_commons_ledger(genesis);
+    let (chain_rc, root) = verify_provenance_chain(&ledger, genesis);
+    if chain_rc != 0 { return 1; }
+    let mut proofs: Vec<WebGpuProofStep> = Vec::new();
+    // 100k JSON corpus WebGPU search dispatch: 1563 * 64 = 100032 invocations, 1.6 MB buffer
+    proofs.push(make_proof_step(1, 1563, 1, 1, 64, 1, 1, 2097152, 16, 100000, 3800, 1, root));
+    // Proof ledger verifier dispatch: 256 * 256 = 65536 invocations, 2 MB buffer
+    proofs.push(make_proof_step(2, 256, 1, 1, 256, 1, 1, 2097152, 32, 65536, 5100, 1, root));
+    // Merkle witness tile dispatch: 16x16 workgroup, 32x16 dispatch = 131072 invocations
+    proofs.push(make_proof_step(3, 32, 16, 1, 16, 16, 1, 4194304, 32, 131072, 6400, 1, root));
+    let mut verified_proofs: i64 = 0;
+    let mut max_frame_us: i64 = 0;
+    let mut i: usize = 0;
+    while i < proofs.len() {
+        let rc = verify_webgpu_proof_step(&proofs[i], root);
+        if rc != 0 { return 2; }
+        if proofs[i].frame_time_us > max_frame_us { max_frame_us = proofs[i].frame_time_us; }
+        verified_proofs = verified_proofs + 1;
+        i = i + 1;
+    }
+    let ctrl_rc = verify_planted_controls(&ledger, genesis, root);
+    if ctrl_rc != 0 { return ctrl_rc; }
+    println!(
+        "PASS: cmmns_process_provenance_webgpu_proof green (steps={} egress_bytes=0 merkle_root={} webgpu_proofs={} max_frame_us={} controls=6/6)",
+        ledger.len(), root, verified_proofs, max_frame_us
+    );
+    0
+}
+
+fn main() ~ Console {
+    let rc = run_self_test();
+    if rc != 0 { println!("FAIL: N80+N81 self_test rc={}", rc); }
+}
