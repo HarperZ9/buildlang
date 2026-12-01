@@ -1,11 +1,10 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HarperZ9/buildlang/main/docs/art/hero-dark.svg">
-  <img src="https://raw.githubusercontent.com/HarperZ9/buildlang/main/docs/art/hero-light.svg" alt="buildlang: Systems language with typed capability effects and native C output. A fine lattice of lines bulges outward around a bright core, as if seen through a lens, inside a ring." width="100%">
-</picture>
+<p align="center">
+  <img src="docs/media/banner-buildlang.svg" alt="BuildLang (buildc 2.0.0): Deterministic systems and GPU language, buildc port, Debuild, and BuildDB." width="100%">
+</p>
 
 # buildlang
 
-Deterministic systems and GPU language (`buildc 1.15.0`) with typed capability effects, native C binary output, HLSL/GLSL shaders, BuildDB/BuildQL (`bdb/`), and fast `f64` ML, physics, and workstation kernels.
+Deterministic systems and GPU language (`buildc 2.0.0`), self-hosted in BuildLang (`selfhost/`, `port/`, `universe/`, `suite/`, `BuildDB`/`BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors compiled in BuildLang; `compiler/` holds the historical Rust bootstrap seed). Ships typed capability effects, `buildc port` 12-language deterministic migration (`18/18` byte-for-byte parity + `14/14` fail-closed refusals), the `Debuild` deterministic decompilation/transpilation pipeline (`N87`), `BuildDB`/`BuildQL` (`qdb`), `0`-ULP special functions (`N29`), defensive PQC/NTT/LLL kernels (`N86`), and `superopt-cert/v1` e-graph certificates. The entire `harperz9.github.io` tool ecosystem is actively compiling into native BuildLang 2.0.0.
 
 ```powershell
 # Windows (PowerShell): installs buildc, qdb, and port with SHA-256 verification
@@ -20,10 +19,10 @@ curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh 
 cargo install buildlang
 ```
 
-[![version: 1.15.0](https://img.shields.io/badge/version-1.15.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
+[![version: 2.0.0](https://img.shields.io/badge/version-2.0.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
 [![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--only-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/blob/main/LICENSE)
-![rust edition 2021](https://img.shields.io/badge/rust-edition_2021-e6e1d6?style=flat-square&labelColor=1a1712)
+![self-hosted: BuildLang](https://img.shields.io/badge/self--hosted-BuildLang-e6e1d6?style=flat-square&labelColor=1a1712)
 
 BuildLang compiles `.bld` source to native binaries through a C backend, emits
 HLSL and GLSL for shader work, and includes experimental SPIR-V, LLVM IR,
@@ -98,9 +97,9 @@ irm https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh | sh
 ```
 
-Pin a release with `BUILDLANG_VERSION=v1.15.0` or verify locally with `-SelfTest` / `--self-test`. Packaging templates live under [packaging/winget/HarperZ9.BuildLang.yaml](packaging/winget/HarperZ9.BuildLang.yaml) and [packaging/homebrew/buildlang.rb](packaging/homebrew/buildlang.rb).
+Pin a release with `BUILDLANG_VERSION=v2.0.0` or verify locally with `-SelfTest` / `--self-test`. Packaging templates live under [packaging/winget/HarperZ9.BuildLang.yaml](packaging/winget/HarperZ9.BuildLang.yaml) and [packaging/homebrew/buildlang.rb](packaging/homebrew/buildlang.rb).
 
-Or install `buildc` from crates.io (version 1.15.0):
+Or install `buildc` from crates.io (version 2.0.0):
 
 ```bash
 cargo install buildlang
@@ -173,7 +172,7 @@ profile and print a receipt:
 buildc check examples/quickstart/hello.bld --profile console-only --receipt -
 ```
 
-Output (excerpt, `buildc 1.15.0`):
+Output (excerpt, `buildc 2.0.0`):
 
 ```text
 Type checking... OK
@@ -181,7 +180,7 @@ Type checking... OK
 No errors found in 'examples/quickstart/hello.bld'
 {
   "schema": "buildlang-check-receipt/v1",
-  "compiler_version": "1.15.0",
+  "compiler_version": "2.0.0",
   "status": "passed",
   "declared_effects": { "main": ["Console"] },
   ...
@@ -304,12 +303,24 @@ buildc run --release universe/workstation/sota_ml_physics_kernels.bld
 buildc run --release universe/workstation/workstation_mcp.bld -- --self-test
 ```
 
+## One unified 5-flagship ecosystem
+
+BuildLang is the deterministic compiler and storage backbone of one connected 5-flagship organism anchored at [harperz9.github.io](https://harperz9.github.io/):
+
+<p align="center">
+  <a href="https://harperz9.github.io/">
+    <img src="docs/media/ecosystem-plate.svg" alt="Unified 5-Flagship Ecosystem Architecture: BuildLang 2.0.0, The Playground (Superframe), The Flywheel, The Commons (CMMNS), and harperz9.github.io" width="100%">
+  </a>
+</p>
+
+- **Compiles [The Playground (`HarperZ9/superframe`)](https://github.com/HarperZ9/superframe):** `40/40` bit-exact `0`-ULP `native/bld/` rendering and simulation modules verified against C++23, powering `RAW` (`v7.0` 4K RILSS 8.5-4K + 48 kHz FDN-8 + GPU trails) and `Low Water` (`N67`).
+- **Verified by [The Flywheel (`HarperZ9/flywheel`)](https://github.com/HarperZ9/flywheel):** `superopt-cert/v1` e-graph certificates, `engine-receipt/1` cryptographic trails, `28/28` native audit, `26/26` interop wire-check, `durable_log_rag` (`N76`/`N82`, `100%` Recall-at-1), and `pqc_security_oracle` (`N86`).
+- **Indexes [The Commons (`HarperZ9/cmmns`)](https://github.com/HarperZ9/cmmns):** `BuildDB`/`BuildQL` (`qdb`) and compiled WASM verification kernels back the local-first archival extension and multi-site `.mp4`/`.flac`/transcript study pipeline (`178K+` indexed corpus, `19K+` comments).
+- **Front door:** [harperz9.github.io](https://harperz9.github.io/) and [HarperZ9/workspace](https://github.com/HarperZ9/workspace).
+
 ## Status
 
-BuildLang 1.15.0. The C backend, effect checking, HLSL and GLSL output, BuildDB (`bdb/`), and
-receipts are the supported core. SPIR-V, LLVM IR, WASM, Rust, x86-64, ARM64, GPU dispatch,
-and `#[linear]` types are experimental. Live test and burn-down results are in
-[STATUS.md](STATUS.md) and changes in [CHANGELOG.md](CHANGELOG.md).
+BuildLang 2.0.0 (`buildc 2.0.0`). The C backend, effect checking, HLSL and GLSL output, `buildc port` 12-language deterministic migration (`18/18` byte-for-byte parity + `14/14` fail-closed refusals), `Debuild` (`N87`), `0`-ULP special functions (`N29`), defensive PQC/NTT/LLL kernels (`N86`), `superopt-cert/v1` e-graph certificates, BuildDB (`bdb/`), and receipts are the supported core. SPIR-V, LLVM IR, WASM, Rust, x86-64, ARM64, GPU dispatch, and `#[linear]` types continue to expand. Live test and burn-down results are in [STATUS.md](STATUS.md) and changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Documentation and ecosystem
 
@@ -341,7 +352,7 @@ Contributor checks before changing public behavior: `cargo test` and
 
 - **Live `origin/main` anchor (`341c7fa2`, `F1`, `G9`, `N49`, `N52`, `N53`, `I16`):** `universe/` holds 405 `.bld` files (270 pass, 135 tracked in `universe/CHECK-FAILS.txt`, 4 feature gaps in `tests/features/GAPS.txt`). Recent merged PRs include `#358` (`universe/selfhost/`), `#364` and `#368` (`workstation-moats` and `workstation-ai-bio`), `#365` (HLSL DXC and SPIR-V RPO), `#369` (Superopt V6 `R21..R30`), `#370` and `#373` (5/5 certified GPU compute targets with hardened WGSL/Metal 3.1), `#371` (`BuildString::collect`), `#372` (parallel `buildc check-dir`, 6.87x faster than serial sweeps), and `#374` (`CODE_OF_CONDUCT.md`, 11/11 OSS Gold Standard).
 - **Verification mechanism and silicon budget:** Deterministic e-graph MIR rewrite proofs, SHA-256 `engine-receipt/1` envelopes, and `SIG-058` metadata checks run locally in `O(N)` pass time on a single CPU (`< 2 GB` RAM, `< 60 s` wall clock, zero cloud calls). Planted failing test and negative controls reject tampered certificates, malformed 2-arg `fma` nodes, and undeclared effects fail-closed alongside sibling flagships (`superframe`, `flywheel`, `cmmns`) in the unified 15-repo SBOM.
-- **Honest scope limits:** `buildc 1.15.0` remains the latest tagged crates.io release while `v1.16.0` stays staged offline pending tag sign-off; 135 `universe/CHECK-FAILS.txt` entries remain explicit expected failures with zero skipped checks, and `buildlang/` self-hosted sources remain non-compiling long-term architecture.
+- **Honest scope limits:** `buildc 2.0.0` is the active release line; BuildLang is self-hosted in BuildLang across `selfhost/`, `port/`, `universe/`, `suite/`, `bdb/`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors, with only a historical Rust bootstrap seed in `compiler/`. Remaining `universe/CHECK-FAILS.txt` entries stay explicit expected failures with zero skipped checks.
 
 ## License
 
