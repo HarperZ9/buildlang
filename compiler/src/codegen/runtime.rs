@@ -258,38 +258,44 @@ BL_DEFINE_UNSIGNED_EXPLICIT_ARITH(usize, uintptr_t, uintptr_t, UINTPTR_MAX)
 #undef BL_DEFINE_SIGNED_EXPLICIT_ARITH
 #undef BL_DEFINE_UNSIGNED_EXPLICIT_ARITH
 
-static int8_t   bl_idiv_i8  (int8_t   a, int8_t   b){ if(b==0) bl_arith_panic("attempt to divide by zero"); if(a==INT8_MIN  && b==-1) bl_arith_panic("attempt to divide with overflow"); return a/b; }
-static int16_t  bl_idiv_i16 (int16_t  a, int16_t  b){ if(b==0) bl_arith_panic("attempt to divide by zero"); if(a==INT16_MIN && b==-1) bl_arith_panic("attempt to divide with overflow"); return a/b; }
-static int32_t  bl_idiv_i32 (int32_t  a, int32_t  b){ if(b==0) bl_arith_panic("attempt to divide by zero"); if(a==INT32_MIN && b==-1) bl_arith_panic("attempt to divide with overflow"); return a/b; }
-static int64_t  bl_idiv_i64 (int64_t  a, int64_t  b){ if(b==0) bl_arith_panic("attempt to divide by zero"); if(a==INT64_MIN && b==-1) bl_arith_panic("attempt to divide with overflow"); return a/b; }
-#if BL_HAVE_INT128
-static __int128 bl_idiv_i128(__int128 a, __int128 b){ if(b==0) bl_arith_panic("attempt to divide by zero"); __int128 imin = -(__int128)(((unsigned __int128)1<<127)-1)-1; if(a==imin && b==-1) bl_arith_panic("attempt to divide with overflow"); return a/b; }
+#if defined(__GNUC__) || defined(__clang__)
+#define BL_UNLIKELY(c) __builtin_expect(!!(c), 0)
+#else
+#define BL_UNLIKELY(c) (c)
 #endif
-static int8_t   bl_irem_i8  (int8_t   a, int8_t   b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(a==INT8_MIN  && b==-1) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
-static int16_t  bl_irem_i16 (int16_t  a, int16_t  b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(a==INT16_MIN && b==-1) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
-static int32_t  bl_irem_i32 (int32_t  a, int32_t  b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(a==INT32_MIN && b==-1) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
-static int64_t  bl_irem_i64 (int64_t  a, int64_t  b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(a==INT64_MIN && b==-1) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
+
+static inline int8_t   bl_idiv_i8  (int8_t   a, int8_t   b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); if(BL_UNLIKELY(a==INT8_MIN  && b==-1)) bl_arith_panic("attempt to divide with overflow"); return a/b; }
+static inline int16_t  bl_idiv_i16 (int16_t  a, int16_t  b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); if(BL_UNLIKELY(a==INT16_MIN && b==-1)) bl_arith_panic("attempt to divide with overflow"); return a/b; }
+static inline int32_t  bl_idiv_i32 (int32_t  a, int32_t  b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); if(BL_UNLIKELY(a==INT32_MIN && b==-1)) bl_arith_panic("attempt to divide with overflow"); return a/b; }
+static inline int64_t  bl_idiv_i64 (int64_t  a, int64_t  b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); if(BL_UNLIKELY(a==INT64_MIN && b==-1)) bl_arith_panic("attempt to divide with overflow"); return a/b; }
 #if BL_HAVE_INT128
-static __int128 bl_irem_i128(__int128 a, __int128 b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); __int128 imin = -(__int128)(((unsigned __int128)1<<127)-1)-1; if(a==imin && b==-1) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
+static inline __int128 bl_idiv_i128(__int128 a, __int128 b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); __int128 imin = -(__int128)(((unsigned __int128)1<<127)-1)-1; if(BL_UNLIKELY(a==imin && b==-1)) bl_arith_panic("attempt to divide with overflow"); return a/b; }
 #endif
-static uint8_t          bl_udiv_u8  (uint8_t          a, uint8_t          b){ if(b==0) bl_arith_panic("attempt to divide by zero"); return a/b; }
-static uint16_t         bl_udiv_u16 (uint16_t         a, uint16_t         b){ if(b==0) bl_arith_panic("attempt to divide by zero"); return a/b; }
-static uint32_t         bl_udiv_u32 (uint32_t         a, uint32_t         b){ if(b==0) bl_arith_panic("attempt to divide by zero"); return a/b; }
-static uint64_t         bl_udiv_u64 (uint64_t         a, uint64_t         b){ if(b==0) bl_arith_panic("attempt to divide by zero"); return a/b; }
+static inline int8_t   bl_irem_i8  (int8_t   a, int8_t   b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(BL_UNLIKELY(a==INT8_MIN  && b==-1)) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
+static inline int16_t  bl_irem_i16 (int16_t  a, int16_t  b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(BL_UNLIKELY(a==INT16_MIN && b==-1)) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
+static inline int32_t  bl_irem_i32 (int32_t  a, int32_t  b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(BL_UNLIKELY(a==INT32_MIN && b==-1)) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
+static inline int64_t  bl_irem_i64 (int64_t  a, int64_t  b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(BL_UNLIKELY(a==INT64_MIN && b==-1)) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
 #if BL_HAVE_INT128
-static unsigned __int128 bl_udiv_u128(unsigned __int128 a, unsigned __int128 b){ if(b==0) bl_arith_panic("attempt to divide by zero"); return a/b; }
+static inline __int128 bl_irem_i128(__int128 a, __int128 b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); __int128 imin = -(__int128)(((unsigned __int128)1<<127)-1)-1; if(BL_UNLIKELY(a==imin && b==-1)) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
 #endif
-static intptr_t bl_idiv_isize(intptr_t a, intptr_t b){ if(b==0) bl_arith_panic("attempt to divide by zero"); if(a==INTPTR_MIN && b==-1) bl_arith_panic("attempt to divide with overflow"); return a/b; }
-static uintptr_t bl_udiv_usize(uintptr_t a, uintptr_t b){ if(b==0) bl_arith_panic("attempt to divide by zero"); return a/b; }
-static uint8_t          bl_urem_u8  (uint8_t          a, uint8_t          b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
-static uint16_t         bl_urem_u16 (uint16_t         a, uint16_t         b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
-static uint32_t         bl_urem_u32 (uint32_t         a, uint32_t         b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
-static uint64_t         bl_urem_u64 (uint64_t         a, uint64_t         b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+static inline uint8_t          bl_udiv_u8  (uint8_t          a, uint8_t          b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); return a/b; }
+static inline uint16_t         bl_udiv_u16 (uint16_t         a, uint16_t         b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); return a/b; }
+static inline uint32_t         bl_udiv_u32 (uint32_t         a, uint32_t         b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); return a/b; }
+static inline uint64_t         bl_udiv_u64 (uint64_t         a, uint64_t         b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); return a/b; }
 #if BL_HAVE_INT128
-static unsigned __int128 bl_urem_u128(unsigned __int128 a, unsigned __int128 b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+static inline unsigned __int128 bl_udiv_u128(unsigned __int128 a, unsigned __int128 b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); return a/b; }
 #endif
-static intptr_t bl_irem_isize(intptr_t a, intptr_t b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(a==INTPTR_MIN && b==-1) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
-static uintptr_t bl_urem_usize(uintptr_t a, uintptr_t b){ if(b==0) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+static inline intptr_t bl_idiv_isize(intptr_t a, intptr_t b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); if(BL_UNLIKELY(a==INTPTR_MIN && b==-1)) bl_arith_panic("attempt to divide with overflow"); return a/b; }
+static inline uintptr_t bl_udiv_usize(uintptr_t a, uintptr_t b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to divide by zero"); return a/b; }
+static inline uint8_t          bl_urem_u8  (uint8_t          a, uint8_t          b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+static inline uint16_t         bl_urem_u16 (uint16_t         a, uint16_t         b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+static inline uint32_t         bl_urem_u32 (uint32_t         a, uint32_t         b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+static inline uint64_t         bl_urem_u64 (uint64_t         a, uint64_t         b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+#if BL_HAVE_INT128
+static inline unsigned __int128 bl_urem_u128(unsigned __int128 a, unsigned __int128 b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
+#endif
+static inline intptr_t bl_irem_isize(intptr_t a, intptr_t b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); if(BL_UNLIKELY(a==INTPTR_MIN && b==-1)) bl_arith_panic("attempt to calculate the remainder with overflow"); return a%b; }
+static inline uintptr_t bl_urem_usize(uintptr_t a, uintptr_t b){ if(BL_UNLIKELY(b==0)) bl_arith_panic("attempt to calculate the remainder with a divisor of zero"); return a%b; }
 
 // Per-thread storage for the formatters' rotating buffers: a par_for /
 // par_map body may format numbers on several threads at once (M5).
@@ -638,8 +644,8 @@ static void bl_index_oob(long long index, size_t len) {
             (unsigned long long)len, index);
     exit(101);
 }
-static size_t bl_idx_chk(long long index, size_t len) {
-    if (index < 0 || (unsigned long long)index >= (unsigned long long)len) {
+static inline size_t bl_idx_chk(long long index, size_t len) {
+    if (BL_UNLIKELY(index < 0 || (unsigned long long)index >= (unsigned long long)len)) {
         bl_index_oob(index, len);
     }
     return (size_t)index;
@@ -674,12 +680,7 @@ static void build_vec_push(BuildVec* v, const void* elem) {
 
 // The check stays on every access; it is marked unlikely so the compiler
 // lays the abort out of the hot path.
-#if defined(__GNUC__) || defined(__clang__)
-#define BL_UNLIKELY(c) __builtin_expect(!!(c), 0)
-#else
-#define BL_UNLIKELY(c) (c)
-#endif
-static void* build_vec_get(BuildVec* v, size_t index) {
+static inline void* build_vec_get(BuildVec* v, size_t index) {
     if (BL_UNLIKELY(index >= v->len)) bl_index_oob((long long)index, v->len);
     return (char*)v->ptr + index * v->elem_size;
 }
@@ -749,8 +750,8 @@ static BuildVecHandle build_hvec_new_i32(void) {
     return h;
 }
 static void build_hvec_push_i32(BuildVecHandle h, int32_t val) { build_vec_push(h.inner, &val); }
-static int32_t build_hvec_get_i32(BuildVecHandle h, size_t index) { return *(int32_t*)build_vec_get(h.inner, index); }
-static size_t build_hvec_len(BuildVecHandle h) { return h.inner->len; }
+static inline int32_t build_hvec_get_i32(BuildVecHandle h, size_t index) { return *(int32_t*)build_vec_get(h.inner, index); }
+static inline size_t build_hvec_len(BuildVecHandle h) { return h.inner->len; }
 // The element buffer of a vector, for a `&[T]` view of a `&Vec<T>` argument.
 // `es` is the size of `T`; a vector that stores another width is refused.
 static void* build_hvec_data(BuildVecHandle h, size_t es) {
@@ -827,16 +828,16 @@ static void build_hvec_sort_f64(BuildVecHandle h) {
 }
 // Storing out of bounds aborts through build_vec_get rather than silently
 // dropping the write, matching Rust's `v[i] = x` panic.
-static void build_hvec_set_i32(BuildVecHandle h, size_t i, int32_t val) {
+static inline void build_hvec_set_i32(BuildVecHandle h, size_t i, int32_t val) {
     *(int32_t*)build_vec_get(h.inner, i) = val;
 }
-static void build_hvec_set_i64(BuildVecHandle h, size_t i, int64_t val) {
+static inline void build_hvec_set_i64(BuildVecHandle h, size_t i, int64_t val) {
     *(int64_t*)build_vec_get(h.inner, i) = val;
 }
-static void build_hvec_set_f64(BuildVecHandle h, size_t i, double val) {
+static inline void build_hvec_set_f64(BuildVecHandle h, size_t i, double val) {
     *(double*)build_vec_get(h.inner, i) = val;
 }
-static void build_hvec_set_str(BuildVecHandle h, size_t i, BuildString val) {
+static inline void build_hvec_set_str(BuildVecHandle h, size_t i, BuildString val) {
     *(BuildString*)build_vec_get(h.inner, i) = val;
 }
 static bool build_hvec_contains_i32(BuildVecHandle h, int32_t val) {
@@ -872,7 +873,7 @@ static BuildVecHandle build_hvec_new_f64(void) {
     return h;
 }
 static void build_hvec_push_f64(BuildVecHandle h, double val) { build_vec_push(h.inner, &val); }
-static double build_hvec_get_f64(BuildVecHandle h, size_t index) { return *(double*)build_vec_get(h.inner, index); }
+static inline double build_hvec_get_f64(BuildVecHandle h, size_t index) { return *(double*)build_vec_get(h.inner, index); }
 static double build_hvec_pop_f64(BuildVecHandle h) {
     if (h.inner->len == 0) return 0.0;
     h.inner->len--;
@@ -886,7 +887,7 @@ static BuildVecHandle build_hvec_new_i64(void) {
     return h;
 }
 static void build_hvec_push_i64(BuildVecHandle h, int64_t val) { build_vec_push(h.inner, &val); }
-static int64_t build_hvec_get_i64(BuildVecHandle h, size_t index) { return *(int64_t*)build_vec_get(h.inner, index); }
+static inline int64_t build_hvec_get_i64(BuildVecHandle h, size_t index) { return *(int64_t*)build_vec_get(h.inner, index); }
 // `v.remove(i)` closes the gap at `i`; `v.insert(i, x)` pushes `x`, then
 // moves the last element to `i`. Both stop on an index past the length.
 static void build_vec_remove_at(BuildVecHandle h, size_t i) {

@@ -40,63 +40,63 @@ fn is_pure_call(name: &str) -> bool {
     PURE_CALLS.contains(&name) || name.starts_with("build_det_")
 }
 
-fn is_allowed_call(name: &str, vector_free: &HashSet<String>) -> bool {
+fn is_allowed_call(name: &str, non_resizing: &HashSet<String>) -> bool {
     is_pure_call(name)
         || VEC_ELEMENT_CALLS.contains(&name)
+        || name.starts_with("build_hvec_get_")
         || name.starts_with("build_hvec_set_")
-        || vector_free.contains(name)
+        || non_resizing.contains(name)
 }
 
-/// Whether a type can hold or reach a vector or map.
-fn reaches_heap_collection(ty: &MirType) -> bool {
-    match ty {
-        MirType::Vec(_) | MirType::Map(_, _) => true,
-        MirType::Ptr(inner) | MirType::Slice(inner) | MirType::Array(inner, _) => {
-            reaches_heap_collection(inner)
-        }
-        MirType::Option(inner) => reaches_heap_collection(inner),
-        MirType::Tuple(ts) => ts.iter().any(reaches_heap_collection),
-        // A struct may hold a vector field; treat every user struct as able to.
-        MirType::Struct(n) => n.as_ref() != "BuildString",
-        _ => false,
-    }
-}
-
-/// User functions that cannot resize any vector: no local, parameter or
-/// return value that can hold or reach a vector, map or struct, no global
-/// store, and every call is a maths routine or another such function.
-/// Computed to a fixed point over the module, so recursion is handled.
-pub(super) fn vector_free_functions(module: &MirModule) -> HashSet<String> {
-    let mut free: HashSet<String> = module
+/// User functions that cannot resize or replace any vector handle: no global
+/// store, no store that may overwrite a `BuildVecHandle`, no reassignment of
+/// a vector parameter, and every call is a pure maths routine, an element-only
+/// vector operation (`build_hvec_get_*`, `build_hvec_set_*`, `build_hvec_len`),
+/// or another such function. Computed to a fixed point over the module, so
+/// recursion is handled.
+pub(super) fn vector_free_functions(
+    module: &MirModule,
+    plain_structs: &HashSet<String>,
+) -> HashSet<String> {
+    let mut non_resizing: HashSet<String> = module
         .functions
         .iter()
         .filter(|f| {
-            f.blocks.is_some()
-                && !f.locals.iter().any(|l| reaches_heap_collection(&l.ty))
-                && !reaches_heap_collection(&f.sig.ret)
-                && !f.blocks.iter().flatten().any(|b| {
-                    b.stmts
-                        .iter()
-                        .any(|st| matches!(st.kind, MirStmtKind::GlobalStore { .. }))
+            let Some(blocks) = &f.blocks else {
+                return false;
+            };
+            blocks.iter().all(|b| {
+                b.stmts.iter().all(|st| {
+                    !matches!(st.kind, MirStmtKind::GlobalStore { .. })
+                        && !store_may_replace_handle(&st.kind, f, plain_structs)
+                        && match &st.kind {
+                            MirStmtKind::Assign { dest, .. } => !f
+                                .locals
+                                .get(dest.0 as usize)
+                                .is_some_and(|l| l.is_param && vec_param_kind(&l.ty).is_some()),
+                            _ => true,
+                        }
                 })
+            })
         })
         .map(|f| f.name.to_string())
         .collect();
     loop {
-        let before = free.len();
-        let snapshot = free.clone();
-        free.retain(|name| {
+        let before = non_resizing.len();
+        let snapshot = non_resizing.clone();
+        non_resizing.retain(|name| {
             let Some(f) = module.functions.iter().find(|f| f.name.as_ref() == name) else {
                 return false;
             };
             f.blocks.iter().flatten().all(|b| match &b.terminator {
-                Some(MirTerminator::Call { func, .. }) => CBackend::callee_name(func)
-                    .is_some_and(|n| is_pure_call(n) || snapshot.contains(n)),
+                Some(MirTerminator::Call { func, .. }) => {
+                    CBackend::callee_name(func).is_some_and(|n| is_allowed_call(n, &snapshot))
+                }
                 _ => true,
             })
         });
-        if free.len() == before {
-            return free;
+        if non_resizing.len() == before {
+            return non_resizing;
         }
     }
 }
@@ -155,7 +155,9 @@ impl VecHoist {
             })
         };
         let mut alias: HashMap<LocalId, LocalId> = HashMap::new();
-        let mut poisoned: Vec<LocalId> = Vec::new();
+        let mut poisoned: HashSet<LocalId> = HashSet::new();
+        // Collect vector-handle assignments while validating all statements and calls.
+        let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
         for block in blocks {
             for stmt in &block.stmts {
                 if store_may_replace_handle(&stmt.kind, func, plain_structs) {
@@ -169,25 +171,29 @@ impl VecHoist {
                         if !matches!(ty_of(*dest), Some(MirType::Vec(_))) {
                             continue;
                         }
-                        let src = match value {
+                        match value {
                             MirRValue::Deref {
                                 ptr: MirValue::Local(p),
                                 ..
-                            } if matches!(ty_of(*p), Some(MirType::Ptr(_))) => Some(*p),
+                            } if matches!(ty_of(*p), Some(MirType::Ptr(_))) && hoists(*p) => {
+                                if alias.insert(*dest, *p).is_some_and(|old| old != *p) {
+                                    poisoned.insert(*dest);
+                                }
+                            }
                             MirRValue::Use(MirValue::Local(p))
                                 if matches!(ty_of(*p), Some(MirType::Vec(_))) =>
                             {
-                                Some(*p)
-                            }
-                            _ => None,
-                        };
-                        match src {
-                            Some(p) if hoists(p) => {
-                                if alias.insert(*dest, p).is_some_and(|old| old != p) {
-                                    poisoned.push(*dest);
+                                if hoists(*p) {
+                                    if alias.insert(*dest, *p).is_some_and(|old| old != *p) {
+                                        poisoned.insert(*dest);
+                                    }
+                                } else {
+                                    copies.push((*dest, *p));
                                 }
                             }
-                            _ => poisoned.push(*dest),
+                            _ => {
+                                poisoned.insert(*dest);
+                            }
                         }
                     }
                     _ => {}
@@ -211,8 +217,46 @@ impl VecHoist {
                 Some(_) => {}
             }
         }
-        for id in poisoned {
-            alias.remove(&id);
+        // Transitive copy propagation (`_14 = _11` where `_11 = (*a)`).
+        loop {
+            let mut changed = false;
+            for &(dest, src) in &copies {
+                if poisoned.contains(&dest) {
+                    continue;
+                }
+                if poisoned.contains(&src) {
+                    poisoned.insert(dest);
+                    alias.remove(&dest);
+                    changed = true;
+                    continue;
+                }
+                if let Some(&root) = alias.get(&src) {
+                    match alias.get(&dest) {
+                        None => {
+                            alias.insert(dest, root);
+                            changed = true;
+                        }
+                        Some(&old) if old != root => {
+                            poisoned.insert(dest);
+                            alias.remove(&dest);
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // Any copy whose source never resolved to a hoisted parameter is poisoned.
+        for &(dest, src) in &copies {
+            if !alias.contains_key(&src) {
+                poisoned.insert(dest);
+            }
+        }
+        for id in &poisoned {
+            alias.remove(id);
         }
         if alias.is_empty() {
             None

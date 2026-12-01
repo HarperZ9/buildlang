@@ -29,12 +29,12 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Lane | Parity | BuildLang p50 (ms) | C (gcc -O3) p50 (ms) | Rust (-O3) p50 (ms) | Node.js p50 (ms) | Python p50 (ms) | SQLite3 p50 (ms) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Lane 1: Systems / FSM & Contract Audit | PASS (0-ULP) | **16.58** | 13.80 (0.83x) | 15.22 (0.92x) | 57.98 (3.50x) | 1443.24 (87.06x) | n/a |
-| Lane 2: Numeric / 0-ULP Q16.16 Math | PASS (0-ULP) | **16.80** | 14.23 (0.85x) | 14.51 (0.86x) | 86.49 (5.15x) | 957.27 (56.99x) | n/a |
-| Lane 3: Data / BuildDB / WAND Top-K Retrieval | PASS (0-ULP) | **33.40** | n/a | n/a | 88.82 (2.66x) | 545.86 (16.34x) | 465.07 (13.92x) |
-| Lane 4: Cryptography / PQC ML-KEM NTT/INTT | PASS (0-ULP) | **16.12** | 11.56 (0.72x) | 12.93 (0.80x) | 85.95 (5.33x) | 920.69 (57.12x) | n/a |
-| Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG | PASS (0-ULP) | **11.08** | 8.60 (0.78x) | 10.15 (0.92x) | 60.85 (5.49x) | 469.32 (42.37x) | n/a |
-| Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2) | PASS (0-ULP) | **114.04** | 91.19 (0.80x) | 92.36 (0.81x) | 143.19 (1.26x) | 1483.22 (13.01x) | n/a |
+| Lane 1: Systems / FSM & Contract Audit | PASS (0-ULP) | **15.96** | 13.33 (0.83x) | 15.01 (0.94x) | 57.66 (3.61x) | 1440.56 (90.26x) | n/a |
+| Lane 2: Numeric / 0-ULP Q16.16 Math | PASS (0-ULP) | **14.81** | 13.81 (0.93x) | 14.27 (0.96x) | 84.92 (5.73x) | 944.45 (63.77x) | n/a |
+| Lane 3: Data / BuildDB / WAND Top-K Retrieval | PASS (0-ULP) | **30.47** | n/a | n/a | 85.85 (2.82x) | 541.68 (17.78x) | 462.96 (15.19x) |
+| Lane 4: Cryptography / PQC ML-KEM NTT/INTT | PASS (0-ULP) | **12.67** | 10.72 (0.85x) | 11.70 (0.92x) | 83.37 (6.58x) | 917.94 (72.44x) | n/a |
+| Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG | PASS (0-ULP) | **11.57** | 9.30 (0.80x) | 10.43 (0.90x) | 60.55 (5.23x) | 501.03 (43.30x) | n/a |
+| Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2) | PASS (0-ULP) | **95.00** | 93.91 (0.99x) | 94.15 (0.99x) | 147.21 (1.55x) | 1558.74 (16.41x) | n/a |
 
 ## Detailed Per-Lane Metrics (p50, p95, Throughput)
 
@@ -44,11 +44,11 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Toolchain | p50 (ms) | p95 (ms) | Throughput (events/s) | Ratio vs BuildLang | Binary (bytes) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `buildlang` | 16.58 | 17.29 | 241,301,095 | 1.00x | 65,761 |
-| `c` | 13.80 | 14.37 | 289,846,672 | 0.83x | 64,404 |
-| `rust` | 15.22 | 15.56 | 262,843,176 | 0.92x | 133,120 |
-| `nodejs` | 57.98 | 60.82 | 68,994,066 | 3.50x | n/a |
-| `python` | 1443.24 | 1463.37 | 2,771,544 | 87.06x | n/a |
+| `buildlang` | 15.96 | 16.50 | 250,635,989 | 1.00x | 65,761 |
+| `c` | 13.33 | 14.34 | 300,093,029 | 0.83x | 64,404 |
+| `rust` | 15.01 | 15.23 | 266,496,110 | 0.94x | 133,120 |
+| `nodejs` | 57.66 | 61.38 | 69,367,370 | 3.61x | n/a |
+| `python` | 1440.56 | 1477.55 | 2,776,697 | 90.26x | n/a |
 
 ### Lane 2: Numeric / 0-ULP Q16.16 Math
 - **Workload:** 500,000 x 4 Q16.16 fixed-point ops (exp2, sin, atan2, rsqrt; 2,000,000 total calls)
@@ -56,11 +56,11 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Toolchain | p50 (ms) | p95 (ms) | Throughput (math-ops/s) | Ratio vs BuildLang | Binary (bytes) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `buildlang` | 16.80 | 17.12 | 119,063,210 | 1.00x | 66,414 |
-| `c` | 14.23 | 14.71 | 140,582,716 | 0.85x | 64,404 |
-| `rust` | 14.51 | 14.81 | 137,856,877 | 0.86x | 133,632 |
-| `nodejs` | 86.49 | 89.87 | 23,124,462 | 5.15x | n/a |
-| `python` | 957.27 | 970.38 | 2,089,265 | 56.99x | n/a |
+| `buildlang` | 14.81 | 15.52 | 135,047,536 | 1.00x | 66,273 |
+| `c` | 13.81 | 14.25 | 144,807,912 | 0.93x | 64,404 |
+| `rust` | 14.27 | 14.69 | 140,123,730 | 0.96x | 133,632 |
+| `nodejs` | 84.92 | 86.77 | 23,551,772 | 5.73x | n/a |
+| `python` | 944.45 | 958.85 | 2,117,631 | 63.77x | n/a |
 
 ### Lane 3: Data / BuildDB / WAND Top-K Retrieval
 - **Workload:** 400 3-term top-10 queries over 209,838 postings (128 terms, 20,000 docs)
@@ -68,10 +68,10 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Toolchain | p50 (ms) | p95 (ms) | Throughput (queries/s) | Ratio vs BuildLang | Binary (bytes) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `buildlang` | 33.40 | 34.66 | 11,976 | 1.00x | 69,666 |
-| `sqlite3` | 465.07 | 470.80 | 860 | 13.92x | n/a |
-| `nodejs` | 88.82 | 92.77 | 4,503 | 2.66x | n/a |
-| `python` | 545.86 | 557.95 | 733 | 16.34x | n/a |
+| `buildlang` | 30.47 | 31.21 | 13,127 | 1.00x | 70,954 |
+| `sqlite3` | 462.96 | 472.76 | 864 | 15.19x | n/a |
+| `nodejs` | 85.85 | 88.41 | 4,660 | 2.82x | n/a |
+| `python` | 541.68 | 545.49 | 738 | 17.78x | n/a |
 
 ### Lane 4: Cryptography / PQC ML-KEM NTT/INTT
 - **Workload:** 2,000 ML-KEM (q=3329, n=256) forward NTT + inverse INTT roundtrips with verification
@@ -79,11 +79,11 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Toolchain | p50 (ms) | p95 (ms) | Throughput (roundtrips/s) | Ratio vs BuildLang | Binary (bytes) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `buildlang` | 16.12 | 16.64 | 124,075 | 1.00x | 68,119 |
-| `c` | 11.56 | 12.37 | 172,942 | 0.72x | 64,916 |
-| `rust` | 12.93 | 14.21 | 154,642 | 0.80x | 134,656 |
-| `nodejs` | 85.95 | 88.64 | 23,269 | 5.33x | n/a |
-| `python` | 920.69 | 933.62 | 2,172 | 57.12x | n/a |
+| `buildlang` | 12.67 | 13.19 | 157,837 | 1.00x | 68,049 |
+| `c` | 10.72 | 11.11 | 186,510 | 0.85x | 64,916 |
+| `rust` | 11.70 | 12.83 | 170,968 | 0.92x | 134,656 |
+| `nodejs` | 83.37 | 86.27 | 23,989 | 6.58x | n/a |
+| `python` | 917.94 | 930.52 | 2,179 | 72.44x | n/a |
 
 ### Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG
 - **Workload:** 500,000 3D Q16.16 octa-hull culling + smooth-min CSG SDF evaluations
@@ -91,11 +91,11 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Toolchain | p50 (ms) | p95 (ms) | Throughput (samples/s) | Ratio vs BuildLang | Binary (bytes) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `buildlang` | 11.08 | 11.93 | 45,138,168 | 1.00x | 66,412 |
-| `c` | 8.60 | 9.36 | 58,146,296 | 0.78x | 64,404 |
-| `rust` | 10.15 | 11.04 | 49,242,163 | 0.92x | 134,656 |
-| `nodejs` | 60.85 | 66.01 | 8,216,306 | 5.49x | n/a |
-| `python` | 469.32 | 479.15 | 1,065,364 | 42.37x | n/a |
+| `buildlang` | 11.57 | 15.03 | 43,210,357 | 1.00x | 66,412 |
+| `c` | 9.30 | 10.62 | 53,776,162 | 0.80x | 64,404 |
+| `rust` | 10.43 | 11.43 | 47,923,476 | 0.90x | 134,656 |
+| `nodejs` | 60.55 | 66.66 | 8,257,011 | 5.23x | n/a |
+| `python` | 501.03 | 512.99 | 997,942 | 43.30x | n/a |
 
 ### Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)
 - **Workload:** 400 recurrent steps x 256x256 2-bit packed ternary shift-add matvec (26.2M MACs)
@@ -103,39 +103,39 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 | Toolchain | p50 (ms) | p95 (ms) | Throughput (ternary-ops/s) | Ratio vs BuildLang | Binary (bytes) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `buildlang` | 114.04 | 115.75 | 229,870,221 | 1.00x | 66,958 |
-| `c` | 91.19 | 92.03 | 287,460,345 | 0.80x | 63,920 |
-| `rust` | 92.36 | 93.08 | 283,841,405 | 0.81x | 134,144 |
-| `nodejs` | 143.19 | 145.34 | 183,076,283 | 1.26x | n/a |
-| `python` | 1483.22 | 1495.74 | 17,674,001 | 13.01x | n/a |
+| `buildlang` | 95.00 | 98.75 | 275,938,148 | 1.00x | 66,816 |
+| `c` | 93.91 | 97.17 | 279,138,808 | 0.99x | 63,920 |
+| `rust` | 94.15 | 99.70 | 278,427,853 | 0.99x | 134,144 |
+| `nodejs` | 147.21 | 152.17 | 178,071,472 | 1.55x | n/a |
+| `python` | 1558.74 | 1601.85 | 16,817,650 | 16.41x | n/a |
 
 ## Lane 7: Determinism, Superopt & Binary Footprint
 
 | Kernel | Superopt Rewrites | Op Cost (Before -> After) | Cost Reduction | Cert Verified | 3-Run `build-hash` | BuildLang (bytes) | Rust (bytes) | Rust / BuildLang Size |
 | :--- | ---: | ---: | ---: | :--- | :--- | ---: | ---: | ---: |
 | `lane1_fsm_audit` | 0 | 0 -> 0 | 0.0% | PASS | PASS (3/3) | 65,761 | 133,120 | 2.02x |
-| `lane2_q16_math` | 4 | 12 -> 4 | 66.7% | PASS | PASS (3/3) | 66,414 | 133,632 | 2.01x |
-| `lane3_wand_retrieval` | 8 | 16 -> 1 | 93.8% | PASS | PASS (3/3) | 69,666 | n/a | n/a |
-| `lane4_pqc_ntt` | 11 | 20 -> 2 | 90.0% | PASS | PASS (3/3) | 68,119 | 134,656 | 1.98x |
+| `lane2_q16_math` | 4 | 12 -> 4 | 66.7% | PASS | PASS (3/3) | 66,273 | 133,632 | 2.02x |
+| `lane3_wand_retrieval` | 8 | 16 -> 1 | 93.8% | PASS | PASS (3/3) | 70,954 | n/a | n/a |
+| `lane4_pqc_ntt` | 11 | 20 -> 2 | 90.0% | PASS | PASS (3/3) | 68,049 | 134,656 | 1.98x |
 | `lane5_sdf_octahull` | 2 | 6 -> 1 | 83.3% | PASS | PASS (3/3) | 66,412 | 134,656 | 2.03x |
-| `lane6_ternary_matvec` | 5 | 15 -> 2 | 86.7% | PASS | PASS (3/3) | 66,958 | 134,144 | 2.00x |
+| `lane6_ternary_matvec` | 5 | 15 -> 2 | 86.7% | PASS | PASS (3/3) | 66,816 | 134,144 | 2.01x |
 
 - **Aggregate Superopt Reduction:** `30` certified e-graph rewrites, MIR op cost `69 -> 10` (`-85.5%`), `6/6` certificates independently verified by `buildc verify-cert`.
 - **Aggregate Determinism:** `6/6` kernels achieved 3/3 byte-identical emitted C (`buildc build-hash --runs 3`).
-- **Aggregate Binary Footprint (5 shared compiled lanes):** BuildLang mean `66,733` bytes vs Rust mean `134,042` bytes (`2.01x` smaller binaries for BuildLang vs `rustc -C opt-level=3`; C `gcc -O3` mean `64,410` bytes).
+- **Aggregate Binary Footprint (5 shared compiled lanes):** BuildLang mean `66,662` bytes vs Rust mean `134,042` bytes (`2.01x` smaller binaries for BuildLang vs `rustc -C opt-level=3`; C `gcc -O3` mean `64,410` bytes).
 
 ## Compiler Optimization Targets for `buildc`
 
-- **Lane 1: Systems / FSM & Contract Audit** vs `c` (`0.83x`, 13.80 ms vs BuildLang 16.58 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 1: Systems / FSM & Contract Audit** vs `rust` (`0.92x`, 15.22 ms vs BuildLang 16.58 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 2: Numeric / 0-ULP Q16.16 Math** vs `c` (`0.85x`, 14.23 ms vs BuildLang 16.80 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 2: Numeric / 0-ULP Q16.16 Math** vs `rust` (`0.86x`, 14.51 ms vs BuildLang 16.80 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 4: Cryptography / PQC ML-KEM NTT/INTT** vs `c` (`0.72x`, 11.56 ms vs BuildLang 16.12 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 4: Cryptography / PQC ML-KEM NTT/INTT** vs `rust` (`0.80x`, 12.93 ms vs BuildLang 16.12 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG** vs `c` (`0.78x`, 8.60 ms vs BuildLang 11.08 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG** vs `rust` (`0.92x`, 10.15 ms vs BuildLang 11.08 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)** vs `c` (`0.80x`, 91.19 ms vs BuildLang 114.04 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
-- **Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)** vs `rust` (`0.81x`, 92.36 ms vs BuildLang 114.04 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 1: Systems / FSM & Contract Audit** vs `c` (`0.83x`, 13.33 ms vs BuildLang 15.96 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 1: Systems / FSM & Contract Audit** vs `rust` (`0.94x`, 15.01 ms vs BuildLang 15.96 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 2: Numeric / 0-ULP Q16.16 Math** vs `c` (`0.93x`, 13.81 ms vs BuildLang 14.81 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 2: Numeric / 0-ULP Q16.16 Math** vs `rust` (`0.96x`, 14.27 ms vs BuildLang 14.81 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 4: Cryptography / PQC ML-KEM NTT/INTT** vs `c` (`0.85x`, 10.72 ms vs BuildLang 12.67 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 4: Cryptography / PQC ML-KEM NTT/INTT** vs `rust` (`0.92x`, 11.70 ms vs BuildLang 12.67 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG** vs `c` (`0.80x`, 9.30 ms vs BuildLang 11.57 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 5: Rendering / 8-Quad Octa-Hull + SDF CSG** vs `rust` (`0.90x`, 10.43 ms vs BuildLang 11.57 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)** vs `c` (`0.99x`, 93.91 ms vs BuildLang 95.00 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
+- **Lane 6: AI / Ternary Shift-Add MatVec (Mamba-2)** vs `rust` (`0.99x`, 94.15 ms vs BuildLang 95.00 ms): Native reference ahead of BuildLang; inspect emitted C loop structure, Vec bounds/aliasing, and integer division/modulo lowering in buildc.
 
 ## Reproducing
 

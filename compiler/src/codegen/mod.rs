@@ -118,6 +118,9 @@ pub struct CodeGenerator<'ctx> {
     /// `--entry NAME`: keep only this shader entry point; the others stop
     /// being entries. `None` keeps every entry.
     pub entry: Option<String>,
+    /// Optimization level (0-3). When `>= 1`, enables sound intra-procedural
+    /// range-proven arithmetic check elimination in the C backend.
+    pub opt_level: u8,
     /// Enable the V5 certified e-graph superoptimizer pass (`--superopt`) over
     /// MIR before target backend emission.
     pub superopt: bool,
@@ -158,6 +161,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             reshade: false,
             wasm_text: false,
             entry: None,
+            opt_level: 0,
             superopt: false,
             gpu_tv: false,
             subgroup_strict_bit_exact: true,
@@ -179,6 +183,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             reshade: false,
             wasm_text: false,
             entry: None,
+            opt_level: 0,
             superopt: false,
             gpu_tv: false,
             subgroup_strict_bit_exact: true,
@@ -414,6 +419,7 @@ impl<'ctx> CodeGenerator<'ctx> {
         let generated = match self.target {
             Target::C => {
                 let mut backend = backend::c::CBackend::with_stdio_mode(self.stdio_mode);
+                backend.set_opt_level(self.opt_level);
                 let code = backend.generate(mir)?;
                 self.verify_c_calls(&code)?;
                 code
