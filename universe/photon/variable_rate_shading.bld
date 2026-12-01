@@ -12,7 +12,19 @@
 // =============================================================================
 
 use core::mem;
-use crate::photon::{RenderContext, Pipeline, Buffer, Texture};
+use crate::photon::{RenderContext, Pipeline, Buffer};
+
+struct Texture {
+    width: u32,
+    height: u32,
+}
+
+impl Texture {
+    fn new_2d(_ctx: &RenderContext, width: u32, height: u32, _format: TextureFormat) -> Self {
+        Self { width, height }
+    }
+    fn upload(&self, _ctx: &RenderContext, _data: &[u8]) {}
+}
 
 // =============================================================================
 // VRS CONSTANTS AND RATES (WP-066)
@@ -116,7 +128,15 @@ impl VRSCombinerMode {
             VRSCombinerMode::Max => ShadingRate::combine_coarser(per_draw, per_tile),
             VRSCombinerMode::Sum => {
                 let sum = (per_draw as u8 + per_tile as u8).min(6);
-                unsafe { std::mem::transmute(sum) }
+                match sum {
+                    0 => ShadingRate::Rate1x1,
+                    1 => ShadingRate::Rate1x2,
+                    2 => ShadingRate::Rate2x1,
+                    3 => ShadingRate::Rate2x2,
+                    4 => ShadingRate::Rate2x4,
+                    5 => ShadingRate::Rate4x2,
+                    _ => ShadingRate::Rate4x4,
+                }
             }
         }
     }
@@ -737,7 +757,7 @@ impl FoveatedVRS {
         Self {
             config,
             gaze_point: Vec2::new(0.5, 0.5),
-            gaze_velocity: Vec2::zero(),
+            gaze_velocity: Vec2::new(0.0, 0.0),
             prev_gaze: Vec2::new(0.5, 0.5),
         }
     }

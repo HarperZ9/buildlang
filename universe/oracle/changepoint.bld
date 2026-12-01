@@ -8,9 +8,12 @@
 // ============================================================================
 
 use foundation::collections::{Vec, HashMap, HashSet, BinaryHeap};
-use foundation::math::{Matrix, Vector, sqrt, log, exp, abs, min, max, pow, floor, ceil};
-use foundation::sync::{Arc, RwLock, Mutex};
+use foundation::math::{ sqrt, log, exp, abs, min, max, pow, floor, ceil};
+use std::sync::{Arc, RwLock, Mutex};
 use foundation::io::{Result, Error};
+
+type Float = f64;
+type Int = i64;
 
 // ============================================================================
 // CHANGE POINT TYPES AND CONFIGURATION
@@ -321,7 +324,9 @@ impl PELT {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -581,7 +586,9 @@ impl BinarySegmentation {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -699,7 +706,9 @@ impl BottomUpSegmentation {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -861,7 +870,7 @@ impl BOCPD {
             let new_kappa_r = kappa_r + 1.0;
             let new_mu_r = (kappa_r * mu_r + x) / new_kappa_r;
             let new_alpha_r = alpha_r + 0.5;
-            let new_beta_r = beta_r + 0.5 * kappa_r * (x - mu_r).powi(2) / new_kappa_r;
+            let new_beta_r = beta_r + 0.5 * kappa_r * (x - mu_r).powf(2.0) / new_kappa_r;
 
             if r + 1 < self.max_run_length {
                 new_mu.push(new_mu_r);
@@ -925,7 +934,9 @@ impl BOCPD {
     fn build_result(&self, data: &[Float]) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(self.changepoints.iter().cloned());
+        for cp in &self.changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -1082,7 +1093,9 @@ impl CUSUM {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -1210,7 +1223,9 @@ impl EWMA {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -1405,7 +1420,9 @@ impl KernelChangePointDetector {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -1447,7 +1464,7 @@ impl KernelChangePointDetector {
 /// Regime detection using Hidden Markov Models
 pub struct RegimeDetector {
     num_regimes: Int,
-    transition_matrix: Matrix<Float>,
+    transition_matrix: Vec<Vec<Float>>,
     emission_means: Vec<Float>,
     emission_vars: Vec<Float>,
     initial_probs: Vec<Float>,
@@ -1460,10 +1477,10 @@ impl RegimeDetector {
         let k = num_regimes as usize;
 
         // Initialize uniform transition probabilities
-        let mut transition = Matrix::zeros(k, k);
+        let mut transition = vec![vec![0.0; k]; k];
         for i in 0..k {
             for j in 0..k {
-                transition[(i, j)] = 1.0 / k as Float;
+                transition[i][j] = 1.0 / k as Float;
             }
         }
 
@@ -1500,23 +1517,23 @@ impl RegimeDetector {
 
             // Update initial probabilities
             for i in 0..k {
-                self.initial_probs[i] = gamma[(i, 0)];
+                self.initial_probs[i] = gamma[i][0];
             }
 
             // Update transition matrix
             for i in 0..k {
                 let mut denom = 0.0;
                 for t in 0..(n - 1) {
-                    denom += gamma[(i, t)];
+                    denom += gamma[i][t];
                 }
 
                 for j in 0..k {
                     let mut numer = 0.0;
                     for t in 0..(n - 1) {
-                        numer += xi[(i * k + j, t)];
+                        numer += xi[i * k + j][t];
                     }
 
-                    self.transition_matrix[(i, j)] = if denom > 0.0 {
+                    self.transition_matrix[i][j] = if denom > 0.0 {
                         numer / denom
                     } else {
                         1.0 / k as Float
@@ -1530,8 +1547,8 @@ impl RegimeDetector {
                 let mut denom = 0.0;
 
                 for t in 0..n {
-                    numer += gamma[(i, t)] * data[t];
-                    denom += gamma[(i, t)];
+                    numer += gamma[i][t] * data[t];
+                    denom += gamma[i][t];
                 }
 
                 self.emission_means[i] = if denom > 0.0 { numer / denom } else { 0.0 };
@@ -1540,7 +1557,7 @@ impl RegimeDetector {
                 let mut var_numer = 0.0;
                 for t in 0..n {
                     let diff = data[t] - self.emission_means[i];
-                    var_numer += gamma[(i, t)] * diff * diff;
+                    var_numer += gamma[i][t] * diff * diff;
                 }
 
                 self.emission_vars[i] = if denom > 0.0 {
@@ -1580,23 +1597,23 @@ impl RegimeDetector {
     }
 
     /// Forward algorithm with scaling
-    fn forward(&self, data: &[Float]) -> (Matrix<Float>, Vec<Float>) {
+    fn forward(&self, data: &[Float]) -> (Vec<Vec<Float>>, Vec<Float>) {
         let n = data.len();
         let k = self.num_regimes as usize;
 
-        let mut alpha = Matrix::zeros(k, n);
+        let mut alpha = vec![vec![0.0; n]; k];
         let mut scaling = vec![0.0; n];
 
         // Initialize
         for i in 0..k {
-            alpha[(i, 0)] = self.initial_probs[i] * self.emission_prob(data[0], i);
+            alpha[i][0] = self.initial_probs[i] * self.emission_prob(data[0], i);
         }
 
         // Scale
-        let sum: Float = (0..k).map(|i| alpha[(i, 0)]).sum();
+        let sum: Float = (0..k).map(|i| alpha[i][0]).sum();
         scaling[0] = if sum > 0.0 { 1.0 / sum } else { 1.0 };
         for i in 0..k {
-            alpha[(i, 0)] *= scaling[0];
+            alpha[i][0] *= scaling[0];
         }
 
         // Forward pass
@@ -1604,16 +1621,16 @@ impl RegimeDetector {
             for j in 0..k {
                 let mut sum_prob = 0.0;
                 for i in 0..k {
-                    sum_prob += alpha[(i, t-1)] * self.transition_matrix[(i, j)];
+                    sum_prob += alpha[i][t-1] * self.transition_matrix[i][j];
                 }
-                alpha[(j, t)] = sum_prob * self.emission_prob(data[t], j);
+                alpha[j][t] = sum_prob * self.emission_prob(data[t], j);
             }
 
             // Scale
-            let sum: Float = (0..k).map(|i| alpha[(i, t)]).sum();
+            let sum: Float = (0..k).map(|i| alpha[i][t]).sum();
             scaling[t] = if sum > 0.0 { 1.0 / sum } else { 1.0 };
             for i in 0..k {
-                alpha[(i, t)] *= scaling[t];
+                alpha[i][t] *= scaling[t];
             }
         }
 
@@ -1621,15 +1638,15 @@ impl RegimeDetector {
     }
 
     /// Backward algorithm with scaling
-    fn backward(&self, data: &[Float], scaling: &[Float]) -> Matrix<Float> {
+    fn backward(&self, data: &[Float], scaling: &[Float]) -> Vec<Vec<Float>> {
         let n = data.len();
         let k = self.num_regimes as usize;
 
-        let mut beta = Matrix::zeros(k, n);
+        let mut beta = vec![vec![0.0; n]; k];
 
         // Initialize
         for i in 0..k {
-            beta[(i, n-1)] = scaling[n-1];
+            beta[i][n-1] = scaling[n-1];
         }
 
         // Backward pass
@@ -1637,11 +1654,11 @@ impl RegimeDetector {
             for i in 0..k {
                 let mut sum_prob = 0.0;
                 for j in 0..k {
-                    sum_prob += self.transition_matrix[(i, j)] *
+                    sum_prob += self.transition_matrix[i][j] *
                                self.emission_prob(data[t+1], j) *
-                               beta[(j, t+1)];
+                               beta[j][t+1];
                 }
-                beta[(i, t)] = sum_prob * scaling[t];
+                beta[i][t] = sum_prob * scaling[t];
             }
         }
 
@@ -1664,21 +1681,21 @@ impl RegimeDetector {
     }
 
     /// Compute gamma (state probabilities)
-    fn compute_gamma(&self, alpha: &Matrix<Float>, beta: &Matrix<Float>) -> Matrix<Float> {
+    fn compute_gamma(&self, alpha: &Vec<Vec<Float>>, beta: &Vec<Vec<Float>>) -> Vec<Vec<Float>> {
         let k = self.num_regimes as usize;
-        let n = alpha.cols();
+        let n = (if alpha.is_empty() { 0 } else { alpha[0].len() });
 
-        let mut gamma = Matrix::zeros(k, n);
+        let mut gamma = vec![vec![0.0; n]; k];
 
         for t in 0..n {
             let mut sum = 0.0;
             for i in 0..k {
-                sum += alpha[(i, t)] * beta[(i, t)];
+                sum += alpha[i][t] * beta[i][t];
             }
 
             for i in 0..k {
-                gamma[(i, t)] = if sum > 0.0 {
-                    alpha[(i, t)] * beta[(i, t)] / sum
+                gamma[i][t] = if sum > 0.0 {
+                    alpha[i][t] * beta[i][t] / sum
                 } else {
                     1.0 / k as Float
                 };
@@ -1692,34 +1709,34 @@ impl RegimeDetector {
     fn compute_xi(
         &self,
         data: &[Float],
-        alpha: &Matrix<Float>,
-        beta: &Matrix<Float>,
+        alpha: &Vec<Vec<Float>>,
+        beta: &Vec<Vec<Float>>,
         scaling: &[Float]
-    ) -> Matrix<Float> {
+    ) -> Vec<Vec<Float>> {
         let k = self.num_regimes as usize;
         let n = data.len();
 
-        let mut xi = Matrix::zeros(k * k, n - 1);
+        let mut xi = vec![vec![0.0; n - 1]; k * k];
 
         for t in 0..(n - 1) {
             let mut sum = 0.0;
             for i in 0..k {
                 for j in 0..k {
-                    sum += alpha[(i, t)] *
-                           self.transition_matrix[(i, j)] *
+                    sum += alpha[i][t] *
+                           self.transition_matrix[i][j] *
                            self.emission_prob(data[t+1], j) *
-                           beta[(j, t+1)];
+                           beta[j][t+1];
                 }
             }
 
             for i in 0..k {
                 for j in 0..k {
                     let idx = i * k + j;
-                    xi[(idx, t)] = if sum > 0.0 {
-                        alpha[(i, t)] *
-                        self.transition_matrix[(i, j)] *
+                    xi[idx][t] = if sum > 0.0 {
+                        alpha[i][t] *
+                        self.transition_matrix[i][j] *
                         self.emission_prob(data[t+1], j) *
-                        beta[(j, t+1)] / sum
+                        beta[j][t+1] / sum
                     } else {
                         1.0 / (k * k) as Float
                     };
@@ -1735,13 +1752,13 @@ impl RegimeDetector {
         let n = data.len();
         let k = self.num_regimes as usize;
 
-        let mut delta = Matrix::zeros(k, n);
-        let mut psi = Matrix::zeros(k, n);
+        let mut delta = vec![vec![0.0; n]; k];
+        let mut psi = vec![vec![0.0; n]; k];
 
         // Initialize
         for i in 0..k {
-            delta[(i, 0)] = log(self.initial_probs[i]) + log(self.emission_prob(data[0], i));
-            psi[(i, 0)] = 0.0;
+            delta[i][0] = log(self.initial_probs[i]) + log(self.emission_prob(data[0], i));
+            psi[i][0] = 0.0;
         }
 
         // Forward pass
@@ -1751,15 +1768,15 @@ impl RegimeDetector {
                 let mut max_idx = 0;
 
                 for i in 0..k {
-                    let val = delta[(i, t-1)] + log(self.transition_matrix[(i, j)]);
+                    let val = delta[i][t-1] + log(self.transition_matrix[i][j]);
                     if val > max_val {
                         max_val = val;
                         max_idx = i;
                     }
                 }
 
-                delta[(j, t)] = max_val + log(self.emission_prob(data[t], j));
-                psi[(j, t)] = max_idx as Float;
+                delta[j][t] = max_val + log(self.emission_prob(data[t], j));
+                psi[j][t] = max_idx as Float;
             }
         }
 
@@ -1769,15 +1786,15 @@ impl RegimeDetector {
         // Find best final state
         let mut max_val = Float::NEG_INFINITY;
         for i in 0..k {
-            if delta[(i, n-1)] > max_val {
-                max_val = delta[(i, n-1)];
+            if delta[i][n-1] > max_val {
+                max_val = delta[i][n-1];
                 states[n-1] = i as Int;
             }
         }
 
         // Backtrack
         for t in (0..n-1).rev() {
-            states[t] = psi[(states[t+1] as usize, t+1)] as Int;
+            states[t] = psi[states[t+1] as usize][t+1] as Int;
         }
 
         states
@@ -1805,7 +1822,9 @@ impl RegimeDetector {
     ) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -1960,8 +1979,8 @@ impl WindowChangeDetector {
         let t_stat = (m1 - m2) / se;
 
         // Welch-Satterthwaite degrees of freedom
-        let df = (se1 + se2).powi(2) /
-                 (se1.powi(2) / (n1 - 1.0) + se2.powi(2) / (n2 - 1.0));
+        let df = (se1 + se2).powf(2.0) /
+                 (se1.powf(2.0) / (n1 - 1.0) + se2.powf(2.0) / (n2 - 1.0));
 
         let pvalue = 2.0 * (1.0 - normal_cdf(abs(t_stat)));
 
@@ -2088,7 +2107,9 @@ impl WindowChangeDetector {
     fn build_result(&self, data: &[Float], changepoints: Vec<Int>) -> ChangePointResult {
         let mut segments = Vec::new();
         let mut all_points = vec![0];
-        all_points.extend(changepoints.iter().cloned());
+        for cp in &changepoints {
+            all_points.push(*cp);
+        }
         all_points.push(data.len() as Int);
 
         for i in 0..all_points.len() - 1 {
@@ -2224,7 +2245,7 @@ fn compute_mean_variance(data: &[Float]) -> (Float, Float) {
     let sum: Float = data.iter().sum();
     let mean = sum / n as Float;
 
-    let var_sum: Float = data.iter().map(|&x| (x - mean).powi(2)).sum();
+    let var_sum: Float = data.iter().map(|&x| (x - mean).powf(2.0)).sum();
     let variance = if n > 1 { var_sum / (n - 1) as Float } else { 0.0 };
 
     (mean, variance)
@@ -2241,7 +2262,7 @@ fn compute_trend(data: &[Float]) -> Float {
     let sum_x: Float = (0..n).map(|i| i as Float).sum();
     let sum_y: Float = data.iter().sum();
     let sum_xy: Float = data.iter().enumerate().map(|(i, &y)| i as Float * y).sum();
-    let sum_xx: Float = (0..n).map(|i| (i as Float).powi(2)).sum();
+    let sum_xx: Float = (0..n).map(|i| (i as Float).powf(2.0)).sum();
 
     let denom = n_f * sum_xx - sum_x * sum_x;
     if abs(denom) < 1e-10 {

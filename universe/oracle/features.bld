@@ -8,9 +8,26 @@
 // ============================================================================
 
 use foundation::collections::{Vec, HashMap, HashSet};
-use foundation::math::{Matrix, Vector, sqrt, log, exp, abs, min, max, pow, floor, ceil, cos, sin};
-use foundation::sync::{Arc, RwLock};
+use foundation::math::{sqrt, log, exp, abs, min, max, pow, floor, ceil, cos, sin};
+use std::sync::{Arc, RwLock};
 use foundation::io::{Result, Error};
+
+type Float = f64;
+type Int = i64;
+
+fn merge_features(dst: &mut HashMap<String, Float>, src: HashMap<String, Float>) {
+    for (k, v) in src {
+        dst.insert(k, v);
+    }
+}
+
+fn cat_set(items: Vec<FeatureCategory>) -> HashSet<FeatureCategory> {
+    let mut s = HashSet::new();
+    for item in items {
+        s.insert(item);
+    }
+    s
+}
 
 // ============================================================================
 // FEATURE CATEGORIES
@@ -54,7 +71,7 @@ pub struct FeatureExtractor {
 impl FeatureExtractor {
     pub fn new() -> Self {
         Self {
-            categories: HashSet::from_iter([
+            categories: cat_set(vec![
                 FeatureCategory::Statistical,
                 FeatureCategory::Temporal,
                 FeatureCategory::Entropy,
@@ -69,7 +86,7 @@ impl FeatureExtractor {
     /// Create with all feature categories
     pub fn full() -> Self {
         Self {
-            categories: HashSet::from_iter([
+            categories: cat_set(vec![
                 FeatureCategory::Statistical,
                 FeatureCategory::Temporal,
                 FeatureCategory::Frequency,
@@ -88,7 +105,7 @@ impl FeatureExtractor {
 
     /// Enable specific categories
     pub fn with_categories(mut self, categories: Vec<FeatureCategory>) -> Self {
-        self.categories = HashSet::from_iter(categories);
+        self.categories = cat_set(categories);
         self
     }
 
@@ -109,35 +126,35 @@ impl FeatureExtractor {
         let mut features = HashMap::new();
 
         if self.categories.contains(&FeatureCategory::Statistical) {
-            features.extend(self.extract_statistical(data));
+            merge_features(&mut features, self.extract_statistical(data));
         }
 
         if self.categories.contains(&FeatureCategory::Temporal) {
-            features.extend(self.extract_temporal(data));
+            merge_features(&mut features, self.extract_temporal(data));
         }
 
         if self.categories.contains(&FeatureCategory::Frequency) {
-            features.extend(self.extract_frequency(data));
+            merge_features(&mut features, self.extract_frequency(data));
         }
 
         if self.categories.contains(&FeatureCategory::Entropy) {
-            features.extend(self.extract_entropy(data));
+            merge_features(&mut features, self.extract_entropy(data));
         }
 
         if self.categories.contains(&FeatureCategory::Nonlinear) {
-            features.extend(self.extract_nonlinear(data));
+            merge_features(&mut features, self.extract_nonlinear(data));
         }
 
         if self.categories.contains(&FeatureCategory::Distribution) {
-            features.extend(self.extract_distribution(data));
+            merge_features(&mut features, self.extract_distribution(data));
         }
 
         if self.categories.contains(&FeatureCategory::Structural) {
-            features.extend(self.extract_structural(data));
+            merge_features(&mut features, self.extract_structural(data));
         }
 
         if self.categories.contains(&FeatureCategory::Rolling) {
-            features.extend(self.extract_rolling(data));
+            merge_features(&mut features, self.extract_rolling(data));
         }
 
         FeatureSet {
@@ -165,9 +182,11 @@ impl FeatureExtractor {
         features.insert("mean".to_string(), mean);
         features.insert("std".to_string(), std);
         features.insert("variance".to_string(), variance);
-        features.insert("min".to_string(), data.iter().cloned().fold(Float::INFINITY, Float::min));
-        features.insert("max".to_string(), data.iter().cloned().fold(Float::NEG_INFINITY, Float::max));
-        features.insert("range".to_string(), features["max"] - features["min"]);
+        let min_val = data.iter().cloned().fold(Float::INFINITY, Float::min);
+        let max_val = data.iter().cloned().fold(Float::NEG_INFINITY, Float::max);
+        features.insert("min".to_string(), min_val);
+        features.insert("max".to_string(), max_val);
+        features.insert("range".to_string(), max_val - min_val);
 
         // Coefficient of variation
         let cv = if mean.abs() > 1e-10 { std / mean.abs() } else { 0.0 };
@@ -440,9 +459,9 @@ impl FeatureExtractor {
 
         // R-squared
         let mean_y = sum_y / n_f;
-        let ss_tot: Float = data.iter().map(|&y| (y - mean_y).powi(2)).sum();
+        let ss_tot: Float = data.iter().map(|&y| (y - mean_y).powf(2.0)).sum();
         let ss_res: Float = data.iter().enumerate()
-            .map(|(i, &y)| (y - (slope * i as Float + intercept)).powi(2))
+            .map(|(i, &y)| (y - (slope * i as Float + intercept)).powf(2.0))
             .sum();
 
         let r_squared = if ss_tot > 0.0 { 1.0 - ss_res / ss_tot } else { 0.0 };
@@ -463,7 +482,7 @@ impl FeatureExtractor {
         let mut denom = 0.0;
 
         for i in 0..n {
-            denom += (data[i] - mean).powi(2);
+            denom += (data[i] - mean).powf(2.0);
             if i + lag < n {
                 numer += (data[i] - mean) * (data[i + lag] - mean);
             }
@@ -793,7 +812,7 @@ impl FeatureExtractor {
 
         for i in 1..half {
             let freq = i as Float / n as Float;
-            numer += (freq - centroid).powi(2) * power[i];
+            numer += (freq - centroid).powf(2.0) * power[i];
             denom += power[i];
         }
 
@@ -1045,23 +1064,23 @@ impl FeatureExtractor {
 
         // Create embedding matrix
         let n_rows = n - embed_dim + 1;
-        let mut matrix = Matrix::zeros(n_rows, embed_dim);
+        let mut matrix = vec![vec![0.0; embed_dim]; n_rows];
 
         for i in 0..n_rows {
             for j in 0..embed_dim {
-                matrix[(i, j)] = data[i + j];
+                matrix[i][j] = data[i + j];
             }
         }
 
         // Compute singular values (simplified: use eigenvalues of M'M)
-        let mut mtm = Matrix::zeros(embed_dim, embed_dim);
+        let mut mtm = vec![vec![0.0; embed_dim]; embed_dim];
         for i in 0..embed_dim {
             for j in 0..embed_dim {
                 let mut sum = 0.0;
                 for k in 0..n_rows {
-                    sum += matrix[(k, i)] * matrix[(k, j)];
+                    sum += matrix[k][i] * matrix[k][j];
                 }
-                mtm[(i, j)] = sum;
+                mtm[i][j] = sum;
             }
         }
 
@@ -1086,8 +1105,8 @@ impl FeatureExtractor {
     }
 
     /// Estimate eigenvalues using power iteration
-    fn estimate_eigenvalues(&self, m: &Matrix<Float>) -> Vec<Float> {
-        let n = m.rows();
+    fn estimate_eigenvalues(&self, m: &Vec<Vec<Float>>) -> Vec<Float> {
+        let n = m.len();
         let mut eigenvalues = Vec::with_capacity(n);
         let mut remaining = m.clone();
 
@@ -1100,7 +1119,7 @@ impl FeatureExtractor {
                 let mut mv = vec![0.0; n];
                 for i in 0..n {
                     for j in 0..n {
-                        mv[i] += remaining[(i, j)] * v[j];
+                        mv[i] += remaining[i][j] * v[j];
                     }
                 }
 
@@ -1120,7 +1139,7 @@ impl FeatureExtractor {
             // Deflate
             for i in 0..n {
                 for j in 0..n {
-                    remaining[(i, j)] -= lambda * v[i] * v[j];
+                    remaining[i][j] -= lambda * v[i] * v[j];
                 }
             }
         }
@@ -1308,7 +1327,7 @@ impl FeatureExtractor {
     fn euclidean_distance_vec(&self, a: &[Float], b: &[Float]) -> Float {
         let mut sum = 0.0;
         for i in 0..min(a.len(), b.len()) {
-            sum += (a[i] - b[i]).powi(2);
+            sum += (a[i] - b[i]).powf(2.0);
         }
         sqrt(sum)
     }
@@ -1400,7 +1419,7 @@ impl FeatureExtractor {
                 let mut rms = 0.0;
                 for i in 0..window {
                     let trend = slope * i as Float + intercept;
-                    rms += (segment[i] - trend).powi(2);
+                    rms += (segment[i] - trend).powf(2.0);
                 }
                 fluctuations.push(sqrt(rms / window as Float));
             }
@@ -1540,7 +1559,7 @@ impl FeatureExtractor {
 
         // Histogram statistics
         let hist_mean: Float = hist.iter().sum::<Int>() as Float / n_bins as Float;
-        let hist_var: Float = hist.iter().map(|&x| (x as Float - hist_mean).powi(2)).sum::<Float>() / n_bins as Float;
+        let hist_var: Float = hist.iter().map(|&x| (x as Float - hist_mean).powf(2.0)).sum::<Float>() / n_bins as Float;
         features.insert("hist_variance".to_string(), hist_var);
 
         // Proportion of data in each tail
@@ -1743,7 +1762,17 @@ impl FeatureSet {
     /// Get feature values as vector (sorted by name)
     pub fn to_vector(&self) -> Vec<Float> {
         let mut names: Vec<_> = self.features.keys().collect();
-        names.sort();
+        let mut i = 1;
+        while i < names.len() {
+            let mut j = i;
+            while j > 0 && names[j] < names[j - 1] {
+                let tmp = names[j].clone();
+                names[j] = names[j - 1].clone();
+                names[j - 1] = tmp;
+                j -= 1;
+            }
+            i += 1;
+        }
         names.iter().map(|n| self.features[*n]).collect()
     }
 
@@ -1979,7 +2008,7 @@ fn compute_mean_variance(data: &[Float]) -> (Float, Float) {
     let sum: Float = data.iter().sum();
     let mean = sum / n as Float;
 
-    let var_sum: Float = data.iter().map(|&x| (x - mean).powi(2)).sum();
+    let var_sum: Float = data.iter().map(|&x| (x - mean).powf(2.0)).sum();
     let variance = if n > 1 { var_sum / (n - 1) as Float } else { 0.0 };
 
     (mean, variance)

@@ -834,7 +834,7 @@ impl SaveManager {
     }
 
     fn write_save(&self, path: &str, header: &SaveHeader, data: &[u8]) -> Result<(), PersistenceError> {
-        let mut buffer = Vec::new();
+        let mut buffer: Vec<u8> = Vec::new();
 
         // Write magic and version
         buffer.extend_from_slice(&header.magic.to_le_bytes());
@@ -848,7 +848,7 @@ impl SaveManager {
         // Write data
         buffer.extend_from_slice(data);
 
-        write_file_bytes(path, &buffer).map_err(|e| PersistenceError::IoError {
+        persist_file_bytes(path, &buffer).map_err(|e| PersistenceError::IoError {
             operation: "write".to_string(),
             reason: e,
         })
@@ -919,9 +919,11 @@ impl SaveManager {
         backups.sort_by(|a, b| b.1.cmp(&a.1));
 
         // Delete excess backups
-        for (path, _) in backups.iter().skip(self.max_backups as usize) {
-            let full_path = format!("{}/{}", backup_dir, path);
+        let mut idx = self.max_backups as usize;
+        while idx < backups.len() {
+            let full_path = format!("{}/{}", backup_dir, backups[idx].0);
             let _ = delete_file(&full_path);
+            idx += 1;
         }
 
         Ok(())
@@ -986,9 +988,9 @@ impl KeyValueStore {
         }
 
         let value = StorageValue::Map(self.data.clone());
-        let bytes = serialize_json(&value)?;
+        let bytes: Vec<u8> = serialize_json(&value)?;
 
-        write_file_bytes(&self.path, &bytes).map_err(|e| PersistenceError::IoError {
+        persist_file_bytes(&self.path, &bytes).map_err(|e| PersistenceError::IoError {
             operation: "save".to_string(),
             reason: e,
         })?;
@@ -1144,7 +1146,7 @@ fn read_file_bytes(path: &str) -> Result<Vec<u8>, String> {
     Err("Not implemented".to_string())
 }
 
-fn write_file_bytes(path: &str, data: &[u8]) -> Result<(), String> {
+fn persist_file_bytes(path: &str, data: &[u8]) -> Result<(), String> {
     Err("Not implemented".to_string())
 }
 

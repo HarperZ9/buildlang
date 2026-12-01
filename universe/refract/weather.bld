@@ -11,6 +11,19 @@ use super::effects::*;
 // WEATHER CLASSIFICATION
 // ============================================================================
 
+/// Weather type classification
+pub enum WeatherType {
+    Blizzard,
+    Clear,
+    Cloudy,
+    Custom(String),
+    Fog,
+    Overcast,
+    Rain,
+    Snow,
+    Storm,
+}
+
 /// Detailed weather classification
 pub struct WeatherClassification {
     pub primary_type: WeatherType,

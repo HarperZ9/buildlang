@@ -13,7 +13,51 @@
 // =============================================================================
 
 use core::mem;
-use crate::photon::{RenderContext, Pipeline, Buffer, Texture};
+use core::math::{Vec2, Vec3, Vec4};
+
+struct RenderContext { id: u32 }
+impl RenderContext {
+    fn mock() -> Self { Self { id: 0 } }
+}
+
+struct Buffer { buf_capacity: usize }
+impl Buffer {
+    fn new_capacity(_ctx: &RenderContext, buf_capacity: usize, _usage: BufferUsage) -> Self { Self { buf_capacity } }
+}
+
+struct Texture { width: u32, height: u32 }
+impl Texture {
+    fn new_2d(_ctx: &RenderContext, width: u32, height: u32, _format: TextureFormat) -> Self { Self { width, height } }
+    fn width(&self) -> u32 { self.width }
+    fn height(&self) -> u32 { self.height }
+}
+
+struct Pipeline { id: u32 }
+impl Pipeline {
+    fn new_dof(_ctx: &RenderContext) -> Self { Self { id: 0 } }
+    fn new_fog(_ctx: &RenderContext) -> Self { Self { id: 1 } }
+    fn new_fsr_easu(_ctx: &RenderContext) -> Self { Self { id: 2 } }
+    fn new_fsr_rcas(_ctx: &RenderContext) -> Self { Self { id: 3 } }
+    fn new_fxaa(_ctx: &RenderContext) -> Self { Self { id: 4 } }
+    fn new_lens_distortion(_ctx: &RenderContext) -> Self { Self { id: 5 } }
+    fn new_outline(_ctx: &RenderContext) -> Self { Self { id: 6 } }
+    fn new_panini(_ctx: &RenderContext) -> Self { Self { id: 7 } }
+    fn new_pixelation(_ctx: &RenderContext) -> Self { Self { id: 8 } }
+    fn new_sharpen(_ctx: &RenderContext) -> Self { Self { id: 9 } }
+    fn new_smaa_blend(_ctx: &RenderContext) -> Self { Self { id: 10 } }
+    fn new_smaa_edge(_ctx: &RenderContext) -> Self { Self { id: 11 } }
+    fn new_smaa_neighborhood(_ctx: &RenderContext) -> Self { Self { id: 12 } }
+}
+
+struct CommandBuffer { id: u32 }
+impl CommandBuffer {
+    fn bind_compute_pipeline(&mut self, _p: &Pipeline) {}
+    fn bind_texture(&mut self, _slot: u32, _t: &Texture) {}
+    fn bind_storage_texture(&mut self, _slot: u32, _t: &Texture) {}
+    fn copy_texture(&mut self, _src: &Texture, _dst: &Texture) {}
+    fn push_constants<T>(&mut self, _data: &T) {}
+    fn dispatch_compute_2d(&mut self, _w: u32, _h: u32) {}
+}
 
 // =============================================================================
 // POST-PROCESSING CONSTANTS

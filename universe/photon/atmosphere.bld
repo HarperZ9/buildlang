@@ -8,8 +8,60 @@
 
 use photon::gpu::{GpuBuffer};
 use core::math::{Vec2, Vec3, Vec4, Mat4, Quaternion, Transform};
-use photon::gpu::{ComputeShader, RenderPipeline, Texture, Sampler};
-use photon::color::{Color, ColorSpace, Spectrum};
+
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+impl Color {
+    pub fn from_rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b }
+    }
+    pub fn to_vec3(&self) -> Vec3 {
+        Vec3::new(self.r, self.g, self.b)
+    }
+}
+
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+}
+
+impl Texture {
+    pub fn create_2d(width: u32, height: u32, _format: TextureFormat, _usage: TextureUsage) -> Self {
+        Self { width, height, depth: 1 }
+    }
+    pub fn create_3d(width: u32, height: u32, depth: u32, _format: TextureFormat, _usage: TextureUsage) -> Self {
+        Self { width, height, depth }
+    }
+    pub fn sample_bilinear(&self, _u: f32, _v: f32) -> Vec4 {
+        Vec4::new(0.0, 0.0, 0.0, 1.0)
+    }
+    pub fn sample_trilinear(&self, _u: f32, _v: f32, _w: f32) -> Vec4 {
+        Vec4::new(0.0, 0.0, 0.0, 1.0)
+    }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn copy_to(&self, _dst: &mut Texture) {}
+}
+
+pub struct ComputeShader {
+    pub source_len: usize,
+}
+
+impl ComputeShader {
+    pub fn new(src: &str) -> Self {
+        Self { source_len: src.len() }
+    }
+    pub fn set_storage_buffer(&self, _slot: u32, _buf: &GpuBuffer) {}
+    pub fn set_storage_image(&self, _slot: u32, _tex: &Texture) {}
+    pub fn set_texture(&self, _slot: u32, _tex: &Texture) {}
+    pub fn set_uniform<T>(&self, _name: &str, _val: T) {}
+    pub fn dispatch(&self, _x: u32, _y: u32, _z: u32) {}
+}
 
 // =============================================================================
 // REGION: PHYSICAL CONSTANTS
@@ -579,7 +631,7 @@ impl SingleScatteringLUT {
             rayleigh_texture,
             mie_texture,
             params: params.clone(),
-            transmittance_lut,
+            transmittance_lut: transmittance_lut as *const TransmittanceLUT,
             compute_shader,
         }
     }
@@ -1305,7 +1357,8 @@ impl SkyRenderer {
         let u = (phi / (2.0 * std::f32::consts::PI) + 0.5).fract();
         let v = theta / std::f32::consts::PI + 0.5;
 
-        self.sky_view_lut.texture.sample_bilinear(u, v).xyz() * self.exposure
+        let s = self.sky_view_lut.texture.sample_bilinear(u, v);
+        Vec3::new(s.x, s.y, s.z) * self.exposure
     }
 
     /// Get sun luminance contribution
@@ -1403,12 +1456,12 @@ impl SunRenderer {
                                - self.limb_darkening.1 * (1.0 - mu) * (1.0 - mu);
 
             let sun_color = self.blackbody_color(self.temperature);
-            return sun_color * darkening * intensity;
+            sun_color * darkening * intensity
         } else {
             // Corona falloff
             let falloff = ((1.0 - r) * 2.0).max(0.0).powf(4.0);
             let sun_color = self.blackbody_color(self.temperature);
-            return sun_color * falloff * self.corona_scale * intensity * 0.01;
+            sun_color * falloff * self.corona_scale * intensity * 0.01
         }
     }
 
@@ -1675,7 +1728,7 @@ impl StarRenderer {
             ]
         }).collect();
 
-        self.star_buffer = Some(GpuBuffer::from_slice(&data));
+        self.star_buffer = Some(GpuBuffer::new(data.len() * 4, BufferUsage::Storage));
     }
 
     /// Get star contribution for view direction

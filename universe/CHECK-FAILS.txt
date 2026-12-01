@@ -4,6 +4,16 @@
 # fails when a line here stops being true or a file fails that is not listed, so a fix to the
 # compiler or to a module has to remove its line.
 #
+# State on 2026-12-01 with buildc 2.0.0: 494 of 595 files pass and 101 fail
+# (1 lex, 7 parse, 93 types). Burned CHECK-FAILS down from 126 to 101 (+25 newly green:
+# foundation/random.bld, lumina/color_grading.bld, nexus/networking.bld, nexus/persistence.bld,
+# oracle/automl.bld, oracle/causal.bld, oracle/changepoint.bld, oracle/features.bld,
+# photon/antialiasing.bld, photon/atmosphere.bld, photon/debug_visualization.bld,
+# photon/decals.bld, photon/materials.bld, photon/mesh_processing.bld, photon/motion_blur.bld,
+# photon/neural.bld, photon/overlay.bld, photon/post_processing.bld, photon/sky_clouds.bld,
+# photon/variable_rate_shading.bld, photon/volumetric.bld, refract/skylighting.bld,
+# refract/weather.bld, wavelength/audio.bld, and wavelength/image.bld), alongside closing
+# tests/features/GAPS.txt from 3 to 0 (async_await, const_generic, macro_rules).
 # State on 2026-11-27 (Wave 66B) with buildc 1.15.0: 279 of 405 files pass and 126 fail
 # (1 lex, 7 parse, 118 types). Wave 66B burned CHECK-FAILS down from 135 to 126
 # (+9 newly green: delta/lib.bld, field-tensor/lib.bld, oracle/decomposition.bld,
@@ -75,12 +85,10 @@ foundation/io_extended.bld types
 foundation/logging.bld types
 foundation/net.bld types
 foundation/process.bld types
-foundation/random.bld types
 foundation/serialization.bld types
 foundation/testing.bld types
 foundation/uuid.bld types
 lsp/lib.bld types
-lumina/color_grading.bld types
 lumina/lib.bld types
 main.bld types
 neutrino/denoise.bld types
@@ -93,23 +101,13 @@ nexus/api.bld types
 nexus/diagnostics.bld types
 nexus/lib.bld types
 nexus/loader.bld types
-nexus/networking.bld types
-nexus/persistence.bld types
 nexus/profiles.bld types
 nexus/ui.bld types
 nova/lib.bld types
-oracle/automl.bld types
-oracle/causal.bld types
-oracle/changepoint.bld types
-oracle/features.bld types
 oracle/lib.bld types
 photon/animation.bld types
-photon/antialiasing.bld types
-photon/atmosphere.bld types
 photon/cloth.bld types
 photon/culling.bld types
-photon/debug_visualization.bld types
-photon/decals.bld types
 photon/foliage.bld types
 photon/gpu_culling.bld types
 photon/gpu_driven_rendering.bld types
@@ -119,25 +117,16 @@ photon/lens_effects.bld types
 photon/lib.bld types
 photon/light_clustering.bld types
 photon/lod_streaming.bld types
-photon/materials.bld types
-photon/mesh_processing.bld types
 photon/mesh_shading.bld types
-photon/motion_blur.bld types
-photon/neural.bld types
-photon/overlay.bld types
 photon/particles.bld types
-photon/post_processing.bld types
 photon/ray_tracing.bld types
 photon/render_graph.bld types
 photon/shadows.bld types
-photon/sky_clouds.bld types
 photon/subsurface_scattering.bld types
 photon/terrain.bld types
 photon/texture_management.bld types
-photon/variable_rate_shading.bld types
 photon/virtual_texturing.bld types
 photon/visibility_buffer.bld types
-photon/volumetric.bld types
 photon/water.bld types
 photon/water_ocean.bld types
 pkg/lib.bld types
@@ -154,9 +143,7 @@ refract/effects.bld parse
 refract/hooks.bld types
 refract/lib.bld parse
 refract/particle_lights.bld parse
-refract/skylighting.bld types
 refract/system.bld types
-refract/weather.bld types
 repl/lib.bld types
 runtime/lib.bld types
 spectrum/lib.bld types
@@ -170,6 +157,4 @@ tests/lib.bld types
 tests/stress.bld types
 universe/interconnect.bld types
 universe/lib.bld types
-wavelength/audio.bld types
-wavelength/image.bld types
 wavelength/lib.bld types

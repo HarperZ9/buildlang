@@ -85,9 +85,9 @@ impl Version {
         let parts: Vec<&str> = s.split('.').collect();
         if parts.len() >= 3 {
             Some(Version {
-                major: parts[0].parse().ok()?,
-                minor: parts[1].parse().ok()?,
-                patch: parts[2].parse().ok()?,
+                major: parts[0].parse::<u32>().ok()?,
+                minor: parts[1].parse::<u32>().ok()?,
+                patch: parts[2].parse::<u32>().ok()?,
             })
         } else {
             None
@@ -4679,7 +4679,7 @@ impl VirtualFileSystem {
 // MOD PACKAGE FORMAT
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub struct ModPackage {
+pub struct ModPackageManifest {
     pub id: String,
     pub name: String,
     pub version: SemanticVersion,
@@ -4687,10 +4687,10 @@ pub struct ModPackage {
     pub description: String,
     pub website: Option<String>,
     pub license: String,
-    pub dependencies: Vec<ModDependency>,
+    pub dependencies: Vec<PackageModDependency>,
     pub conflicts: Vec<String>,
     pub provides: Vec<String>,
-    pub files: Vec<ModFile>,
+    pub files: Vec<PackageModFile>,
     pub install_scripts: Vec<InstallScript>,
     pub fomod_config: Option<FomodConfig>,
     pub checksum: String,
@@ -4748,15 +4748,15 @@ impl SemanticVersion {
 
 pub enum VersionConstraint { Exact(SemanticVersion), GreaterThan(SemanticVersion), GreaterOrEqual(SemanticVersion), LessThan(SemanticVersion), LessOrEqual(SemanticVersion), Range(SemanticVersion, SemanticVersion), Caret(SemanticVersion), Tilde(SemanticVersion), Any }
 
-pub struct ModDependency { pub mod_id: String, pub version: VersionConstraint, pub optional: bool, pub condition: Option<String> }
+pub struct PackageModDependency { pub mod_id: String, pub version: VersionConstraint, pub optional: bool, pub condition: Option<String> }
 
-pub struct ModFile { pub path: String, pub source: String, pub size: u64, pub checksum: String, pub install_type: InstallType, pub condition: Option<String> }
+pub struct PackageModFile { pub path: String, pub source: String, pub size: u64, pub checksum: String, pub install_type: InstallType, pub condition: Option<String> }
 pub enum InstallType { Copy, Symlink, Patch, Merge }
 
 pub struct InstallScript { pub phase: InstallPhase, pub interpreter: String, pub content: String, pub timeout_ms: u64 }
 pub enum InstallPhase { PreInstall, PostInstall, PreUninstall, PostUninstall, PreEnable, PostEnable, PreDisable, PostDisable }
 
-impl ModPackage {
+impl ModPackageManifest {
     pub fn validate(&self) -> Vec<ValidationError> {
         let mut errors = Vec::new();
         if self.id.is_empty() { errors.push(ValidationError::new("id", "Mod ID cannot be empty")); }

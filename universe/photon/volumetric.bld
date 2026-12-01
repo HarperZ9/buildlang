@@ -311,8 +311,10 @@ impl FroxelGrid {
 
     /// Clear the froxel grid
     pub fn clear(&mut self) {
-        for froxel in self.data.iter_mut() {
-            *froxel = Froxel::empty();
+        let mut i = 0;
+        while i < self.data.len() {
+            self.data[i] = Froxel::empty();
+            i += 1;
         }
     }
 
@@ -863,9 +865,9 @@ impl VolumetricRenderer {
     /// Get temporal jitter for a froxel
     fn get_temporal_jitter(&self, coord: Vec3<u32>) -> Vec3 {
         let noise_coord = Vec3::new(
-            (coord.x + self.jitter_offset) % 64,
-            (coord.y + self.jitter_offset * 7) % 64,
-            (coord.z + self.jitter_offset * 13) % 64
+            ((coord.x + self.jitter_offset) % 64) as f32,
+            ((coord.y + self.jitter_offset * 7) % 64) as f32,
+            ((coord.z + self.jitter_offset * 13) % 64) as f32
         );
 
         let noise = self.blue_noise.sample_point(noise_coord);
@@ -1239,7 +1241,7 @@ impl ShadowMap {
             return 1.0;
         }
 
-        let shadow_depth = self.texture.sample_2d(uv);
+        let shadow_depth = self.texture.sample_2d(uv).x;
         if ndc.z > shadow_depth + 0.001 {
             0.0
         } else {
@@ -1555,7 +1557,7 @@ impl AtmosphericScattering {
         let u = (cos_zenith + 1.0) * 0.5;
         let v = height / self.params.atmosphere_height;
 
-        let color = self.transmittance_lut.sample_2d(Vec2::new(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)));
+        let color = self.transmittance_lut.sample_2d(Vec2::new(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))).x;
         Vec3::new(color, color, color)
     }
 
@@ -1643,7 +1645,7 @@ impl GodRaysRenderer {
             sample_pos = sample_pos - delta;
 
             // Sample occlusion (where light is visible through gaps)
-            let sample = occlusion.sample_2d(sample_pos);
+            let sample = occlusion.sample_2d(sample_pos).x;
 
             // Accumulate weighted sample
             accumulated = accumulated + Vec3::splat(sample) * illumination_decay * self.weight;
@@ -2084,14 +2086,14 @@ impl VolumetricFire {
         for z in 0..self.resolution.z {
             for y in 0..self.resolution.y {
                 for x in 0..self.resolution.x {
-                    let temp = self.temperature.sample_point(Vec3::new(x, y, z)).x;
-                    let dens = self.density.sample_point(Vec3::new(x, y, z)).x;
+                    let temp = self.temperature.sample_point(Vec3::new(x as f32, y as f32, z as f32)).x;
+                    let dens = self.density.sample_point(Vec3::new(x as f32, y as f32, z as f32)).x;
 
                     // Buoyancy: hot air rises, dense smoke sinks
                     let buoyancy_force = (temp / self.params.max_temperature) * self.params.buoyancy
                                         - dens * 0.1;
 
-                    let current_vel = self.velocity.sample_point(Vec3::new(x, y, z));
+                    let current_vel = self.velocity.sample_point(Vec3::new(x as f32, y as f32, z as f32));
                     let new_vel = Vec4::new(
                         current_vel.x,
                         current_vel.y + buoyancy_force * dt,
@@ -2116,7 +2118,7 @@ impl VolumetricFire {
                     // Curl noise for turbulence
                     let noise = self.curl_noise(pos * 0.1, time);
 
-                    let current_vel = self.velocity.sample_point(Vec3::new(x, y, z));
+                    let current_vel = self.velocity.sample_point(Vec3::new(x as f32, y as f32, z as f32));
                     let new_vel = Vec4::new(
                         current_vel.x + noise.x * self.params.turbulence * dt,
                         current_vel.y + noise.y * self.params.turbulence * dt,
@@ -2159,8 +2161,8 @@ impl VolumetricFire {
         for z in 0..self.resolution.z {
             for y in 0..self.resolution.y {
                 for x in 0..self.resolution.x {
-                    let temp = self.temperature.sample_point(Vec3::new(x, y, z)).x;
-                    let dens = self.density.sample_point(Vec3::new(x, y, z)).x;
+                    let temp = self.temperature.sample_point(Vec3::new(x as f32, y as f32, z as f32)).x;
+                    let dens = self.density.sample_point(Vec3::new(x as f32, y as f32, z as f32)).x;
 
                     if temp > self.params.ignition_temperature && dens > 0.0 {
                         // Burn fuel
@@ -2185,7 +2187,7 @@ impl VolumetricFire {
         for z in 0..self.resolution.z {
             for y in 0..self.resolution.y {
                 for x in 0..self.resolution.x {
-                    let temp = self.temperature.sample_point(Vec3::new(x, y, z)).x;
+                    let temp = self.temperature.sample_point(Vec3::new(x as f32, y as f32, z as f32)).x;
                     let new_temp = temp * (1.0 - self.params.cooling_rate * dt);
                     self.temperature.set_pixel(x, y, z, Vec4::splat(new_temp.max(0.0)));
                 }
@@ -2197,7 +2199,7 @@ impl VolumetricFire {
         for z in 0..self.resolution.z {
             for y in 0..self.resolution.y {
                 for x in 0..self.resolution.x {
-                    let dens = self.density.sample_point(Vec3::new(x, y, z)).x;
+                    let dens = self.density.sample_point(Vec3::new(x as f32, y as f32, z as f32)).x;
                     let new_dens = dens * (1.0 - self.params.smoke_rate * dt);
                     self.density.set_pixel(x, y, z, Vec4::splat(new_dens.max(0.0)));
                 }

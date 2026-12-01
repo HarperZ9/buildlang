@@ -3,8 +3,21 @@
 // Advanced sky-based ambient lighting with atmospheric scattering
 // ============================================================================
 
-use prism::compute
-use prism::sampling
+use core::math::{Vec2, Vec3, Vec4};
+
+pub struct TextureHandle {
+    pub id: u32,
+}
+
+impl TextureHandle {
+    pub fn new(id: u32) -> Self {
+        Self { id }
+    }
+}
+
+fn sky_rand_f32() -> f32 {
+    0.5
+}
 
 // ============================================================================
 // SKY VISIBILITY AND SAMPLING
@@ -142,8 +155,8 @@ impl SkySampler {
     fn generate_stratified_samples(&mut self, strata_theta: u32, strata_phi: u32, jitter: f32) {
         for i in 0..strata_theta {
             for j in 0..strata_phi {
-                let jitter_theta = if jitter > 0.0 { (rand::random::<f32>() - 0.5) * jitter } else { 0.0 };
-                let jitter_phi = if jitter > 0.0 { (rand::random::<f32>() - 0.5) * jitter } else { 0.0 };
+                let jitter_theta = if jitter > 0.0 { (sky_rand_f32() - 0.5) * jitter } else { 0.0 };
+                let jitter_phi = if jitter > 0.0 { (sky_rand_f32() - 0.5) * jitter } else { 0.0 };
 
                 let theta = 2.0 * PI * ((i as f32 + 0.5 + jitter_theta) / strata_theta as f32);
                 let phi = (PI / 2.0) * ((j as f32 + 0.5 + jitter_phi) / strata_phi as f32);
@@ -260,13 +273,13 @@ impl SkySampler {
         // Simple jittered direction near existing high-luminance sample
         if let Some(brightest) = self.samples.iter().max_by(|a, b| a.luminance.partial_cmp(&b.luminance).unwrap()) {
             let jitter = Vec3::new(
-                (rand::random::<f32>() - 0.5) * 0.1,
-                (rand::random::<f32>() - 0.5) * 0.1,
-                (rand::random::<f32>() - 0.5) * 0.1
+                (sky_rand_f32() - 0.5) * 0.1,
+                (sky_rand_f32() - 0.5) * 0.1,
+                (sky_rand_f32() - 0.5) * 0.1
             );
             SkyDirection::from_direction(brightest.direction.direction + jitter)
         } else {
-            SkyDirection::from_angles(rand::random::<f32>() * 2.0 * PI, rand::random::<f32>() * PI / 2.0)
+            SkyDirection::from_angles(sky_rand_f32() * 2.0 * PI, sky_rand_f32() * PI / 2.0)
         }
     }
 

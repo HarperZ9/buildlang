@@ -157,6 +157,9 @@ pub struct TypeContext {
     /// unqualified calls inside `mod a { ... }` prefer `a`'s own functions
     /// over identically-named functions defined in sibling inline modules.
     current_mod_path: Vec<Arc<str>>,
+
+    /// Known compile-time `const` integer values for array length evaluation.
+    const_usize_values: HashMap<Arc<str>, usize>,
 }
 
 /// One candidate method for an overloaded (or singly-defined) function name.
@@ -186,6 +189,8 @@ struct Scope {
     bindings: HashMap<Arc<str>, TypeScheme>,
     /// Type parameters in scope.
     type_params: HashMap<Arc<str>, Ty>,
+    /// Const generic parameters in scope: name -> declared type (e.g. `usize`).
+    const_params: HashMap<Arc<str>, Ty>,
     /// Named type definitions declared in this scope (shadows outer modules).
     type_defs: HashMap<Arc<str>, DefId>,
     /// Kind of scope.
@@ -215,6 +220,7 @@ impl Scope {
         Self {
             bindings: HashMap::new(),
             type_params: HashMap::new(),
+            const_params: HashMap::new(),
             type_defs: HashMap::new(),
             kind,
             immutable: std::collections::HashSet::new(),
@@ -437,6 +443,7 @@ impl TypeContext {
             inferred_local_is_options: HashSet::new(),
             inferred_local_floats: HashMap::new(),
             current_mod_path: Vec::new(),
+            const_usize_values: HashMap::new(),
         };
         ctx.init_builtins();
         ctx
@@ -842,6 +849,34 @@ impl TypeContext {
             }
         }
         None
+    }
+
+    /// Define a const generic parameter in the current scope.
+    pub fn define_const_param(&mut self, name: impl Into<Arc<str>>, ty: Ty) {
+        let name = name.into();
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.const_params.insert(name, ty);
+        }
+    }
+
+    /// Look up a const generic parameter in scope.
+    pub fn lookup_const_param(&self, name: &str) -> Option<&Ty> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(ty) = scope.const_params.get(name) {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
+    /// Record a compile-time `const` non-negative integer value for array length evaluation.
+    pub fn register_const_usize(&mut self, name: impl Into<Arc<str>>, value: usize) {
+        self.const_usize_values.insert(name.into(), value);
+    }
+
+    /// Look up a known compile-time `const` non-negative integer value.
+    pub fn lookup_const_usize(&self, name: &str) -> Option<usize> {
+        self.const_usize_values.get(name).copied()
     }
 
     // =========================================================================

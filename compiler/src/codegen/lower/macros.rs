@@ -2566,6 +2566,74 @@ impl<'ctx> MirLowerer<'ctx> {
         let mut depth: i32 = 0;
         let mut current_arg_start: Option<usize> = None; // byte offset in source
         let mut current_arg_end: usize = 0;
+        let mut current_arg_tokens: Vec<ast::TokenTree> = Vec::new();
+        let mut current_arg_synthetic = false;
+
+        let render_synthetic_arg = |toks: &[ast::TokenTree], src: &str| -> String {
+            fn push_tt(tt: &ast::TokenTree, src: &str, out: &mut String) {
+                match tt {
+                    ast::TokenTree::Delimited {
+                        delimiter, tokens, ..
+                    } => {
+                        let (open, close) = match delimiter {
+                            Delimiter::Paren => ("(", ")"),
+                            Delimiter::Bracket => ("[", "]"),
+                            Delimiter::Brace => ("{", "}"),
+                        };
+                        out.push_str(open);
+                        for sub in tokens {
+                            push_tt(sub, src, out);
+                        }
+                        out.push_str(close);
+                    }
+                    ast::TokenTree::Token(tok) => {
+                        let piece: &str = match &tok.kind {
+                            TokenKind::OpenDelim(Delimiter::Paren) => "(",
+                            TokenKind::CloseDelim(Delimiter::Paren) => ")",
+                            TokenKind::OpenDelim(Delimiter::Bracket) => "[",
+                            TokenKind::CloseDelim(Delimiter::Bracket) => "]",
+                            TokenKind::OpenDelim(Delimiter::Brace) => "{",
+                            TokenKind::CloseDelim(Delimiter::Brace) => "}",
+                            _ => {
+                                let s = tok.span.start.to_usize();
+                                let e = tok.span.end.to_usize();
+                                if e > s && e <= src.len() {
+                                    &src[s..e]
+                                } else {
+                                    ""
+                                }
+                            }
+                        };
+                        if !piece.is_empty() {
+                            if !out.is_empty() {
+                                out.push(' ');
+                            }
+                            out.push_str(piece);
+                        }
+                    }
+                }
+            }
+            let mut buf = String::new();
+            for tt in toks {
+                push_tt(tt, src, &mut buf);
+            }
+            buf
+        };
+
+        let is_synthetic_delim = |tok: &crate::lexer::Token, src: &str| -> bool {
+            let expected = match tok.kind {
+                TokenKind::OpenDelim(Delimiter::Paren) => "(",
+                TokenKind::CloseDelim(Delimiter::Paren) => ")",
+                TokenKind::OpenDelim(Delimiter::Bracket) => "[",
+                TokenKind::CloseDelim(Delimiter::Bracket) => "]",
+                TokenKind::OpenDelim(Delimiter::Brace) => "{",
+                TokenKind::CloseDelim(Delimiter::Brace) => "}",
+                _ => return false,
+            };
+            let s = tok.span.start.to_usize();
+            let e = tok.span.end.to_usize();
+            !(e > s && e <= src.len() && &src[s..e] == expected)
+        };
 
         for token in inner {
             match token {
@@ -2577,12 +2645,16 @@ impl<'ctx> MirLowerer<'ctx> {
                     // the current argument range without flattening.
                     let s = span.start.to_usize();
                     let e = span.end.to_usize();
+                    if current_arg_start.is_some() && s < current_arg_end {
+                        current_arg_synthetic = true;
+                    }
                     if current_arg_start.is_none() {
                         current_arg_start = Some(s);
                     }
                     if e > current_arg_end {
                         current_arg_end = e;
                     }
+                    current_arg_tokens.push(token.clone());
                 }
                 ast::TokenTree::Token(tok) => {
                     if !past_format_string {
@@ -2606,12 +2678,18 @@ impl<'ctx> MirLowerer<'ctx> {
                             depth += 1;
                             let s = tok.span.start.to_usize();
                             let e = tok.span.end.to_usize();
+                            if is_synthetic_delim(tok, source)
+                                || (current_arg_start.is_some() && s < current_arg_end)
+                            {
+                                current_arg_synthetic = true;
+                            }
                             if current_arg_start.is_none() {
                                 current_arg_start = Some(s);
                             }
                             if e > current_arg_end {
                                 current_arg_end = e;
                             }
+                            current_arg_tokens.push(token.clone());
                         }
                         TokenKind::CloseDelim(Delimiter::Paren)
                         | TokenKind::CloseDelim(Delimiter::Bracket)
@@ -2619,16 +2697,27 @@ impl<'ctx> MirLowerer<'ctx> {
                             depth -= 1;
                             let s = tok.span.start.to_usize();
                             let e = tok.span.end.to_usize();
+                            if is_synthetic_delim(tok, source)
+                                || (current_arg_start.is_some() && s < current_arg_end)
+                            {
+                                current_arg_synthetic = true;
+                            }
                             if current_arg_start.is_none() {
                                 current_arg_start = Some(s);
                             }
                             if e > current_arg_end {
                                 current_arg_end = e;
                             }
+                            current_arg_tokens.push(token.clone());
                         }
                         TokenKind::Comma if depth == 0 => {
                             // Top-level comma: flush current argument
-                            if let Some(start) = current_arg_start {
+                            if current_arg_synthetic && !current_arg_tokens.is_empty() {
+                                let text = render_synthetic_arg(&current_arg_tokens, source);
+                                if !text.is_empty() {
+                                    args.push(text);
+                                }
+                            } else if let Some(start) = current_arg_start {
                                 if current_arg_end > start && current_arg_end <= source.len() {
                                     let text =
                                         renamed_slice(source, start, current_arg_end, source_id);
@@ -2636,20 +2725,26 @@ impl<'ctx> MirLowerer<'ctx> {
                                         args.push(text);
                                     }
                                 }
-                                current_arg_start = None;
-                                current_arg_end = 0;
                             }
+                            current_arg_start = None;
+                            current_arg_end = 0;
+                            current_arg_tokens.clear();
+                            current_arg_synthetic = false;
                         }
                         _ => {
                             // Extend current argument span
                             let s = tok.span.start.to_usize();
                             let e = tok.span.end.to_usize();
+                            if current_arg_start.is_some() && s < current_arg_end {
+                                current_arg_synthetic = true;
+                            }
                             if current_arg_start.is_none() {
                                 current_arg_start = Some(s);
                             }
                             if e > current_arg_end {
                                 current_arg_end = e;
                             }
+                            current_arg_tokens.push(token.clone());
                         }
                     }
                 }
@@ -2657,7 +2752,12 @@ impl<'ctx> MirLowerer<'ctx> {
         }
 
         // Flush any remaining argument
-        if let Some(start) = current_arg_start {
+        if current_arg_synthetic && !current_arg_tokens.is_empty() {
+            let text = render_synthetic_arg(&current_arg_tokens, source);
+            if !text.is_empty() {
+                args.push(text);
+            }
+        } else if let Some(start) = current_arg_start {
             if current_arg_end > start && current_arg_end <= source.len() {
                 let text = renamed_slice(source, start, current_arg_end, source_id);
                 if !text.is_empty() {

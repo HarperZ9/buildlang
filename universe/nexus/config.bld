@@ -246,6 +246,12 @@ pub struct KeyModifiers {
     pub super_key: bool
 }
 
+impl KeyModifiers {
+    pub fn default() -> Self {
+        KeyModifiers { ctrl: false, shift: false, alt: false, super_key: false }
+    }
+}
+
 fn key_name(key: u32) -> String {
     match key {
         0x41..=0x5A => ((key as u8) as char).to_string(),

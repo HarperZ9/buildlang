@@ -144,7 +144,7 @@ impl MotionVectorBuffer {
                 );
 
                 // Sample depth
-                let depth = depth_buffer.sample(uv);
+                let depth = depth_buffer.sample(uv).x;
                 self.depth.set_pixel(x, y, Vec4::splat(depth));
 
                 // Reconstruct world position
@@ -213,7 +213,7 @@ impl MotionVectorBuffer {
                     0.0, 1.0
                 ));
 
-                let depth = depth_buffer.sample(uv);
+                let depth = depth_buffer.sample(uv).x;
                 self.depth.set_pixel(x, y, Vec4::splat(depth));
             }
         }
@@ -225,7 +225,7 @@ impl MotionVectorBuffer {
     }
 
     pub fn sample_depth(&self, uv: Vec2) -> f32 {
-        self.depth.sample(uv)
+        self.depth.sample(uv).x
     }
 }
 

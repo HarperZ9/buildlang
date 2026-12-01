@@ -584,8 +584,20 @@ impl<'ctx> MirLowerer<'ctx> {
                     _ => None,
                 }
             }
-            ExprKind::Ident(id) => self.const_values.get(&id.name).cloned(),
+            ExprKind::Ident(id) => self
+                .const_param_values
+                .get(&id.name)
+                .or_else(|| self.const_values.get(&id.name))
+                .cloned(),
             ExprKind::Path(p) => {
+                if p.is_simple() {
+                    if let Some(c) = p
+                        .last_ident()
+                        .and_then(|i| self.const_param_values.get(&i.name))
+                    {
+                        return Some(c.clone());
+                    }
+                }
                 if p.segments.len() == 2 {
                     let ty_name = p.segments[0].ident.name.as_ref();
                     let assoc = p.segments[1].ident.name.as_ref();
@@ -807,13 +819,79 @@ impl<'ctx> MirLowerer<'ctx> {
     // GENERICS MONOMORPHIZATION
     // =========================================================================
 
-    /// Check whether a function definition has type-level generic parameters
+    /// Check whether a function definition has type-level or const generic parameters
     /// (ignoring lifetime-only generics).
     pub(crate) fn fn_has_type_generics(&self, f: &ast::FnDef) -> bool {
-        f.generics
-            .params
-            .iter()
-            .any(|p| matches!(p.kind, ast::GenericParamKind::Type { .. }))
+        f.generics.params.iter().any(|p| {
+            matches!(
+                p.kind,
+                ast::GenericParamKind::Type { .. } | ast::GenericParamKind::Const { .. }
+            )
+        })
+    }
+
+    /// Coerce a constant literal to match a const generic parameter's declared MirType.
+    fn coerce_const_to_type(c: MirConst, target_ty: &MirType) -> MirConst {
+        match (c, target_ty) {
+            (MirConst::Int(v, _), MirType::Int(sz, false)) => {
+                MirConst::Uint(v.max(0) as u128, MirType::Int(*sz, false))
+            }
+            (MirConst::Int(v, _), MirType::Int(sz, true)) => {
+                MirConst::Int(v, MirType::Int(*sz, true))
+            }
+            (MirConst::Uint(v, _), MirType::Int(sz, true)) => {
+                MirConst::Int(v as i128, MirType::Int(*sz, true))
+            }
+            (MirConst::Uint(v, _), MirType::Int(sz, false)) => {
+                MirConst::Uint(v, MirType::Int(*sz, false))
+            }
+            (other, _) => other,
+        }
+    }
+
+    /// Infer const generic parameter values by matching an AST parameter type
+    /// against the concrete MirType of the call argument (e.g. `[i32; N]` vs `[i32; 4]`).
+    fn infer_const_params_from_type(
+        ast_ty: &ast::Type,
+        mir_ty: &MirType,
+        const_params: &[(Arc<str>, MirType, Option<ast::Expr>)],
+        out: &mut HashMap<Arc<str>, MirConst>,
+    ) {
+        match (&ast_ty.kind, mir_ty) {
+            (ast::TypeKind::Array { elem, len }, MirType::Array(mir_elem, actual_len)) => {
+                let const_name = match &len.kind {
+                    ExprKind::Ident(id) => Some(id.name.as_ref()),
+                    ExprKind::Path(p) if p.is_simple() => p.last_ident().map(|id| id.name.as_ref()),
+                    _ => None,
+                };
+                if let Some(name) = const_name {
+                    if let Some((cname, cty, _)) =
+                        const_params.iter().find(|(n, _, _)| n.as_ref() == name)
+                    {
+                        let val = match cty {
+                            MirType::Int(_, true) => {
+                                MirConst::Int(*actual_len as i128, cty.clone())
+                            }
+                            _ => MirConst::Uint(*actual_len as u128, cty.clone()),
+                        };
+                        out.entry(cname.clone()).or_insert(val);
+                    }
+                }
+                Self::infer_const_params_from_type(elem, mir_elem, const_params, out);
+            }
+            (
+                ast::TypeKind::Ref { ty: inner, .. } | ast::TypeKind::Ptr { ty: inner, .. },
+                MirType::Ptr(mir_inner),
+            ) => {
+                Self::infer_const_params_from_type(inner, mir_inner, const_params, out);
+            }
+            (ast::TypeKind::Tuple(ts), MirType::Tuple(ms)) => {
+                for (t, m) in ts.iter().zip(ms.iter()) {
+                    Self::infer_const_params_from_type(t, m, const_params, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Extract the simple function name from a call expression, if it is
@@ -1160,6 +1238,21 @@ impl<'ctx> MirLowerer<'ctx> {
             })
             .collect();
 
+        // Collect all const generic parameters in declaration order.
+        let const_params: Vec<(Arc<str>, MirType, Option<ast::Expr>)> = generic_fndef
+            .generics
+            .params
+            .iter()
+            .filter_map(|p| match &p.kind {
+                ast::GenericParamKind::Const { ty, default } => Some((
+                    p.ident.name.clone(),
+                    self.lower_type_from_ast(ty),
+                    default.as_deref().cloned(),
+                )),
+                _ => None,
+            })
+            .collect();
+
         // Lower the arguments first: a closure argument has to exist before
         // the callee can be specialised for it. Propagate Fn/FnMut/FnOnce
         // trait-bound parameter types as `closure_param_hint` so unannotated
@@ -1249,9 +1342,68 @@ impl<'ctx> MirLowerer<'ctx> {
             fn_suffix.push_str(&format!("_{}", closure_name.trim_start_matches('_')));
             closure_params.push((i, closure_name, typed));
         }
+        // Infer const generic values from argument types (e.g. `[i32; 4]` -> `N = 4`),
+        // explicit turbofish const args, or declared defaults.
+        let mut const_subst: HashMap<Arc<str>, MirConst> = HashMap::new();
+        if !const_params.is_empty() {
+            if let ExprKind::Path(path) = &func.kind {
+                if let Some(last) = path.segments.last() {
+                    let mut c_idx = 0;
+                    for garg in &last.generics {
+                        if let ast::GenericArg::Const(cexpr) = garg {
+                            if let Some((cname, cty, _)) = const_params.get(c_idx) {
+                                if let Some(val) = self.try_const_eval(cexpr) {
+                                    const_subst.insert(
+                                        cname.clone(),
+                                        Self::coerce_const_to_type(val, cty),
+                                    );
+                                }
+                            }
+                            c_idx += 1;
+                        }
+                    }
+                }
+            }
+            for (param, arg_val) in generic_fndef.sig.params.iter().zip(arg_vals.iter()) {
+                let arg_ty = self.type_of_value(arg_val);
+                Self::infer_const_params_from_type(
+                    &param.ty,
+                    &arg_ty,
+                    &const_params,
+                    &mut const_subst,
+                );
+            }
+            for (cname, cty, default) in &const_params {
+                if !const_subst.contains_key(cname) {
+                    if let Some(def_expr) = default {
+                        if let Some(val) = self.try_const_eval(def_expr) {
+                            const_subst.insert(cname.clone(), Self::coerce_const_to_type(val, cty));
+                        }
+                    }
+                }
+            }
+        }
+        let mut const_suffix = String::new();
+        for (cname, _, _) in &const_params {
+            if let Some(cval) = const_subst.get(cname) {
+                match cval {
+                    MirConst::Uint(u, _) => const_suffix.push_str(&format!("_c{u}")),
+                    MirConst::Int(i, _) => {
+                        if *i < 0 {
+                            const_suffix.push_str(&format!("_cn{}", i.unsigned_abs()));
+                        } else {
+                            const_suffix.push_str(&format!("_c{i}"));
+                        }
+                    }
+                    MirConst::Bool(b) => const_suffix.push_str(if *b { "_c1" } else { "_c0" }),
+                    _ => const_suffix.push_str("_c0"),
+                }
+            }
+        }
         let mangled_name: Arc<str> = Arc::from(format!(
-            "{}{}",
+            "{}{}{}",
             Self::mangle_generic_name(fn_name.as_ref(), &subst),
+            const_suffix,
             fn_suffix
         ));
 
@@ -1270,6 +1422,7 @@ impl<'ctx> MirLowerer<'ctx> {
             let mut body_subst = subst.clone();
             body_subst.extend(fn_subst.iter().map(|(k, v)| (k.clone(), v.clone())));
             let saved_subst = std::mem::replace(&mut self.type_param_subst, body_subst);
+            let saved_const_params = std::mem::replace(&mut self.const_param_values, const_subst);
             // Inside the specialisation a captured value is one of its own
             // parameters; the caller's view of the closure comes back after.
             let saved_captures: Vec<_> = closure_params
@@ -1311,6 +1464,7 @@ impl<'ctx> MirLowerer<'ctx> {
                     None => self.closure_captures.remove(&name),
                 };
             }
+            self.const_param_values = saved_const_params;
             self.type_param_subst = saved_subst;
             self.current_fn = saved_fn;
             self.var_map = saved_vars;

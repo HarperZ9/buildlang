@@ -8,9 +8,20 @@
 // ============================================================================
 
 use foundation::collections::{Vec, HashMap, VecDeque, BinaryHeap};
-use foundation::math::{Matrix, Vector, sqrt, log, exp, abs, min, max, pow, sin, cos, floor, ceil};
-use foundation::sync::{Arc, RwLock, Mutex};
+use foundation::math::{sqrt, log, exp, abs, min, max, pow, sin, cos, floor, ceil};
+use std::sync::{Arc, RwLock, Mutex};
 use foundation::io::{Result, Error};
+
+type Float = f64;
+type Int = i64;
+
+fn deque_zeros(n: usize) -> VecDeque<f64> {
+    let mut d = VecDeque::new();
+    for _ in 0..n {
+        d.push_back(0.0);
+    }
+    d
+}
 
 // ============================================================================
 // AUDIO CORE TYPES
@@ -81,7 +92,7 @@ impl AudioBuffer {
         };
 
         Self {
-            channels: (0..n_channels).map(|_| Vec::new()).collect(),
+            channels: (0..n_channels as usize).map(|_| Vec::new()).collect(),
             sample_rate,
             channel_layout,
         }
@@ -673,10 +684,10 @@ impl MelSpectrogram {
         let n_coeff = n_mfcc as usize;
 
         // DCT-II matrix
-        let mut dct_matrix = Matrix::zeros(n_coeff, n_mels);
+        let mut dct_matrix = vec![vec![0.0; n_mels]; n_coeff];
         for k in 0..n_coeff {
             for n in 0..n_mels {
-                dct_matrix[(k, n)] = cos(3.14159265359 * k as Float * (n as Float + 0.5) / n_mels as Float);
+                dct_matrix[k][n] = cos(3.14159265359 * k as Float * (n as Float + 0.5) / n_mels as Float);
             }
         }
 
@@ -690,7 +701,7 @@ impl MelSpectrogram {
                 let mut mfcc = vec![0.0; n_coeff];
                 for k in 0..n_coeff {
                     for n in 0..n_mels {
-                        mfcc[k] += dct_matrix[(k, n)] * log_mel[n];
+                        mfcc[k] += dct_matrix[k][n] * log_mel[n];
                     }
                 }
                 mfcc
@@ -716,7 +727,7 @@ impl MelFilterBank {
         let mel_max = Self::hz_to_mel(f_max);
 
         // Mel points evenly spaced
-        let mel_points: Vec<Float> = (0..n_mels + 2)
+        let mel_points: Vec<Float> = (0..(n_mels + 2) as usize)
             .map(|i| mel_min + i as Float * (mel_max - mel_min) / (n_mels + 1) as Float)
             .collect();
 
@@ -763,13 +774,16 @@ impl MelFilterBank {
     }
 
     pub fn apply(&self, spectrum: &[Float]) -> Vec<Float> {
-        self.filters.iter()
-            .map(|filter| {
-                filter.iter().zip(spectrum.iter())
-                    .map(|(&f, &s)| f * s)
-                    .sum()
-            })
-            .collect()
+        let mut out = Vec::new();
+        for filter in &self.filters {
+            let mut acc = 0.0;
+            let n = if filter.len() < spectrum.len() { filter.len() } else { spectrum.len() };
+            for i in 0..n {
+                acc += filter[i] * spectrum[i];
+            }
+            out.push(acc);
+        }
+        out
     }
 
     fn hz_to_mel(hz: Float) -> Float {
@@ -1300,7 +1314,7 @@ impl Delay {
         let delay_samples = (delay_ms * 0.001 * sample_rate) as usize;
 
         Self {
-            delay_line: VecDeque::from(vec![0.0; delay_samples]),
+            delay_line: deque_zeros(delay_samples),
             delay_samples,
             feedback: feedback.clamp(0.0, 0.99),
             wet_mix: wet_mix.clamp(0.0, 1.0),
@@ -1327,7 +1341,7 @@ impl Delay {
             self.delay_line.pop_front();
         }
         while self.delay_line.len() < new_samples {
-            self.delay_line.push_back(0.0);
+            self.delay_line.push_back(0.0 as Float);
         }
 
         self.delay_samples = new_samples;
@@ -1350,7 +1364,7 @@ struct CombFilter {
 impl CombFilter {
     fn new(delay_samples: usize, feedback: Float) -> Self {
         Self {
-            buffer: VecDeque::from(vec![0.0; delay_samples]),
+            buffer: deque_zeros(delay_samples),
             feedback,
         }
     }
@@ -1370,7 +1384,7 @@ struct AllpassFilter {
 impl AllpassFilter {
     fn new(delay_samples: usize, coefficient: Float) -> Self {
         Self {
-            buffer: VecDeque::from(vec![0.0; delay_samples]),
+            buffer: deque_zeros(delay_samples),
             coefficient,
         }
     }
@@ -1456,7 +1470,7 @@ impl Chorus {
         let max_samples = (max_delay_ms * 0.001 * sample_rate) as usize + 1;
 
         Self {
-            delay_line: VecDeque::from(vec![0.0; max_samples]),
+            delay_line: deque_zeros(max_samples),
             lfo_phase: 0.0,
             lfo_rate: rate_hz,
             depth: depth_ms,
