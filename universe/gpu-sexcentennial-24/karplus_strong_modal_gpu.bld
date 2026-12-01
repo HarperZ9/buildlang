@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: Physical-modeling modal plus Karplus-Strong waveguide string kernel.
+// Blends fractional-delay Karplus-Strong string lowpass feedback with a damped second-order
+// body modal resonator to synthesize plucked string audio samples on GPU lanes.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn karplus_strong_modal_gpu(
+    decay: f32,
+    blend_s: f32,
+    modal_a1: f32,
+    modal_a2: f32,
+    modal_g: f32,
+    d_cur_buf: &[f32],
+    d_prev_buf: &[f32],
+    exc_buf: &[f32],
+    m_y1_buf: &[f32],
+    m_y2_buf: &[f32],
+    str_out: &mut [f32],
+    modal_out: &mut [f32],
+    mix_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let lp_str: f32 = 0.5 * (d_cur_buf[i] + d_prev_buf[i]);
+    let str_next: f32 = decay * ((1.0 - blend_s) * d_cur_buf[i] + blend_s * lp_str) + exc_buf[i];
+
+    let y1: f32 = m_y1_buf[i];
+    let y2: f32 = m_y2_buf[i];
+    let m_next: f32 = modal_g * str_next - modal_a1 * y1 - modal_a2 * y2;
+
+    let raw_mix: f32 = 0.7 * str_next + 0.3 * m_next;
+    let soft_mix: f32 = raw_mix / (1.0 + 0.1 * raw_mix * raw_mix);
+
+    str_out[i] = str_next;
+    modal_out[i] = m_next;
+    mix_out[i] = soft_mix;
+}

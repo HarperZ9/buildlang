@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: Signed octahedral normal encoding and G-buffer pack kernel.
+// Projects unit 3D surface normals onto the L1 octahedron with lower-hemisphere fold-over
+// and round-trips decoded normal alignment dot product to verify encoding fidelity.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn signed_octahedral_gbuffer_gpu(
+    eps: f32,
+    nx_buf: &[f32],
+    ny_buf: &[f32],
+    nz_buf: &[f32],
+    oct_u_out: &mut [f32],
+    oct_v_out: &mut [f32],
+    dot_err_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let nx: f32 = nx_buf[i];
+    let ny: f32 = ny_buf[i];
+    let nz: f32 = nz_buf[i];
+
+    let ax: f32 = if nx < 0.0 { -nx } else { nx };
+    let ay: f32 = if ny < 0.0 { -ny } else { ny };
+    let az: f32 = if nz < 0.0 { -nz } else { nz };
+    let inv_l1: f32 = 1.0 / (ax + ay + az + eps);
+
+    let mut u: f32 = nx * inv_l1;
+    let mut v: f32 = ny * inv_l1;
+    if nz < 0.0 {
+        let su: f32 = if u >= 0.0 { 1.0 } else { -1.0 };
+        let sv: f32 = if v >= 0.0 { 1.0 } else { -1.0 };
+        let au: f32 = if u < 0.0 { -u } else { u };
+        let av: f32 = if v < 0.0 { -v } else { v };
+        let u_fold: f32 = (1.0 - av) * su;
+        let v_fold: f32 = (1.0 - au) * sv;
+        u = u_fold;
+        v = v_fold;
+    }
+
+    // Decode back to 3D normal and verify alignment
+    let au2: f32 = if u < 0.0 { -u } else { u };
+    let av2: f32 = if v < 0.0 { -v } else { v };
+    let dz: f32 = 1.0 - au2 - av2;
+    let mut dx: f32 = u;
+    let mut dy: f32 = v;
+    if dz < 0.0 {
+        let su2: f32 = if u >= 0.0 { 1.0 } else { -1.0 };
+        let sv2: f32 = if v >= 0.0 { 1.0 } else { -1.0 };
+        dx = (1.0 - av2) * su2;
+        dy = (1.0 - au2) * sv2;
+    }
+
+    let d2: f32 = dx * dx + dy * dy + dz * dz + eps;
+    let mut dn: f32 = 0.5 * (d2 + 1.0);
+    dn = 0.5 * (dn + d2 / dn);
+    dn = 0.5 * (dn + d2 / dn);
+    let inv_dn: f32 = 1.0 / (dn + eps);
+
+    oct_u_out[i] = u;
+    oct_v_out[i] = v;
+    dot_err_out[i] = 1.0 - (nx * dx + ny * dy + nz * dz) * inv_dn;
+}

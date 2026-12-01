@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: Protein Kabsch rigid-superposition RMSD kernel.
+// Applies a pre-solved 3x3 orthogonal Kabsch rotation row to centered C-alpha coordinates,
+// evaluates per-residue squared superposition error, and outputs cross-covariance trace.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_protein_rmsd_kabsch(
+    r00: f32,
+    r01: f32,
+    r02: f32,
+    r10: f32,
+    r11: f32,
+    r12: f32,
+    r20: f32,
+    r21: f32,
+    r22: f32,
+    px_buf: &[f32],
+    py_buf: &[f32],
+    pz_buf: &[f32],
+    qx_buf: &[f32],
+    qy_buf: &[f32],
+    qz_buf: &[f32],
+    sq_err_out: &mut [f32],
+    dot_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let px: f32 = px_buf[i];
+    let py: f32 = py_buf[i];
+    let pz: f32 = pz_buf[i];
+
+    let rx: f32 = r00 * px + r01 * py + r02 * pz;
+    let ry: f32 = r10 * px + r11 * py + r12 * pz;
+    let rz: f32 = r20 * px + r21 * py + r22 * pz;
+
+    let qx: f32 = qx_buf[i];
+    let qy: f32 = qy_buf[i];
+    let qz: f32 = qz_buf[i];
+
+    let dx: f32 = rx - qx;
+    let dy: f32 = ry - qy;
+    let dz: f32 = rz - qz;
+
+    sq_err_out[i] = dx * dx + dy * dy + dz * dz;
+    dot_out[i] = rx * qx + ry * qy + rz * qz;
+}

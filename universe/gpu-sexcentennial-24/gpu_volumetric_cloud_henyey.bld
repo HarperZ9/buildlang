@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: Dual-lobe Henyey-Greenstein volumetric clouds kernel.
+// Evaluates forward/back-scattering HG phase blend with Beer-Powder multi-scattering energy
+// conservation and integrates cloud raymarch in-scattering plus transmittance.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_volumetric_cloud_henyey(
+    g_fwd: f32,
+    g_back: f32,
+    lobe_w: f32,
+    sigma_ext: f32,
+    ds: f32,
+    dens_buf: &[f32],
+    cos_t_buf: &[f32],
+    sun_tau_buf: &[f32],
+    t_prev_buf: &[f32],
+    lum_prev_buf: &[f32],
+    t_out: &mut [f32],
+    lum_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let mu: f32 = cos_t_buf[i];
+
+    let gf2: f32 = g_fwd * g_fwd;
+    let bf: f32 = 1.0 + gf2 - 2.0 * g_fwd * mu + 0.0001;
+    let mut s_bf: f32 = 0.5 * (bf + 1.0);
+    s_bf = 0.5 * (s_bf + bf / s_bf);
+    s_bf = 0.5 * (s_bf + bf / s_bf);
+    let hg_f: f32 = 0.07957747 * (1.0 - gf2) / (bf * s_bf + 0.000001);
+
+    let gb2: f32 = g_back * g_back;
+    let bb: f32 = 1.0 + gb2 - 2.0 * g_back * mu + 0.0001;
+    let mut s_bb: f32 = 0.5 * (bb + 1.0);
+    s_bb = 0.5 * (s_bb + bb / s_bb);
+    s_bb = 0.5 * (s_bb + bb / s_bb);
+    let hg_b: f32 = 0.07957747 * (1.0 - gb2) / (bb * s_bb + 0.000001);
+
+    let phase: f32 = lobe_w * hg_f + (1.0 - lobe_w) * hg_b;
+
+    let st: f32 = sun_tau_buf[i];
+    let beer: f32 = 1.0 / (1.0 + st + 0.5 * st * st + 0.16666667 * st * st * st);
+    let powder: f32 = 1.0 - 1.0 / (1.0 + 2.0 * st + 2.0 * st * st);
+
+    let tau_step: f32 = sigma_ext * dens_buf[i] * ds;
+    let trans_step: f32 = 1.0 / (1.0 + tau_step + 0.5 * tau_step * tau_step);
+    let scatter_e: f32 = beer * (0.5 + 0.5 * powder) * phase * (1.0 - trans_step);
+
+    let t_prev: f32 = t_prev_buf[i];
+    t_out[i] = t_prev * trans_step;
+    lum_out[i] = lum_prev_buf[i] + t_prev * scatter_e;
+}

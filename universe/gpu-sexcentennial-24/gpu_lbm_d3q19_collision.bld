@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 14 GPU 560-Pack: D3Q19 Lattice-Boltzmann Two-Relaxation-Time (TRT) collision kernel.
+// Decomposes opposing populations into symmetric (f+) and antisymmetric (f-) modes,
+// relaxes with magic-parameter rates omega_p and omega_m, and outputs kinetic energy.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_lbm_d3q19_collision(
+    omega_p: f32,
+    omega_m: f32,
+    f0_buf: &[f32],
+    fxp_buf: &[f32],
+    fxm_buf: &[f32],
+    fyp_buf: &[f32],
+    fym_buf: &[f32],
+    fzp_buf: &[f32],
+    fzm_buf: &[f32],
+    fxp_out: &mut [f32],
+    fxm_out: &mut [f32],
+    ke_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let fxp: f32 = fxp_buf[i];
+    let fxm: f32 = fxm_buf[i];
+    let fyp: f32 = fyp_buf[i];
+    let fym: f32 = fym_buf[i];
+    let fzp: f32 = fzp_buf[i];
+    let fzm: f32 = fzm_buf[i];
+
+    let rho: f32 = f0_buf[i] + fxp + fxm + fyp + fym + fzp + fzm + 0.000001;
+    let inv_rho: f32 = 1.0 / rho;
+    let ux: f32 = (fxp - fxm) * inv_rho;
+    let uy: f32 = (fyp - fym) * inv_rho;
+    let uz: f32 = (fzp - fzm) * inv_rho;
+    let u2: f32 = ux * ux + uy * uy + uz * uz;
+
+    let fp: f32 = 0.5 * (fxp + fxm);
+    let fm: f32 = 0.5 * (fxp - fxm);
+    let feq_p: f32 = 0.05555556 * rho * (1.0 + 4.5 * ux * ux - 1.5 * u2);
+    let feq_m: f32 = 0.05555556 * rho * (3.0 * ux);
+
+    let dp: f32 = omega_p * (fp - feq_p);
+    let dm: f32 = omega_m * (fm - feq_m);
+
+    fxp_out[i] = fxp - dp - dm;
+    fxm_out[i] = fxm - dp + dm;
+    ke_out[i] = 0.5 * rho * u2;
+}

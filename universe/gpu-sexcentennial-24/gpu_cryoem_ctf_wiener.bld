@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: Astigmatic 2D Cryo-EM CTF and Wiener filter kernel.
+// Computes azimuth-dependent astigmatic defocus phase chi(sx, sy), B-factor damping
+// envelope, and SNR-regularized Wiener filter applied to complex Fourier micrographs.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_cryoem_ctf_wiener(
+    df_u: f32,
+    df_v: f32,
+    c_cs: f32,
+    amp_w: f32,
+    b_fac: f32,
+    inv_snr: f32,
+    sx_buf: &[f32],
+    sy_buf: &[f32],
+    re_buf: &[f32],
+    im_buf: &[f32],
+    ctf_out: &mut [f32],
+    re_out: &mut [f32],
+    im_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let sx: f32 = sx_buf[i];
+    let sy: f32 = sy_buf[i];
+    let sx2: f32 = sx * sx;
+    let sy2: f32 = sy * sy;
+    let s2: f32 = sx2 + sy2;
+
+    let chi: f32 = df_u * sx2 + df_v * sy2 - c_cs * s2 * s2;
+    let mut u: f32 = chi;
+    if u > 1.5707963 { u = 1.5707963; }
+    if u < -1.5707963 { u = -1.5707963; }
+    let u2: f32 = u * u;
+
+    let sin_u: f32 = u * (1.0 - 0.16666667 * u2 + 0.00833333 * u2 * u2);
+    let cos_u: f32 = 1.0 - 0.5 * u2 + 0.04166667 * u2 * u2;
+
+    let bs: f32 = b_fac * s2;
+    let env: f32 = 1.0 / (1.0 + bs + 0.5 * bs * bs);
+    let ctf: f32 = -((1.0 - amp_w) * sin_u + amp_w * cos_u) * env;
+    let wiener: f32 = ctf / (ctf * ctf + inv_snr);
+
+    ctf_out[i] = ctf;
+    re_out[i] = re_buf[i] * wiener;
+    im_out[i] = im_buf[i] * wiener;
+}

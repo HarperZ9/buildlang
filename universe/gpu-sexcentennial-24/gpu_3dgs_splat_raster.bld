@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: 3D Gaussian Splatting (3DGS) splat rasterizer kernel.
+// Evaluates 2D elliptical conic Mahalanobis quadratic form with bounded opacity clamping
+// and accumulates front-to-back RGB radiance plus remaining ray transmittance T.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_3dgs_splat_raster(
+    alpha_cap: f32,
+    dx_buf: &[f32],
+    dy_buf: &[f32],
+    c_xx_buf: &[f32],
+    c_xy_buf: &[f32],
+    c_yy_buf: &[f32],
+    opac_buf: &[f32],
+    cr_buf: &[f32],
+    cg_buf: &[f32],
+    cb_buf: &[f32],
+    t_in_buf: &[f32],
+    ar_in_buf: &[f32],
+    ag_in_buf: &[f32],
+    ab_in_buf: &[f32],
+    t_out: &mut [f32],
+    ar_out: &mut [f32],
+    ag_out: &mut [f32],
+    ab_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let dx: f32 = dx_buf[i];
+    let dy: f32 = dy_buf[i];
+
+    let mut q: f32 = 0.5 * (c_xx_buf[i] * dx * dx + c_yy_buf[i] * dy * dy)
+        + c_xy_buf[i] * dx * dy;
+    if q < 0.0 {
+        q = 0.0;
+    }
+
+    let g_val: f32 = 1.0 / (1.0 + q + 0.5 * q * q + 0.16666667 * q * q * q);
+    let mut a: f32 = opac_buf[i] * g_val;
+    if a > alpha_cap {
+        a = alpha_cap;
+    }
+
+    let t_prev: f32 = t_in_buf[i];
+    let w: f32 = t_prev * a;
+
+    t_out[i] = t_prev * (1.0 - a);
+    ar_out[i] = ar_in_buf[i] + w * cr_buf[i];
+    ag_out[i] = ag_in_buf[i] + w * cg_buf[i];
+    ab_out[i] = ab_in_buf[i] + w * cb_buf[i];
+}

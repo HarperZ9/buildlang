@@ -291,6 +291,14 @@ enum Commands {
         /// Emit a canonical MIR determinism manifest JSON to stdout (schema buildlang.det-manifest/v1)
         #[arg(long = "det-manifest-json")]
         det_manifest_json: bool,
+
+        /// Enforce compile-time integer UB arithmetic soundness (rejects unchecked div-by-zero, out-of-bounds shifts, and unguarded narrowing/overflow)
+        #[arg(long = "no-ub-arith")]
+        no_ub_arith: bool,
+
+        /// Emit a canonical MIR integer soundness manifest JSON to stdout (schema buildlang.arith-audit/v1)
+        #[arg(long = "arith-manifest-json")]
+        arith_manifest_json: bool,
     },
 
     /// Check every .bld file under a directory in parallel
@@ -975,6 +983,8 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             ct_manifest_json,
             strict_determinism,
             det_manifest_json,
+            no_ub_arith,
+            arith_manifest_json,
         }) => cmd_check(
             &file,
             receipt.as_deref(),
@@ -993,6 +1003,8 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                 ct_manifest_json,
                 strict_determinism,
                 det_manifest_json,
+                no_ub_arith,
+                arith_manifest_json,
             },
         ),
         Some(Commands::CheckDir {
@@ -1745,6 +1757,8 @@ struct CheckMirAuditFlags {
     ct_manifest_json: bool,
     strict_determinism: bool,
     det_manifest_json: bool,
+    no_ub_arith: bool,
+    arith_manifest_json: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -6974,6 +6988,7 @@ fn cmd_check(
         audit_flags.wcet_manifest_json,
         audit_flags.ct_manifest_json,
         audit_flags.det_manifest_json,
+        audit_flags.arith_manifest_json,
     ]
     .into_iter()
     .filter(|&b| b)
@@ -7092,7 +7107,9 @@ fn cmd_check(
         || audit_flags.constant_time
         || audit_flags.ct_manifest_json
         || audit_flags.strict_determinism
-        || audit_flags.det_manifest_json;
+        || audit_flags.det_manifest_json
+        || audit_flags.no_ub_arith
+        || audit_flags.arith_manifest_json;
 
     if (run_sovereign || run_individual)
         && outcome.parse_errors.is_empty()
@@ -7256,6 +7273,33 @@ fn cmd_check(
                 if audit_flags.strict_determinism {
                     mir_audit_passed = mir_audit_passed && m.passed;
                 }
+            }
+        }
+
+        if audit_flags.no_ub_arith || audit_flags.arith_manifest_json {
+            let m = buildlang::codegen::audit_mir_arith_safety(mir, &outcome.source).map_err(
+                |err| {
+                    eprintln!("Error: {err}");
+                    1
+                },
+            )?;
+            for v in &m.violations {
+                eprintln!(
+                    "Arith-UB violation [{:?}]: {} (chain: {})",
+                    v.kind,
+                    v.message,
+                    v.call_chain.join(" -> ")
+                );
+            }
+            if audit_flags.arith_manifest_json {
+                let rendered = serde_json::to_string_pretty(&m).map_err(|err| {
+                    eprintln!("Error serializing arithmetic soundness manifest: {err}");
+                    1
+                })?;
+                println!("{rendered}");
+            }
+            if audit_flags.no_ub_arith {
+                mir_audit_passed = mir_audit_passed && m.passed;
             }
         }
     }

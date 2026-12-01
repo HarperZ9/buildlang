@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pack 15 Sexcentennial GPU 600-Pack: Homomorphic Encryption CKKS 60-bit RNS NTT kernel.
+// Performs overflow-proven 15-bit split wrapping u32 modular multiplication across a
+// 30-bit RNS prime limb (q < 2^30) and canonical Cooley-Tukey butterfly for CKKS 60-bit CRT.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn gpu_fhe_ntt_ckks_60bit(
+    q_limb: u32,
+    a_buf: &[u32],
+    b_buf: &[u32],
+    w_buf: &[u32],
+    a_out: &mut [u32],
+    b_out: &mut [u32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let a: u32 = a_buf[i] % q_limb;
+    let b: u32 = b_buf[i] % q_limb;
+    let w: u32 = w_buf[i] % q_limb;
+
+    // 15-bit split overflow-safe modular product (b * w) mod q_limb (each product < 2^30)
+    let b_lo: u32 = b & 32767;
+    let b_hi: u32 = b >> 15;
+    let w_lo: u32 = w & 32767;
+    let w_hi: u32 = w >> 15;
+
+    let p0: u32 = b_lo.wrapping_mul(w_lo) % q_limb;
+    let p1a: u32 = b_lo.wrapping_mul(w_hi) % q_limb;
+    let p1b: u32 = b_hi.wrapping_mul(w_lo) % q_limb;
+    let mut p1: u32 = p1a.wrapping_add(p1b);
+    if p1 >= q_limb {
+        p1 = p1.wrapping_sub(q_limb);
+    }
+    let p2: u32 = b_hi.wrapping_mul(w_hi) % q_limb;
+
+    let mut t1: u32 = p1;
+    let mut s1: u32 = 0;
+    while s1 < 15 {
+        t1 = t1 << 1;
+        if t1 >= q_limb {
+            t1 = t1.wrapping_sub(q_limb);
+        }
+        s1 = s1.wrapping_add(1);
+    }
+
+    let mut t2: u32 = p2;
+    let mut s2: u32 = 0;
+    while s2 < 30 {
+        t2 = t2 << 1;
+        if t2 >= q_limb {
+            t2 = t2.wrapping_sub(q_limb);
+        }
+        s2 = s2.wrapping_add(1);
+    }
+
+    let mut prod: u32 = p0.wrapping_add(t1);
+    if prod >= q_limb { prod = prod.wrapping_sub(q_limb); }
+    prod = prod.wrapping_add(t2);
+    if prod >= q_limb { prod = prod.wrapping_sub(q_limb); }
+
+    let mut sum_ab: u32 = a.wrapping_add(prod);
+    if sum_ab >= q_limb {
+        sum_ab = sum_ab.wrapping_sub(q_limb);
+    }
+    let diff_ab: u32 = if a >= prod {
+        a.wrapping_sub(prod)
+    } else {
+        a.wrapping_add(q_limb).wrapping_sub(prod)
+    };
+
+    a_out[i] = sum_ab;
+    b_out[i] = diff_ab;
+}

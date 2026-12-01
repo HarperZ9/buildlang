@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: Discrete Algebraic Riccati (DARE) LQR optimal control kernel.
+// Computes scalarized feedback gain K = (R + B^T P B)^{-1} B^T P A, advances the Riccati
+// cost-to-go P_next = Q + A^T P A - A^T P B K, and emits optimal control u = -K * x.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn lqr_riccati_control_gpu(
+    q_cost: f32,
+    r_cost: f32,
+    eps: f32,
+    a_buf: &[f32],
+    b_buf: &[f32],
+    p_prev_buf: &[f32],
+    x_state_buf: &[f32],
+    k_gain_out: &mut [f32],
+    p_next_out: &mut [f32],
+    u_ctrl_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let a: f32 = a_buf[i];
+    let b: f32 = b_buf[i];
+    let p: f32 = p_prev_buf[i];
+
+    let bp: f32 = b * p;
+    let ap: f32 = a * p;
+    let denom: f32 = r_cost + bp * b + eps;
+    let k_gain: f32 = (bp * a) / denom;
+
+    let mut p_next: f32 = q_cost + ap * a - (ap * b) * k_gain;
+    if p_next < eps {
+        p_next = eps;
+    }
+    let u_ctrl: f32 = -k_gain * x_state_buf[i];
+
+    k_gain_out[i] = k_gain;
+    p_next_out[i] = p_next;
+    u_ctrl_out[i] = u_ctrl;
+}

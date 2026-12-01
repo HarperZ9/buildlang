@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Quingentennial GPU 520-Pack: Stochastic-volatility Heston up-and-out barrier option kernel.
+// Advances correlated asset spot and CIR variance with full-truncation Milstein scheme,
+// enforces continuous barrier knock-out monitoring, and evaluates discounted payoff.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn monte_carlo_heston_barrier_gpu(
+    dt: f32,
+    rate: f32,
+    kappa: f32,
+    theta_v: f32,
+    xi_vol: f32,
+    rho: f32,
+    strike: f32,
+    barrier: f32,
+    s_prev_buf: &[f32],
+    v_prev_buf: &[f32],
+    alive_prev_buf: &[f32],
+    z1_buf: &[f32],
+    z2_buf: &[f32],
+    s_out: &mut [f32],
+    v_out: &mut [f32],
+    payoff_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let mut v_pos: f32 = v_prev_buf[i];
+    if v_pos < 0.000001 {
+        v_pos = 0.000001;
+    }
+
+    let mut sqrt_v: f32 = 0.5 * (v_pos + 1.0);
+    sqrt_v = 0.5 * (sqrt_v + v_pos / sqrt_v);
+    sqrt_v = 0.5 * (sqrt_v + v_pos / sqrt_v);
+
+    let mut sqrt_dt: f32 = 0.5 * (dt + 1.0);
+    sqrt_dt = 0.5 * (sqrt_dt + dt / sqrt_dt);
+    sqrt_dt = 0.5 * (sqrt_dt + dt / sqrt_dt);
+
+    let omr2: f32 = 1.0 - rho * rho + 0.000001;
+    let mut sqrt_omr2: f32 = 0.5 * (omr2 + 1.0);
+    sqrt_omr2 = 0.5 * (sqrt_omr2 + omr2 / sqrt_omr2);
+
+    let z1: f32 = z1_buf[i];
+    let zv: f32 = rho * z1 + sqrt_omr2 * z2_buf[i];
+
+    let v_next: f32 = v_pos + kappa * (theta_v - v_pos) * dt
+        + xi_vol * sqrt_v * sqrt_dt * zv
+        + 0.25 * xi_vol * xi_vol * dt * (zv * zv - 1.0);
+    let mut v_clamped: f32 = v_next;
+    if v_clamped < 0.0 {
+        v_clamped = 0.0;
+    }
+
+    let drift: f32 = (rate - 0.5 * v_pos) * dt + sqrt_v * sqrt_dt * z1;
+    let mut s_next: f32 = s_prev_buf[i] * (1.0 + drift + 0.5 * drift * drift);
+    if s_next < 0.0 {
+        s_next = 0.0;
+    }
+
+    let mut alive: f32 = alive_prev_buf[i];
+    if s_next >= barrier {
+        alive = 0.0;
+    }
+
+    let mut intrinsic: f32 = s_next - strike;
+    if intrinsic < 0.0 {
+        intrinsic = 0.0;
+    }
+    let disc: f32 = 1.0 / (1.0 + rate * dt + 0.5 * rate * dt * rate * dt);
+
+    s_out[i] = s_next;
+    v_out[i] = v_clamped;
+    payoff_out[i] = alive * intrinsic * disc;
+}
