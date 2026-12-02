@@ -202,6 +202,11 @@ struct Cli {
     /// `strict-bit-exact` (default) or `bounded-ulp`
     #[arg(long, default_value = "strict-bit-exact", value_parser = ["strict-bit-exact", "bounded-ulp"])]
     subgroup_mode: String,
+
+    /// Tune generated native code for the host CPU (`-march=native` / `-mcpu=native`)
+    /// while preserving DETMATH (`-ffp-contract=off -fno-fast-math`) 0-ULP determinism
+    #[arg(long)]
+    native_cpu: bool,
 }
 
 #[derive(Subcommand)]
@@ -1207,6 +1212,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                     cli.emit_cert.as_deref(),
                     cli.emit_gpu_cert.as_deref(),
                     cli.subgroup_mode == "strict-bit-exact",
+                    cli.native_cpu,
                 )
             } else {
                 eprintln!("No input file specified. Use --help for usage information.");
@@ -7640,6 +7646,17 @@ fn invoke_c_compiler(
     opt_level: u8,
     user_libs: &[String],
 ) -> Result<(), i32> {
+    invoke_c_compiler_with(compiler, c_file, exe_file, opt_level, false, user_libs)
+}
+
+fn invoke_c_compiler_with(
+    compiler: &str,
+    c_file: &std::path::Path,
+    exe_file: &std::path::Path,
+    opt_level: u8,
+    native_cpu: bool,
+    user_libs: &[String],
+) -> Result<(), i32> {
     let release = opt_level > 0;
     let is_msvc =
         compiler.starts_with("cl") || compiler.ends_with("cl.exe") || compiler.ends_with("cl");
@@ -7725,7 +7742,11 @@ fn invoke_c_compiler(
             _ => {
                 cmd.arg("-O3");
                 cmd.args(c_vector_flags(compiler));
+                cmd.args(c_o3_extra_flags(compiler, native_cpu));
             }
+        }
+        if native_cpu && opt_level < 3 {
+            cmd.args(c_native_cpu_flags(compiler));
         }
         cmd.args(host_c_link_libraries(false));
         cmd.args(user_link_flags(user_libs, false));
@@ -7794,6 +7815,29 @@ fn c_vector_flags_for(compiler: &str, target_os: &str) -> &'static [&'static str
         &["-ftree-vectorize"]
     } else {
         &["-ftree-vectorize", "-fvect-cost-model=dynamic"]
+    }
+}
+
+/// Extra C compiler flags at `-O 3` plus optional host-native ISA tuning
+/// (`--native-cpu`). Preserves DETMATH 0-ULP determinism (`-ffp-contract=off -fno-fast-math`).
+fn c_o3_extra_flags(compiler: &str, native_cpu: bool) -> Vec<&'static str> {
+    let mut flags = Vec::new();
+    if native_cpu {
+        flags.extend_from_slice(c_native_cpu_flags(compiler));
+    }
+    flags
+}
+
+fn c_native_cpu_flags(compiler: &str) -> &'static [&'static str] {
+    let lower = std::path::Path::new(compiler)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(compiler)
+        .to_ascii_lowercase();
+    if std::env::consts::OS == "macos" && !lower.contains("gcc") {
+        &["-mcpu=native"]
+    } else {
+        &["-march=native"]
     }
 }
 
@@ -8699,6 +8743,27 @@ fn compile_program_to_exe(
     superopt: bool,
     emit_cert: Option<&Path>,
 ) -> Result<CompiledProgram, i32> {
+    compile_program_to_exe_with(
+        file,
+        stdio_mode,
+        compiler_override,
+        opt_level,
+        superopt,
+        emit_cert,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_program_to_exe_with(
+    file: &Path,
+    stdio_mode: StdioMode,
+    compiler_override: Option<&str>,
+    opt_level: u8,
+    superopt: bool,
+    emit_cert: Option<&Path>,
+    native_cpu: bool,
+) -> Result<CompiledProgram, i32> {
     // Read source file
     let source = std::fs::read_to_string(file).map_err(|e| {
         eprintln!("Error reading file '{}': {}", file.display(), e);
@@ -8812,11 +8877,12 @@ fn compile_program_to_exe(
         })?,
     };
 
-    invoke_c_compiler(
+    invoke_c_compiler_with(
         &compiler,
         &c_file,
         &exe_file,
         opt_level,
+        native_cpu,
         &output.link_libraries,
     )?;
 
@@ -11862,6 +11928,7 @@ fn cmd_compile(
     emit_cert: Option<&Path>,
     emit_gpu_cert: Option<&Path>,
     subgroup_strict_bit_exact: bool,
+    native_cpu: bool,
 ) -> Result<(), i32> {
     // Read source file
     let source = std::fs::read_to_string(input).map_err(|e| {
@@ -11985,8 +12052,9 @@ fn cmd_compile(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         }) {
-            let CompiledProgram { temp_dir, exe_file } =
-                compile_program_to_exe(input, stdio_mode, None, opt_level, superopt, emit_cert)?;
+            let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe_with(
+                input, stdio_mode, None, opt_level, superopt, emit_cert, native_cpu,
+            )?;
             let copied = std::fs::copy(&exe_file, dest);
             let _ = std::fs::remove_dir_all(&temp_dir);
             copied.map_err(|e| {
