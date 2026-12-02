@@ -207,6 +207,10 @@ struct Cli {
     /// while preserving DETMATH (`-ffp-contract=off -fno-fast-math`) 0-ULP determinism
     #[arg(long)]
     native_cpu: bool,
+
+    /// Enforce Pillar 6 compile-time CFG ownership, escape, borrow-aliasing, and strict-linear verification
+    #[arg(long)]
+    strict_ownership: bool,
 }
 
 #[derive(Subcommand)]
@@ -1213,6 +1217,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                     cli.emit_gpu_cert.as_deref(),
                     cli.subgroup_mode == "strict-bit-exact",
                     cli.native_cpu,
+                    cli.strict_ownership,
                 )
             } else {
                 eprintln!("No input file specified. Use --help for usage information.");
@@ -7829,13 +7834,22 @@ fn c_o3_extra_flags(compiler: &str, native_cpu: bool) -> Vec<&'static str> {
 }
 
 fn c_native_cpu_flags(compiler: &str) -> &'static [&'static str] {
+    c_native_cpu_flags_for(compiler, std::env::consts::OS)
+}
+
+fn c_native_cpu_flags_for(compiler: &str, target_os: &str) -> &'static [&'static str] {
     let lower = std::path::Path::new(compiler)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(compiler)
         .to_ascii_lowercase();
-    if std::env::consts::OS == "macos" && !lower.contains("gcc") {
+    if target_os == "macos" && !lower.contains("gcc") {
         &["-mcpu=native"]
+    } else if target_os == "windows" && !lower.contains("clang") {
+        // MinGW-w64 GCC Bug #54412: Win64 SEH only aligns RSP to 16 bytes, so AVX2/AVX-512
+        // 32-byte aligned stack spills (`vmovdqa`) under `-march=native` fault with
+        // 0xC0000005 unless unaligned vector moves are emitted by the assembler.
+        &["-march=native", "-Wa,-muse-unaligned-vector-move"]
     } else {
         &["-march=native"]
     }
@@ -8751,6 +8765,7 @@ fn compile_program_to_exe(
         superopt,
         emit_cert,
         false,
+        false,
     )
 }
 
@@ -8763,6 +8778,7 @@ fn compile_program_to_exe_with(
     superopt: bool,
     emit_cert: Option<&Path>,
     native_cpu: bool,
+    strict_ownership: bool,
 ) -> Result<CompiledProgram, i32> {
     // Read source file
     let source = std::fs::read_to_string(file).map_err(|e| {
@@ -8834,6 +8850,30 @@ fn compile_program_to_exe_with(
             eprintln!("  {}", err);
         }
         return Err(1);
+    }
+    if strict_ownership {
+        let Some(mir) = codegen.mir() else {
+            eprintln!("Error: MIR module unavailable for --strict-ownership verification");
+            return Err(1);
+        };
+        let manifest =
+            buildlang::codegen::audit_mir_ownership_safety(mir, &file.to_string_lossy()).map_err(
+                |err| {
+                    eprintln!("Error: {err}");
+                    1
+                },
+            )?;
+        if !manifest.passed {
+            for v in &manifest.violations {
+                eprintln!(
+                    "Ownership violation [{:?}]: {} (chain: {})",
+                    v.kind,
+                    v.message,
+                    v.call_chain.join(" -> ")
+                );
+            }
+            return Err(1);
+        }
     }
     if let (Some(cert_path), Some(cert)) = (emit_cert, codegen.superopt_cert()) {
         write_superopt_cert(cert, cert_path)?;
@@ -11929,6 +11969,7 @@ fn cmd_compile(
     emit_gpu_cert: Option<&Path>,
     subgroup_strict_bit_exact: bool,
     native_cpu: bool,
+    strict_ownership: bool,
 ) -> Result<(), i32> {
     // Read source file
     let source = std::fs::read_to_string(input).map_err(|e| {
@@ -12053,7 +12094,14 @@ fn cmd_compile(
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         }) {
             let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe_with(
-                input, stdio_mode, None, opt_level, superopt, emit_cert, native_cpu,
+                input,
+                stdio_mode,
+                None,
+                opt_level,
+                superopt,
+                emit_cert,
+                native_cpu,
+                strict_ownership,
             )?;
             let copied = std::fs::copy(&exe_file, dest);
             let _ = std::fs::remove_dir_all(&temp_dir);
@@ -12115,6 +12163,30 @@ fn cmd_compile(
             eprintln!("  {}", err);
         }
         return Err(1);
+    }
+    if strict_ownership {
+        let Some(mir) = codegen.mir() else {
+            eprintln!("Error: MIR module unavailable for --strict-ownership verification");
+            return Err(1);
+        };
+        let manifest =
+            buildlang::codegen::audit_mir_ownership_safety(mir, &input.to_string_lossy()).map_err(
+                |err| {
+                    eprintln!("Error: {err}");
+                    1
+                },
+            )?;
+        if !manifest.passed {
+            for v in &manifest.violations {
+                eprintln!(
+                    "Ownership violation [{:?}]: {} (chain: {})",
+                    v.kind,
+                    v.message,
+                    v.call_chain.join(" -> ")
+                );
+            }
+            return Err(1);
+        }
     }
     if let (Some(cert_path), Some(cert)) = (emit_cert, codegen.superopt_cert()) {
         write_superopt_cert(cert, cert_path)?;
@@ -13113,6 +13185,20 @@ mod tests {
             "rust should carry the execution receipt the footnote cites"
         );
         assert_eq!(surface["spirv"]["status"], "unverified");
+    }
+
+    #[test]
+    fn windows_gcc_native_cpu_uses_unaligned_vector_moves() {
+        assert_eq!(
+            c_native_cpu_flags_for("gcc", "windows"),
+            &["-march=native", "-Wa,-muse-unaligned-vector-move"]
+        );
+        assert_eq!(
+            c_native_cpu_flags_for("clang", "windows"),
+            &["-march=native"]
+        );
+        assert_eq!(c_native_cpu_flags_for("gcc", "linux"), &["-march=native"]);
+        assert_eq!(c_native_cpu_flags_for("clang", "macos"), &["-mcpu=native"]);
     }
 }
 
