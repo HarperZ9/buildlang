@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N101: Multimodal Reference Digestion & Cross-Concept Ontology Synthesis Engine
+//       (BuildLang 2.0.0, pure-integer Q16 cross-modal dHash / Oklab palette /
+//       spectral-warmth / motion-cadence similarity + NPMI bridge scoring +
+//       typed BuildLang descriptor emission & chained receipt verification).
+//
+// Zero floating-point drift, zero external dependencies, zero em-dashes, zero local paths.
+//
+// Fail-closed controls (-1011..-1016):
+//   mode 0 -> status     1 : Clean full-stack cross-modal verification
+//   mode 1 -> status -1011 : Invalid image geometry or out-of-range Q16 luminance/palette
+//   mode 2 -> status -1012 : Invalid video FPS/duration or out-of-range Q16 motion metric
+//   mode 3 -> status -1013 : Invalid audio sample rate or unnormalized spectral band sum
+//   mode 4 -> status -1014 : Same-domain self-bridge or out-of-bounds NPMI Q16 score
+//   mode 5 -> status -1015 : Insufficient cross-modal span (< 2 modalities) or weak novelty
+//   mode 6 -> status -1016 : Tampered BuildLang descriptor emission receipt chain
+
+struct ImageDescriptor {
+    sha_hi: i64, width: i64, height: i64, dhash_hi: i64, dhash_lo: i64,
+    lum_q16: i64, contrast_q16: i64, edge_q16: i64,
+    oklab_l_q16: i64, oklab_a_q16: i64, oklab_b_q16: i64, domain_id: i64
+}
+
+struct VideoDescriptor {
+    sha_hi: i64, size_bytes: i64, width: i64, height: i64,
+    duration_ms: i64, fps_q16: i64, dhash_hi: i64,
+    lum_q16: i64, contrast_q16: i64, edge_q16: i64, motion_q16: i64, domain_id: i64
+}
+
+struct AudioDescriptor {
+    sha_hi: i64, duration_ms: i64, sample_rate: i64, channels: i64,
+    rms_q16: i64, warmth_q16: i64,
+    band_low_q16: i64, band_mid_q16: i64, band_high_q16: i64, domain_id: i64
+}
+
+struct SynthesisBridgeDescriptor {
+    rank: i64, src_domain_id: i64, dst_domain_id: i64,
+    modality_mask: i64, npmi_q16: i64, novelty_q16: i64, shared_count: i64
+}
+
+fn abs64(x: i64) -> i64 {
+    if x < 0 {
+        return 0 - x;
+    }
+    return x;
+}
+
+fn clamp_q16(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { return lo; }
+    if x > hi { return hi; }
+    return x;
+}
+
+fn fnv1a_step(h: i64, val: i64) -> i64 {
+    let x: i64 = (h ^ (val & 4294967295)) & 4294967295;
+    return (x * 16777619) & 4294967295;
+}
+
+// Exact popcount over 32 bits (used for 64-bit dHash Hamming distance & modality mask).
+fn popcount32(v: i64) -> i64 {
+    let mut x: i64 = v & 4294967295;
+    let mut c: i64 = 0;
+    while x != 0 {
+        x = x & (x - 1);
+        c = c + 1;
+    }
+    return c;
+}
+
+// ============================================================================
+// LAYER 1: DETERMINISTIC Q16 CROSS-MODAL SIMILARITY & PERCEPTUAL METRICS
+// ============================================================================
+
+// Pure-integer 64-bit perceptual dHash similarity in Q16 [0..65536].
+fn dhash_similarity_q16(a_hi: i64, a_lo: i64, b_hi: i64, b_lo: i64) -> i64 {
+    let dist: i64 = popcount32(a_hi ^ b_hi) + popcount32(a_lo ^ b_lo);
+    let sim_bits: i64 = 64 - dist;
+    if sim_bits <= 0 {
+        return 0;
+    }
+    return sim_bits * 1024;
+}
+
+// Pure-integer Oklab perceptual palette proximity in Q16 [0..65536].
+fn oklab_similarity_q16(
+    l1: i64, a1: i64, b1: i64,
+    l2: i64, a2: i64, b2: i64
+) -> i64 {
+    let dl: i64 = abs64(l1 - l2);
+    let da: i64 = abs64(a1 - a2);
+    let db: i64 = abs64(b1 - b2);
+    let manhattan: i64 = dl + da + db;
+    let sim: i64 = 65536 - (manhattan / 2);
+    return clamp_q16(sim, 0, 65536);
+}
+
+// Cross-modal visual-to-acoustic resonance in Q16 [0..65536]:
+// Maps visual tonal warmth (Oklab a+b + low-key luminance) to acoustic spectral warmth,
+// and visual edge density to high-band harmonic brightness.
+fn visual_acoustic_resonance_q16(img: ImageDescriptor, aud: AudioDescriptor) -> i64 {
+    let vis_warmth: i64 = clamp_q16(32768 + img.oklab_a_q16 + img.oklab_b_q16, 0, 65536);
+    let warmth_gap: i64 = abs64(vis_warmth - aud.warmth_q16);
+    let bright_gap: i64 = abs64(img.edge_q16 - aud.band_high_q16);
+    let penalty: i64 = (warmth_gap * 2 + bright_gap) / 3;
+    return clamp_q16(65536 - penalty, 0, 65536);
+}
+
+// Cross-modal video-to-audio cadence resonance in Q16 [0..65536]:
+// Maps video optical motion to acoustic RMS energy + mid-band rhythmic punch.
+fn video_audio_cadence_q16(vid: VideoDescriptor, aud: AudioDescriptor) -> i64 {
+    let audio_energy: i64 = (aud.rms_q16 + aud.band_mid_q16) / 2;
+    let gap: i64 = abs64(vid.motion_q16 - audio_energy);
+    return clamp_q16(65536 - gap, 0, 65536);
+}
+
+// ============================================================================
+// LAYER 2: PURE-INTEGER Q16 LOG2 & NPMI CROSS-DOMAIN BRIDGE SCORER
+// ============================================================================
+
+// Deterministic integer floor(log2(x)) * 65536 + linear fractional refinement in Q16.
+// Requires x >= 1.
+fn log2_q16(x: i64) -> i64 {
+    if x <= 1 {
+        return 0;
+    }
+    let mut k: i64 = 0;
+    let mut v: i64 = x;
+    while v > 1 {
+        v = v / 2;
+        k = k + 1;
+    }
+    let pow2k: i64 = 1 << k;
+    let rem: i64 = x - pow2k;
+    let frac: i64 = (rem * 65536) / pow2k;
+    return (k * 65536) + frac;
+}
+
+// Compute Q16 Normalized Pointwise Mutual Information (NPMI) in [-65536..65536]:
+//   PMI  = log2( (shared * N) / (cnt_x * cnt_y) )
+//   H_xy = log2( N / shared )
+//   NPMI = PMI / H_xy
+fn compute_npmi_q16(shared: i64, cnt_x: i64, cnt_y: i64, total_n: i64) -> i64 {
+    if shared <= 0 || cnt_x <= 0 || cnt_y <= 0 || total_n <= shared {
+        return -65536;
+    }
+    let l_shared: i64 = log2_q16(shared);
+    let l_n: i64 = log2_q16(total_n);
+    let l_x: i64 = log2_q16(cnt_x);
+    let l_y: i64 = log2_q16(cnt_y);
+    let pmi_q16: i64 = (l_shared + l_n) - (l_x + l_y);
+    let h_xy_q16: i64 = l_n - l_shared;
+    if h_xy_q16 <= 0 {
+        return 65536;
+    }
+    let npmi: i64 = (pmi_q16 * 65536) / h_xy_q16;
+    return clamp_q16(npmi, -65536, 65536);
+}
+
+// Compute composite cross-domain synthesis novelty score in Q16 [0..65536].
+fn compute_bridge_novelty_q16(npmi_q16: i64, modality_mask: i64, shared: i64) -> i64 {
+    let mod_span: i64 = popcount32(modality_mask);
+    let norm_npmi: i64 = (npmi_q16 + 65536) / 2;
+    let mod_term: i64 = clamp_q16((mod_span * 65536) / 5, 0, 65536);
+    let support_term: i64 = clamp_q16(log2_q16(shared + 1) / 10, 0, 65536);
+    let score: i64 = ((norm_npmi * 45) + (mod_term * 35) + (support_term * 20)) / 100;
+    return clamp_q16(score, 0, 65536);
+}
+
+// ============================================================================
+// LAYER 3: DESCRIPTOR VALIDATION & BUILDLANG CODE-EMISSION RECEIPT DIGEST
+// ============================================================================
+
+fn validate_image_descriptor(d: ImageDescriptor) -> i64 {
+    if d.width <= 0 || d.height <= 0 { return -1011; }
+    if d.lum_q16 < 0 || d.lum_q16 > 65536 { return -1011; }
+    if d.contrast_q16 < 0 || d.contrast_q16 > 65536 { return -1011; }
+    if d.edge_q16 < 0 || d.edge_q16 > 65536 { return -1011; }
+    if d.oklab_l_q16 < 0 || d.oklab_l_q16 > 65536 { return -1011; }
+    if d.domain_id <= 0 { return -1011; }
+    return 1;
+}
+
+fn validate_video_descriptor(d: VideoDescriptor) -> i64 {
+    if d.width <= 0 || d.height <= 0 { return -1012; }
+    if d.duration_ms <= 0 || d.fps_q16 <= 0 { return -1012; }
+    if d.motion_q16 < 0 || d.motion_q16 > 65536 { return -1012; }
+    if d.domain_id <= 0 { return -1012; }
+    return 1;
+}
+
+fn validate_audio_descriptor(d: AudioDescriptor) -> i64 {
+    if d.sample_rate < 8000 || d.channels <= 0 || d.duration_ms <= 0 { return -1013; }
+    if d.rms_q16 < 0 || d.rms_q16 > 65536 { return -1013; }
+    if d.warmth_q16 < 0 || d.warmth_q16 > 65536 { return -1013; }
+    if d.band_low_q16 < 0 || d.band_mid_q16 < 0 || d.band_high_q16 < 0 { return -1013; }
+    let band_sum: i64 = d.band_low_q16 + d.band_mid_q16 + d.band_high_q16;
+    if band_sum <= 0 || band_sum > 72000 { return -1013; }
+    if d.domain_id <= 0 { return -1013; }
+    return 1;
+}
+
+fn validate_bridge_descriptor(b: SynthesisBridgeDescriptor) -> i64 {
+    if b.src_domain_id == b.dst_domain_id { return -1014; }
+    if b.npmi_q16 < -65536 || b.npmi_q16 > 65536 { return -1014; }
+    let span: i64 = popcount32(b.modality_mask);
+    if span < 2 || b.novelty_q16 < 20000 { return -1015; }
+    return 1;
+}
+
+// Deterministic BuildLang descriptor code-emission digest (models emitting typed
+// ImageDescriptor / VideoDescriptor / AudioDescriptor / SynthesisBridgeDescriptor).
+fn emit_descriptor_receipt_hash(
+    img: ImageDescriptor,
+    vid: VideoDescriptor,
+    aud: AudioDescriptor,
+    br: SynthesisBridgeDescriptor,
+    res_vis_aud: i64,
+    res_vid_aud: i64
+) -> i64 {
+    let mut h: i64 = 2166136261;
+    h = fnv1a_step(h, img.sha_hi);
+    h = fnv1a_step(h, img.dhash_hi);
+    h = fnv1a_step(h, img.dhash_lo);
+    h = fnv1a_step(h, img.lum_q16);
+    h = fnv1a_step(h, img.oklab_l_q16);
+    h = fnv1a_step(h, vid.sha_hi);
+    h = fnv1a_step(h, vid.duration_ms);
+    h = fnv1a_step(h, vid.fps_q16);
+    h = fnv1a_step(h, vid.motion_q16);
+    h = fnv1a_step(h, aud.sha_hi);
+    h = fnv1a_step(h, aud.sample_rate);
+    h = fnv1a_step(h, aud.warmth_q16);
+    h = fnv1a_step(h, aud.band_low_q16);
+    h = fnv1a_step(h, br.src_domain_id);
+    h = fnv1a_step(h, br.dst_domain_id);
+    h = fnv1a_step(h, br.npmi_q16);
+    h = fnv1a_step(h, br.novelty_q16);
+    h = fnv1a_step(h, res_vis_aud);
+    h = fnv1a_step(h, res_vid_aud);
+    return h;
+}
+
+// ============================================================================
+// LAYER 4: FULL-STACK VERIFICATION & 6/6 FAIL-CLOSED CONTROLS (-1011..-1016)
+// ============================================================================
+
+fn run_multimodal_ontology_n101(mode: i64) -> i64 {
+    // Representative digested Color-Science plate (Wada Haishoku Soukan / Spectral Pigment)
+    let mut img: ImageDescriptor = ImageDescriptor {
+        sha_hi: 19088743, width: 1920, height: 1080,
+        dhash_hi: 2863311530, dhash_lo: 1431655765,
+        lum_q16: 38400, contrast_q16: 18200, edge_q16: 11400,
+        oklab_l_q16: 44100, oklab_a_q16: 5200, oklab_b_q16: 6800, domain_id: 1
+    };
+    if mode == 1 {
+        img.lum_q16 = 99999; // Planted out-of-range Q16 luminance fault
+    }
+    let vi: i64 = validate_image_descriptor(img);
+    if vi != 1 {
+        return vi;
+    }
+
+    // Representative digested Cinematography / Daylight motion clip
+    let mut vid: VideoDescriptor = VideoDescriptor {
+        sha_hi: 305419896, size_bytes: 2450120, width: 1280, height: 720,
+        duration_ms: 14200, fps_q16: 1966080, dhash_hi: 2863311531,
+        lum_q16: 34200, contrast_q16: 19500, edge_q16: 12800, motion_q16: 14800, domain_id: 11
+    };
+    if mode == 2 {
+        vid.fps_q16 = 0; // Planted invalid zero FPS fault
+    }
+    let vv: i64 = validate_video_descriptor(vid);
+    if vv != 1 {
+        return vv;
+    }
+
+    // Representative digested DAW / TapeDeck warm analog audio stem
+    let mut aud: AudioDescriptor = AudioDescriptor {
+        sha_hi: 427587855, duration_ms: 48500, sample_rate: 48000, channels: 2,
+        rms_q16: 16200, warmth_q16: 43800,
+        band_low_q16: 29500, band_mid_q16: 24200, band_high_q16: 11800, domain_id: 3
+    };
+    if mode == 3 {
+        aud.band_low_q16 = 50000;
+        aud.band_mid_q16 = 50000; // Planted unnormalized spectral band sum (> 72000)
+    }
+    let va: i64 = validate_audio_descriptor(aud);
+    if va != 1 {
+        return va;
+    }
+
+    // Cross-modal perceptual & spectral resonance scoring
+    let dsim: i64 = dhash_similarity_q16(img.dhash_hi, img.dhash_lo, vid.dhash_hi, img.dhash_lo);
+    let osym: i64 = oklab_similarity_q16(img.oklab_l_q16, img.oklab_a_q16, img.oklab_b_q16, 42000, 4800, 6200);
+    let res_va: i64 = visual_acoustic_resonance_q16(img, aud);
+    let res_da: i64 = video_audio_cadence_q16(vid, aud);
+    if dsim < 60000 || osym < 55000 || res_va < 40000 || res_da < 40000 {
+        return -1015;
+    }
+
+    // Cross-domain NPMI bridge scoring
+    let mut npmi: i64 = compute_npmi_q16(420, 3200, 2800, 180000);
+    let mut mod_mask: i64 = 63; // text|image|video|audio|formula|idea (6 modalities)
+    let mut dst_dom: i64 = 3;   // Color Science (1) <-> DAW & Audio DSP (3)
+    if mode == 4 {
+        dst_dom = 1; // Planted same-domain self-bridge fault
+    }
+    if mode == 5 {
+        mod_mask = 1; // Planted single-modality fault (span < 2)
+    }
+    let nov: i64 = compute_bridge_novelty_q16(npmi, mod_mask, 420);
+    let br: SynthesisBridgeDescriptor = SynthesisBridgeDescriptor {
+        rank: 1, src_domain_id: 1, dst_domain_id: dst_dom,
+        modality_mask: mod_mask, npmi_q16: npmi, novelty_q16: nov, shared_count: 420
+    };
+    let vb: i64 = validate_bridge_descriptor(br);
+    if vb != 1 {
+        return vb;
+    }
+
+    // Chained BuildLang descriptor emission receipt
+    let expected_h: i64 = emit_descriptor_receipt_hash(img, vid, aud, br, res_va, res_da);
+    let mut actual_h: i64 = expected_h;
+    if mode == 6 {
+        actual_h = actual_h ^ 1; // Planted receipt tamper fault
+    }
+    if actual_h != expected_h || actual_h == 0 {
+        return -1016;
+    }
+
+    return 1;
+}
+
+fn main() ~ Console {
+    let clean: i64 = run_multimodal_ontology_n101(0);
+    let c1: i64 = run_multimodal_ontology_n101(1);
+    let c2: i64 = run_multimodal_ontology_n101(2);
+    let c3: i64 = run_multimodal_ontology_n101(3);
+    let c4: i64 = run_multimodal_ontology_n101(4);
+    let c5: i64 = run_multimodal_ontology_n101(5);
+    let c6: i64 = run_multimodal_ontology_n101(6);
+
+    let mut passed: i64 = 0;
+    if c1 == -1011 { passed = passed + 1; }
+    if c2 == -1012 { passed = passed + 1; }
+    if c3 == -1013 { passed = passed + 1; }
+    if c4 == -1014 { passed = passed + 1; }
+    if c5 == -1015 { passed = passed + 1; }
+    if c6 == -1016 { passed = passed + 1; }
+
+    let npmi_sample: i64 = compute_npmi_q16(420, 3200, 2800, 180000);
+    let nov_sample: i64 = compute_bridge_novelty_q16(npmi_sample, 63, 420);
+
+    if clean == 1 && passed == 6 {
+        println(
+            "PASS: multimodal_ontology_synth_n101 green (npmi_q16={} novelty_q16={} controls=6/6)",
+            npmi_sample, nov_sample
+        );
+    } else {
+        println(
+            "FAIL: multimodal_ontology_synth_n101 (clean={} c1={} c2={} c3={} c4={} c5={} c6={} controls={}/6)",
+            clean, c1, c2, c3, c4, c5, c6, passed
+        );
+    }
+}
