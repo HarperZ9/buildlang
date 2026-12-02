@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N106 Companion Unified GPU Compute Kernel (Single Source -> 5 GPU Backends):
+// Emits SPIR-V (spirv-val PASS), WGSL, HLSL, GLSL, and MSL from ONE .bld file.
+// Uses uniform workgroup control flow for deterministic FMA + tree reduction.
+
+#[compute]
+fn unified_fma_reduce(n: u32, alpha: f32, a: &[f32], b: &[f32], out: &mut [f32]) ~ Gpu {
+    let scratch = workgroupArray(64);
+    let gid = gl_GlobalInvocationID.x;
+    let lid = gl_LocalInvocationID.x;
+    let wid = gl_WorkgroupID.x;
+    let mut v: f32 = 0.0;
+    if gid < n {
+        v = alpha * a[gid] + b[gid];
+    }
+    scratch[lid] = v;
+    workgroupBarrier();
+    let mut s: u32 = 32;
+    while s > 0 {
+        if lid < s {
+            scratch[lid] = scratch[lid] + scratch[lid + s];
+        }
+        workgroupBarrier();
+        s = s / 2;
+    }
+    if lid == 0 {
+        out[wid] = scratch[0];
+    }
+}
