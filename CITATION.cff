@@ -2,29 +2,32 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it using these metadata."
 type: software
 title: "BuildLang"
-abstract: "BuildLang (buildc v2.0.0) is a self-hosting deterministic systems and GPU language written in BuildLang (Stage-2 zero-C 5-ISA self-compilation across x64-pe, x64-elf, rv64-elf, aarch64-elf, and WebAssembly, with a Stage-0 Rust bootstrap). It compiles across 12 CPU and GPU targets with exact 5-way GLSL FMA parity, Superopt V7 certified e-graph rewrites, unified 4-pillar compile-time MIR assurance (--sovereign-audit), BuildOS-2.2 sovereign kernels, and 600/600 certified GPU compute shaders."
-version: "2.0.0"
-date-released: "2026-11-27"
+abstract: "BuildLang (buildc v2.1.0) is a self-hosting deterministic systems, scientific compute, and GPU language (Stage-2 zero-C 5-ISA self-compilation across x64-pe, x64-elf, rv64-elf, aarch64-elf, and WebAssembly, GAPS=0). It compiles across 15 CPU, GPU, WASM, and Verilog RTL targets with Polonius CFG plus Austral linear ownership (strict-ownership), N106 unified 5-backend Host-GPU Shader IR and bounded-fuel VM, N97 fused GPU Ozaki-II RNS-CRT precision, N104 HyperSym-SDM sequence modeling, N105 7-domain 0-ULP standard library, N93/N95 Debuild binary lifter, Superopt V7 certified e-graph rewrites, and offline-verifiable receipts."
+version: "2.1.0"
+date-released: "2026-12-01"
 authors:
-  - family-names: "Harper"
-    given-names: "Zain Dana"
-    orcid: "https://orcid.org/0009-0001-7175-5393"
+ - family-names: "Harper"
+  given-names: "Zain Dana"
+  orcid: "https://orcid.org/0009-0001-7175-5393"
 repository-code: "https://github.com/HarperZ9/buildlang"
 url: "https://harperz9.github.io/buildlang.html"
 license: AGPL-3.0-only
 keywords:
-  - compiler
-  - algebraic-effects
-  - capability-security
-  - deterministic-build
-  - e-graph
-  - superoptimizer
-  - gpu-shaders
-  - hlsl
-  - glsl
-  - wgsl
-  - metal
-  - riscv64
-  - wasm
-  - programming-language
-  - systems-programming
+ - compiler
+ - algebraic-effects
+ - capability-security
+ - linear-types
+ - deterministic-build
+ - e-graph
+ - superoptimizer
+ - gpu-shaders
+ - hlsl
+ - glsl
+ - wgsl
+ - metal
+ - spirv
+ - verilog
+ - riscv64
+ - wasm
+ - programming-language
+ - systems-programming

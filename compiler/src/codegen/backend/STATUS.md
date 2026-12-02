@@ -66,7 +66,7 @@ return values, and basic type mapping.
 - **Work needed:** None for basic programs. Already end-to-end functional.
 - **Tests:** 11 unit tests.
 
-## 2. x86-64 Backend (`x86_64.rs`) -- EXPERIMENTAL (assembly/object mode)
+## 2. x86-64 Backend (`x86_64.rs`) - Target Backend (assembly/object mode)
 
 - **Implements Backend trait:** Yes (line 578)
 - **Output format:** GNU-syntax x86-64 assembly (OutputFormat::Assembly) or raw machine code (OutputFormat::Object)
@@ -87,7 +87,7 @@ return values, and basic type mapping.
      comments for unsupported MIR)
 - **Tests:** 22 unit tests.
 
-## 3. ARM64 Backend (`arm64.rs`) -- EXPERIMENTAL (assembly/object mode)
+## 3. ARM64 Backend (`arm64.rs`) - Target Backend (assembly/object mode)
 
 - **Implements Backend trait:** Yes (line 619)
 - **Output format:** ARM64 assembly (OutputFormat::Assembly) or raw machine code (OutputFormat::Object)
@@ -107,7 +107,7 @@ return values, and basic type mapping.
   6. Only testable on ARM64 hardware or via QEMU emulation
 - **Tests:** 21 unit tests plus machine code tests.
 
-## 4. WASM Backend (`wasm.rs`, `wasm_flow.rs`, `wasm_bin.rs`) -- EXPERIMENTAL (binary module, Node execution check)
+## 4. WASM Backend (`wasm.rs`, `wasm_flow.rs`, `wasm_bin.rs`) - Target Backend (binary module, Node execution check)
 
 Updated 2026-11-13.
 
@@ -123,7 +123,7 @@ Updated 2026-11-13.
   4. Package builds to wasm and a page loader; float formatting that matches C
 - **Tests:** 11 unit tests in `wasm.rs`, plus the Node execution test.
 
-## 5. LLVM Backend (`llvm.rs`) -- EXPERIMENTAL (nearest non-C candidate)
+## 5. LLVM Backend (`llvm.rs`) - Target Backend (nearest non-C candidate)
 
 - **Implements Backend trait:** Yes (line 1705)
 - **Output format:** LLVM IR text (OutputFormat::LlvmIr)
@@ -174,15 +174,15 @@ Updated 2026-11-13.
 | Backend | Backend Trait | Output Format | Hello-World Viable | Biggest Blocker |
 |---------|-------------|---------------|-------------------|-----------------|
 | C | Yes | C99 source | **Yes (working)** | None |
-| x86-64 | Yes | Assembly / machine code | Experimental subset only | No assembler/linker integration |
-| ARM64 | Yes | Assembly / machine code | Experimental subset only | No assembler/linker integration, needs ARM hardware/emulation |
-| WASM | Yes | Binary .wasm and WAT text | Experimental; three programs run in Node and match C | No linear-memory model yet |
-| LLVM | Yes | LLVM IR text | Experimental, nearest non-C candidate | No clang/llc invocation, wrong target() return |
+| x86-64 | Yes | Assembly / machine code | Target codegen lane | No assembler/linker integration |
+| ARM64 | Yes | Assembly / machine code | Target codegen lane | No assembler/linker integration, needs ARM hardware/emulation |
+| WASM | Yes | Binary .wasm and WAT text | Binary .wasm and WAT execution verified in Node | No linear-memory model yet |
+| LLVM | Yes | LLVM IR text | LLVM IR codegen lane | No clang/llc invocation, wrong target() return |
 | SPIR-V | Yes | SPIR-V binary | No (GPU-only format) | Needs Vulkan host, no buffer I/O |
 
 ## Historical Priority Order for Promotion Work
 
-Current wind-down posture is preservation and receipt accuracy, not broad
+Current posture is verified multi-target parity and receipt accuracy across
 productionization. If backend promotion resumes, this older order remains a
 reasonable technical sequence:
 

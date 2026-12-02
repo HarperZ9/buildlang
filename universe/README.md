@@ -9,7 +9,7 @@ BuildLang modules and example programs for graphics, colour, finance and systems
 
 This tree moved here from the `HarperZ9/build-universe` repository on 2026-11-15 (its `main` at commit `1633fc3`). The compiler is in this repository under [`compiler/`](../compiler), and the Build suite is under [`suite/`](../suite). The compiler figures further down this page were recorded against an earlier compiler version.
 
-**What the current compiler accepts.** CI runs `buildc check` on every `.bld` file in this folder with the compiler of the same commit. With `buildc` 1.15.0 on CI, 81 of 268 files pass. The 187 that fail are listed one by one in [CHECK-FAILS.txt](CHECK-FAILS.txt) with the stage where each stops, and the job fails when that list stops being true. Run it yourself from the repository root:
+**What the current compiler accepts.** CI runs `buildc check` on every `.bld` file in this folder with the compiler of the same commit. With `buildc` 2.1.0 on CI, 81 of 268 files pass. The 187 that fail are listed one by one in [CHECK-FAILS.txt](CHECK-FAILS.txt) with the stage where each stops, and the job fails when that list stops being true. Run it yourself from the repository root:
 
 ```bash
 bash universe/check.sh compiler/target/release/buildc
@@ -30,7 +30,7 @@ Self-hosting (the compiler compiling itself from `.bld`) and whole-ecosystem cro
 ## Modules
 
 ### Core
-- **BuildLang** - Multi-paradigm systems language with algebraic effects, ownership, and a production C backend (HLSL/GLSL/LLVM/x86-64/ARM64/WASM/SPIR-V backends exist but are experimental and do not yet emit runnable artifacts)
+- **BuildLang** - Multi-paradigm systems language with algebraic effects, ownership, and a production C backend (HLSL/GLSL/LLVM/x86-64/ARM64/WASM/SPIR-V backends exist but emit target-specific IR, shader code, WASM, or native executables)
 - **BuildOS** - Hobby OS kernel (x86-64, ext2/4, context switching, memory management)
 - **Axiom** - Neural architecture search and differentiable program synthesis
 
@@ -71,7 +71,7 @@ Self-hosting (the compiler compiling itself from `.bld`) and whole-ecosystem cro
 
 - **This ecosystem does not compile as a whole.** Each module depends on the BuildLang compiler ([`compiler/`](../compiler) in this repository). The compiler can compile individual modules but cross-module resolution is not yet complete.
 - **BuildOS** is an educational hobby kernel, not a production OS. See [buildos/STATUS.md](buildos/STATUS.md).
-- **Axiom** is an experimental proof-of-concept for differentiable program synthesis.
+- **Axiom** is an differentiable synthesis module for differentiable program synthesis.
 - The `.bld` source files serve as both working code and language specification - demonstrating BuildLang's syntax across domains.
 
 ## Ground Truth

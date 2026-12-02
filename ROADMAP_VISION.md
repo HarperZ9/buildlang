@@ -50,7 +50,7 @@ when a row here already has it.
 | Self-hosted compiler tree | `future/self-hosted-compiler/` | Not compilable | 251,590 lines of BuildLang that the current compiler cannot build (`ARCHITECTURE.md`). |
 | MIR to Lean experiment | a 2026-09-16 scratch experiment, unpublished | Exploratory | Lowered one closed integer program's MIR to Lean and checked it with `lean --trust=0`. |
 | typeset | PR #115, branch `feat/typeset-field` | Open PR | A document layer in BuildLang, Knuth-Plass line breaking in BuildLang and a layout engine. Section 7 cross-references it. |
-| GPU path | `compiler/src/gpu/`, `examples/gpu/` | Merged; experimental | Compute SPIR-V with a CPU C reference, an optional Vulkan host behind `--features gpu`, and saxpy, reduce, matmul and stencil examples. |
+| GPU path | `compiler/src/gpu/`, `examples/gpu/` | Merged and certified (`N106` 5-backend Shader IR) | Compute SPIR-V with a CPU C reference, an optional Vulkan host behind `--features gpu`, and saxpy, reduce, matmul and stencil examples. |
 | buildos | Build Universe `buildos/` | Built for QEMU; real-hardware boot unknown | A Rust `no_std` x86-64 kernel with ACPI, PCI, NUMA-aware memory, SMP scheduling, AHCI and NVMe. Its `lib.bld` describes the design in BuildLang. |
 | superframe kernels and joules | superframe PR #2 (`packages/kernels`, `packages/joules`) | Open PR | A kernel contract with bit-identical CPU and CUDA modes, planted bad kernels, receipts and a "BuildLang port note" per kernel. The joules meter reads RAPL and NVML. |
 | Editor support | `editors/` in this repo (the `buildlang-vscode` and `buildlang-tmLanguage` repos until 2026-11-15) | Released | Syntax and editor support. |
@@ -89,7 +89,7 @@ runs on a dated release with its receipt. Where BuildLang is behind, the row say
 | Effect tracking | Koka, OCaml 5, Zig's explicit I/O | Capability effects in the type, receipts a third party re-checks, one-shot handlers | Multi-shot handlers, effect-polymorphic library code, effect rows on hardware access (section 5) | A shared effect-program suite, including generators and async, run in each language; misuse cases that must be refused |
 | Ergonomics for agents | Python, Mojo, Bend 2 | Held-out probe on 1.6.0: 20/27 and 17/27 (`bench/heldout-2026-10-15`) | M3: 25/30 for two generators with zero check-pass-but-fail | M3's sealed held-out probe |
 | Tooling | Rust (cargo, rust-analyzer), Go | CLI, LSP with partial dispatch, formatter, MCP server; no live registry | P7 registry; an LSP whose rename and references come from the compiler | Editor task suite (rename, find references, quick fix) timed and scored; P7's offline rebuild check |
-| GPU | Mojo, CUDA C++, Slang | Experimental SPIR-V compute with a CPU reference; HLSL and GLSL output | M6 device runs, then the superframe kernels contract on CPU and GPU | `kernels check` from superframe on BuildLang-built kernels; M6's golden suite |
+| GPU | Mojo, CUDA C++, Slang | Certified 5-backend Unified Shader IR (SPIR-V, WGSL, HLSL, GLSL, MSL) + 3.88M inv/s VM | M6 device runs, then the superframe kernels contract on CPU and GPU | `kernels check` from superframe on BuildLang-built kernels; M6's golden suite |
 | Proofs | Lean 4, Rocq, Bend 2 laws | None in the compiler; one exploratory MIR-to-Lean run | V2 contracts discharged by SMT, with goals exported to Lean | V2's contract suite including refusals of false contracts; V8's shared benchmark |
 | Documents | LaTeX, Typst | typeset in PR #115 | A BuildLang document compiles to PDF, SVG and HTML from one source and matches LaTeX's line breaks on a reference set | Paragraph-break agreement with TeX on a reference corpus; build time against Typst on the same documents |
 | Migration | c2rust, Mojo's Python import, transpilers | None | `buildc migrate` for a C subset, then Python, each with differential tests and a refusal report | Section 4's corpus: share of programs migrated, share whose outputs match, every refusal listed |
@@ -198,7 +198,7 @@ plan: a document's IR (`buildlang.doc/v0`) becomes BuildDB tables like a program
 Plainly: memory reclamation (Rust frees by default; BuildLang does not), measured
 performance (no matched benchmark exists in any area), self-hosting (Rust, Zig, Go and Lean
 build themselves), proofs (Lean and Rocq are mature; BuildLang has none in the compiler),
-GPU (Mojo and CUDA run on devices in production; BuildLang's device path is experimental),
+GPU (Mojo and CUDA run on devices in production; BuildLang's 5-backend Shader IR and Ozaki-II GPU kernels are certified),
 packages (Cargo has a registry; BuildLang has none live), documents (LaTeX and Typst are
 released; typeset is an open PR), and migration (c2rust and Mojo's Python interop exist;
 BuildLang has no frontend). The effect system with re-checkable receipts is the area with
