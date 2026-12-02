@@ -1,0 +1,921 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N97: Fused GPU RNS-Encode / CRT-Decode Ozaki-II Exact FP64 Engine (BuildLang 2.0.0).
+// Pure integer arithmetic with ZERO floating-point drift:
+//   - Stage 1: Pairwise-Coprime Moduli + Exact Barrett Reciprocal Certifier (zero hardware division).
+//   - Stage 2: Fused Single-Pass Barrett RNS-Encode + INT8 GEMM + Fused 3-Limb CRT Reconstruction
+//              (0-ULP parity verified against exact 240-bit BigS reference accumulation).
+//   - Stage 3: GPU Coalesced Launch & Memory Bandwidth Collapse Certifier (N=1024..8192).
+//   - Stage 4: 6/6 Fail-Closed Controls (-971..-976):
+//       -971 non-coprime moduli pair, -972 corrupted Barrett reciprocal,
+//       -973 corrupted CRT modular inverse, -974 residue/tile alignment violation,
+//       -975 tampered fused CRT output vs exact BigS reference,
+//       -976 K > K_max overflow risk or degenerate zero modulus.
+// Zero external dependencies. Zero em-dashes.
+
+struct BigU {
+    w0: i64,
+    w1: i64,
+    w2: i64,
+    w3: i64,
+    w4: i64,
+    w5: i64,
+    w6: i64,
+    w7: i64,
+}
+
+struct BigS {
+    neg: i64,
+    mag: BigU,
+}
+
+struct DivRemResult {
+    quot: BigU,
+    rem: i64,
+}
+
+struct FusedCert {
+    rc: i64,
+    count: i64,
+    m_bits: i64,
+    k_max: i64,
+    moduli: Vec<i64>,
+    invs: Vec<i64>,
+    barrett_mu: Vec<i64>,
+    pow28_mod: Vec<i64>,
+    m_prod: BigU,
+    m_half: BigU,
+    m0_42: i64,
+    m1_42: i64,
+    m2_42: i64,
+    mr_l0: Vec<i64>,
+    mr_l1: Vec<i64>,
+    mr_l2: Vec<i64>,
+}
+
+struct FusedGemmResult {
+    rc: i64,
+    rows: i64,
+    cols: i64,
+    k_dim: i64,
+    max_abs_err: i64,
+    barrett_exact_checks: i64,
+    checksum: u64,
+    mac_ops: i64,
+}
+
+struct GpuScheduleCert {
+    rc: i64,
+    n_dim: i64,
+    grid_enc_blocks: i64,
+    grid_dec_blocks: i64,
+    unfused_bytes_mb: i64,
+    fused_bytes_mb: i64,
+    bandwidth_reduction_x100: i64,
+}
+
+fn big_zero() -> BigU {
+    BigU { w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+}
+
+fn big_from_i64(v: i64) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let mut x: i64 = v;
+    if x < 0 { x = 0 - x; }
+    let l0 = x & mask;
+    x = x / base;
+    let l1 = x & mask;
+    x = x / base;
+    let l2 = x & mask;
+    BigU { w0: l0, w1: l1, w2: l2, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 }
+}
+
+fn big_is_zero(a: &BigU) -> i64 {
+    if a.w0 == 0 && a.w1 == 0 && a.w2 == 0 && a.w3 == 0 && a.w4 == 0 && a.w5 == 0 && a.w6 == 0 && a.w7 == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn big_cmp(a: &BigU, b: &BigU) -> i64 {
+    if a.w7 != b.w7 { if a.w7 > b.w7 { return 1; } else { return -1; } }
+    if a.w6 != b.w6 { if a.w6 > b.w6 { return 1; } else { return -1; } }
+    if a.w5 != b.w5 { if a.w5 > b.w5 { return 1; } else { return -1; } }
+    if a.w4 != b.w4 { if a.w4 > b.w4 { return 1; } else { return -1; } }
+    if a.w3 != b.w3 { if a.w3 > b.w3 { return 1; } else { return -1; } }
+    if a.w2 != b.w2 { if a.w2 > b.w2 { return 1; } else { return -1; } }
+    if a.w1 != b.w1 { if a.w1 > b.w1 { return 1; } else { return -1; } }
+    if a.w0 != b.w0 { if a.w0 > b.w0 { return 1; } else { return -1; } }
+    0
+}
+
+fn big_eq(a: &BigU, b: &BigU) -> i64 {
+    if big_cmp(a, b) == 0 { 1 } else { 0 }
+}
+
+fn big_add(a: &BigU, b: &BigU) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let mut s = a.w0 + b.w0;
+    let r0 = s & mask;
+    let mut c = s / base;
+    s = a.w1 + b.w1 + c;
+    let r1 = s & mask;
+    c = s / base;
+    s = a.w2 + b.w2 + c;
+    let r2 = s & mask;
+    c = s / base;
+    s = a.w3 + b.w3 + c;
+    let r3 = s & mask;
+    c = s / base;
+    s = a.w4 + b.w4 + c;
+    let r4 = s & mask;
+    c = s / base;
+    s = a.w5 + b.w5 + c;
+    let r5 = s & mask;
+    c = s / base;
+    s = a.w6 + b.w6 + c;
+    let r6 = s & mask;
+    c = s / base;
+    s = a.w7 + b.w7 + c;
+    let r7 = s & mask;
+    BigU { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+fn big_sub(a: &BigU, b: &BigU) -> BigU {
+    let base: i64 = 1073741824;
+    let mut bw: i64 = 0;
+    let mut d = a.w0 - b.w0 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r0 = d;
+    d = a.w1 - b.w1 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r1 = d;
+    d = a.w2 - b.w2 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r2 = d;
+    d = a.w3 - b.w3 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r3 = d;
+    d = a.w4 - b.w4 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r4 = d;
+    d = a.w5 - b.w5 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r5 = d;
+    d = a.w6 - b.w6 - bw;
+    if d < 0 { d = d + base; bw = 1; } else { bw = 0; }
+    let r6 = d;
+    d = a.w7 - b.w7 - bw;
+    if d < 0 { d = d + base; }
+    let r7 = d;
+    BigU { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+fn big_mul_small(a: &BigU, k: i64) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let mut p = a.w0 * k;
+    let r0 = p & mask;
+    let mut c = p / base;
+    p = a.w1 * k + c;
+    let r1 = p & mask;
+    c = p / base;
+    p = a.w2 * k + c;
+    let r2 = p & mask;
+    c = p / base;
+    p = a.w3 * k + c;
+    let r3 = p & mask;
+    c = p / base;
+    p = a.w4 * k + c;
+    let r4 = p & mask;
+    c = p / base;
+    p = a.w5 * k + c;
+    let r5 = p & mask;
+    c = p / base;
+    p = a.w6 * k + c;
+    let r6 = p & mask;
+    c = p / base;
+    p = a.w7 * k + c;
+    let r7 = p & mask;
+    BigU { w0: r0, w1: r1, w2: r2, w3: r3, w4: r4, w5: r5, w6: r6, w7: r7 }
+}
+
+fn big_div_small(a: &BigU, d: i64) -> DivRemResult {
+    let base: i64 = 1073741824;
+    let mut rem: i64 = 0;
+    let mut cur = rem * base + a.w7;
+    let q7 = cur / d;
+    rem = cur - q7 * d;
+    cur = rem * base + a.w6;
+    let q6 = cur / d;
+    rem = cur - q6 * d;
+    cur = rem * base + a.w5;
+    let q5 = cur / d;
+    rem = cur - q5 * d;
+    cur = rem * base + a.w4;
+    let q4 = cur / d;
+    rem = cur - q4 * d;
+    cur = rem * base + a.w3;
+    let q3 = cur / d;
+    rem = cur - q3 * d;
+    cur = rem * base + a.w2;
+    let q2 = cur / d;
+    rem = cur - q2 * d;
+    cur = rem * base + a.w1;
+    let q1 = cur / d;
+    rem = cur - q1 * d;
+    cur = rem * base + a.w0;
+    let q0 = cur / d;
+    rem = cur - q0 * d;
+    DivRemResult {
+        quot: BigU { w0: q0, w1: q1, w2: q2, w3: q3, w4: q4, w5: q5, w6: q6, w7: q7 },
+        rem: rem,
+    }
+}
+
+fn big_mul_i64_i64(a_abs: i64, b_abs: i64) -> BigU {
+    let base: i64 = 1073741824;
+    let mask: i64 = 1073741823;
+    let a0 = a_abs & mask;
+    let a1 = (a_abs / base) & mask;
+    let a2 = a_abs / (base * base);
+    let b0 = b_abs & mask;
+    let b1 = (b_abs / base) & mask;
+    let b2 = b_abs / (base * base);
+
+    let mut acc = big_zero();
+    let p00 = a0 * b0;
+    acc = big_add(&acc, &BigU { w0: p00 & mask, w1: p00 / base, w2: 0, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 });
+    let p01 = a0 * b1;
+    acc = big_add(&acc, &BigU { w0: 0, w1: p01 & mask, w2: p01 / base, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 });
+    let p10 = a1 * b0;
+    acc = big_add(&acc, &BigU { w0: 0, w1: p10 & mask, w2: p10 / base, w3: 0, w4: 0, w5: 0, w6: 0, w7: 0 });
+    let p02 = a0 * b2;
+    acc = big_add(&acc, &BigU { w0: 0, w1: 0, w2: p02 & mask, w3: p02 / base, w4: 0, w5: 0, w6: 0, w7: 0 });
+    let p11 = a1 * b1;
+    acc = big_add(&acc, &BigU { w0: 0, w1: 0, w2: p11 & mask, w3: p11 / base, w4: 0, w5: 0, w6: 0, w7: 0 });
+    let p20 = a2 * b0;
+    acc = big_add(&acc, &BigU { w0: 0, w1: 0, w2: p20 & mask, w3: p20 / base, w4: 0, w5: 0, w6: 0, w7: 0 });
+    let p12 = a1 * b2;
+    acc = big_add(&acc, &BigU { w0: 0, w1: 0, w2: 0, w3: p12 & mask, w4: p12 / base, w5: 0, w6: 0, w7: 0 });
+    let p21 = a2 * b1;
+    acc = big_add(&acc, &BigU { w0: 0, w1: 0, w2: 0, w3: p21 & mask, w4: p21 / base, w5: 0, w6: 0, w7: 0 });
+    let p22 = a2 * b2;
+    acc = big_add(&acc, &BigU { w0: 0, w1: 0, w2: 0, w3: 0, w4: p22 & mask, w5: p22 / base, w6: 0, w7: 0 });
+    acc
+}
+
+fn big_bit_len(a: &BigU) -> i64 {
+    let mut hi_idx: i64 = -1;
+    let mut hi_val: i64 = 0;
+    if a.w7 > 0 { hi_idx = 7; hi_val = a.w7; }
+    else if a.w6 > 0 { hi_idx = 6; hi_val = a.w6; }
+    else if a.w5 > 0 { hi_idx = 5; hi_val = a.w5; }
+    else if a.w4 > 0 { hi_idx = 4; hi_val = a.w4; }
+    else if a.w3 > 0 { hi_idx = 3; hi_val = a.w3; }
+    else if a.w2 > 0 { hi_idx = 2; hi_val = a.w2; }
+    else if a.w1 > 0 { hi_idx = 1; hi_val = a.w1; }
+    else if a.w0 > 0 { hi_idx = 0; hi_val = a.w0; }
+    if hi_idx < 0 { return 0; }
+    let mut bits: i64 = hi_idx * 30;
+    let mut v = hi_val;
+    while v > 0 {
+        bits = bits + 1;
+        v = v / 2;
+    }
+    bits
+}
+
+fn big_mod(a: &BigU, m: &BigU) -> BigU {
+    let mut cur = BigU { w0: a.w0, w1: a.w1, w2: a.w2, w3: a.w3, w4: a.w4, w5: a.w5, w6: a.w6, w7: a.w7 };
+    while big_cmp(&cur, m) >= 0 {
+        cur = big_sub(&cur, m);
+    }
+    cur
+}
+
+fn bigs_zero() -> BigS {
+    BigS { neg: 0, mag: big_zero() }
+}
+
+fn bigs_add(a: &BigS, b: &BigS) -> BigS {
+    if a.neg == b.neg {
+        let m = big_add(&a.mag, &b.mag);
+        let nz = if big_is_zero(&m) == 1 { 0 } else { a.neg };
+        BigS { neg: nz, mag: m }
+    } else {
+        let c = big_cmp(&a.mag, &b.mag);
+        if c == 0 {
+            bigs_zero()
+        } else if c > 0 {
+            BigS { neg: a.neg, mag: big_sub(&a.mag, &b.mag) }
+        } else {
+            BigS { neg: b.neg, mag: big_sub(&b.mag, &a.mag) }
+        }
+    }
+}
+
+fn bigs_eq(a: &BigS, b: &BigS) -> i64 {
+    if big_is_zero(&a.mag) == 1 && big_is_zero(&b.mag) == 1 { return 1; }
+    if a.neg != b.neg { return 0; }
+    big_eq(&a.mag, &b.mag)
+}
+
+fn big_to_42_l0(a: &BigU) -> i64 {
+    // Lower 42 bits from 30-bit limbs: w0 (30 bits) + low 12 bits of w1
+    let low12 = a.w1 & 4095;
+    a.w0 + low12 * 1073741824
+}
+
+fn big_to_42_l1(a: &BigU) -> i64 {
+    // Bits [42..83]: upper 18 bits of w1 + low 24 bits of w2
+    let hi18 = a.w1 / 4096;
+    let low24 = a.w2 & 16777215;
+    hi18 + low24 * 262144
+}
+
+fn big_to_42_l2(a: &BigU) -> i64 {
+    // Bits [84..125]: upper 6 bits of w2 + w3 (30 bits) + low 6 bits of w4
+    let hi6 = a.w2 / 16777216;
+    let low6 = a.w4 & 63;
+    hi6 + a.w3 * 64 + low6 * 68719476736
+}
+
+fn gcd_i64(a_in: i64, b_in: i64) -> i64 {
+    let mut a = if a_in < 0 { 0 - a_in } else { a_in };
+    let mut b = if b_in < 0 { 0 - b_in } else { b_in };
+    while b != 0 {
+        let t = a - (a / b) * b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn mod_inv_i64(a_in: i64, m: i64) -> i64 {
+    if m <= 1 { return -1; }
+    let mut a = a_in - (a_in / m) * m;
+    if a < 0 { a = a + m; }
+    let mut t: i64 = 0;
+    let mut newt: i64 = 1;
+    let mut r: i64 = m;
+    let mut newr: i64 = a;
+    while newr != 0 {
+        let q = r / newr;
+        let tmp_t = t - q * newt;
+        t = newt;
+        newt = tmp_t;
+        let tmp_r = r - q * newr;
+        r = newr;
+        newr = tmp_r;
+    }
+    if r != 1 { return -1; }
+    if t < 0 { t = t + m; }
+    t
+}
+
+// Fast Barrett modular reduction for non-negative x < 2^28 and m <= 255 using
+// precomputed mu = floor(2^32 / m). Zero hardware division!
+fn barrett_mod_28(x: i64, m: i64, mu: i64) -> i64 {
+    let q = (x * mu) / 4294967296;
+    let mut r = x - q * m;
+    if r >= m { r = r - m; }
+    if r >= m { r = r - m; }
+    r
+}
+
+// Single-pass fused Barrett reduction for signed 54-bit i64 value into symmetric [-m/2, +m/2].
+fn barrett_sym_encode_i64(val: i64, m: i64, mu: i64, pow28_m: i64) -> i64 {
+    let neg = if val < 0 { 1 } else { 0 };
+    let mag = if neg == 1 { 0 - val } else { val };
+    let lo = mag & 268435455;
+    let hi = mag / 268435456;
+    let r_lo = barrett_mod_28(lo, m, mu);
+    let r_hi = barrett_mod_28(hi, m, mu);
+    let comb = r_lo + r_hi * pow28_m;
+    let mut r = barrett_mod_28(comb, m, mu);
+    if neg == 1 && r != 0 {
+        r = m - r;
+    }
+    let half = m / 2;
+    if r > half { r = r - m; }
+    r
+}
+
+// Fast Barrett reduction for signed 32-bit GEMM accumulator c into [0, m-1].
+fn barrett_pos_mod_i32(c: i64, m: i64, mu: i64, pow28_m: i64) -> i64 {
+    let neg = if c < 0 { 1 } else { 0 };
+    let mag = if neg == 1 { 0 - c } else { c };
+    let lo = mag & 268435455;
+    let hi = mag / 268435456;
+    let r_lo = barrett_mod_28(lo, m, mu);
+    let r_hi = barrett_mod_28(hi, m, mu);
+    let comb = r_lo + r_hi * pow28_m;
+    let mut r = barrett_mod_28(comb, m, mu);
+    if neg == 1 && r != 0 {
+        r = m - r;
+    }
+    r
+}
+
+fn select_coprime_moduli_16() -> Vec<i64> {
+    let mut mods: Vec<i64> = Vec::new();
+    mods.push(251); mods.push(243); mods.push(241); mods.push(239);
+    mods.push(233); mods.push(229); mods.push(227); mods.push(223);
+    mods.push(211); mods.push(199); mods.push(197); mods.push(193);
+    mods.push(191); mods.push(181); mods.push(179); mods.push(173);
+    mods
+}
+
+fn empty_fused_cert(rc: i64) -> FusedCert {
+    FusedCert {
+        rc: rc,
+        count: 0,
+        m_bits: 0,
+        k_max: 0,
+        moduli: Vec::new(),
+        invs: Vec::new(),
+        barrett_mu: Vec::new(),
+        pow28_mod: Vec::new(),
+        m_prod: big_zero(),
+        m_half: big_zero(),
+        m0_42: 0,
+        m1_42: 0,
+        m2_42: 0,
+        mr_l0: Vec::new(),
+        mr_l1: Vec::new(),
+        mr_l2: Vec::new(),
+    }
+}
+
+fn certify_fused_engine(moduli: &Vec<i64>, max_abs_a: i64, max_abs_b: i64, k_req: i64) -> FusedCert {
+    let n = moduli.len();
+    if n == 0 { return empty_fused_cert(-976); }
+
+    let mut i: usize = 0;
+    while i < n {
+        let mi = moduli[i];
+        if mi <= 1 { return empty_fused_cert(-976); }
+        if mi > 255 { return empty_fused_cert(-974); }
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        let mi = moduli[i];
+        let mut j: usize = i + 1;
+        while j < n {
+            if gcd_i64(mi, moduli[j]) != 1 {
+                return empty_fused_cert(-971);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+
+    let mut m_prod = big_from_i64(1);
+    i = 0;
+    while i < n {
+        m_prod = big_mul_small(&m_prod, moduli[i]);
+        i = i + 1;
+    }
+    let m_half = big_div_small(&m_prod, 2).quot;
+    let m_bits = big_bit_len(&m_prod);
+
+    // Exact K_max certification: K * max_abs_a * max_abs_b < M / 2
+    let ab_max = big_mul_i64_i64(max_abs_a, max_abs_b);
+    let mut k_lo: i64 = 0;
+    let mut k_hi: i64 = 1000000000;
+    while k_lo < k_hi {
+        let mid = (k_lo + k_hi + 1) / 2;
+        let cand = big_mul_small(&ab_max, mid);
+        if big_cmp(&cand, &m_half) < 0 {
+            k_lo = mid;
+        } else {
+            k_hi = mid - 1;
+        }
+    }
+    let k_max = k_lo;
+    if k_req > k_max { return empty_fused_cert(-976); }
+
+    let mut out_mods: Vec<i64> = Vec::new();
+    let mut out_invs: Vec<i64> = Vec::new();
+    let mut out_mu: Vec<i64> = Vec::new();
+    let mut out_p28: Vec<i64> = Vec::new();
+    let mut out_l0: Vec<i64> = Vec::new();
+    let mut out_l1: Vec<i64> = Vec::new();
+    let mut out_l2: Vec<i64> = Vec::new();
+
+    i = 0;
+    while i < n {
+        let mi = moduli[i];
+        let mi_big = big_div_small(&m_prod, mi).quot;
+        let mi_mod = big_div_small(&mi_big, mi).rem;
+        let inv = mod_inv_i64(mi_mod, mi);
+        if inv < 0 { return empty_fused_cert(-973); }
+        let chk = (mi_mod * inv) - ((mi_mod * inv) / mi) * mi;
+        if chk != 1 { return empty_fused_cert(-973); }
+
+        let mu = 4294967296 / mi;
+        let p28 = 268435456 - (268435456 / mi) * mi;
+
+        out_mods.push(mi);
+        out_invs.push(inv);
+        out_mu.push(mu);
+        out_p28.push(p28);
+        out_l0.push(big_to_42_l0(&mi_big));
+        out_l1.push(big_to_42_l1(&mi_big));
+        out_l2.push(big_to_42_l2(&mi_big));
+        i = i + 1;
+    }
+
+    FusedCert {
+        rc: 0,
+        count: n as i64,
+        m_bits: m_bits,
+        k_max: k_max,
+        moduli: out_mods,
+        invs: out_invs,
+        barrett_mu: out_mu,
+        pow28_mod: out_p28,
+        m_prod: m_prod,
+        m_half: m_half,
+        m0_42: big_to_42_l0(&m_prod),
+        m1_42: big_to_42_l1(&m_prod),
+        m2_42: big_to_42_l2(&m_prod),
+        mr_l0: out_l0,
+        mr_l1: out_l1,
+        mr_l2: out_l2,
+    }
+}
+
+fn verify_barrett_table(cert: &FusedCert, test_mu: &Vec<i64>) -> i64 {
+    if test_mu.len() != cert.moduli.len() { return -972; }
+    let mut i: usize = 0;
+    while i < cert.moduli.len() {
+        let m = cert.moduli[i];
+        let mu = test_mu[i];
+        let expected_mu = 4294967296 / m;
+        if mu != expected_mu { return -972; }
+        // Spot-check exact equivalence on boundary values near 2^28 - 1
+        let v1: i64 = 268435455;
+        let v2: i64 = 134217727;
+        let v3: i64 = m * 100000 + (m - 1);
+        if barrett_mod_28(v1, m, mu) != (v1 - (v1 / m) * m) { return -972; }
+        if barrett_mod_28(v2, m, mu) != (v2 - (v2 / m) * m) { return -972; }
+        if barrett_mod_28(v3, m, mu) != (v3 - (v3 / m) * m) { return -972; }
+        i = i + 1;
+    }
+    0
+}
+
+fn verify_crt_inverses_n97(cert: &FusedCert, invs: &Vec<i64>) -> i64 {
+    if invs.len() != cert.moduli.len() { return -973; }
+    let mut i: usize = 0;
+    while i < cert.moduli.len() {
+        let mi = cert.moduli[i];
+        let mi_big = big_div_small(&cert.m_prod, mi).quot;
+        let mi_mod = big_div_small(&mi_big, mi).rem;
+        let prod = mi_mod * invs[i];
+        let rem = prod - (prod / mi) * mi;
+        if rem != 1 { return -973; }
+        i = i + 1;
+    }
+    0
+}
+
+fn verify_gpu_schedule(n_dim: i64, tile_vec: i64, L: i64) -> GpuScheduleCert {
+    if n_dim <= 0 || tile_vec != 4 || (n_dim - (n_dim / 4) * 4) != 0 || L <= 0 {
+        return GpuScheduleCert {
+            rc: -974,
+            n_dim: n_dim,
+            grid_enc_blocks: 0,
+            grid_dec_blocks: 0,
+            unfused_bytes_mb: 0,
+            fused_bytes_mb: 0,
+            bandwidth_reduction_x100: 0,
+        };
+    }
+    let elems = n_dim * n_dim;
+    let vec_elems = elems / tile_vec;
+    let grid_enc = (vec_elems + 255) / 256;
+    let grid_dec = (elems + 255) / 256;
+
+    // Unfused N92 memory traffic per DGEMM (encode + decode only):
+    // Encode: 2 * L * (read i64 8B + write tmp 8B + read tmp 8B + write cmp/sub 16B + read 8B + write i8 1B) ~ 49 * 2 * L * elems
+    // Decode: L * (read i32 4B + 3x tmp_i32 R/W 24B + 3x acc_i64 R/W 48B + q_f64 R/W 16B) ~ 92 * L * elems
+    let unfused_bytes = (98 + 92) * L * elems;
+    // Fused N97 memory traffic (encode + decode only):
+    // Encode: read A,B f64 (16B) + write A_res,B_res i8 (2*L B)
+    // Decode: read C_res i32 (4*L B) + write C f64 (8B)
+    let fused_bytes = (24 + 6 * L) * elems;
+    let unfused_mb = unfused_bytes / 1048576;
+    let fused_mb = fused_bytes / 1048576;
+    let ratio_x100 = (unfused_bytes * 100) / fused_bytes;
+
+    GpuScheduleCert {
+        rc: 0,
+        n_dim: n_dim,
+        grid_enc_blocks: grid_enc,
+        grid_dec_blocks: grid_dec,
+        unfused_bytes_mb: unfused_mb,
+        fused_bytes_mb: fused_mb,
+        bandwidth_reduction_x100: ratio_x100,
+    }
+}
+
+fn verify_residue_bounds_n97(res: i64, m: i64) -> i64 {
+    let half = m / 2;
+    if res < (0 - half) || res > half { return -974; }
+    0
+}
+
+fn gen_matrix_53(seed: u64, count: usize) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    let mut s: u64 = seed;
+    let mask52: u64 = 4503599627370495;
+    let mut i: usize = 0;
+    while i < count {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mag = (s & mask52) as i64;
+        let sign = if ((s >> 63) & 1) == 1 { -1 } else { 1 };
+        out.push(mag * sign);
+        i = i + 1;
+    }
+    out
+}
+
+fn run_fused_barrett_rns_gemm(
+    cert: &FusedCert,
+    a: &Vec<i64>,
+    b: &Vec<i64>,
+    rows: usize,
+    k_dim: usize,
+    cols: usize,
+    tamper_idx: i64,
+) -> FusedGemmResult {
+    if cert.rc != 0 {
+        return FusedGemmResult { rc: cert.rc, rows: 0, cols: 0, k_dim: 0, max_abs_err: 1, barrett_exact_checks: 0, checksum: 0, mac_ops: 0 };
+    }
+    if (k_dim as i64) > cert.k_max {
+        return FusedGemmResult { rc: -976, rows: 0, cols: 0, k_dim: 0, max_abs_err: 1, barrett_exact_checks: 0, checksum: 0, mac_ops: 0 };
+    }
+
+    let n_mod = cert.moduli.len();
+    let mut barrett_checks: i64 = 0;
+
+    // Stage A: Fused Single-Pass Barrett RNS-Encode (one read per element across all L moduli).
+    let mut a_res: Vec<i64> = Vec::new();
+    let mut b_res: Vec<i64> = Vec::new();
+    let mut idx_fill: usize = 0;
+    while idx_fill < n_mod * rows * k_dim { a_res.push(0); idx_fill = idx_fill + 1; }
+    idx_fill = 0;
+    while idx_fill < n_mod * k_dim * cols { b_res.push(0); idx_fill = idx_fill + 1; }
+
+    let mut idx: usize = 0;
+    while idx < rows * k_dim {
+        let va = a[idx];
+        let mut l: usize = 0;
+        while l < n_mod {
+            let m = cert.moduli[l];
+            let r = barrett_sym_encode_i64(va, m, cert.barrett_mu[l], cert.pow28_mod[l]);
+            if verify_residue_bounds_n97(r, m) != 0 {
+                return FusedGemmResult { rc: -974, rows: 0, cols: 0, k_dim: 0, max_abs_err: 1, barrett_exact_checks: barrett_checks, checksum: 0, mac_ops: 0 };
+            }
+            a_res[l * rows * k_dim + idx] = r;
+            barrett_checks = barrett_checks + 1;
+            l = l + 1;
+        }
+        idx = idx + 1;
+    }
+
+    idx = 0;
+    while idx < k_dim * cols {
+        let vb = b[idx];
+        let mut l: usize = 0;
+        while l < n_mod {
+            let m = cert.moduli[l];
+            let r = barrett_sym_encode_i64(vb, m, cert.barrett_mu[l], cert.pow28_mod[l]);
+            if verify_residue_bounds_n97(r, m) != 0 {
+                return FusedGemmResult { rc: -974, rows: 0, cols: 0, k_dim: 0, max_abs_err: 1, barrett_exact_checks: barrett_checks, checksum: 0, mac_ops: 0 };
+            }
+            b_res[l * k_dim * cols + idx] = r;
+            barrett_checks = barrett_checks + 1;
+            l = l + 1;
+        }
+        idx = idx + 1;
+    }
+
+    // Stage B: L INT8 Residue GEMMs + Stage C: Fused Single-Pass Barrett CRT Decode & 0-ULP Check.
+    let mut mi_tables: Vec<BigU> = Vec::new();
+    let mut l: usize = 0;
+    while l < n_mod {
+        mi_tables.push(big_div_small(&cert.m_prod, cert.moduli[l]).quot);
+        l = l + 1;
+    }
+
+    let mut checksum: u64 = 14695981039346656037;
+    let mut mac_ops: i64 = 0;
+    let mut r_idx: usize = 0;
+    while r_idx < rows {
+        let mut c_idx: usize = 0;
+        while c_idx < cols {
+            let elem_id = (r_idx * cols + c_idx) as i64;
+            let mut crt_sum = big_zero();
+            let mut mod_i: usize = 0;
+            while mod_i < n_mod {
+                let m = cert.moduli[mod_i];
+                let a_off = mod_i * rows * k_dim + r_idx * k_dim;
+                let b_off = mod_i * k_dim * cols;
+                let mut dot: i64 = 0;
+                let mut kk: usize = 0;
+                while kk < k_dim {
+                    dot = dot + a_res[a_off + kk] * b_res[b_off + kk * cols + c_idx];
+                    kk = kk + 1;
+                }
+                mac_ops = mac_ops + (k_dim as i64);
+
+                // Fused Barrett modular reduction + inverse multiply
+                let c_pos = barrett_pos_mod_i32(dot, m, cert.barrett_mu[mod_i], cert.pow28_mod[mod_i]);
+                let t = barrett_mod_28(c_pos * cert.invs[mod_i], m, cert.barrett_mu[mod_i]);
+                let term = big_mul_small(&mi_tables[mod_i], t);
+                crt_sum = big_add(&crt_sum, &term);
+                mod_i = mod_i + 1;
+            }
+
+            let mut crt_mod = big_mod(&crt_sum, &cert.m_prod);
+            if tamper_idx == elem_id {
+                crt_mod = big_add(&crt_mod, &big_from_i64(1));
+            }
+            let recon = if big_cmp(&crt_mod, &cert.m_half) > 0 {
+                BigS { neg: 1, mag: big_sub(&cert.m_prod, &crt_mod) }
+            } else {
+                BigS { neg: 0, mag: crt_mod }
+            };
+
+            // Direct exact 240-bit BigS reference accumulation
+            let mut exact = bigs_zero();
+            let mut kk: usize = 0;
+            while kk < k_dim {
+                let av = a[r_idx * k_dim + kk];
+                let bv = b[kk * cols + c_idx];
+                let sneg = if (av < 0 && bv > 0) || (av > 0 && bv < 0) { 1 } else { 0 };
+                let am = if av < 0 { 0 - av } else { av };
+                let bm = if bv < 0 { 0 - bv } else { bv };
+                let prod = BigS { neg: sneg, mag: big_mul_i64_i64(am, bm) };
+                exact = bigs_add(&exact, &prod);
+                kk = kk + 1;
+            }
+
+            if bigs_eq(&recon, &exact) != 1 {
+                return FusedGemmResult {
+                    rc: -975,
+                    rows: rows as i64,
+                    cols: cols as i64,
+                    k_dim: k_dim as i64,
+                    max_abs_err: 1,
+                    barrett_exact_checks: barrett_checks,
+                    checksum: checksum,
+                    mac_ops: mac_ops,
+                };
+            }
+
+            checksum = (checksum ^ (recon.mag.w0 as u64)).wrapping_mul(1099511628211);
+            checksum = (checksum ^ (recon.mag.w1 as u64)).wrapping_mul(1099511628211);
+            checksum = (checksum ^ (recon.neg as u64)).wrapping_mul(1099511628211);
+            c_idx = c_idx + 1;
+        }
+        r_idx = r_idx + 1;
+    }
+
+    FusedGemmResult {
+        rc: 0,
+        rows: rows as i64,
+        cols: cols as i64,
+        k_dim: k_dim as i64,
+        max_abs_err: 0,
+        barrett_exact_checks: barrett_checks,
+        checksum: checksum,
+        mac_ops: mac_ops,
+    }
+}
+
+fn verify_planted_controls_n97(cert: &FusedCert, a: &Vec<i64>, b: &Vec<i64>) -> i64 {
+    // Control 1 (-971): Non-coprime moduli pair (255, 243 share factor 3).
+    let mut bad_coprime: Vec<i64> = Vec::new();
+    bad_coprime.push(255);
+    bad_coprime.push(243);
+    if certify_fused_engine(&bad_coprime, 1024, 1024, 4).rc != -971 { return 11; }
+
+    // Control 2 (-972): Corrupted Barrett reciprocal mu_0 + 1.
+    let mut bad_mu: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < cert.barrett_mu.len() {
+        let mut v = cert.barrett_mu[i];
+        if i == 0 { v = v + 1; }
+        bad_mu.push(v);
+        i = i + 1;
+    }
+    if verify_barrett_table(cert, &bad_mu) != -972 { return 12; }
+
+    // Control 3 (-973): Corrupted CRT modular inverse inv_0 + 1.
+    let mut bad_invs: Vec<i64> = Vec::new();
+    i = 0;
+    while i < cert.invs.len() {
+        let mut v = cert.invs[i];
+        if i == 0 { v = v + 1; }
+        bad_invs.push(v);
+        i = i + 1;
+    }
+    if verify_crt_inverses_n97(cert, &bad_invs) != -973 { return 13; }
+
+    // Control 4 (-974): Residue range violation (128 > 251/2) + unaligned GPU tile (N=1023).
+    if verify_residue_bounds_n97(128, 251) != -974 { return 14; }
+    if verify_gpu_schedule(1023, 4, 16).rc != -974 { return 14; }
+
+    // Control 5 (-975): Tampered fused CRT output element vs exact 240-bit BigS reference.
+    if run_fused_barrett_rns_gemm(cert, a, b, 4, 8, 4, 0).rc != -975 { return 15; }
+
+    // Control 6 (-976): K > K_max overflow risk + degenerate zero modulus.
+    let max53: i64 = 9007199254740991;
+    if certify_fused_engine(&cert.moduli, max53, max53, cert.k_max + 1).rc != -976 { return 16; }
+    let mut bad_zero: Vec<i64> = Vec::new();
+    bad_zero.push(251);
+    bad_zero.push(0);
+    if certify_fused_engine(&bad_zero, 1024, 1024, 4).rc != -976 { return 16; }
+
+    0
+}
+
+fn parse_i64_arg(s: String, default_val: i64) -> i64 {
+    let raw = s.as_bytes();
+    if raw.len() == 0 { return default_val; }
+    let mut acc: i64 = 0;
+    let mut i: usize = 0;
+    while i < raw.len() {
+        let ch = raw[i] as i64;
+        if ch < 48 || ch > 57 { return default_val; }
+        acc = acc * 10 + (ch - 48);
+        i = i + 1;
+    }
+    if acc <= 0 { default_val } else { acc }
+}
+
+fn run_self_test() -> i64 ~ Console {
+    let mods16 = select_coprime_moduli_16();
+    let max53: i64 = 9007199254740991;
+    let cert = certify_fused_engine(&mods16, max53, max53, 8192);
+    if cert.rc != 0 { return 1; }
+    if verify_barrett_table(&cert, &cert.barrett_mu) != 0 { return 2; }
+    if verify_crt_inverses_n97(&cert, &cert.invs) != 0 { return 3; }
+
+    let a = gen_matrix_53(0x9701, 4 * 8);
+    let b = gen_matrix_53(0x9702, 8 * 4);
+    let g = run_fused_barrett_rns_gemm(&cert, &a, &b, 4, 8, 4, -1);
+    if g.rc != 0 || g.max_abs_err != 0 { return 4; }
+
+    let sched = verify_gpu_schedule(8192, 4, 16);
+    if sched.rc != 0 { return 5; }
+
+    let ctrl_rc = verify_planted_controls_n97(&cert, &a, &b);
+    if ctrl_rc != 0 { return ctrl_rc; }
+
+    println!(
+        "PASS: ozaki2_fused_rns_crt_gpu_n97 green (moduli={} M_bits={} K_max={} barrett_checks={} fp64_err={} bw_unfused_mb={} bw_fused_mb={} bw_collapse_x100={} controls=6/6 hash={})",
+        cert.count, cert.m_bits, cert.k_max, g.barrett_exact_checks, g.max_abs_err,
+        sched.unfused_bytes_mb, sched.fused_bytes_mb, sched.bandwidth_reduction_x100, g.checksum
+    );
+    0
+}
+
+fn main() ~ Console + Environment {
+    let nargs = args_count();
+    if nargs >= 5 && args_get(1) == "--bench" {
+        let rows = parse_i64_arg(args_get(2), 32) as usize;
+        let k_dim = parse_i64_arg(args_get(3), 64) as usize;
+        let cols = parse_i64_arg(args_get(4), 32) as usize;
+
+        let mods16 = select_coprime_moduli_16();
+        let max53: i64 = 9007199254740991;
+        let cert = certify_fused_engine(&mods16, max53, max53, k_dim as i64);
+        let a = gen_matrix_53(0x97a1, rows * k_dim);
+        let b = gen_matrix_53(0x97a2, k_dim * cols);
+        let g = run_fused_barrett_rns_gemm(&cert, &a, &b, rows, k_dim, cols, -1);
+        if g.rc != 0 {
+            println!("FAIL: ozaki2_fused bench rc={}", g.rc);
+        } else {
+            println!(
+                "BENCH: ozaki2_fused_rns_crt_gpu_n97 (shape={}x{}x{} M_bits={} K_max={} barrett_checks={} err={} macs={} hash={})",
+                rows, k_dim, cols, cert.m_bits, cert.k_max, g.barrett_exact_checks, g.max_abs_err, g.mac_ops, g.checksum
+            );
+        }
+    } else {
+        let rc = run_self_test();
+        if rc != 0 {
+            println!("FAIL: N97 self_test rc={}", rc);
+        }
+    }
+}

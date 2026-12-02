@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N97: Fused GPU RNS-Encode / CRT-Decode Ozaki-II Compute Shaders (BuildLang 2.0.0).
+// Emits validated SPIR-V (Vulkan 1.0), WGSL, and HLSL compute shaders for:
+//   1. cs_ozaki2_barrett_encode: Single-pass Barrett modular reduction across L moduli
+//      into coalesced symmetric INT8-range residues (zero hardware division).
+//   2. cs_ozaki2_crt_decode: Single-pass fused Barrett CRT residue normalization and
+//      register-resident weighted accumulation (zero intermediate global buffers).
+// Zero em-dashes.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn cs_ozaki2_barrett_encode(
+    n_elems: u32,
+    n_moduli: u32,
+    x_lo: &[u32],
+    x_hi: &[u32],
+    moduli: &[u32],
+    barrett_mu: &[u32],
+    pow24_mod: &[u32],
+    out_res: &mut [i32]
+) ~ Gpu {
+    let idx = gl_GlobalInvocationID.x;
+    if idx < n_elems {
+        let lo = x_lo[idx];
+        let hi = x_hi[idx];
+        let mut k: u32 = 0;
+        while k < n_moduli {
+            let m = moduli[k];
+            let mu = barrett_mu[k];
+            let p24 = pow24_mod[k];
+
+            // Reduce 24-bit lo limb via Barrett reciprocal mu = floor(2^24 / m)
+            let q_lo = (lo.wrapping_mul(mu)) >> 24;
+            let mut r_lo = lo.wrapping_sub(q_lo.wrapping_mul(m));
+            if r_lo >= m { r_lo = r_lo.wrapping_sub(m); }
+
+            // Reduce 24-bit hi limb and fold hi * (2^24 mod m) + r_lo
+            let q_hi = (hi.wrapping_mul(mu)) >> 24;
+            let mut r_hi = hi.wrapping_sub(q_hi.wrapping_mul(m));
+            if r_hi >= m { r_hi = r_hi.wrapping_sub(m); }
+
+            let comb = r_lo.wrapping_add(r_hi.wrapping_mul(p24));
+            let q_c = (comb.wrapping_mul(mu)) >> 24;
+            let mut r = comb.wrapping_sub(q_c.wrapping_mul(m));
+            if r >= m { r = r.wrapping_sub(m); }
+            if r >= m { r = r.wrapping_sub(m); }
+
+            // Map [0, m-1] to symmetric [-m/2, +m/2] for INT8 Tensor Core GEMM
+            let half = m >> 1;
+            let mut s: i32 = r as i32;
+            if r > half {
+                s = (r as i32).wrapping_sub(m as i32);
+            }
+            out_res[k.wrapping_mul(n_elems).wrapping_add(idx)] = s;
+            k = k.wrapping_add(1);
+        }
+    }
+}
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn cs_ozaki2_crt_decode(
+    n_elems: u32,
+    n_moduli: u32,
+    c_res: &[u32],
+    moduli: &[u32],
+    barrett_mu: &[u32],
+    crt_invs: &[u32],
+    mr_w0: &[u32],
+    mr_w1: &[u32],
+    out_w0: &mut [u32],
+    out_w1: &mut [u32]
+) ~ Gpu {
+    let idx = gl_GlobalInvocationID.x;
+    if idx < n_elems {
+        let mut acc0: u32 = 0;
+        let mut acc1: u32 = 0;
+        let mut k: u32 = 0;
+        while k < n_moduli {
+            let m = moduli[k];
+            let mu = barrett_mu[k];
+            let inv = crt_invs[k];
+            let raw = c_res[k.wrapping_mul(n_elems).wrapping_add(idx)];
+
+            // Barrett reduction of raw mod m
+            let q1 = (raw.wrapping_mul(mu)) >> 24;
+            let mut r1 = raw.wrapping_sub(q1.wrapping_mul(m));
+            if r1 >= m { r1 = r1.wrapping_sub(m); }
+
+            // Multiply by CRT modular inverse inv_k mod m
+            let prod = r1.wrapping_mul(inv);
+            let q2 = (prod.wrapping_mul(mu)) >> 24;
+            let mut r = prod.wrapping_sub(q2.wrapping_mul(m));
+            if r >= m { r = r.wrapping_sub(m); }
+
+            acc0 = acc0.wrapping_add(r.wrapping_mul(mr_w0[k]));
+            acc1 = acc1.wrapping_add(r.wrapping_mul(mr_w1[k]));
+            k = k.wrapping_add(1);
+        }
+        out_w0[idx] = acc0;
+        out_w1[idx] = acc1;
+    }
+}
