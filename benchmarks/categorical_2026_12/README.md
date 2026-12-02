@@ -266,7 +266,13 @@ Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; 
 
 ## Reproducing
 
+Run the pure BuildLang 15-category harness (zero Python required) or the standard industry suite under `reproduce/`:
+
 ```bash
-cd benchmarks/categorical_2026_12
-python run_benchmarks.py --warmup 2 --runs 11
+# Pure BuildLang 15-category harness (compiles and runs all 14 executable lanes + Lane 7 cert/build-hash)
+buildc benchmarks/categorical_2026_12/run_benchmarks.bld -O 2 -o benchmarks/categorical_2026_12/build/run_benchmarks
+./benchmarks/categorical_2026_12/build/run_benchmarks buildc 11 linux
+
+# Or run the standard PolyBench/C 4.2.1 + CLBG + TPC-H + Stage0->Stage1->Stage2 suite
+bash reproduce/run_independent.sh
 ```

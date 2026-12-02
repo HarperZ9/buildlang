@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Standard CLBG Benchmark: Mandelbrot (PBM bit-pack hash, 50 iterations)
+// Uses power-of-two grid (default N=2048) for exact IEEE-754 binary64 grid coords.
+// Identical algorithm and operation order to main.c and main.rs.
+
+fn run_mandel(n: i64) -> (i64, i64) {
+    let nf = n as f64;
+    let mut hash: i64 = 0;
+    let mut set_bits: i64 = 0;
+    let mut y: i64 = 0;
+    while y < n {
+        let ci = 2.0 * (y as f64) / nf - 1.0;
+        let mut byte_acc: i64 = 0;
+        let mut bit_num: i64 = 0;
+        let mut x: i64 = 0;
+        while x < n {
+            let cr = 2.0 * (x as f64) / nf - 1.5;
+            let mut zr = 0.0;
+            let mut zi = 0.0;
+            let mut tr = 0.0;
+            let mut ti = 0.0;
+            let mut iter: i64 = 0;
+            while iter < 50 && (tr + ti) <= 4.0 {
+                zi = 2.0 * zr * zi + ci;
+                zr = tr - ti + cr;
+                tr = zr * zr;
+                ti = zi * zi;
+                iter = iter + 1;
+            }
+            byte_acc = byte_acc * 2;
+            if (tr + ti) <= 4.0 {
+                byte_acc = byte_acc + 1;
+                set_bits = set_bits + 1;
+            }
+            bit_num = bit_num + 1;
+            if bit_num == 8 {
+                hash = (hash * 131 + byte_acc + 1) % 2147483647;
+                byte_acc = 0;
+                bit_num = 0;
+            }
+            x = x + 1;
+        }
+        if bit_num > 0 {
+            let mut rem = 8 - bit_num;
+            while rem > 0 {
+                byte_acc = byte_acc * 2;
+                rem = rem - 1;
+            }
+            hash = (hash * 131 + byte_acc + 1) % 2147483647;
+        }
+        y = y + 1;
+    }
+    (set_bits, hash)
+}
+
+fn main() ~ Console + Environment {
+    let n: i64 = if args_count() > 1 { args_get(1).parse_int() } else { 2048 };
+    let (bits, h) = run_mandel(n);
+    println!("mandelbrot({}) bits={} hash={}", n, bits, h);
+}

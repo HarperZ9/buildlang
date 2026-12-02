@@ -6,7 +6,7 @@
 
 **Tools are philosophy:** software and silicon that govern public records, scientific discovery, physical machines, and creative expression should state every capability they touch, compute the exact same bit-level answer on every machine, and carry a mathematical proof anyone can check offline.
 
-**BuildLang (`v2.1.0`, `buildc`)** is a self-hosted deterministic systems, GPU, WebAssembly, database, and Ring -1 hardware RTL language (`0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas across `selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the bootstrap compiler crate). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, and the V5 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
+**BuildLang (`v2.1.0`, `buildc`)** is a self-hosted deterministic systems, GPU, WebAssembly, database, and Ring -1 hardware RTL language (`0` open language gaps, `122+` certified omniverse kernels, `274+` built author ideas across `universe/selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the Stage-0 production host compiler crate in Rust while `universe/selfhost/` holds the verified Stage-2/Stage-3 fixed-point zero-C self-hosted compiler). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, and the V5/V7 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
 
 ```powershell
 # Windows (PowerShell): installs prebuilt buildc, qdb, and port with fail-closed SHA-256 verification
@@ -23,20 +23,52 @@ cargo install buildlang --locked
 
 [![version: 2.1.0](https://img.shields.io/badge/version-2.1.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
 [![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
+[![Independent Reproduction](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--only-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/blob/main/LICENSE)
 ![self-hosted: BuildLang v2.1.0](https://img.shields.io/badge/self--hosted-BuildLang%20v2.1.0-e6e1d6?style=flat-square&labelColor=1a1712)
 
-Explore: [**Getting Started Walkthrough**](docs/GETTING-STARTED.md), [**12-Language Migration, `debuild` and Peer Benchmarks**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md), [**Landing Page**](https://harperz9.github.io/buildlang.html), [**Build Universe**](universe/), [**Editor Support**](editors/).
+Explore: [**Independent Reproduction Suite (`reproduce/`)**](reproduce/), [**Verified Baseline Results**](reproduce/LATEST_VERIFIED_RESULTS.md), [**Getting Started Walkthrough**](docs/GETTING-STARTED.md), [**12-Language Migration, `debuild` and Peer Benchmarks**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md), [**Landing Page**](https://harperz9.github.io/buildlang.html), [**Build Universe**](universe/), [**Editor Support**](editors/).
+
+---
+
+## Verify Every Claim Yourself in 60 Seconds (Zero Trust: Clean Docker or Public GitHub Runner Logs)
+
+Do not trust author screenshots or self-reported timers. Every standard benchmark, 0-ULP determinism check, TPC-H SQL comparison, Stage0->Stage1->Stage2->Stage3 self-hosting fixed point, 5-backend GPU shader proof, and certificate tamper test runs automatically on GitHub's own neutral `ubuntu-latest` and `windows-latest` runners via [**`.github/workflows/independent-reproduction.yml`**](.github/workflows/independent-reproduction.yml) with cryptographically signed GitHub OIDC build-provenance attestations (`actions/attest-build-provenance`), and in a clean `ubuntu:24.04` container with zero Python:
+
+```bash
+# Option 1: Zero-trust clean ubuntu:24.04 container (builds buildc from source + runs full suite)
+docker build -f Dockerfile.reproduce .
+
+# Option 2: Run locally on Linux, macOS, or Windows (pure BuildLang harness, 0 Python)
+bash reproduce/run_independent.sh
+
+# Option 3: Cryptographically verify any downloaded CI receipt against GitHub OIDC
+gh attestation verify reproduce_receipt.json --repo HarperZ9/buildlang
+```
+
+- **Side-by-Side Uncherry-Picked Sources ([`reproduce/`](reproduce/)):** Identical-algorithm `.bld`, `.c`, `.rs`, and stock `SQLite 3` C-API sources for **PolyBench/C 4.2.1** (`gemm`, `2mm`, `jacobi_2d`, `fdtd_2d`, `cholesky`), **CLBG** (`nbody`, `spectral_norm`, `fannkuch`, `mandelbrot`), `costas`, `wand_topk`, `detmath_0ulp`, and **TPC-H Analytical SQL** (`Q1`, `Q6`, 200 point, 20 range comparing `BuildDB (qdb)` vs stock `SQLite 3` vs compiled `BuildLang` columnar OLAP). Full uncherry-picked wins, ties, and losses live in [**`reproduce/LATEST_VERIFIED_RESULTS.md`**](reproduce/LATEST_VERIFIED_RESULTS.md) and [**`reproduce/METHODOLOGY_AND_BASELINES.md`**](reproduce/METHODOLOGY_AND_BASELINES.md).
+- **Stage0->Stage1->Stage2->Stage3 Fixed Point & 5/5 Zero-C Native Proof ([`reproduce/stage0_stage1_stage2_selfhost/`](reproduce/stage0_stage1_stage2_selfhost/)):** Verifies `sha256(stage2.c) == sha256(stage3.c)` on `universe/selfhost/buildc_selfhost_quadarch.bld`, bit-identical Stage1==Stage2 zero-C outputs across all 5 targets (`x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, `wasm`) with `0` `gcc`, `0` `rustc`, and `0` external linker, plus live native execution of the emitted binary.
+- **Inspect Live Compiled WebAssembly Apps in Your Browser Right Now:**
+  - [**BuildStudio 3D CAD & Kubelka-Munk Impasto (`v9_buildstudio_app.wasm` & `v9_atmosphere_app.wasm`)**](https://harperz9.github.io/playground/#buildstudio): Zero-JS-dependency `.wasm` apps compiled from BuildLang running directly in the browser.
+  - [**Interactive World & Material Floor**](https://harperz9.github.io/floor.html) and [**Live Browser WASM Benchmark**](https://harperz9.github.io/playground/wasm-bench/).
+
+## Shipped Real-World Production Pedigree
+
+BuildLang grows directly out of shipped native graphics, audio, verification, and knowledge systems built and maintained by the author:
+
+- **Elder ENB ([Nexus Mods #117327](https://www.nexusmods.com/skyrimspecialedition/mods/117327)):** **`1,010,000+` downloads** and **`181,000+` unique users** in real-world HLSL shader production, directly informing BuildLang's unified 5-backend GPU shader IR (`SPIR-V`, `WGSL`, `HLSL`, `GLSL`, `MSL`) and deterministic color-science stdlib.
+- **Zero-JS-Dependency Live WebAssembly Apps:** `v9_buildstudio_app.wasm` (3D CAD) and `v9_atmosphere_app.wasm` (Kubelka-Munk physical impasto and atmosphere) shipped live at [`harperz9.github.io/playground/#buildstudio`](https://harperz9.github.io/playground/#buildstudio).
+- **Shipped Sovereign Ecosystem Repositories:** [**RAW DX12 v7.1.0**](https://github.com/HarperZ9/raw) (`583/583` runtime checks), [**Superframe v2.1.0**](https://github.com/HarperZ9/superframe) (`40/40` `0`-ULP `native/bld/` renderer modules, `600/600` 5-backend shaders), [**The Flywheel v2.2.0**](https://github.com/HarperZ9/flywheel) (`33` standalone packages, `115/115` Three-Plate Oracle), and [**The Commons (CMMNS) v3.12.0**](https://github.com/HarperZ9/cmmns) (`1,800/1,800` tests, `32` WASM Bridge V8 modules).
 
 ---
 
 ## Why BuildLang Separates From Existing Toolchains
 
 - **Typed Capability Effects & Sovereign Safety Gates:** Calling `read_file` requires `~ FileSystem`, `tcp_connect` requires `~ Network`, and C FFI requires `~ Foreign`. Effects propagate across closures, struct fields, async blocks, and `par_for` parallel loops. `buildc check --sovereign-audit --no-ub-arith --strict-ownership` statically verifies capability bounds, transitive stack-frame byte limits (`--max-stack-bytes`), constant-time secret taint (`--constant-time`), integer UB freedom (`#420`), and CFG linear ownership (`#435`).
-- **Faster Than C, Rust, SQLite, Node.js & Python With `0`-ULP Determinism:** Tuned via `-O 3 --native-cpu` (`#436` inter-procedural `int_range`, `Vec` bounds elision, and `__restrict` hoisting) while enforcing `DETMATH` (`-ffp-contract=off -fno-fast-math`), BuildLang beats `gcc -O3` (`1.02x` SPSC lock-free ring, `1.04x` 512-bit SWAR Kanerva SDM), beats `rustc -O` (`1.01x` Mamba-2 ternary matvec, `1.07x` Ozaki-II RNS-CRT MatMul, with **`2.03x` smaller binaries** across 13 compiled lanes), beats **SQLite 3.49.1 by `15.44x`** (`BuildDB` WAND retrieval), and beats **Python 3.12 by `16.3x` to `155.6x`** across all 15 categories (`N105`, `#440`).
+- **Measured Performance With `0`-ULP Determinism & Honest Boundaries:** Tuned via `-O 3 --native-cpu` (`#436` inter-procedural `int_range`, `Vec` bounds elision, and `__restrict` hoisting) while preserving `DETMATH` (`-ffp-contract=off -fno-fast-math`), BuildLang matches or beats `gcc -O3 -march=native` and `rustc -C opt-level=3 -C target-cpu=native` on scalar/deterministic kernels (`mandelbrot` `1.03x`/`1.06x`, `spectral_norm` `1.02x` vs gcc, `fannkuch` `1.05x` vs rustc, `detmath_0ulp` `1.05x` vs gcc, plus `1.02x` SPSC lock-free ring and `1.04x` 512-bit SWAR Kanerva SDM in the 15-category suite), emits **`2.0x-2.7x` smaller executables** than `rustc`, beats **stock SQLite 3 by `9.12x-15.44x`** on WAND retrieval and **`1.32x`** on TPC-H columnar OLAP, and runs **`16.3x-155.6x` faster than Python 3.12**. Where bounds-checked `Vec<f64>` loops still trail unchecked raw-pointer C/Rust (`PolyBench` `0.50x-0.80x`, `nbody` `0.24x-0.26x`), we publish the exact numbers in [`reproduce/LATEST_VERIFIED_RESULTS.md`](reproduce/LATEST_VERIFIED_RESULTS.md).
 - **Unified Host + 5-Backend GPU Shader IR (`N106`, `#442`):** One `.bld` source compiles to native CPU and all five GPU shader backends (`SPIR-V` validated by `spirv-val`, `WGSL`, `HLSL`, `GLSL`, and `Apple Metal MSL 3.1`) with compile-time cross-ABI struct layout proofs (`std140`, `std430`, `hlsl_cbuffer`, `metal_packed`), static SSA barrier uniformity verification, and a **`3.88M` invocations/s** bounded-fuel shader VM.
 - **Frontier GPU Precision, Zero-VRAM Sequence Intelligence & Procedural Art:**
-  - **`N97` Fused GPU Ozaki-II RNS-CRT (`#432`):** **`8.29x` faster** and **`120x` more accurate** than native RTX 4090 hardware `FP64`.
+  - **`N97` Fused GPU Ozaki-II RNS-CRT (`#432`):** **`8.29x` faster** and **`120x` lower relative error** than native consumer RTX 4090 hardware `FP64` (consumer Ada Lovelace FP64 runs at `1:64` of FP32 throughput; see [`reproduce/METHODOLOGY_AND_BASELINES.md`](reproduce/METHODOLOGY_AND_BASELINES.md) for datacenter A100/H100 `1:2` FP64 context).
   - **`N104` `HyperSym-SDM Pass 4` (`#441`):** **`1.799` BPB** (`67.94%` top-1, `88.75%` top-5) trained on `10.60 MB` multi-domain code/prose in **`45.2 s` on CPU with `0 MB` VRAM**, beating a `3.28M`-parameter RTX 4090 Causal Transformer (`3.014` BPB).
   - **`N101` + `N107` Multimodal Code Ontology & `Art-into-Code` (`#439`, `#443`):** `465,147` media/text records indexed as typed `bld_code`, plus 1:1 procedural image-to-`.bld` reconstruction (`28.80 dB` PSNR, `27.42x` compression) and `1.06M` px/s clean-room estuary marbling.
 - **Direct 12-Language Transpilation (`port/`) & `192K` funcs/s Binary Lifting (`debuild`):** Deterministic source migration from C, C++, Rust, Python, TypeScript, JavaScript, Go, Zig, Lua, SQL, HLSL/GLSL/WGSL, and Verilog, plus `PE64`/`ELF64`/`Mach-O`/`WASM` binary lifting (`0.556 ms` VM devirtualizer `N93`, lifted *Zero Parades* x86-64 code running **`1.43x` faster** than original machine code).
@@ -118,13 +150,19 @@ Full recipes, flags, and fail-closed diagnostics live in [**docs/MIGRATION-AND-T
 
 ---
 
-## Verified Peer-Comparison Benchmarks (`N97`..`N117` and 15-Category Suite)
+## Verified Peer-Comparison Benchmarks (`N97`..`N123`, PolyBench/CLBG/TPC-H & 15-Category Suite)
 
-Reproduce all 15 cross-language categories locally (`Intel Core i7-13700KF`, 2 warmups + 11 timed runs, `100%` bit-identical `stdout` SHA-256 parity across `BuildLang v2.1.0`, `gcc 13.2 -O3`, `rustc 1.92 -O`, `Node.js v25.2`, `Python 3.12`, and `SQLite 3.49.1`):
+Reproduce both the zero-trust independent standard suite (`PolyBench/C 4.2.1`, `CLBG`, `TPC-H SQL`, `WAND`, `DETMATH`, self-host fixed point, 5-backend shaders) and the 15 cross-language domain categories in pure BuildLang with zero Python:
 
 ```bash
-python benchmarks/categorical_2026_12/run_benchmarks.py
+# Independent zero-trust standard benchmark + self-host + shader suite (0 Python)
+bash reproduce/run_independent.sh
+
+# 15-category cross-language suite runner (100% pure BuildLang, 0 Python)
+buildc benchmarks/categorical_2026_12/run_benchmarks.bld -O 2 -o run_benchmarks && ./run_benchmarks
 ```
+
+See [**`reproduce/LATEST_VERIFIED_RESULTS.md`**](reproduce/LATEST_VERIFIED_RESULTS.md) for the complete uncherry-picked PolyBench/C 4.2.1, CLBG, and TPC-H SQL tables (wins, ties, and losses), and the table below for the 15-category domain suite (`Intel Core i7-13700KF`, `100%` bit-identical `stdout` SHA-256 parity):
 
 | Domain and Category | BuildLang v2.1.0 Result | Peer Baseline | Verified Speedup |
 |---|---|---|---|
@@ -208,7 +246,7 @@ BuildLang (`v2.1.0`) is the deterministic compiler, theorem and certificate veri
 
 ## Verified Scope and Determinism Guarantees
 
-- **2026-12-02 Ground-Truth Anchor:** Self-hosted `BuildLang v2.1.0` (`0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas), `7`-domain `stdlib/domains/` (`N105`, `#440`), Pillar 5 MIR integer UB soundness (`#420`), Pillar 6 CFG linear ownership (`#435`), inter-procedural `int_range` and `--native-cpu` (`#436`), `N93` and `N95` `Debuild` (`#428`, `#430`), `N97` GPU Ozaki-II (`#432`), `N99` Octahedral Impostors (`#434`), `N100` Anti-Cheat (`#437`), `N101` Multimodal Ontology (`#439`), `N104` `HyperSym-SDM Pass 4` (`#441`), `N106` Unified Shader IR and VM (`#442`), `N108` Bio-Cybernetics MPC, `N109` BuildSDK, `N110` Rosetta-Iso, `N112` Universal Content-Addressed AST and Merkle Bus (`#454`), `N113` Quantum 1,024-Qubit Stabilizer and 6D MPS (`#452`), `N114` Omnidomain Polymath, `N116` Multiphysics, `N117` Corpus Ceiling Harness, and `11/11` OSS Gold Standard governance (`CITATION.cff`, `SECURITY.md`, `CODE_OF_CONDUCT.md`).
+- **2026-12-02 Ground-Truth Anchor:** Self-hosted `BuildLang v2.1.0` (`0` open language gaps, `122+` certified omniverse kernels, `274+` built author ideas), `N123` Zero-Trust GitHub-Hosted Independent Reproduction Suite & OIDC Provenance (`reproduce/`, `.github/workflows/independent-reproduction.yml`, `Dockerfile.reproduce`), `7`-domain `stdlib/domains/` (`N105`, `#440`), Pillar 5 MIR integer UB soundness (`#420`), Pillar 6 CFG linear ownership (`#435`), inter-procedural `int_range` and `--native-cpu` (`#436`), `N93` and `N95` `Debuild` (`#428`, `#430`), `N97` GPU Ozaki-II (`#432`), `N99` Octahedral Impostors (`#434`), `N100` Anti-Cheat (`#437`), `N101` Multimodal Ontology (`#439`), `N104` `HyperSym-SDM Pass 4` (`#441`), `N106` Unified Shader IR and VM (`#442`), `N108` Bio-Cybernetics MPC, `N109` BuildSDK, `N110` Rosetta-Iso, `N112` Universal Content-Addressed AST and Merkle Bus (`#454`), `N113` Quantum 1,024-Qubit Stabilizer and 6D MPS (`#452`), `N114` Omnidomain Polymath, `N116` Multiphysics, `N117` Corpus Ceiling Harness, and `11/11` OSS Gold Standard governance (`CITATION.cff`, `SECURITY.md`, `CODE_OF_CONDUCT.md`).
 - **Silicon Budget & Fail-Closed Controls:** MIR rewrite certificates (`buildlang.superopt-cert/v1`), GPU translation-validation proofs (`buildlang.gpu-tv-cert/v1`), `3`-run `build-hash` determinism checks, and `SHA-256` `engine-receipt/1` envelopes verify locally in `O(N)` pass time on a single CPU (`< 2 GB` RAM, `< 60 s` wall clock, zero cloud calls). Legacy historical modules in `universe/CHECK-FAILS.txt` run as explicit counted expected failures with zero skipped tests.
 
 ---

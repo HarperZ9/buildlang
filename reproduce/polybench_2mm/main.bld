@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Standard PolyBench/C 4.2.1 Kernel: 2MM (D := alpha*A*B*C + beta*D)
+// Canonical PolyBench init + kernel_2mm structure, identical to main.c and main.rs.
+
+fn kernel_2mm(ni: i64, nj: i64, nk: i64, nl: i64, alpha: f64, beta: f64,
+              tmp: &mut Vec<f64>, a: &Vec<f64>, b: &Vec<f64>, c: &Vec<f64>, d: &mut Vec<f64>) {
+    let mut i: i64 = 0;
+    while i < ni {
+        let row_t = i * nj;
+        let row_a = i * nk;
+        let mut j: i64 = 0;
+        while j < nj {
+            tmp[row_t + j] = 0.0;
+            j = j + 1;
+        }
+        let mut k: i64 = 0;
+        while k < nk {
+            let aik = alpha * a[row_a + k];
+            let row_b = k * nj;
+            j = 0;
+            while j < nj {
+                tmp[row_t + j] = tmp[row_t + j] + aik * b[row_b + j];
+                j = j + 1;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < ni {
+        let row_d = i * nl;
+        let row_t = i * nj;
+        let mut l: i64 = 0;
+        while l < nl {
+            d[row_d + l] = d[row_d + l] * beta;
+            l = l + 1;
+        }
+        let mut j: i64 = 0;
+        while j < nj {
+            let tij = tmp[row_t + j];
+            let row_c = j * nl;
+            l = 0;
+            while l < nl {
+                d[row_d + l] = d[row_d + l] + tij * c[row_c + l];
+                l = l + 1;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn main() ~ Console {
+    let ni: i64 = 180;
+    let nj: i64 = 190;
+    let nk: i64 = 210;
+    let nl: i64 = 220;
+    let mut tmp: Vec<f64> = Vec::new();
+    let mut a: Vec<f64> = Vec::new();
+    let mut b: Vec<f64> = Vec::new();
+    let mut c: Vec<f64> = Vec::new();
+    let mut d: Vec<f64> = Vec::new();
+
+    let mut i: i64 = 0;
+    while i < ni {
+        let mut k: i64 = 0;
+        while k < nk { a.push(((i * k + 1) % ni) as f64 / (ni as f64)); k = k + 1; }
+        let mut j: i64 = 0;
+        while j < nj { tmp.push(0.0); j = j + 1; }
+        let mut l: i64 = 0;
+        while l < nl { d.push(((i * (l + 2)) % nk) as f64 / (nk as f64)); l = l + 1; }
+        i = i + 1;
+    }
+    let mut k: i64 = 0;
+    while k < nk {
+        let mut j: i64 = 0;
+        while j < nj { b.push(((k * (j + 1)) % nj) as f64 / (nj as f64)); j = j + 1; }
+        k = k + 1;
+    }
+    let mut j: i64 = 0;
+    while j < nj {
+        let mut l: i64 = 0;
+        while l < nl { c.push((((j * (l + 3)) + 1) % nl) as f64 / (nl as f64)); l = l + 1; }
+        j = j + 1;
+    }
+
+    let mut r: i64 = 0;
+    while r < 3 {
+        kernel_2mm(ni, nj, nk, nl, 1.5, 1.2, &mut tmp, &a, &b, &c, &mut d);
+        r = r + 1;
+    }
+
+    let mut sum = 0.0;
+    let total = ni * nl;
+    let mut p: i64 = 0;
+    while p < total { sum = sum + d[p]; p = p + 1; }
+    println!("polybench_2mm {:.6}", sum);
+}

@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Standard PolyBench/C 4.2.1 Kernel: Jacobi-2D (5-point stencil)
+// Canonical PolyBench init + kernel_jacobi_2d structure, identical to main.c and main.rs.
+
+fn kernel_jacobi_2d(n: i64, tsteps: i64, a: &mut Vec<f64>, b: &mut Vec<f64>) {
+    let mut t: i64 = 0;
+    while t < tsteps {
+        let mut i: i64 = 1;
+        while i < n - 1 {
+            let r = i * n;
+            let mut j: i64 = 1;
+            while j < n - 1 {
+                b[r + j] = 0.2 * (a[r + j] + a[r + j - 1] + a[r + j + 1]
+                    + a[r + n + j] + a[r - n + j]);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        i = 1;
+        while i < n - 1 {
+            let r = i * n;
+            let mut j: i64 = 1;
+            while j < n - 1 {
+                a[r + j] = 0.2 * (b[r + j] + b[r + j - 1] + b[r + j + 1]
+                    + b[r + n + j] + b[r - n + j]);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+}
+
+fn main() ~ Console {
+    let n: i64 = 256;
+    let mut a: Vec<f64> = Vec::new();
+    let mut b: Vec<f64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < n {
+        let mut j: i64 = 0;
+        while j < n {
+            a.push(((i * (j + 2) + 2) as f64) / (n as f64));
+            b.push(((i * (j + 3) + 3) as f64) / (n as f64));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    kernel_jacobi_2d(n, 200, &mut a, &mut b);
+    let mut sum = 0.0;
+    let total = n * n;
+    let mut p: i64 = 0;
+    while p < total { sum = sum + a[p]; p = p + 1; }
+    println!("polybench_jacobi_2d {:.6}", sum);
+}

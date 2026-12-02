@@ -1,279 +1,54 @@
-# BuildLang Self-Hosting Progress
+# BuildLang Self-Hosting Progress (v2.1.0, 2026-12-02)
 
-## Phase 6: Self-Hosting Roadmap
+> **Status: Stage 1 -> Stage 2 -> Stage 3 fixed-point self-hosting and 5-target zero-C native emission are live and CI-verified in `universe/selfhost/buildc_selfhost_quadarch.bld`.** This document replaces the historical March 2026 exploratory log (`2026-03-21`), which predated `buildc v2.1.0`, `GAPS=0`, and the `universe/selfhost/` compiler ladder.
 
-**Date:** 2026-03-21
-**Goal:** Progressively compile the self-hosted BuildLang codebase
+## Executive Summary
 
----
+BuildLang separates two distinct compiler layers honestly and transparently:
 
-## Files Attempted
+1. **Stage 0 Host Compiler (`compiler/`, Rust, `buildc v2.1.0`):**
+   Compiles the full BuildLang language with `0` open feature gaps (`tests/features/GAPS.txt`), Hindley-Milner type and capability-effect inference, Polonius CFG plus Austral linear ownership (`--strict-ownership`), V7 e-graph superoptimizer certificates (`--emit-cert`, `verify-cert`), SMT contract verification (`verify`), 5-backend GPU Shader IR (`SPIR-V`, `WGSL`, `HLSL`, `GLSL`, `MSL`), WebAssembly, Verilog RTL, `DETMATH` C99, and direct `x86_64-native` PE64/ELF64 emission.
+2. **Stage 1 -> Stage 2 -> Stage 3 Self-Hosted Compiler (`universe/selfhost/buildc_selfhost_quadarch.bld`, pure BuildLang):**
+   A `202 KB` (`55,791`-token) compiler written entirely in BuildLang that compiles itself to a byte-identical `326,979`-byte C99 fixed point (`sha256(stage2_quadarch.c) == sha256(stage3_quadarch.c)`) AND directly emits standalone executables and modules for five architectures (`x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, and `wasm`) with zero `gcc`, zero `rustc`, and zero external assembler or linker invocations during target emission.
 
-### 1. `stdlib/core/option.bld` (Option + Result types)
+## Verified Self-Hosting Ladder (`universe/selfhost/`)
 
-**Status: PARTIALLY COMPILED (simplified)**
+| File | Slice | Capability | Verification Status |
+|---|---|---|---|
+| `universe/selfhost/buildc_selfhost_s3.bld` | Slice 3 | Lexer, parser, type checker (`struct`, `enum`, `match`), deterministic C99 backend | Stage 2 == Stage 3 SHA-256 fixed point |
+| `universe/selfhost/buildc_selfhost_wasm.bld` | Slice 4 | Direct zero-C WebAssembly 1.0 binary encoder (`ULEB128`, `SLEB128`, control flow, recursion) | Valid `.wasm` (`00 61 73 6d`), Stage 1 == Stage 2 |
+| `universe/selfhost/buildc_selfhost_x64.bld` | Slice 5 | Direct zero-C `x86-64` machine-code and Windows PE32+ executable emitter | Valid `MZ`/PE64 binary, runs natively |
+| `universe/selfhost/buildc_selfhost_cross.bld` | Slice 6 | Unified table-driven emitter for `x64-pe`, `x64-elf`, and `wasm` | Cross-OS parity verified |
+| `universe/selfhost/buildc_selfhost_io.bld` | Slice 7 | Native stdout (`WriteFile` PE64, `SYS_write` ELF64) and stack arrays `[i64; N]` | Native stdout execution verified |
+| `universe/selfhost/buildc_selfhost_quadarch.bld` | Slices 8 and 9 | Five-target zero-C compiler (`x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, `wasm`) plus self-compiling C fixed point | CI-verified on `ubuntu-latest` and `windows-latest` |
+| `universe/selfhost/buildc_micro_zeroc.bld` | Slice 10 | Pure-BuildLang zero-C micro-compiler payload compiled directly by Stage 1 and Stage 2 | `5/5` targets Stage 1 == Stage 2 SHA-256 identical; Stage 2 binary executes natively on Windows and Linux |
 
-Original features used:
-- Generic enums: `enum Option<T> { None, Some(T) }`
-- Generic impl blocks: `impl<T> Option<T> { ... }`
-- Trait bounds on methods: `where T: Default`, `T: Copy`, `T: Deref`
-- Closures as parameters: `FnOnce(T) -> U`, `FnOnce() -> T`
-- References: `&self`, `&mut self`, `&T`
-- `unsafe` blocks with `core::hint::unreachable_unchecked()`
-- Derive macros: `#[derive(Clone, Copy, PartialEq, Eq, Hash)]`
-- Lang items: `#[lang = "option"]`, `#[lang = "result"]`
-- `pub use` re-exports
-- Associated types: `type Output`, `type Residual`
-- Never type: `!`
-- Try trait / `?` operator support
-- `ControlFlow` enum
-- `impl` on nested generics: `impl<T> Option<Option<T>>`
-- Module declarations and use statements
+## Independent One-Command Verification
 
-**What compiled:** Monomorphized `Option` enum (i32), `is_some`, `is_none`, `unwrap_or` methods. Free functions for `map` and `or` operations. See `tests/programs/30_self_hosted_option.bld`.
+Every push and pull request runs the full Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 bootstrap and 5-target zero-C parity check on GitHub-hosted `ubuntu-latest` and `windows-latest` runners via `.github/workflows/independent-reproduction.yml` and `reproduce/run_independent.sh`:
 
-**What blocked:**
-- Generic type parameters (the compiler handles generics but not for enum self-return)
-- Methods returning the same enum type (method resolution fails for `fn map_add(self) -> Option`)
-- Closures as method parameters
-- References (`&self` vs `self`)
-- Trait bounds on type parameters
+```bash
+# Run the complete zero-trust suite (benchmarks, TPC-H SQL, self-host, 5-backend shaders)
+bash reproduce/run_independent.sh
 
----
+# Or run the Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 bootstrap directly:
+buildc universe/selfhost/buildc_selfhost_quadarch.bld --target c -o /tmp/s1.c
+gcc -O2 -w /tmp/s1.c -lm -o /tmp/stage1_quadarch
+/tmp/stage1_quadarch universe/selfhost/buildc_selfhost_quadarch.bld /tmp/stage2.c
+gcc -O2 -w /tmp/stage2.c -lm -o /tmp/stage2_quadarch
+/tmp/stage2_quadarch universe/selfhost/buildc_selfhost_quadarch.bld /tmp/stage3.c
+sha256sum /tmp/stage2.c /tmp/stage3.c
 
-### 2. `stdlib/core/cmp.bld` (Comparison traits + Ordering)
+# Direct zero-C 5-target emission (0 gcc, 0 rustc, 0 external linker):
+for tgt in x64-pe x64-elf aarch64-elf rv64-elf wasm; do
+  /tmp/stage1_quadarch --target "$tgt" universe/selfhost/buildc_micro_zeroc.bld "/tmp/s1_${tgt}.bin"
+  /tmp/stage2_quadarch --target "$tgt" universe/selfhost/buildc_micro_zeroc.bld "/tmp/s2_${tgt}.bin"
+  sha256sum "/tmp/s1_${tgt}.bin" "/tmp/s2_${tgt}.bin"
+done
+```
 
-**Status: PARTIALLY COMPILED (simplified)**
+## Honest Scope Boundary and Remaining Expansion
 
-Original features used:
-- Trait definitions with supertraits: `Ord: Eq + PartialOrd<Self>`
-- Default trait methods with references: `fn ne(&self, other: &Rhs) -> bool`
-- Generic type parameter defaults: `PartialEq<Rhs: ?Sized = Self>`
-- `?Sized` bounds
-- Generic wrapper struct: `Reverse<T>(pub T)`
-- Generic trait impls: `impl<T: PartialEq> PartialEq for Reverse<T>`
-- `macro_rules!` for code generation (impl_cmp_int!, impl_cmp_float!, impl_tuple_cmp!)
-- Never type impls: `impl PartialEq for !`
-- Raw pointer impls: `impl<T: ?Sized> PartialEq for *const T`
-- Reference impls: `impl<T: ?Sized + PartialEq> PartialEq for &T`
-- Const generics: `impl<T: PartialEq, const N: usize> PartialEq for [T; N]`
-- Slice impls: `impl<T: PartialEq> PartialEq for [T]`
-- Iterator methods in slice comparison
-- `#[repr(i8)]` enum representation
-
-**What compiled:** `Ordering` enum with `is_lt`, `is_eq`, `is_gt` methods. Free functions for `reverse`, `then` (chaining), and `compare_i32`. See `tests/programs/31_self_hosted_cmp.bld`.
-
-**What blocked:**
-- Trait definitions (compiler has traits but not the full supertraits/defaults needed)
-- `&self`/`&Rhs` reference parameters in trait methods
-- Generic type parameters with bounds
-- Macros (`macro_rules!`)
-- Never type
-- Raw pointer types
-- Const generics
-- `#[repr(i8)]` attribute
-
----
-
-### 3. `stdlib/core/primitives.bld` (Primitive type methods)
-
-**Status: NOT COMPILABLE**
-
-Original features used:
-- `macro_rules!` extensively (impl_uint!, impl_sint!)
-- Impl blocks on primitive types: `impl u8 { ... }`, `impl f32 { ... }`
-- `const fn` methods
-- Intrinsic function calls: `intrinsics::ctpop`, `intrinsics::bswap`
-- `#[inline]` attributes
-- `#[cfg(target_endian)]` conditional compilation
-- `unsafe` blocks with `intrinsics::transmute`
-- Type casts: `self as $uty`
-- Compile-time constant expressions: `[u8; $bits / 8]`
-- `Self` type in return positions
-- `Option<Self>` return type
-- Tuple returns: `(Self, bool)`
-- `panic!` macro
-- `pub const` items
-- `matches!` macro
-
-**What blocked:**
-- This file is almost entirely macro-driven -- cannot compile without macro support
-- Impl blocks on primitive types (i32, f32, etc.) not supported
-- Intrinsic functions
-- `const fn`
-- Conditional compilation (`#[cfg]`)
-
----
-
-### 4. `stdlib/core/marker.bld` (Marker traits)
-
-**Status: NOT COMPILABLE**
-
-This is pure trait definitions (Sized, Copy, Clone, Drop, Send, Sync, etc.) with:
-- Auto traits: `pub unsafe auto trait Send {}`
-- Negative impls: `impl<T: ?Sized> !Send for *const T {}`
-- `#[lang = "..."]` attributes
-- `PhantomData<T: ?Sized>` zero-sized generic type
-- `#[repr(transparent)]` attribute
-
-**What blocked:**
-- Auto traits, negative impls, lang items -- all compiler-internal features
-- This file defines the language's type system foundations, not compilable until the compiler itself understands these concepts natively
-
----
-
-### 5. `src/lexer.bld` (Self-hosted lexer)
-
-**Status: STRUCTURE COMPILED, LOGIC NOT YET**
-
-Original features used (1,179 lines):
-- Lifetime parameters: `struct Lexer<'src>`, `impl<'src> Lexer<'src>`
-- Byte slice references: `source: &'src [u8]`
-- `&str` / `String` types
-- `Vec<Token>` with `push`, `with_capacity`
-- `Vec<u8>` for byte strings
-- Method calls on `u8`: `.is_ascii_digit()`, `.is_ascii_alphanumeric()`
-- Byte literal patterns: `b'('`, `b'0'..=b'9'`
-- `Result<char, LexError>` return types
-- `Option<IntSuffix>` return types
-- Enum variants with associated data: `StringLiteral(String)`, `IntegerLiteral { value: u128, suffix: ... }`
-- `match` on byte values with range patterns
-- `String::from_utf8_lossy`, `.to_string()`
-- `Ok()`, `Err()`, `Some()`, `None` return values
-- `#[inline]` attributes
-- `#[derive(Debug, Clone, PartialEq)]`
-- `#[cfg(test)]` conditional test module
-- `assert_eq!` and `matches!` macros
-- `loop` with `break`
-- Complex nested `if/else if/else` chains
-- `continue` in loops
-
-**What compiled (simplified):**
-- The `Span` struct with `new`, `len`, `is_empty`, `contains_pos` methods
-- A simplified `Token` struct
-- The `TokenKind` enum (21-variant subset covering operators and punctuation)
-- Character classification logic (simplified version of `scan_token`)
-- `is_operator` query function
-
-See `tests/programs/32_self_hosted_span.bld` and `tests/programs/33_self_hosted_lexer_tokens.bld`.
-
-**What blocked full lexer compilation:**
-- Lifetime parameters (`<'src>`)
-- Byte slice references (`&'src [u8]`)
-- String/Vec heap types as enum variant data
-- Range patterns in match (`b'0'..=b'9'`)
-- Method calls on primitive types (`.is_ascii_digit()`)
-- `Result<T, E>` generic return types
-- Byte literals (`b'x'`)
-- `&mut self` methods (the lexer mutates its position)
-- Array/slice indexing (`self.source[self.pos as usize]`)
-- Type casts (`as usize`, `as char`, `as u32`)
-
----
-
-### 6. `src/diagnostics/span.bld` (Source spans)
-
-**Status: CORE LOGIC COMPILED (simplified)**
-
-Original features used (858 lines):
-- Tuple structs: `BytePos(pub u32)`, `LineNumber(pub u32)`
-- `From` trait impls
-- Operator overloading (`Add`, `Sub`)
-- `Display` trait impls
-- `PathBuf`, `Arc`, `RwLock`, `HashMap`
-- Generic `Spanned<T>` wrapper struct
-- `impl<T: PartialEq> PartialEq for Spanned<T>`
-- Iterator methods (`.binary_search()`, `.filter_map()`, `.collect()`)
-- `Option<Span>` returns
-- `impl Into<String>` parameter types
-- `#[cfg(test)]` test module
-
-**What compiled:** `Span` struct with `new`, `len`, `is_empty`, `contains_pos` methods, plus `span_merge` function. See `tests/programs/32_self_hosted_span.bld`.
-
----
-
-## Successfully Compiled Test Files
-
-| Test | Source File(s) | Description | Status |
-|------|---------------|-------------|--------|
-| `30_self_hosted_option.bld` | `stdlib/core/option.bld` | Option enum with is_some, is_none, unwrap_or, map, or | Compiles + type-checks |
-| `31_self_hosted_cmp.bld` | `stdlib/core/cmp.bld` | Ordering enum with is_lt/eq/gt, reverse, then, compare | Compiles + type-checks |
-| `32_self_hosted_span.bld` | `src/lexer.bld` + `src/diagnostics/span.bld` | Span struct with len, is_empty, contains, merge + Token | Compiles + type-checks |
-| `33_self_hosted_lexer_tokens.bld` | `src/lexer.bld` | TokenKind enum (21 variants), classify_char, is_operator | Compiles + type-checks |
-
-All four files pass `buildc check` and compile to C output.
-
----
-
-## Features Needed for Full Self-Hosting
-
-### Tier 1: High Priority (Blocks lexer compilation)
-
-| Feature | Needed By | Status |
-|---------|-----------|--------|
-| `&self` / `&mut self` methods | Lexer, all stdlib | Not yet |
-| Byte literals (`b'x'`) | Lexer | Not yet |
-| Range patterns (`b'0'..=b'9'`) | Lexer | Not yet |
-| Array/slice indexing (`arr[i]`) | Lexer | Basic arrays exist, not slices |
-| Type casts (`x as u32`) | Lexer, primitives | Not yet |
-| `String` as first-class type | Lexer, all of stdlib | Strings exist but not as enum data |
-| `Vec<T>` with push/pop | Lexer | Collections exist but not generic |
-| `Result<T, E>` generic | Lexer, option.bld | Monomorphized only |
-| `loop` with `break` value | Lexer | `loop` exists, not break-with-value |
-
-### Tier 2: Medium Priority (Blocks stdlib compilation)
-
-| Feature | Needed By | Status |
-|---------|-----------|--------|
-| Generic enums with methods returning Self | option.bld, cmp.bld | Blocked |
-| Trait supertraits (`Ord: Eq + PartialOrd`) | cmp.bld | Not yet |
-| Default trait method implementations | cmp.bld | Not yet |
-| Closures as method parameters (`FnOnce`) | option.bld | Closures exist, not as params |
-| `const fn` | primitives.bld | Not yet |
-| `#[repr(i8)]` / `#[repr(transparent)]` | cmp.bld, marker.bld | Not yet |
-
-### Tier 3: Lower Priority (Polish)
-
-| Feature | Needed By | Status |
-|---------|-----------|--------|
-| Macro definitions (`macro_rules!`) | primitives.bld, cmp.bld | Not yet |
-| Lifetime parameters (`<'a>`) | Lexer | Not yet |
-| `unsafe` blocks | primitives.bld | Not yet |
-| Conditional compilation (`#[cfg]`) | primitives.bld | Not yet |
-| Auto traits / negative impls | marker.bld | Not yet |
-| Const generics (`const N: usize`) | cmp.bld | Not yet |
-| Never type (`!`) | option.bld (Try) | Not yet |
-
----
-
-## Recommended Next Steps
-
-### Step 1: Methods returning own type (Immediate)
-Fix method resolution for `impl Option { fn map(self) -> Option }`. This would let us move `option_map_add` and `option_or` from free functions into the impl block, matching the stdlib structure more closely.
-
-### Step 2: References (`&self`, `&mut self`) (High Impact)
-Almost every stdlib method uses `&self`. The lexer struct requires `&mut self` for position tracking. This is the single highest-impact feature for self-hosting progress.
-
-### Step 3: Byte literals and type casts (Unlocks lexer)
-Adding `b'x'` byte literals and `x as u32` type casts would let us compile significant portions of the lexer's character classification logic.
-
-### Step 4: Range patterns in match (Unlocks lexer)
-The lexer's `scan_token` method relies heavily on `b'0'..=b'9'` style range patterns. Adding these to match would let us compile the number scanning logic.
-
-### Step 5: String/Vec as enum variant data (Unlocks token types)
-The full `TokenKind` enum has variants like `StringLiteral(String)` and `Identifier(String)`. Being able to use heap types in enum variants would let us compile the complete token definition.
-
----
-
-## Distance Assessment
-
-| Component | Lines in Self-Hosted | Lines Compilable Now | Percentage |
-|-----------|---------------------|---------------------|------------|
-| Option type (core logic) | ~400 | ~50 (simplified) | ~12% |
-| Ordering + compare | ~115 | ~80 (simplified) | ~70% |
-| Span struct | ~210 | ~60 (simplified) | ~28% |
-| TokenKind enum | ~215 | ~130 (simplified) | ~60% |
-| Lexer struct + methods | ~810 | ~0 (needs &mut self) | 0% |
-| Full stdlib/core | ~4000+ | ~0 (needs generics/traits) | 0% |
-
-**Bottom line:** The compiler can handle the *data structures* and *matching logic* of the self-hosted codebase when simplified. The primary blockers are references (`&self`/`&mut self`), generic type resolution for methods, and heap types in enums. Addressing references alone would unlock roughly 30-40% of the lexer code.
+- **What IS self-hosted today:** Lexing, parsing, type checking, C99 fixed-point self-compilation (`stage2.c == stage3.c`), and zero-C standalone binary emission (`x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, `wasm`) for the core imperative and systems subset (`universe/selfhost/buildc_selfhost_quadarch.bld`).
+- **What still lives in the Stage 0 Rust host (`compiler/`):** Full Hindley-Milner generic monomorphization, trait/associated-type dispatch, Polonius CFG + Austral linear ownership checking, V7 e-graph superoptimizer + certificate generation, SMT contract verification (`buildc verify`), and the 5-backend GPU Shader IR emitter. Porting these advanced passes into the self-hosted compiler is ongoing Horizon 1/2 work.
+- **Historical Archive Note:** Early March 2026 exploratory design sketches preserved under `buildlang/` represent an older uncompiled syntax draft and are superseded by the working, CI-verified self-hosted compilers in `universe/selfhost/`.

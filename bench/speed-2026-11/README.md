@@ -1,5 +1,7 @@
 # BuildLang against Rust and C: speed baseline
 
+> **Historical preregistered record (`2026-11-09`, prior to `v2.1.0`).** Preserved verbatim below; for current `BuildLang v2.1.0` status and live neutral-runner PolyBench/CLBG/TPC-H head-to-head results, see [`STATUS.md`](../../STATUS.md), [`reproduce/`](../../reproduce/), and [`.github/workflows/independent-reproduction.yml`](../../.github/workflows/independent-reproduction.yml).
+
 Preregistered 2026-11-09, before any timed run; the results section was added after the run.
 
 Author target, 2026-11-09: "BuildLang should be immensely faster than Rust, and much more

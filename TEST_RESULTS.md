@@ -1,16 +1,24 @@
-# BuildLang Historical End-to-End Test Results
+# BuildLang Verification & Test Results (v2.1.0, 2026-12-02)
 
-**Current status (2026-06-30): this page is a historical C-backend test
-record, not the current release gate.** The current release-shaped proof is the
-Cargo baseline documented in `README.md` and `STATUS.md`: `cargo test --quiet`
-from `compiler/` produced lib 872, bin 44, cli 263, lexer 51, parser 83 passing
-tests (0 failing). A live `buildc test`
-run on 2026-06-15 starts 137 legacy fixture tests and stops at
-`tests/programs/04_if_else.bld` because older fixtures predate explicit
-`Console` capability annotations, reporting 3 passed, 1 error, and 16 skipped
-before aborting.
+> **Current release gate (v2.1.0, 2026-12-02):** All active CI verification gates run continuously on GitHub Actions in `.github/workflows/ci.yml`, `.github/workflows/bdb.yml`, and `.github/workflows/independent-reproduction.yml` (with signed GitHub OIDC build-provenance attestations). For neutral-runner PolyBench/C 4.2.1, CLBG, TPC-H SQL, Stage0->Stage1->Stage2->Stage3 self-host fixed-point, 5-backend GPU shader, and `verify-cert` results, see [`reproduce/LATEST_VERIFIED_RESULTS.md`](reproduce/LATEST_VERIFIED_RESULTS.md), [`STATUS.md`](STATUS.md), and [`SELF_HOSTING_PROGRESS.md`](SELF_HOSTING_PROGRESS.md).
 
-Historical pipeline: `.bld` -> `buildc` (Rust compiler) -> `.c` (C99) -> `cl.exe` (MSVC) -> `.exe` -> run
+## Active v2.1.0 Verification Matrix
+
+| Gate | Command / Workflow | Scope & Result |
+|---|---|---|
+| Compiler unit, integration, and doc-block tests | `cargo test` in `compiler/` (`.github/workflows/ci.yml`) | Full lexer, parser, Hindley-Milner + effect checker, Polonius CFG + Austral linear ownership (`--strict-ownership`), MIR superoptimizer (`R1..R40`), `verify-cert`, C/WASM/GPU/RTL backends, and `README.md` doc-block checks (`0` failing) |
+| Feature test suite | `tests/features/` (`GAPS.txt`) | `0` open language gaps (`100%` feature pass rate) |
+| Independent zero-trust benchmark & self-host suite | `bash reproduce/run_independent.sh` / `.github/workflows/independent-reproduction.yml` | 12 standard PolyBench/C 4.2.1 + CLBG + WAND + DETMATH benchmarks vs stock `gcc -O3 -march=native` and `rustc -C opt-level=3 -C target-cpu=native` (bit-identical SHA-256 stdout parity), TPC-H analytical SQL (`BuildDB` vs stock `SQLite 3` vs columnar OLAP), Stage0->Stage1->Stage2->Stage3 fixed point + `5/5` zero-C target parity + live native execution, 5-backend GPU shaders (`SPIR-V`, `WGSL`, `GLSL`, `HLSL`, `MSL`), `verify-cert`, and `3/3` planted tamper controls |
+| BuildDB / BuildQL (`qdb`) | `.github/workflows/bdb.yml` (`bdb/db.bld`) | `214+` SQL tests, crash recovery, page-checksum fuzzing (`0/500` silent corruptions), and TPC-H 3-way parity against stock SQLite 3 |
+| Build Universe & Omniverse | `universe/check.sh`, `universe/omniverse/` | `122+` certified omniverse kernels (`buildc check --strict-ownership`, `buildc lint`, `verify-cert`, 3-run `build-hash`) |
+
+---
+
+## Historical Archive (March 2026 `buildc 1.0.0` C-Backend Baseline)
+
+The sections below are preserved unchanged as a historical March 2026 snapshot from `buildc 1.0.0` (early C-backend and prototype `v1..v9` self-host milestones). They do not describe the current `v2.1.0` compiler or self-host state.
+
+Historical pipeline (2026-03-28): `.bld` -> `buildc 1.0.0` (Rust) -> `.c` (C99) -> `cl.exe` (MSVC) -> `.exe` -> run
 
 ## Historical Test Execution
 

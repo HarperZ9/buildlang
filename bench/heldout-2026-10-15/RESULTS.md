@@ -1,5 +1,7 @@
 # Held-out probe (bench4): results
 
+> **Historical preregistered record (`buildc 1.6.0`, `2026-10-15`).** Preserved verbatim below; for current `BuildLang v2.1.0` status and live neutral-runner head-to-head results, see [`STATUS.md`](../../STATUS.md), [`reproduce/`](../../reproduce/), and [`.github/workflows/independent-reproduction.yml`](../../.github/workflows/independent-reproduction.yml).
+
 Preregistration: `PREREG.md`. Every frozen file is hashed in `MANIFEST.sha256`
 (SHA-256 of the manifest: 6f9de2cdc162c60d2f86e029c969fbd1070c2f5189ec13cbb58bca15fc322f14),
 committed as buildlang commit 3fb9704 on branch

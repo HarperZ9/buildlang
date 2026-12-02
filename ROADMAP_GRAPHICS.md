@@ -1,11 +1,7 @@
 # BuildLang Graphics Roadmap
 
-> Current status (2026-06-15): historical planning record, superseded by
-> `docs/COMPILER_WIND_DOWN_ASSESSMENT_2026-06-15.md`. Do not treat the March
-> 2026 counts, GPU-demo claims, or SPIR-V validation bullets below as the
-> current release gate. The current product anchor is C backend execution,
-> HLSL/GLSL shader-source output, semantic receipts, and multi-target backend
-> preservation.
+> **Historical planning record (March-June 2026). Superseded by `BuildLang v2.1.0` (`2026-12-02`).**
+> Active GPU shader compilation now ships as the unified 5-backend Host+GPU Shader IR (`SPIR-V` verified by `spirv-val`, `WGSL`, `HLSL`, `GLSL`, and `Apple Metal MSL 3.1`) with `--emit-gpu-cert` / `verify-cert` and neutral CI verification. See `STATUS.md`, `ARCHITECTURE.md`, `compiler/src/codegen/backend/STATUS.md`, `reproduce/`, and `.github/workflows/independent-reproduction.yml`.
 
 **Goal: The language elite graphics programmers choose over C++ and HLSL.**
 

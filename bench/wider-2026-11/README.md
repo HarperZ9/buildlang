@@ -1,5 +1,7 @@
 # Wider benchmark set: BuildLang against Rust and C
 
+> **Historical preregistered record (`buildc 1.13.0`, `2026-11-09`).** Preserved verbatim below; for current `BuildLang v2.1.0` status and live neutral-runner PolyBench/CLBG/TPC-H head-to-head results, see [`STATUS.md`](../../STATUS.md), [`reproduce/`](../../reproduce/), and [`.github/workflows/independent-reproduction.yml`](../../.github/workflows/independent-reproduction.yml).
+
 Four more Benchmarks Game kernels, single thread, the same algorithm and operation order in each
 language. The predictions in `PREDICTIONS.md` were written before any timed run.
 

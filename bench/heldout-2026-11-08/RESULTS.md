@@ -1,5 +1,7 @@
 # bench5 results (M3 probe, 2026-11-08)
 
+> **Historical preregistered record (`buildc 1.11.0`, `2026-11-08`).** Preserved verbatim below; for current `BuildLang v2.1.0` status and live neutral-runner head-to-head results, see [`STATUS.md`](../../STATUS.md), [`reproduce/`](../../reproduce/), and [`.github/workflows/independent-reproduction.yml`](../../.github/workflows/independent-reproduction.yml).
+
 Graded on 2026-11-09 with `grade.py` against `buildlang` 1.11.0 installed from crates.io
 (`cargo install --version 1.11.0 --locked`, `BUILDLANG_STDLIB` unset). Sealed before generation:
 manifest sha256 `4c3762c4ae92d3864c0ffadf835f0fbdb62e16d4045680a55911bbebd4e06b64`, commitment

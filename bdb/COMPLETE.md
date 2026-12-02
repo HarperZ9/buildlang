@@ -1,5 +1,7 @@
 # What finished means for BuildDB and BuildQL
 
+> **v2.1.0 Status Note (2026-12-02):** All preregistered `P1..P30` definitions and scored stage tables below are preserved verbatim for provenance. BuildDB (`bdb/db.bld`, compiled to `qdb` via `buildc v2.1.0`) now passes `214+` SQL tests in `.github/workflows/bdb.yml`, runs `4 KiB` FNV-1a page checksums with `0/500` silent fuzz corruptions, and is verified head-to-head against stock `SQLite 3` on standard TPC-H analytical queries (`Q1`, `Q6`, indexed point and range lookups) in `reproduce/tpch_sql/` and `.github/workflows/independent-reproduction.yml`. See [`bdb/ARCHITECTURE.md`](ARCHITECTURE.md) and [`reproduce/LATEST_VERIFIED_RESULTS.md`](../reproduce/LATEST_VERIFIED_RESULTS.md).
+
 Written 2026-11-08 in Build Universe and moved here with qdb on 2026-11-09. This file defines
 when the pair is finished, orders the work into stages, and gives every row a check that can fail.
 

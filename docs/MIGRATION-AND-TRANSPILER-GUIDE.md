@@ -203,8 +203,11 @@ All 15 categorical lanes (`N105`, `#440`, `benchmarks/categorical_2026_12/`) wer
 ### Reproducible Benchmark Commands
 
 ```bash
-# Run the complete 15-category cross-language benchmark suite and regenerate RESULTS.json
-python benchmarks/categorical_2026_12/run_benchmarks.py
+# Run the complete zero-trust independent verification suite (PolyBench 4.2.1, CLBG, TPC-H, self-host, shaders)
+bash reproduce/run_independent.sh
+
+# Run the pure BuildLang 15-category cross-language benchmark harness (zero Python)
+buildc benchmarks/categorical_2026_12/run_benchmarks.bld -O 2 -o run_benchmarks && ./run_benchmarks buildc 11 linux
 
 # Run individual frontier omniverse benchmarks natively
 buildc universe/omniverse/ozaki2_fused_rns_crt_gpu_n97.bld -O 3 --native-cpu -o ozaki_n97
