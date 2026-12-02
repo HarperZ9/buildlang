@@ -8856,13 +8856,11 @@ fn compile_program_to_exe_with(
             eprintln!("Error: MIR module unavailable for --strict-ownership verification");
             return Err(1);
         };
-        let manifest =
-            buildlang::codegen::audit_mir_ownership_safety(mir, &file.to_string_lossy()).map_err(
-                |err| {
-                    eprintln!("Error: {err}");
-                    1
-                },
-            )?;
+        let manifest = buildlang::codegen::audit_mir_ownership_safety(mir, &file.to_string_lossy())
+            .map_err(|err| {
+                eprintln!("Error: {err}");
+                1
+            })?;
         if !manifest.passed {
             for v in &manifest.violations {
                 eprintln!(
