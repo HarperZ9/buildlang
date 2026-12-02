@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// BuildLang 2.0.0 Standard Library Module: bio_cyber_robotics
+// Unified deterministic biophysics, multi-timescale behavioral neurobiology,
+// variational active inference, Ashby ultrastable cybernetics, and embodied
+// Hill-muscle articulated robotics primitives (N108 + PHY-061 + PHY-076).
+//
+// Zero external libm drift: all exponential, logarithmic, trigonometric, and
+// fractional-power operators execute pure IEEE-754 polynomial and Newton-Raphson
+// evaluation under DETMATH (-ffp-contract=off -fno-fast-math) for 0-ULP parity.
+
+// ---------------------------------------------------------------------------
+// 0. Deterministic 0-ULP Biophysical Math Primitives (DETMATH)
+// ---------------------------------------------------------------------------
+
+fn bcr_abs(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn bcr_max(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+fn bcr_min(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+fn bcr_clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+fn bcr_is_nan(x: f64) -> i64 {
+    if x != x { 1 } else { 0 }
+}
+
+// Deterministic exp(x) via ln(2) range reduction + degree-7 Horner series.
+fn bcr_exp(x: f64) -> f64 {
+    let xc: f64 = bcr_clamp(x, -40.0, 40.0);
+    let ln2: f64 = 0.69314718055994530942;
+    let inv_ln2: f64 = 1.44269504088896340736;
+    let scaled: f64 = xc * inv_ln2;
+    let k: i64 = if scaled >= 0.0 {
+        (scaled + 0.5) as i64
+    } else {
+        (scaled - 0.5) as i64
+    };
+    let r: f64 = xc - (k as f64) * ln2;
+    let c7: f64 = 1.0 / 5040.0;
+    let c6: f64 = 1.0 / 720.0;
+    let c5: f64 = 1.0 / 120.0;
+    let c4: f64 = 1.0 / 24.0;
+    let c3: f64 = 1.0 / 6.0;
+    let c2: f64 = 0.5;
+    let mut poly: f64 = c6 + r * c7;
+    poly = c5 + r * poly;
+    poly = c4 + r * poly;
+    poly = c3 + r * poly;
+    poly = c2 + r * poly;
+    poly = 1.0 + r * poly;
+    let er: f64 = 1.0 + r * poly;
+
+    let mut pow2k: f64 = 1.0;
+    if k > 0 {
+        let mut i: i64 = 0;
+        while i < k {
+            pow2k = pow2k * 2.0;
+            i = i + 1;
+        }
+    } else if k < 0 {
+        let nk: i64 = -k;
+        let mut i: i64 = 0;
+        while i < nk {
+            pow2k = pow2k * 0.5;
+            i = i + 1;
+        }
+    }
+    er * pow2k
+}
+
+// Deterministic natural logarithm ln(x) for x > 0 via binary normalization + artanh series.
+fn bcr_ln(x: f64) -> f64 {
+    if x <= 0.0 {
+        return -1.0e30;
+    }
+    let mut m: f64 = x;
+    let mut e: i64 = 0;
+    let sqrt2: f64 = 1.41421356237309504880;
+    let inv_sqrt2: f64 = 0.70710678118654752440;
+    while m > sqrt2 {
+        m = m * 0.5;
+        e = e + 1;
+    }
+    while m < inv_sqrt2 {
+        m = m * 2.0;
+        e = e - 1;
+    }
+    let u: f64 = (m - 1.0) / (m + 1.0);
+    let u2: f64 = u * u;
+    let mut s: f64 = (1.0 / 11.0) + u2 * (1.0 / 13.0);
+    s = (1.0 / 9.0) + u2 * s;
+    s = (1.0 / 7.0) + u2 * s;
+    s = (1.0 / 5.0) + u2 * s;
+    s = (1.0 / 3.0) + u2 * s;
+    s = 1.0 + u2 * s;
+    2.0 * u * s + (e as f64) * 0.69314718055994530942
+}
+
+// Deterministic sqrt(x) via binary exponent scaling + 8 Newton-Raphson iterations.
+fn bcr_sqrt(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut m: f64 = x;
+    let mut scale: f64 = 1.0;
+    while m > 4.0 {
+        m = m * 0.25;
+        scale = scale * 2.0;
+    }
+    while m < 0.25 {
+        m = m * 4.0;
+        scale = scale * 0.5;
+    }
+    let mut g: f64 = 0.5 * (1.0 + m);
+    let mut i: i64 = 0;
+    while i < 8 {
+        g = 0.5 * (g + m / g);
+        i = i + 1;
+    }
+    g * scale
+}
+
+// Deterministic cube root cbrt(x) for x >= 0 via octave scaling + 10 Newton steps.
+fn bcr_cbrt_pos(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut m: f64 = x;
+    let mut scale: f64 = 1.0;
+    while m > 8.0 {
+        m = m * 0.125;
+        scale = scale * 2.0;
+    }
+    while m < 0.125 {
+        m = m * 8.0;
+        scale = scale * 0.5;
+    }
+    let mut g: f64 = 0.35 + 0.65 * m;
+    let mut i: i64 = 0;
+    while i < 10 {
+        g = (2.0 * g + m / (g * g)) / 3.0;
+        i = i + 1;
+    }
+    g * scale
+}
+
+// Allometric surface-to-volume power M^(2/3) = (cbrt(M))^2 (Bertalanffy PHY-061).
+fn bcr_pow23(mass: f64) -> f64 {
+    let c: f64 = bcr_cbrt_pos(mass);
+    c * c
+}
+
+fn bcr_wrap_pi(x: f64) -> f64 {
+    let pi_c: f64 = 3.14159265358979323846;
+    let two_pi: f64 = 6.28318530717958647692;
+    let mut y: f64 = x;
+    while y > pi_c {
+        y = y - two_pi;
+    }
+    while y < -pi_c {
+        y = y + two_pi;
+    }
+    y
+}
+
+fn bcr_sin_poly(y: f64) -> f64 {
+    let y2: f64 = y * y;
+    let t7: f64 = 1.6059043836821613e-10 - y2 * 7.647163731819816e-13;
+    let t6: f64 = 2.505210838544172e-8 - y2 * t7;
+    let t5: f64 = 2.7557319223985893e-6 - y2 * t6;
+    let t4: f64 = 1.984126984126984e-4 - y2 * t5;
+    let t3: f64 = 8.333333333333333e-3 - y2 * t4;
+    let t2: f64 = 1.6666666666666666e-1 - y2 * t3;
+    y * (1.0 - y2 * t2)
+}
+
+fn bcr_cos_poly(y: f64) -> f64 {
+    let y2: f64 = y * y;
+    let t7: f64 = 2.08767569878681e-9 - y2 * 1.1470745597729725e-11;
+    let t6: f64 = 2.7557319223985893e-7 - y2 * t7;
+    let t5: f64 = 2.48015873015873e-5 - y2 * t6;
+    let t4: f64 = 1.388888888888889e-3 - y2 * t5;
+    let t3: f64 = 4.1666666666666664e-2 - y2 * t4;
+    let t2: f64 = 0.5 - y2 * t3;
+    1.0 - y2 * t2
+}
+
+fn bcr_sin(x: f64) -> f64 {
+    let pi_c: f64 = 3.14159265358979323846;
+    let half_pi: f64 = 1.57079632679489661923;
+    let q_pi: f64 = 0.78539816339744830962;
+    let mut y: f64 = bcr_wrap_pi(x);
+    let mut sign: f64 = 1.0;
+    if y < 0.0 {
+        y = -y;
+        sign = -1.0;
+    }
+    if y > half_pi {
+        y = pi_c - y;
+    }
+    if y <= q_pi {
+        sign * bcr_sin_poly(y)
+    } else {
+        sign * bcr_cos_poly(half_pi - y)
+    }
+}
+
+fn bcr_cos(x: f64) -> f64 {
+    let pi_c: f64 = 3.14159265358979323846;
+    let half_pi: f64 = 1.57079632679489661923;
+    let q_pi: f64 = 0.78539816339744830962;
+    let mut y: f64 = bcr_abs(bcr_wrap_pi(x));
+    let mut sign: f64 = 1.0;
+    if y > half_pi {
+        y = pi_c - y;
+        sign = -1.0;
+    }
+    if y <= q_pi {
+        sign * bcr_cos_poly(y)
+    } else {
+        sign * bcr_sin_poly(half_pi - y)
+    }
+}
+
+fn bcr_sigmoid(x: f64) -> f64 {
+    1.0 / (1.0 + bcr_exp(-x))
+}
+
+// Quantize f64 state into signed Q24 integer for cross-language FNV-1a trajectory hashing.
+fn bcr_quantize_q24(x: f64) -> i64 {
+    let scaled: f64 = bcr_clamp(x, -1.0e8, 1.0e8) * 16777216.0;
+    if scaled >= 0.0 {
+        (scaled + 0.5) as i64
+    } else {
+        (scaled - 0.5) as i64
+    }
+}
+
+// Overflow-safe 62-bit deterministic two-lane FNV-1a mixer portable across i64 / C int64_t / Python.
+fn bcr_mix_hash62(h: i64, v_q24: i64) -> i64 {
+    let mask31: i64 = 2147483647;
+    let lo: i64 = h & mask31;
+    let hi: i64 = (h >> 31) & mask31;
+    let v_lo: i64 = v_q24 & mask31;
+    let v_hi: i64 = (v_q24 >> 31) & mask31;
+    let n_lo: i64 = (((lo ^ v_lo) * 16777619) + 2166136261 + hi) & mask31;
+    let n_hi: i64 = (((hi ^ v_hi ^ n_lo) * 16777619) + 84696351) & mask31;
+    (n_hi << 31) | n_lo
+}
+
+// ---------------------------------------------------------------------------
+// 1. Layer 1: Levin Bioelectric Morphogenesis + Bertalanffy Open-System Flux
+// ---------------------------------------------------------------------------
+
+// Ludwig von Bertalanffy open-system metabolic growth & upkeep law (PHY-061):
+//   dM/dt = eta * M^(2/3) - kappa * M
+fn bertalanffy_metabolic_flux(mass: f64, eta: f64, kappa: f64) -> f64 {
+    eta * bcr_pow23(mass) - kappa * mass
+}
+
+// Michael Levin voltage-gated gap-junction intercellular current:
+//   I_gj = G_ij * (V_i - V_j) / (1 + exp((|V_i - V_j| - V_0) / V_width))
+// Note: returns current flowing from cell j into cell i when passed (g_ij, v_j, v_i, ...),
+// or outward current from i to j when passed (g_ij, v_i, v_j, ...).
+fn levin_gap_junction_current(g_ij: f64, v_i: f64, v_j: f64, v_0: f64, v_width: f64) -> f64 {
+    let dv: f64 = v_i - v_j;
+    let abs_dv: f64 = bcr_abs(dv);
+    let gate: f64 = 1.0 + bcr_exp((abs_dv - v_0) / v_width);
+    (g_ij * dv) / gate
+}
+
+// Voltage-gated polarizing (K+-like) and depolarizing (Na+/Ca2+-like) ion channel current.
+fn levin_ion_channel_current(
+    v_i: f64,
+    g_pol: f64,
+    g_dep: f64,
+    e_pol: f64,
+    e_dep: f64,
+    v_th: f64,
+    v_slope: f64
+) -> f64 {
+    let open_dep: f64 = 1.0 / (1.0 + bcr_exp(-(v_i - v_th) / v_slope));
+    let open_pol: f64 = 1.0 / (1.0 + bcr_exp((v_i - v_th) / v_slope));
+    let i_pol: f64 = g_pol * open_pol * (v_i - e_pol);
+    let i_dep: f64 = g_dep * open_dep * (v_i - e_dep);
+    -(i_pol + i_dep)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Layer 2: Sapolsky 4-Timescale Neurobiology & Environment-Attribution
+// ---------------------------------------------------------------------------
+
+// PFC top-down regulatory gain modulated by mesolimbic dopamine facilitation
+// and HPA glucocorticoid (cortisol) GR saturation impairment.
+fn sapolsky_topdown_gain(cortisol: f64, dopamine: f64, g0: f64, c_crit: f64) -> f64 {
+    let da_term: f64 = 1.0 + 0.45 * bcr_clamp(dopamine, 0.0, 2.0)
+        - 0.12 * bcr_clamp(dopamine - 1.2, 0.0, 2.0) * bcr_clamp(dopamine - 1.2, 0.0, 2.0);
+    let c_ratio: f64 = cortisol / c_crit;
+    let gr_impairment: f64 = 1.0 + c_ratio * c_ratio;
+    (g0 * da_term) / gr_impairment
+}
+
+// tau_1 (ms): Prefrontal Cortex (PFC) executive inhibition rate.
+fn sapolsky_pfc_deriv(
+    e_pfc: f64,
+    e_bla: f64,
+    g_top: f64,
+    ctx_drive: f64,
+    w_bp: f64,
+    tau_1: f64
+) -> f64 {
+    let net_in: f64 = 2.2 * (g_top * ctx_drive - w_bp * e_bla - 0.10);
+    let target: f64 = 0.12 + 0.78 * bcr_sigmoid(net_in);
+    (-e_pfc + target) / tau_1
+}
+
+// tau_1 (ms): Basolateral Amygdala (BLA) salience/defensive rate driven by threat + prediction error.
+fn sapolsky_bla_deriv(
+    e_bla: f64,
+    e_pfc: f64,
+    g_top: f64,
+    threat_drive: f64,
+    pe_spike: f64,
+    w_pb: f64,
+    tau_1: f64
+) -> f64 {
+    let net_in: f64 = 2.4 * (1.15 * threat_drive + 0.60 * pe_spike - g_top * w_pb * e_pfc - 0.18);
+    let target: f64 = 0.14 + 0.78 * bcr_sigmoid(net_in);
+    (-e_bla + target) / tau_1
+}
+
+// tau_2 (min-hr): HPA-axis glucocorticoid (cortisol) dynamics with NR3C1 negative feedback.
+fn sapolsky_hpa_cortisol_deriv(
+    cortisol: f64,
+    e_bla: f64,
+    nr3c1_meth: f64,
+    env_punitive: f64,
+    tau_2: f64
+) -> f64 {
+    let crh_drive: f64 = 0.85 * e_bla + 0.55 * env_punitive;
+    let gr_sensitivity: f64 = bcr_clamp(1.0 - 0.72 * nr3c1_meth, 0.15, 1.0);
+    let neg_feedback: f64 = 0.95 * gr_sensitivity * cortisol;
+    (crh_drive - neg_feedback) / tau_2
+}
+
+// tau_3 (days-yr): Epigenetic NR3C1 promoter methylation tracking sustained glucocorticoid excess,
+// reversible under sustained reseating relief-valve conditions.
+fn sapolsky_nr3c1_meth_deriv(
+    nr3c1_meth: f64,
+    cortisol: f64,
+    c_safe: f64,
+    env_relief: f64,
+    tau_3: f64
+) -> f64 {
+    let excess_c: f64 = bcr_max(0.0, cortisol - c_safe);
+    let meth_up: f64 = 0.55 * excess_c * (1.0 - nr3c1_meth);
+    let demeth_down: f64 = (0.06 + 0.14 * env_relief) * nr3c1_meth;
+    (meth_up - demeth_down) / tau_3
+}
+
+// Cumulative allostatic load L_allostatic integrating endocrine wear and BLA/PFC imbalance.
+fn sapolsky_allostatic_deriv(
+    allostatic: f64,
+    cortisol: f64,
+    c_basal: f64,
+    e_bla: f64,
+    e_pfc: f64,
+    env_relief: f64
+) -> f64 {
+    let c_wear: f64 = 0.42 * bcr_max(0.0, cortisol - c_basal);
+    let neural_wear: f64 = 0.55 * bcr_max(0.0, e_bla - e_pfc);
+    let recovery: f64 = (0.05 + 0.06 * env_relief) * allostatic;
+    c_wear + neural_wear - recovery
+}
+
+// ---------------------------------------------------------------------------
+// 3. Layer 3: Wiener-Ashby Cybernetics & Friston Variational Active Inference
+// ---------------------------------------------------------------------------
+
+// Karl Friston Variational Free Energy (VFE) over Markov Blanket sensory & prior errors:
+//   F = 0.5 * pi_s * eps_s^2 + 0.5 * pi_p * eps_p^2 - 0.5 * ln(pi_s * pi_p)
+fn friston_vfe(eps_s: f64, eps_p: f64, pi_s: f64, pi_p: f64) -> f64 {
+    0.5 * pi_s * eps_s * eps_s + 0.5 * pi_p * eps_p * eps_p - 0.5 * bcr_ln(pi_s * pi_p)
+}
+
+// Predictive-coding internal state update: dmu/dt = D*mu - dF/dmu
+// With generative map g(mu) (slope dg_dmu), eps_s = s - g(mu), eps_p = mu - mu_prior:
+//   -dF/dmu = pi_s * eps_s * dg_dmu - pi_p * eps_p
+fn friston_belief_deriv(
+    mu: f64,
+    d_drift: f64,
+    eps_s: f64,
+    eps_p: f64,
+    pi_s: f64,
+    pi_p: f64,
+    dg_dmu: f64
+) -> f64 {
+    d_drift * mu + pi_s * eps_s * dg_dmu - pi_p * eps_p
+}
+
+// Active inference motor reflex: da/dt = -dF/da = -pi_s * eps_s * (ds/da) - k_damp * a
+fn friston_active_reflex_deriv(
+    eps_s: f64,
+    pi_s: f64,
+    ds_da: f64,
+    k_damp_a: f64,
+    act_a: f64
+) -> f64 {
+    -pi_s * eps_s * ds_da - k_damp_a * act_a
+}
+
+// W. Ross Ashby Ultrastable Homeostat candidate Lyapunov energy over essential variables.
+fn ashby_lyapunov_energy(eps_pitch: f64, dq_pitch: f64, eps_z: f64, dq_z: f64) -> f64 {
+    0.5 * (2.5 * eps_pitch * eps_pitch + 0.45 * dq_pitch * dq_pitch
+        + 3.0 * eps_z * eps_z + 0.35 * dq_z * dq_z)
+}
+
+// Ashby uniselector step-table reconfiguring feedback polarity and reserve gain on viability breach.
+fn ashby_uniselector_gain(step_idx: i64) -> f64 {
+    let idx: i64 = step_idx & 3;
+    if idx == 0 {
+        1.0
+    } else if idx == 1 {
+        -1.0
+    } else if idx == 2 {
+        1.38
+    } else {
+        -1.38
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Layer 4: Hill-Type Muscle-Tendon + PHY-076 Staged Sensorimotor Robotics
+// ---------------------------------------------------------------------------
+
+// Hill active force-length Gaussian relationship centered at optimal sarcomere length l_norm = 1.0.
+fn hill_force_length(l_norm: f64) -> f64 {
+    let dl: f64 = (l_norm - 1.0) / 0.28;
+    bcr_exp(-(dl * dl))
+}
+
+// Hill concentric/eccentric force-velocity relationship (v_norm > 0 = shortening).
+fn hill_force_velocity(v_norm: f64) -> f64 {
+    let vc: f64 = bcr_clamp(v_norm, -1.0, 1.0);
+    if vc >= 0.0 {
+        (1.0 - vc) / (1.0 + 2.5 * vc)
+    } else {
+        1.45 - 0.45 * (1.0 + vc) / (1.0 - 3.0 * vc)
+    }
+}
+
+// Parallel passive elastic connective-tissue force for stretched muscle fibers (l_norm > 1.0).
+fn hill_passive_elastic(l_norm: f64) -> f64 {
+    if l_norm <= 1.0 {
+        0.0
+    } else {
+        let stretch: f64 = bcr_min(l_norm - 1.0, 0.55);
+        1.85 * stretch * stretch
+    }
+}
+
+// Total Hill-type muscle-tendon actuator force (N).
+fn hill_muscle_tension(u_act: f64, l_norm: f64, v_norm: f64, f_max: f64) -> f64 {
+    let act: f64 = bcr_clamp(u_act, 0.0, 1.0);
+    let f_active: f64 = act * hill_force_length(l_norm) * hill_force_velocity(v_norm);
+    let f_passive: f64 = hill_passive_elastic(l_norm);
+    f_max * (f_active + f_passive)
+}
+
+// PHY-076 staged developmental reflex-prior schedule:
+// staged_mode == 1 decays postural reflex scaffold smoothly across 3 developmental stages;
+// staged_mode == 0 (flat monolithic) provides zero staged reflex scaffolding.
+fn phy076_reflex_weight(stage_progress: f64, staged_mode: i64) -> f64 {
+    if staged_mode == 0 {
+        return 0.0;
+    }
+    let p: f64 = bcr_clamp(stage_progress, 0.0, 1.0);
+    if p < 0.3333333333333333 {
+        0.65 - 1.20 * p
+    } else if p < 0.6666666666666666 {
+        0.25 - 0.60 * (p - 0.3333333333333333)
+    } else {
+        bcr_max(0.0, 0.05 - 0.15 * (p - 0.6666666666666666))
+    }
+}
+
+// PHY-076 sensory resolution curriculum (coarse-to-fine precision gain).
+fn phy076_sensory_clarity(stage_progress: f64, staged_mode: i64) -> f64 {
+    if staged_mode == 0 {
+        return 1.0;
+    }
+    let p: f64 = bcr_clamp(stage_progress, 0.0, 1.0);
+    0.45 + 0.55 * p
+}
