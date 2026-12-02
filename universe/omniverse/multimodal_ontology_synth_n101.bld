@@ -42,7 +42,7 @@ struct SynthesisBridgeDescriptor {
 
 fn abs64(x: i64) -> i64 {
     if x < 0 {
-        return 0 - x;
+        return 0-x;
     }
     return x;
 }
@@ -63,7 +63,7 @@ fn popcount32(v: i64) -> i64 {
     let mut x: i64 = v & 4294967295;
     let mut c: i64 = 0;
     while x != 0 {
-        x = x & (x - 1);
+        x = x & (x-1);
         c = c + 1;
     }
     return c;
@@ -76,7 +76,7 @@ fn popcount32(v: i64) -> i64 {
 // Pure-integer 64-bit perceptual dHash similarity in Q16 [0..65536].
 fn dhash_similarity_q16(a_hi: i64, a_lo: i64, b_hi: i64, b_lo: i64) -> i64 {
     let dist: i64 = popcount32(a_hi ^ b_hi) + popcount32(a_lo ^ b_lo);
-    let sim_bits: i64 = 64 - dist;
+    let sim_bits: i64 = 64-dist;
     if sim_bits <= 0 {
         return 0;
     }
@@ -88,11 +88,11 @@ fn oklab_similarity_q16(
     l1: i64, a1: i64, b1: i64,
     l2: i64, a2: i64, b2: i64
 ) -> i64 {
-    let dl: i64 = abs64(l1 - l2);
-    let da: i64 = abs64(a1 - a2);
-    let db: i64 = abs64(b1 - b2);
+    let dl: i64 = abs64(l1-l2);
+    let da: i64 = abs64(a1-a2);
+    let db: i64 = abs64(b1-b2);
     let manhattan: i64 = dl + da + db;
-    let sim: i64 = 65536 - (manhattan / 2);
+    let sim: i64 = 65536-(manhattan / 2);
     return clamp_q16(sim, 0, 65536);
 }
 
@@ -101,18 +101,18 @@ fn oklab_similarity_q16(
 // and visual edge density to high-band harmonic brightness.
 fn visual_acoustic_resonance_q16(img: ImageDescriptor, aud: AudioDescriptor) -> i64 {
     let vis_warmth: i64 = clamp_q16(32768 + img.oklab_a_q16 + img.oklab_b_q16, 0, 65536);
-    let warmth_gap: i64 = abs64(vis_warmth - aud.warmth_q16);
-    let bright_gap: i64 = abs64(img.edge_q16 - aud.band_high_q16);
+    let warmth_gap: i64 = abs64(vis_warmth-aud.warmth_q16);
+    let bright_gap: i64 = abs64(img.edge_q16-aud.band_high_q16);
     let penalty: i64 = (warmth_gap * 2 + bright_gap) / 3;
-    return clamp_q16(65536 - penalty, 0, 65536);
+    return clamp_q16(65536-penalty, 0, 65536);
 }
 
 // Cross-modal video-to-audio cadence resonance in Q16 [0..65536]:
 // Maps video optical motion to acoustic RMS energy + mid-band rhythmic punch.
 fn video_audio_cadence_q16(vid: VideoDescriptor, aud: AudioDescriptor) -> i64 {
     let audio_energy: i64 = (aud.rms_q16 + aud.band_mid_q16) / 2;
-    let gap: i64 = abs64(vid.motion_q16 - audio_energy);
-    return clamp_q16(65536 - gap, 0, 65536);
+    let gap: i64 = abs64(vid.motion_q16-audio_energy);
+    return clamp_q16(65536-gap, 0, 65536);
 }
 
 // ============================================================================
@@ -132,7 +132,7 @@ fn log2_q16(x: i64) -> i64 {
         k = k + 1;
     }
     let pow2k: i64 = 1 << k;
-    let rem: i64 = x - pow2k;
+    let rem: i64 = x-pow2k;
     let frac: i64 = (rem * 65536) / pow2k;
     return (k * 65536) + frac;
 }
@@ -149,8 +149,8 @@ fn compute_npmi_q16(shared: i64, cnt_x: i64, cnt_y: i64, total_n: i64) -> i64 {
     let l_n: i64 = log2_q16(total_n);
     let l_x: i64 = log2_q16(cnt_x);
     let l_y: i64 = log2_q16(cnt_y);
-    let pmi_q16: i64 = (l_shared + l_n) - (l_x + l_y);
-    let h_xy_q16: i64 = l_n - l_shared;
+    let pmi_q16: i64 = (l_shared + l_n)-(l_x + l_y);
+    let h_xy_q16: i64 = l_n-l_shared;
     if h_xy_q16 <= 0 {
         return 65536;
     }
