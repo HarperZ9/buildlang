@@ -299,6 +299,14 @@ enum Commands {
         /// Emit a canonical MIR integer soundness manifest JSON to stdout (schema buildlang.arith-audit/v1)
         #[arg(long = "arith-manifest-json")]
         arith_manifest_json: bool,
+
+        /// Enforce Pillar 6 compile-time CFG ownership, escape, borrow-aliasing, and strict-linear verification
+        #[arg(long = "strict-ownership")]
+        strict_ownership: bool,
+
+        /// Emit a canonical MIR ownership safety manifest JSON to stdout (schema buildlang.ownership-audit/v1)
+        #[arg(long = "ownership-manifest-json")]
+        ownership_manifest_json: bool,
     },
 
     /// Check every .bld file under a directory in parallel
@@ -372,6 +380,10 @@ enum Commands {
         /// `strict-bit-exact` (default) or `bounded-ulp`
         #[arg(long, default_value = "strict-bit-exact", value_parser = ["strict-bit-exact", "bounded-ulp"])]
         subgroup_mode: String,
+
+        /// Enforce Pillar 6 compile-time CFG ownership, escape, borrow-aliasing, and strict-linear verification before emitting output
+        #[arg(long = "strict-ownership")]
+        strict_ownership: bool,
     },
 
     /// Run a file directly
@@ -985,6 +997,8 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             det_manifest_json,
             no_ub_arith,
             arith_manifest_json,
+            strict_ownership,
+            ownership_manifest_json,
         }) => cmd_check(
             &file,
             receipt.as_deref(),
@@ -1005,6 +1019,8 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                 det_manifest_json,
                 no_ub_arith,
                 arith_manifest_json,
+                strict_ownership,
+                ownership_manifest_json,
             },
         ),
         Some(Commands::CheckDir {
@@ -1025,6 +1041,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             emit_cert,
             emit_gpu_cert,
             subgroup_mode,
+            strict_ownership,
         }) => cmd_build(
             &path,
             release,
@@ -1036,6 +1053,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             emit_cert.as_deref(),
             emit_gpu_cert.as_deref(),
             subgroup_mode == "strict-bit-exact",
+            strict_ownership,
         ),
         Some(Commands::Run {
             file,
@@ -1759,6 +1777,8 @@ struct CheckMirAuditFlags {
     det_manifest_json: bool,
     no_ub_arith: bool,
     arith_manifest_json: bool,
+    strict_ownership: bool,
+    ownership_manifest_json: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -6989,6 +7009,7 @@ fn cmd_check(
         audit_flags.ct_manifest_json,
         audit_flags.det_manifest_json,
         audit_flags.arith_manifest_json,
+        audit_flags.ownership_manifest_json,
     ]
     .into_iter()
     .filter(|&b| b)
@@ -7109,7 +7130,9 @@ fn cmd_check(
         || audit_flags.strict_determinism
         || audit_flags.det_manifest_json
         || audit_flags.no_ub_arith
-        || audit_flags.arith_manifest_json;
+        || audit_flags.arith_manifest_json
+        || audit_flags.strict_ownership
+        || audit_flags.ownership_manifest_json;
 
     if (run_sovereign || run_individual)
         && outcome.parse_errors.is_empty()
@@ -7128,6 +7151,7 @@ fn cmd_check(
                 max_stack_bytes: audit_flags
                     .max_stack_bytes
                     .unwrap_or(buildlang::codegen::DEFAULT_SOVEREIGN_STACK_BUDGET_BYTES),
+                include_ownership: audit_flags.strict_ownership,
             };
             let manifest =
                 buildlang::codegen::run_sovereign_mir_audit(mir, &outcome.source, &config)
@@ -7164,6 +7188,16 @@ fn cmd_check(
                     v.message,
                     v.call_chain.join(" -> ")
                 );
+            }
+            if let Some(ref own) = manifest.ownership {
+                for v in &own.violations {
+                    eprintln!(
+                        "Sovereign violation [strict_ownership/{:?}]: {} (chain: {})",
+                        v.kind,
+                        v.message,
+                        v.call_chain.join(" -> ")
+                    );
+                }
             }
             if audit_flags.sovereign_manifest_json {
                 let rendered = serde_json::to_string_pretty(&manifest).map_err(|err| {
@@ -7299,6 +7333,33 @@ fn cmd_check(
                 println!("{rendered}");
             }
             if audit_flags.no_ub_arith {
+                mir_audit_passed = mir_audit_passed && m.passed;
+            }
+        }
+
+        if (!run_sovereign && audit_flags.strict_ownership) || audit_flags.ownership_manifest_json {
+            let m = buildlang::codegen::audit_mir_ownership_safety(mir, &outcome.source).map_err(
+                |err| {
+                    eprintln!("Error: {err}");
+                    1
+                },
+            )?;
+            for v in &m.violations {
+                eprintln!(
+                    "Ownership violation [{:?}]: {} (chain: {})",
+                    v.kind,
+                    v.message,
+                    v.call_chain.join(" -> ")
+                );
+            }
+            if audit_flags.ownership_manifest_json {
+                let rendered = serde_json::to_string_pretty(&m).map_err(|err| {
+                    eprintln!("Error serializing ownership safety manifest: {err}");
+                    1
+                })?;
+                println!("{rendered}");
+            }
+            if audit_flags.strict_ownership {
                 mir_audit_passed = mir_audit_passed && m.passed;
             }
         }
@@ -7871,6 +7932,7 @@ fn cmd_build(
     emit_cert: Option<&Path>,
     emit_gpu_cert: Option<&Path>,
     subgroup_strict_bit_exact: bool,
+    strict_ownership: bool,
 ) -> Result<(), i32> {
     // Look for Build.toml or main.bld in the project directory
     let manifest_path = path.join("Build.toml");
@@ -8018,6 +8080,29 @@ fn cmd_build(
             eprintln!("  {}", err);
         }
         return Err(1);
+    }
+    if strict_ownership {
+        let Some(mir) = codegen.mir() else {
+            eprintln!("Error: MIR module unavailable for --strict-ownership verification");
+            return Err(1);
+        };
+        let manifest =
+            buildlang::codegen::audit_mir_ownership_safety(mir, &main_path.to_string_lossy())
+                .map_err(|err| {
+                    eprintln!("Error: {err}");
+                    1
+                })?;
+        if !manifest.passed {
+            for v in &manifest.violations {
+                eprintln!(
+                    "Ownership violation [{:?}]: {} (chain: {})",
+                    v.kind,
+                    v.message,
+                    v.call_chain.join(" -> ")
+                );
+            }
+            return Err(1);
+        }
     }
     if let (Some(cert_path), Some(cert)) = (emit_cert, codegen.superopt_cert()) {
         write_superopt_cert(cert, cert_path)?;

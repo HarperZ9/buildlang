@@ -330,7 +330,7 @@ fn build(
     write(&work.join("main.bld"), &input.source).map_err(fail)?;
 
     crate::cmd_build(
-        &work, release, emit, true, "c", stdio, false, None, None, true,
+        &work, release, emit, true, "c", stdio, false, None, None, true, false,
     )?;
 
     let mode = if release { "release" } else { "debug" };
