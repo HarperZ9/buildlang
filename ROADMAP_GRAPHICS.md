@@ -4,7 +4,7 @@
 > `docs/COMPILER_WIND_DOWN_ASSESSMENT_2026-06-15.md`. Do not treat the March
 > 2026 counts, GPU-demo claims, or SPIR-V validation bullets below as the
 > current release gate. The current product anchor is C backend execution,
-> HLSL/GLSL shader-source output, semantic receipts, and experimental backend
+> HLSL/GLSL shader-source output, semantic receipts, and multi-target backend
 > preservation.
 
 **Goal: The language elite graphics programmers choose over C++ and HLSL.**

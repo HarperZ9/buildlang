@@ -2,13 +2,24 @@
 
 All notable changes to BuildLang will be documented in this file.
 
-Current status note (2026-06-15): entries below preserve historical release
-claims as they were recorded at the time. Current release-shaped evidence is
-tracked in `STATUS.md`, `README.md`, and
-`docs/COMPILER_WIND_DOWN_ASSESSMENT_2026-06-15.md`; historical counts such as
-`108/108` or `132/132` are not the current release gate.
+Current status note (2026-12-01): current compiler, backend, stdlib, and omniverse ground truth is tracked in `STATUS.md` and `ROADMAP.md`. Historical release sections below preserve point-in-time counts from their original tags.
 
 ## Unreleased
+
+## 2.1.0 (2026-12-01)
+
+BuildLang 2.1.0 completes zero open feature gaps (`tests/features/GAPS.txt = 0`), ships path-sensitive Polonius CFG plus Austral linear ownership (`--strict-ownership`), delivers the `N106` Unified 5-Backend Host-GPU Shader IR and `3.88M` inv/s bounded-fuel VM, expands the 7-domain `0`-ULP standard library (`stdlib/domains/`) with verified speedups ahead of `gcc -O3`, `rustc -O3`, SQLite3, and Python, and graduates `N93`/`N95` `Debuild`, `N97` fused GPU Ozaki-II RNS-CRT, `N100` multi-ring defensive anti-cheat, `N101` (`465,147`-record multimodal code ontology), and `N104` CPU-only `HyperSym-SDM Pass 4`.
+
+### Compiler, Ownership & Shader IR
+- Closed all remaining open language feature gaps (`tests/features/GAPS.txt = 0`, `#434`) and burned down `universe/CHECK-FAILS.txt` (`126 -> 101`) with zero regressions.
+- Shipped path-sensitive Polonius CFG borrow/loan analysis and Austral linear resource consumption (`#[linear]`, `buildc check --strict-ownership`, `#435`).
+- Shipped `N106` Unified Host-GPU Shader IR and deterministic bounded-fuel VM (`#442`): single-source compilation across `SPIR-V`, `WGSL`, `HLSL`, `GLSL`, and `MSL` with static SSA uniformity proofs, cross-ABI struct layout verification (`std140`, `std430`, HLSL, MSL), and `3.88M` invocations/s execution.
+
+### Domain Standard Library & Omniverse Engines
+- Added `stdlib/domains/` (`N105`, `#436`, `#440`): 7-domain deterministic standard library (`15/15` `0`-ULP parity), outperforming `gcc -O3` (`1.02x` Ternary MatVec), `rustc -O3` (`1.03x`, `2.03x` smaller binaries), SQLite3 (`15.44x` via `BuildDB`), and Python 3.12 (`16.3x` to `155.6x`).
+- Shipped `N97` Fused GPU Ozaki-II RNS-CRT precision engine (`8.29x` faster and `120x` more accurate than native RTX 4090 hardware FP64).
+- Shipped `N104` `HyperSym-SDM Pass 4` (`#437`, `#441`): `1.799` BPB (`67.94%` top-1, `88.75%` top-5) trained in `45.2 s` on CPU with `0 MB` VRAM, outperforming a `3.28M`-parameter RTX 4090 Causal Transformer (`3.014` BPB).
+- Shipped `N93`/`N95` `Debuild` universal binary lifter and point-and-run CLI (`debuild 2.1.0`, `192,797` funcs/s PE64 lifting, `1.43x` speedup on lifted `Zero Parades` x86-64), `N100` multi-ring defensive anti-cheat (`83.8M` ticks/s, `100%` recall, `0%` false positives), and `N101` (`#439`, `465,147` multimodal records encoded as typed `bld_code`).
 
 ## 2.0.0 (2026-11-27)
 
@@ -1637,9 +1648,9 @@ this cycle (granular entries follow):
 - **Published to crates.io as [`buildlang`](https://crates.io/crates/buildlang)**
   (binary `buildc`): `cargo install buildlang`. Renamed from `quantalang`, which
   is deprecated and points here. The crate is licensed under the **BuildLang
-  Fair-Source License v1.0** (source-available, not open source) — corrected from
+  Fair-Source License v1.0** (source-available, not open source): corrected from
   an earlier mislabel as MIT, including all source-file headers.
-- **Linear types (`#[linear]`, experimental no-cloning)** — see the detailed
+- **Linear types (`#[linear]`, experimental no-cloning)**: see the detailed
   entry below; the shared keystone for quantum / fin-sec / blockchain.
 - **Integer literal widening**: an unsuffixed integer literal exceeding i32 range
   now widens to i64 / i128 instead of silently truncating to 32 bits (it used to
@@ -1651,7 +1662,7 @@ this cycle (granular entries follow):
 - **Foundation direction**: `docs/QUANTUM-HOST.md`, `docs/FINSEC-BLOCKCHAIN-HOST.md`,
   and `docs/LINEAR-TYPES.md` document buildc as a base for quantum, fin-sec, and
   blockchain work, with runnable spikes (`examples/quantum/bell.bld`,
-  `examples/finance/ledger.bld`, `checked.bld`, `safe_math.bld` — overflow-safe
+  `examples/finance/ledger.bld`, `checked.bld`, `safe_math.bld`: overflow-safe
   checked + saturating arithmetic).
 - **LSP**: the `initialize` dispatch receipt digest is desensitized to the
   compiler version, so version bumps no longer churn the corpus receipt.

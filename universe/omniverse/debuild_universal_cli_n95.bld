@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zain Dana Harper
 // SPDX-License-Identifier: MIT
 //
-// N95: Debuild Universal Point-and-Run CLI (debuild <target>) in native BuildLang 2.0.0.
+// N95: Debuild Universal Point-and-Run CLI (debuild <target>) in native BuildLang 2.1.0.
 // Pure integer/bit-packed universal format auto-detector, structural extractor,
 // deterministic pipeline router, fixed-point Q16 Shannon entropy analyzer, and
 // NIST FIPS 180-4 SHA-256 receipt emitter.
@@ -1425,13 +1425,13 @@ fn main() ~ Console + Clock + Environment + FileSystem + Process {
 
     let a1 = args_get(1);
     if a1 == "--help" || a1 == "-h" {
-        println!("debuild 2.0.0 (N95 Universal Point-and-Run CLI)");
+        println!("debuild 2.1.0 (N95 Universal Point-and-Run CLI)");
         println!("Usage: debuild <target> [--json] [--emit-receipt <out.json>]");
         println!("       debuild --verify-controls");
         process_exit(0);
     }
     if a1 == "--version" || a1 == "-V" {
-        println!("debuild 2.0.0 (BuildLang N95)");
+        println!("debuild 2.1.0 (BuildLang N95)");
         process_exit(0);
     }
 

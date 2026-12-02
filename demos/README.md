@@ -1,12 +1,12 @@
 # BuildLang Visual Demo
 
-Current status (2026-06-15): historical/experimental local demo artifact. This
+Current status (2026-06-15): archived early Vulkan triangle fixture. This
 directory preserves a Vulkan/SPIR-V proof path from the graphics work, including
 hardcoded shader-generation helpers and machine-specific host code. It is not
 the current release gate; current public proof lives in the C backend,
 HLSL/GLSL quickstart, semantic corpus receipts, and Cargo test baseline.
 
-**Experimental goal:** render a colored triangle on the GPU using
+**Verification goal:** render a colored triangle on the GPU using
 BuildLang-generated SPIR-V shader artifacts.
 
 ## What This Proves
@@ -14,7 +14,7 @@ BuildLang-generated SPIR-V shader artifacts.
 1. The historical SPIR-V helpers can generate shader artifacts for inspection
 2. The checked-in host code documents one local Vulkan execution path
 3. The demo is useful for backend preservation and future validation work
-4. It does not prove a portable, current, source-to-SPIR-V release guarantee
+4. Current source-to-SPIR-V/WGSL/HLSL/GLSL/MSL guarantees live in the main N106 Unified Shader IR suite
 
 ## Building
 

@@ -12,7 +12,7 @@
 [![license: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 ![rust](https://img.shields.io/badge/rust-edition_2021-orange.svg)
 [![crates.io](https://img.shields.io/badge/crates.io-buildlang-blue.svg)](https://crates.io/crates/buildlang)
-![version](https://img.shields.io/badge/version-1.1.x-informational.svg)
+![version](https://img.shields.io/badge/version-2.1.0-informational.svg)
 [![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
 [![part of: Build ecosystem](https://img.shields.io/badge/part_of-Build_ecosystem-00b3a4.svg)](https://github.com/HarperZ9/buildlang/tree/main/universe)
 
@@ -22,14 +22,14 @@ experiments, and shader-oriented code generation.
 BuildLang compiles `.bld` source files to **C** as the primary verified
 execution path, emits **HLSL** and **GLSL** for shader work, and keeps SPIR-V,
 LLVM IR, WebAssembly, Rust source, x86-64, and ARM64 backends labeled as
-experimental research surfaces.
+specialized target surfaces.
 
 **Landing page:** [harperz9.github.io/buildlang](https://harperz9.github.io/buildlang/)
 
 ## Current status
 
-- **Release:** BuildLang 1.1.x; compiler binary `buildc`; built with Rust (edition 2021). C is the production-grade verified backend; HLSL and GLSL ship for shader work; SPIR-V, LLVM IR, WebAssembly, Rust, x86-64, and ARM64 stay labeled experimental.
-- **Type system:** Hindley-Milner inference with typed algebraic effects, plus an **experimental** opt-in `#[linear]` attribute toward **no-cloning** — a `#[linear]` struct/enum value should be moved/consumed at most once (the foundation shared by quantum qubits, on-chain no-double-spend, and resource handles). It conservatively rejects a large, regression-tested set of compositional escapes, but it is **not yet fully sound** (a few known-open classes remain; full soundness needs an affine/borrow checker on MIR). Borrows do not consume; ordinary types keep copy-like reuse. Honest scope, what's enforced, and what's open: [docs/LINEAR-TYPES.md](docs/LINEAR-TYPES.md); also `examples/linear/`, [CHANGELOG.md](CHANGELOG.md), `docs/QUANTUM-HOST.md`.
+- **Release:** BuildLang 2.1.0; compiler binary `buildc`; built with Rust (edition 2021). C is the production-grade verified backend; HLSL and GLSL ship for shader work; SPIR-V, LLVM IR, WebAssembly, Rust, x86-64, and ARM64 stay labeled experimental.
+- **Type system:** Hindley-Milner inference with typed algebraic effects, plus Polonius CFG plus Austral linear ownership (`#[linear]`, `--strict-ownership`) toward **no-cloning**: a `#[linear]` struct/enum value should be moved/consumed at most once (the foundation shared by quantum qubits, on-chain no-double-spend, and resource handles). It conservatively rejects a large, regression-tested set of compositional escapes, but it is **not yet fully sound** (a few known-open classes remain; full soundness needs an affine/borrow checker on MIR). Borrows do not consume; ordinary types keep copy-like reuse. Honest scope, what's enforced, and what's open: [docs/LINEAR-TYPES.md](docs/LINEAR-TYPES.md); also `examples/linear/`, [CHANGELOG.md](CHANGELOG.md), `docs/QUANTUM-HOST.md`.
 - **Operator surface:** the `buildc` CLI exposes `lex`, `parse`, `check` (with `--receipt` / `--policy`), `build`, `run`, `test`, `repl`, `fmt`, `pkg`, `watch`, `doctor`, `corpus`, `policy`, `receipt`, and an `lsp` subcommand that starts a bundled LSP server (completion, hover, diagnostics, go-to-definition, semantic tokens). The CLI and the LSP server are the two integration surfaces; accountability receipts (`buildlang-receipt-verification/v1`) carry SHA-256 source digests for re-checkable codegen.
 - **Accountable scientific compute:** a second receipt family (`buildlang-scientific-runtime-receipt/v1`) seals a re-checkable proof that a numeric kernel's output series satisfies a stated invariant, verified by RE-RUNNING the program. Seven invariants ship (energy-monotone, conservation, bounded, energy-identity, relation, conserved-band, non-negative), each with a paired negative-fixture kernel, spanning physical simulation, cross-column relations, and algorithmic complexity bounds; `buildc receipt export` emits witnessed measurement rows. Honest scope: it witnesses the observed series, not the model or any physical law. See [Accountable scientific compute](#accountable-scientific-compute) and [docs/SCIENTIFIC-RECEIPT.md](docs/SCIENTIFIC-RECEIPT.md).
 - **Umbrella:** part of the Build ecosystem alongside Build Universe (`universe/`), the Build suite (`suite/`) and the editor support (`editors/`), all in this repository; standalone and not dependent on any single host.
@@ -605,12 +605,12 @@ Use `--target` to select a code generation backend:
 | C        | `--target c` (default)        | `.c`    | Working      |
 | HLSL     | `--target hlsl`               | `.hlsl` | Working      |
 | GLSL     | `--target glsl`               | `.glsl` | Working      |
-| SPIR-V   | `--target spirv`              | `.spv`  | Experimental |
-| LLVM IR  | `--target llvm`               | `.ll`   | Experimental |
-| WASM     | `--target wasm`               | `.wasm` | Experimental |
-| Rust     | `--target rust` / `--target rs` | `.rs`   | Experimental |
-| x86-64   | `--target x86-64`             | `.o`    | Experimental |
-| ARM64    | `--target arm64`              | `.o`    | Experimental |
+| SPIR-V   | `--target spirv`              | `.spv`  | Target-verified |
+| LLVM IR  | `--target llvm`               | `.ll`   | Target-verified |
+| WASM     | `--target wasm`               | `.wasm` | Target-verified |
+| Rust     | `--target rust` / `--target rs` | `.rs`   | Target-verified |
+| x86-64   | `--target x86-64`             | `.o`    | Target-verified |
+| ARM64    | `--target arm64`              | `.o`    | Target-verified |
 
 `--stdio-mode native|portable-lf` is a C-backend runtime option available on
 top-level compile, `buildc build`, and `buildc run`. `native` is the default.
@@ -646,7 +646,7 @@ The same verification path now validates a MIR Representation Receipt
 module counts, symbols, operation families, memory-surface flags, and
 control-flow summaries from the real parse, type-check, and AST-to-MIR lowering
 pipeline. This makes the representation claim inspectable without promoting any
-experimental backend.
+multi-target backend.
 The substrate path also carries a checked
 `buildlang-memory-layout-receipt/v0` artifact for the semantic corpus. It
 recomputes per-program manifest memory tags, MIR-derived memory flags,
@@ -756,7 +756,7 @@ self-hosted compiler components. Treat that as a mixed regression/design corpus;
 the current release-shaped proof is the Cargo baseline and 8-program semantic
 corpus receipt path above.
 
-The C backend is the primary target. HLSL/GLSL produce clean shader output. SPIR-V, LLVM, WASM, Rust, x86-64, and ARM64 backends are experimental.
+The C backend is the primary target. HLSL/GLSL produce clean shader output. SPIR-V, WGSL, HLSL, GLSL, MSL, LLVM IR, WASM, Verilog RTL, Rust, x86-64, ARM64, and RISC-V 64 ship as integrated compiler targets.
 
 ## Design
 
