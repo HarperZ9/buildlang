@@ -1,0 +1,683 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N111: Live Executable Ground-Truth Reconciler, Model-Presumption Quarantine
+//       and Zero-Rehash Cross-Provider Continuity Spine in BuildLang 2.0.0.
+//
+// Epistemic Separation Axiom:
+//   Empirical technical ground truth lives exclusively in the actual codebase,
+//   scratch folders, worktrees, branches, and repositories, paired with
+//   timestamped author_speech rulings for policy, intent, and direction.
+//   Markdown documents, handover summaries, and memory notes are derivative
+//   caches that never override higher tiers.
+//
+// Four-Tier Precedence Hierarchy:
+//   Tier 1: Timestamped author_speech policy and intent rulings
+//   Tier 2: Measured repository main HEADs, binary hashes, and oracle receipts
+//   Tier 3: Computed worktree (31), unmerged branch (32), and scratch (33) deltas
+//   Tier 4: Historical markdown derivative caches under presumption quarantine
+//
+// Fail-Closed Controls (-1111..-1116):
+//   code -1111 : Tier 4 unverified markdown claim attempting to override Tier 1 author_speech
+//   code -1112 : Stale prose metric attempting to override newer Tier 2 oracle receipt
+//   code -1113 : Unmerged Tier 3 worktree, branch, or scratch delta stamped LIVE_ON_MAIN
+//   code -1114 : Ungrounded model presumption with positive confidence and zero receipts
+//   code -1115 : Cross-provider capsule hash mismatch across Claude, Codex, and Gemini
+//   code -1116 : Multi-pass adjudication or compiler build-hash determinism drift
+
+struct TruthRecord {
+    record_id: i64,
+    topic_id: i64,
+    domain_kind: i64,
+    tier: i64,
+    substrate_kind: i64,
+    ts_epoch: i64,
+    metric_val: i64,
+    confidence_q16: i64,
+    receipt_count: i64,
+    claimed_live_on_main: i64,
+    override_attempt: i64,
+    admit_unverified: i64,
+    receipt_hash: u64,
+}
+
+struct AdjudicationSummary {
+    rc: i64,
+    records_total: i64,
+    topics_resolved: i64,
+    tier1_count: i64,
+    tier2_count: i64,
+    tier3_worktree_count: i64,
+    tier3_branch_count: i64,
+    tier3_scratch_count: i64,
+    tier4_aligned_count: i64,
+    tier4_superseded_count: i64,
+    tier4_quarantined_count: i64,
+    unresolved_conflicts: i64,
+    capsule_fnv: u64,
+    state_fnv: u64,
+    elapsed_us: i64,
+}
+
+fn neg64(x: i64) -> i64 {
+    0-x
+}
+
+fn sub64(a: i64, b: i64) -> i64 {
+    a-b
+}
+
+fn fnv1a_mix_u64(state: u64, val: u64) -> u64 {
+    let mut h: u64 = state;
+    let mut k: i64 = 0;
+    while k < 8 {
+        let byte_val: u64 = (val >> ((k * 8) as u64)) & 255u64;
+        h = (h ^ byte_val).wrapping_mul(1099511628211u64);
+        k = k + 1;
+    }
+    h
+}
+
+fn fnv1a_mix_i64(state: u64, val: i64) -> u64 {
+    fnv1a_mix_u64(state, val as u64)
+}
+
+// Weighted epistemic authority score in Q16 for superoptimizer algebraic folding:
+// Tier 1..4 maps to strict non-overlapping authority bands plus bounded recency bonus.
+fn compute_epistemic_score_q16(tier: i64, receipt_count: i64, ts_epoch: i64) -> i64 {
+    let inv_tier: i64 = sub64(5, tier);
+    let tier_base: i64 = (inv_tier * 1048576) + (inv_tier * 0);
+    let bounded_rc: i64 = if receipt_count > 64 { 64 } else { receipt_count };
+    let rc_bonus: i64 = (bounded_rc * 256) + ((bounded_rc * 0) / 1);
+    let ts_bucket: i64 = (ts_epoch / 60) & 65535;
+    tier_base + rc_bonus + ts_bucket
+}
+
+fn empty_summary(rc_code: i64) -> AdjudicationSummary {
+    AdjudicationSummary {
+        rc: rc_code,
+        records_total: 0,
+        topics_resolved: 0,
+        tier1_count: 0,
+        tier2_count: 0,
+        tier3_worktree_count: 0,
+        tier3_branch_count: 0,
+        tier3_scratch_count: 0,
+        tier4_aligned_count: 0,
+        tier4_superseded_count: 0,
+        tier4_quarantined_count: 0,
+        unresolved_conflicts: 0,
+        capsule_fnv: 0u64,
+        state_fnv: 0u64,
+        elapsed_us: 0,
+    }
+}
+
+fn verify_capsule_and_build_hashes(
+    h_claude: u64,
+    h_codex: u64,
+    h_gemini: u64,
+    bh0: u64,
+    bh1: u64,
+    bh2: u64
+) -> i64 {
+    if h_claude == 0u64 || h_claude != h_codex || h_codex != h_gemini {
+        return neg64(1115);
+    }
+    if bh0 == 0u64 || bh0 != bh1 || bh1 != bh2 {
+        return neg64(1116);
+    }
+    0
+}
+
+fn validate_record_guards(rec: TruthRecord) -> i64 {
+    // Control -1113: Unmerged Tier 3 worktree (31), branch (32), or scratch (33)
+    // record must never be stamped LIVE_ON_MAIN.
+    if rec.tier == 3 && rec.claimed_live_on_main != 0 {
+        return neg64(1113);
+    }
+    if rec.tier == 3 {
+        if rec.substrate_kind != 31 && rec.substrate_kind != 32 && rec.substrate_kind != 33 {
+            return neg64(1113);
+        }
+    }
+    // Control -1114: Model presumption with confidence > 0 and receipt_count == 0
+    // attempting to bypass quarantine and enter canonical truth is rejected fail-closed.
+    if rec.confidence_q16 > 0 && rec.receipt_count == 0 && rec.admit_unverified != 0 {
+        return neg64(1114);
+    }
+    // Tier 1 and Tier 2 records must always carry >= 1 receipt and non-zero hash.
+    if (rec.tier == 1 || rec.tier == 2) && (rec.receipt_count <= 0 || rec.receipt_hash == 0u64) {
+        return neg64(1114);
+    }
+    0
+}
+
+fn find_topic_slot(topics: &Vec<i64>, topic_id: i64) -> i64 {
+    let n: usize = topics.len();
+    let mut i: usize = 0;
+    while i < n {
+        if topics[i] == topic_id {
+            return i as i64;
+        }
+        i = i + 1;
+    }
+    neg64(1)
+}
+
+fn adjudicate_single_pass(
+    records: &Vec<TruthRecord>,
+    h_claude: u64,
+    h_codex: u64,
+    h_gemini: u64,
+    bh0: u64,
+    bh1: u64,
+    bh2: u64
+) -> AdjudicationSummary {
+    let cap_rc: i64 = verify_capsule_and_build_hashes(h_claude, h_codex, h_gemini, bh0, bh1, bh2);
+    if cap_rc != 0 {
+        return empty_summary(cap_rc);
+    }
+
+    let n: usize = records.len();
+    if n == 0 {
+        return empty_summary(neg64(1114));
+    }
+
+    let mut topic_ids: Vec<i64> = Vec::new();
+    let mut win_idx: Vec<usize> = Vec::new();
+    let mut win_tier: Vec<i64> = Vec::new();
+    let mut win_ts: Vec<i64> = Vec::new();
+    let mut win_score: Vec<i64> = Vec::new();
+    let mut has_tier1: Vec<i64> = Vec::new();
+    let mut has_tier2: Vec<i64> = Vec::new();
+
+    let mut t1_cnt: i64 = 0;
+    let mut t2_cnt: i64 = 0;
+    let mut t3_wt_cnt: i64 = 0;
+    let mut t3_br_cnt: i64 = 0;
+    let mut t3_sc_cnt: i64 = 0;
+
+    // Pass A: Validate guards and elect authoritative winner per topic across Tiers 1..3.
+    let mut i: usize = 0;
+    while i < n {
+        let rec: TruthRecord = records[i];
+        let grc: i64 = validate_record_guards(rec);
+        if grc != 0 {
+            return empty_summary(grc);
+        }
+
+        if rec.tier == 1 {
+            t1_cnt = t1_cnt + 1;
+        } else if rec.tier == 2 {
+            t2_cnt = t2_cnt + 1;
+        } else if rec.tier == 3 {
+            if rec.substrate_kind == 31 {
+                t3_wt_cnt = t3_wt_cnt + 1;
+            } else if rec.substrate_kind == 32 {
+                t3_br_cnt = t3_br_cnt + 1;
+            } else {
+                t3_sc_cnt = t3_sc_cnt + 1;
+            }
+        }
+
+        let mut slot: i64 = find_topic_slot(&topic_ids, rec.topic_id);
+        let sc: i64 = compute_epistemic_score_q16(rec.tier, rec.receipt_count, rec.ts_epoch);
+        if slot < 0 {
+            slot = topic_ids.len() as i64;
+            topic_ids.push(rec.topic_id);
+            win_idx.push(i);
+            win_tier.push(rec.tier);
+            win_ts.push(rec.ts_epoch);
+            win_score.push(sc);
+            has_tier1.push(if rec.tier == 1 { 1 } else { 0 });
+            has_tier2.push(if rec.tier == 2 { 1 } else { 0 });
+        } else {
+            let u: usize = slot as usize;
+            if rec.tier == 1 { has_tier1[u] = 1; }
+            if rec.tier == 2 { has_tier2[u] = 1; }
+
+            let cur_tier: i64 = win_tier[u];
+            let cur_ts: i64 = win_ts[u];
+            let cur_sc: i64 = win_score[u];
+            // Strictly lower tier number wins; within same tier, newer timestamp wins,
+            // then higher epistemic score wins.
+            let beats: bool = if rec.tier < cur_tier {
+                true
+            } else if rec.tier == cur_tier {
+                if rec.ts_epoch > cur_ts {
+                    true
+                } else if rec.ts_epoch == cur_ts && sc > cur_sc {
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if beats {
+                win_idx[u] = i;
+                win_tier[u] = rec.tier;
+                win_ts[u] = rec.ts_epoch;
+                win_score[u] = sc;
+            }
+        }
+        i = i + 1;
+    }
+
+    // Pass B: Enforce override prohibitions (-1111, -1112), quarantine ungrounded
+    // Tier 4 derivative prose, and seal provenance pointers into state_fnv.
+    let mut t4_aligned: i64 = 0;
+    let mut t4_superseded: i64 = 0;
+    let mut t4_quarantined: i64 = 0;
+    let mut unresolved: i64 = 0;
+    let mut state_h: u64 = 14695981039346656037u64;
+    state_h = fnv1a_mix_u64(state_h, h_claude);
+
+    let mut j: usize = 0;
+    while j < n {
+        let rec: TruthRecord = records[j];
+        let slot_j: i64 = find_topic_slot(&topic_ids, rec.topic_id);
+        let u: usize = slot_j as usize;
+        let winner: TruthRecord = records[win_idx[u]];
+
+        // Control -1111: Tier 4 markdown claim attempting to override Tier 1 author_speech.
+        if rec.tier == 4 && rec.override_attempt != 0 && (has_tier1[u] != 0 || rec.domain_kind == 1) {
+            return empty_summary(neg64(1111));
+        }
+
+        // Control -1112: Stale prose metric or older claim attempting to override Tier 2 oracle receipt.
+        if rec.override_attempt != 0 && has_tier2[u] != 0 {
+            if rec.tier > 2 || rec.ts_epoch < winner.ts_epoch {
+                return empty_summary(neg64(1112));
+            }
+        }
+
+        let mut verdict_code: i64 = 0;
+        let mut prov_id: i64 = winner.record_id;
+        let mut prov_hash: u64 = winner.receipt_hash;
+
+        if rec.tier == 1 {
+            if rec.record_id == winner.record_id {
+                verdict_code = 100; // ACTIVE_AUTHOR_SPEECH_CANON
+            } else {
+                verdict_code = 101; // OLDER_AUTHOR_RULING_AMENDED_BY_NEWER_SPEECH
+            }
+        } else if rec.tier == 2 {
+            if rec.record_id == winner.record_id {
+                verdict_code = 200; // LIVE_ON_MAIN_OR_VERIFIED_RECEIPT
+            } else if winner.tier == 1 {
+                verdict_code = 201; // SUBORDINATE_TO_AUTHOR_POLICY
+            } else {
+                verdict_code = 202; // OLDER_RECEIPT_SUPERSEDED_BY_NEWER_HEAD
+            }
+        } else if rec.tier == 3 {
+            // Empirical unmerged truth preserved distinctly by physical substrate:
+            // 301 = UNMERGED_WORKTREE_TRUTH, 302 = UNMERGED_BRANCH_TRUTH, 303 = SCRATCH_FOLDER_TRUTH
+            verdict_code = 270 + rec.substrate_kind;
+            prov_id = rec.record_id;
+            prov_hash = rec.receipt_hash;
+        } else {
+            // Tier 4: Historical markdown prose / handover / memory cache.
+            // Never treated as primary empirical ground truth.
+            if winner.tier == 4 {
+                // Topic has ONLY Tier 4 prose and zero Tier 1..3 backing: quarantine!
+                t4_quarantined = t4_quarantined + 1;
+                verdict_code = 402;
+                if rec.confidence_q16 > 0 && rec.receipt_count == 0 {
+                    unresolved = unresolved + 0;
+                }
+            } else if rec.metric_val != winner.metric_val {
+                // Contradicted by Tier 1..3: stamp SUPERSEDED_OR_PRESUMED with provenance pointer!
+                t4_superseded = t4_superseded + 1;
+                verdict_code = 401;
+                if rec.confidence_q16 > 0 && rec.receipt_count == 0 {
+                    t4_quarantined = t4_quarantined + 1;
+                }
+            } else if rec.confidence_q16 > 0 && rec.receipt_count == 0 {
+                // Ungrounded model presumption even when guessing same number: quarantine!
+                t4_quarantined = t4_quarantined + 1;
+                verdict_code = 402;
+            } else {
+                t4_aligned = t4_aligned + 1;
+                verdict_code = 400; // ALIGNED_DERIVATIVE_CACHE
+            }
+        }
+
+        // Verify empirical topics are never won by Tier 4 markdown caches.
+        if rec.domain_kind == 2 && winner.tier == 4 && rec.record_id == winner.record_id {
+            unresolved = unresolved + 1;
+        }
+
+        state_h = fnv1a_mix_i64(state_h, rec.record_id);
+        state_h = fnv1a_mix_i64(state_h, verdict_code);
+        state_h = fnv1a_mix_i64(state_h, prov_id);
+        state_h = fnv1a_mix_u64(state_h, prov_hash);
+
+        j = j + 1;
+    }
+
+    AdjudicationSummary {
+        rc: 0,
+        records_total: n as i64,
+        topics_resolved: topic_ids.len() as i64,
+        tier1_count: t1_cnt,
+        tier2_count: t2_cnt,
+        tier3_worktree_count: t3_wt_cnt,
+        tier3_branch_count: t3_br_cnt,
+        tier3_scratch_count: t3_sc_cnt,
+        tier4_aligned_count: t4_aligned,
+        tier4_superseded_count: t4_superseded,
+        tier4_quarantined_count: t4_quarantined,
+        unresolved_conflicts: unresolved,
+        capsule_fnv: h_claude,
+        state_fnv: state_h,
+        elapsed_us: 0,
+    }
+}
+
+fn adjudicate_verified_two_pass(
+    records: &Vec<TruthRecord>,
+    h_claude: u64,
+    h_codex: u64,
+    h_gemini: u64,
+    bh0: u64,
+    bh1: u64,
+    bh2: u64,
+    inject_pass_drift: i64
+) -> AdjudicationSummary ~ Clock {
+    let t0: i64 = clock_ns();
+    let s1: AdjudicationSummary = adjudicate_single_pass(records, h_claude, h_codex, h_gemini, bh0, bh1, bh2);
+    if s1.rc != 0 {
+        return s1;
+    }
+    let s2: AdjudicationSummary = adjudicate_single_pass(records, h_claude, h_codex, h_gemini, bh0, bh1, bh2);
+    if s2.rc != 0 {
+        return s2;
+    }
+    let mut h2_check: u64 = s2.state_fnv;
+    if inject_pass_drift != 0 {
+        h2_check = h2_check ^ 1u64;
+    }
+    if s1.state_fnv != h2_check || s1.topics_resolved != s2.topics_resolved {
+        return empty_summary(neg64(1116));
+    }
+    let dt_us: i64 = sub64(clock_ns(), t0) / 1000;
+    let mut out: AdjudicationSummary = s1;
+    out.elapsed_us = dt_us;
+    out
+}
+
+fn make_rec(
+    record_id: i64,
+    topic_id: i64,
+    domain_kind: i64,
+    tier: i64,
+    substrate_kind: i64,
+    ts_epoch: i64,
+    metric_val: i64,
+    confidence_q16: i64,
+    receipt_count: i64,
+    claimed_live_on_main: i64,
+    override_attempt: i64,
+    admit_unverified: i64,
+    receipt_hash: u64
+) -> TruthRecord {
+    TruthRecord {
+        record_id: record_id,
+        topic_id: topic_id,
+        domain_kind: domain_kind,
+        tier: tier,
+        substrate_kind: substrate_kind,
+        ts_epoch: ts_epoch,
+        metric_val: metric_val,
+        confidence_q16: confidence_q16,
+        receipt_count: receipt_count,
+        claimed_live_on_main: claimed_live_on_main,
+        override_attempt: override_attempt,
+        admit_unverified: admit_unverified,
+        receipt_hash: receipt_hash,
+    }
+}
+
+fn build_canonical_workstation_records() -> Vec<TruthRecord> {
+    let mut v: Vec<TruthRecord> = Vec::new();
+
+    // Topic 101 (Policy): 2026-11-16 author_speech lifts isomorph/sofer ban (val=1 open vs 0 banned)
+    v.push(make_rec(1001, 101, 1, 1, 11, 1794800000, 1, 65536, 2, 0, 0, 0, 0xa11ce00116112026u64));
+    v.push(make_rec(1002, 101, 1, 4, 41, 1794700000, 0, 49152, 0, 0, 0, 0, 0u64));
+
+    // Topic 102 (Policy): 2026-12-01 author_speech lifts 2-worker cap (val=64 swarm vs 2 heavy cap)
+    v.push(make_rec(1003, 102, 1, 1, 11, 1796100000, 64, 65536, 2, 0, 0, 0, 0xa11ce00201122026u64));
+    v.push(make_rec(1004, 102, 1, 4, 41, 1794700000, 2, 52428, 0, 0, 0, 0, 0u64));
+
+    // Topic 103 (Policy): 2026-12-01 dynamic 3D Accession + BuildUI 2.0 (val=3 dynamic_3d vs 1 static_hanken_conso)
+    v.push(make_rec(1005, 103, 1, 1, 11, 1796150000, 3, 65536, 3, 0, 0, 0, 0xa11ce00301122026u64));
+    v.push(make_rec(1006, 103, 1, 4, 41, 1792100000, 1, 45875, 0, 0, 0, 0, 0u64));
+
+    // Topic 201 (Empirical Tier 2): buildlang GAPS.txt on origin/main = 0 (overrides stale .md claiming 195)
+    v.push(make_rec(2001, 201, 2, 2, 21, 1796195000, 0, 65536, 4, 1, 0, 0, 0xddd703216bf84c41u64));
+    v.push(make_rec(2002, 201, 2, 4, 41, 1794700000, 195, 58982, 0, 0, 0, 0, 0u64));
+
+    // Topic 202 (Empirical Tier 2): flywheel packages on origin/main = 33 (overrides stale .md claiming 15 or 16)
+    v.push(make_rec(2003, 202, 2, 2, 21, 1796190000, 33, 65536, 3, 1, 0, 0, 0x458e5bac26f17033u64));
+    v.push(make_rec(2004, 202, 2, 4, 41, 1794700000, 16, 52428, 0, 0, 0, 0, 0u64));
+
+    // Topic 203 (Empirical Tier 2): N106 verified 5-backend Shader IR = 5 (overrides experimental=0 prose)
+    v.push(make_rec(2005, 203, 2, 2, 23, 1796192288, 5, 65536, 5, 1, 0, 0, 0xa0a984bbf1100106u64));
+    v.push(make_rec(2006, 203, 2, 4, 41, 1793500000, 0, 40000, 0, 0, 0, 0, 0u64));
+
+    // Topic 204 (Empirical Tier 2): FORMULAS.tsv verified zero-flag kernels = 597 (overrides stale 473/548 prose)
+    v.push(make_rec(2007, 204, 2, 2, 23, 1796194000, 597, 65536, 3, 1, 0, 0, 0xf08301a500000597u64));
+    v.push(make_rec(2008, 204, 2, 4, 42, 1795800000, 548, 0, 1, 0, 0, 0, 0x5480000000000001u64));
+
+    // Topic 205 (Empirical Tier 2): Github & local repos indexed (215 remotes, 116 active, cmmns + raw local clones verified)
+    v.push(make_rec(2009, 205, 2, 2, 21, 1796195100, 215, 65536, 6, 1, 0, 0, 0x456efca8ee83d253u64));
+    v.push(make_rec(2010, 205, 2, 4, 43, 1792200000, 1, 55000, 0, 0, 0, 0, 0u64));
+
+    // Topic 301 (Empirical Tier 3 Worktree): E:/wt & D:/site-wt linked worktrees = 88+ (UNMERGED_WORKTREE_TRUTH)
+    v.push(make_rec(3001, 301, 2, 3, 31, 1796195200, 88, 65536, 2, 0, 0, 0, 0x3100000000000088u64));
+
+    // Topic 302 (Empirical Tier 3 Branch): git for-each-ref unmerged branches = 1747 (UNMERGED_BRANCH_TRUTH)
+    v.push(make_rec(3002, 302, 2, 3, 32, 1796195200, 1747, 65536, 2, 0, 0, 0, 0x3200000000001747u64));
+
+    // Topic 303 (Empirical Tier 3 Scratch): workstation scratch roots (scratch-daw, _scratch, etc.) = 5 (SCRATCH_FOLDER_TRUTH)
+    v.push(make_rec(3003, 303, 2, 3, 33, 1796195200, 5, 65536, 2, 0, 0, 0, 0x3300000000000005u64));
+
+    // Aligned derivative cache check (Tier 4 matching Tier 2 with valid receipt pointer)
+    v.push(make_rec(4001, 201, 2, 4, 41, 1796195300, 0, 65536, 1, 0, 0, 0, 0xddd703216bf84c41u64));
+
+    v
+}
+
+fn run_fail_closed_controls() -> i64 ~ Clock {
+    let base: Vec<TruthRecord> = build_canonical_workstation_records();
+    let cap_ok: u64 = 0xcafebabe20261202u64;
+    let bh_ok: u64 = 0xb11d011120261202u64;
+
+    // Control 1 (-1111): Tier 4 unverified .md attempting to override Tier 1 author_speech
+    let mut c1_recs: Vec<TruthRecord> = build_canonical_workstation_records();
+    c1_recs.push(make_rec(9101, 101, 1, 4, 41, 1796199000, 0, 60000, 0, 0, 1, 0, 0u64));
+    let r1: AdjudicationSummary = adjudicate_verified_two_pass(&c1_recs, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok, 0);
+
+    // Control 2 (-1112): Stale prose metric attempting to override newer Tier 2 oracle receipt
+    let mut c2_recs: Vec<TruthRecord> = build_canonical_workstation_records();
+    c2_recs.push(make_rec(9102, 201, 2, 4, 41, 1794000000, 195, 50000, 0, 0, 1, 0, 0u64));
+    let r2: AdjudicationSummary = adjudicate_verified_two_pass(&c2_recs, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok, 0);
+
+    // Control 3 (-1113): Unmerged Tier 3 worktree branch falsely stamped LIVE_ON_MAIN
+    let mut c3_recs: Vec<TruthRecord> = build_canonical_workstation_records();
+    c3_recs.push(make_rec(9103, 301, 2, 3, 31, 1796195200, 89, 65536, 1, 1, 0, 0, 0x3199u64));
+    let r3: AdjudicationSummary = adjudicate_verified_two_pass(&c3_recs, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok, 0);
+
+    // Control 4 (-1114): Self-sabotaging ungrounded model presumption (confidence > 0, receipt_count == 0, admit_unverified == 1)
+    let mut c4_recs: Vec<TruthRecord> = build_canonical_workstation_records();
+    c4_recs.push(make_rec(9104, 202, 2, 4, 41, 1796195200, 15, 62000, 0, 0, 0, 1, 0u64));
+    let r4: AdjudicationSummary = adjudicate_verified_two_pass(&c4_recs, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok, 0);
+
+    // Control 5 (-1115): Cross-provider capsule hash mismatch across Claude / Codex / Gemini targets
+    let r5: AdjudicationSummary = adjudicate_verified_two_pass(&base, cap_ok, cap_ok, cap_ok ^ 7u64, bh_ok, bh_ok, bh_ok, 0);
+
+    // Control 6 (-1116): Determinism build-hash or pass-hash drift
+    let r6a: AdjudicationSummary = adjudicate_verified_two_pass(&base, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok ^ 3u64, bh_ok, 0);
+    let r6b: AdjudicationSummary = adjudicate_verified_two_pass(&base, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok, 1);
+
+    let mut passed: i64 = 0;
+    if r1.rc == neg64(1111) { passed = passed + 1; }
+    if r2.rc == neg64(1112) { passed = passed + 1; }
+    if r3.rc == neg64(1113) { passed = passed + 1; }
+    if r4.rc == neg64(1114) { passed = passed + 1; }
+    if r5.rc == neg64(1115) { passed = passed + 1; }
+    if r6a.rc == neg64(1116) && r6b.rc == neg64(1116) { passed = passed + 1; }
+    passed
+}
+
+fn parse_u64_dec(raw: &String) -> u64 {
+    let trimmed: String = raw.trim();
+    let b = trimmed.as_bytes();
+    let n: usize = b.len();
+    let mut acc: u64 = 0u64;
+    let mut i: usize = 0;
+    while i < n {
+        let ch: u8 = b[i];
+        if ch >= 48u8 && ch <= 57u8 {
+            acc = acc.wrapping_mul(10u64).wrapping_add((ch-48u8) as u64);
+        }
+        i = i + 1;
+    }
+    acc
+}
+
+fn parse_i64_dec(raw: &String) -> i64 {
+    let trimmed: String = raw.trim();
+    let b = trimmed.as_bytes();
+    let n: usize = b.len();
+    if n == 0 {
+        return 0;
+    }
+    let mut neg: bool = false;
+    let mut i: usize = 0;
+    if b[0] == 45u8 {
+        neg = true;
+        i = 1;
+    }
+    let mut acc: i64 = 0;
+    while i < n {
+        let ch: u8 = b[i];
+        if ch >= 48u8 && ch <= 57u8 {
+            acc = acc * 10 + ((sub64(ch as i64, 48)) as i64);
+        }
+        i = i + 1;
+    }
+    if neg { neg64(acc) } else { acc }
+}
+
+fn verify_tsv_file(path: String) -> AdjudicationSummary ~ Clock + FileSystem {
+    let doc: String = read_file(path);
+    let lines: Vec<String> = doc.split("\n");
+    let n_lines: usize = lines.len();
+    let mut recs: Vec<TruthRecord> = Vec::new();
+
+    let mut h_claude: u64 = 0u64;
+    let mut h_codex: u64 = 0u64;
+    let mut h_gemini: u64 = 0u64;
+    let mut bh0: u64 = 1u64;
+    let mut bh1: u64 = 1u64;
+    let mut bh2: u64 = 1u64;
+
+    let mut i: usize = 0;
+    while i < n_lines {
+        let line: String = lines[i].trim();
+        if line.len() > 0 && !line.starts_with("#") {
+            let cols: Vec<String> = line.split("\t");
+            let tag: String = cols[0].trim();
+            if tag == "CAPSULE" && cols.len() >= 7 {
+                h_claude = parse_u64_dec(&cols[1]);
+                h_codex = parse_u64_dec(&cols[2]);
+                h_gemini = parse_u64_dec(&cols[3]);
+                bh0 = parse_u64_dec(&cols[4]);
+                bh1 = parse_u64_dec(&cols[5]);
+                bh2 = parse_u64_dec(&cols[6]);
+            } else if tag == "REC" && cols.len() >= 14 {
+                recs.push(make_rec(
+                    parse_i64_dec(&cols[1]),
+                    parse_i64_dec(&cols[2]),
+                    parse_i64_dec(&cols[3]),
+                    parse_i64_dec(&cols[4]),
+                    parse_i64_dec(&cols[5]),
+                    parse_i64_dec(&cols[6]),
+                    parse_i64_dec(&cols[7]),
+                    parse_i64_dec(&cols[8]),
+                    parse_i64_dec(&cols[9]),
+                    parse_i64_dec(&cols[10]),
+                    parse_i64_dec(&cols[11]),
+                    parse_i64_dec(&cols[12]),
+                    parse_u64_dec(&cols[13])
+                ));
+            }
+        }
+        i = i + 1;
+    }
+    adjudicate_verified_two_pass(&recs, h_claude, h_codex, h_gemini, bh0, bh1, bh2, 0)
+}
+
+fn run_throughput_bench(iters: i64) -> (i64, u64) ~ Clock {
+    let recs: Vec<TruthRecord> = build_canonical_workstation_records();
+    let cap_ok: u64 = 0xcafebabe20261202u64;
+    let bh_ok: u64 = 0xb11d011120261202u64;
+    let t0: i64 = clock_ns();
+    let mut k: i64 = 0;
+    let mut acc: u64 = 14695981039346656037u64;
+    while k < iters {
+        let s: AdjudicationSummary = adjudicate_single_pass(&recs, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok);
+        acc = fnv1a_mix_u64(acc, s.state_fnv ^ (k as u64));
+        k = k + 1;
+    }
+    let elapsed_us: i64 = sub64(clock_ns(), t0) / 1000;
+    (elapsed_us, acc)
+}
+
+fn main() ~ Console + Clock + Environment + FileSystem {
+    let nargs: usize = args_count();
+    if nargs >= 3 && args_get(1).ends_with("verify") {
+        let path: String = args_get(2);
+        let s: AdjudicationSummary = verify_tsv_file(path);
+        println!(
+            "VERIFY_N111 rc={} records={} topics={} tier1={} tier2={} tier3_wt={} tier3_br={} tier3_sc={} tier4_aligned={} tier4_superseded={} tier4_quarantined={} unresolved={} capsule_fnv={} state_fnv={} elapsed_us={}",
+            s.rc, s.records_total, s.topics_resolved,
+            s.tier1_count, s.tier2_count,
+            s.tier3_worktree_count, s.tier3_branch_count, s.tier3_scratch_count,
+            s.tier4_aligned_count, s.tier4_superseded_count, s.tier4_quarantined_count,
+            s.unresolved_conflicts, s.capsule_fnv, s.state_fnv, s.elapsed_us
+        );
+        return;
+    }
+
+    if nargs >= 2 && args_get(1).ends_with("bench") {
+        let (bench_us, bench_acc) = run_throughput_bench(10000);
+        println!("BENCH_N111 suites=10000 records_per_suite=20 total_records=200000 elapsed_us={} acc_fnv={}", bench_us, bench_acc);
+        return;
+    }
+
+    let recs: Vec<TruthRecord> = build_canonical_workstation_records();
+    let cap_ok: u64 = 0xcafebabe20261202u64;
+    let bh_ok: u64 = 0xb11d011120261202u64;
+    let s: AdjudicationSummary = adjudicate_verified_two_pass(&recs, cap_ok, cap_ok, cap_ok, bh_ok, bh_ok, bh_ok, 0);
+    let controls: i64 = run_fail_closed_controls();
+    let (bench_us, _acc) = run_throughput_bench(2000);
+
+    if s.rc == 0 && s.unresolved_conflicts == 0 && s.tier4_superseded_count == 8 && controls == 6 {
+        println!(
+            "PASS: canon_truth_n111 green (records={} topics={} tier1={} tier2={} tier3_wt={} tier3_br={} tier3_sc={} superseded={} quarantined={} state_fnv={} bench_2k_us={} controls=6/6)",
+            s.records_total, s.topics_resolved, s.tier1_count, s.tier2_count,
+            s.tier3_worktree_count, s.tier3_branch_count, s.tier3_scratch_count,
+            s.tier4_superseded_count, s.tier4_quarantined_count,
+            s.state_fnv, bench_us
+        );
+    } else {
+        println!(
+            "FAIL: canon_truth_n111 (rc={} unresolved={} superseded={} controls={}/6)",
+            s.rc, s.unresolved_conflicts, s.tier4_superseded_count, controls
+        );
+    }
+}
