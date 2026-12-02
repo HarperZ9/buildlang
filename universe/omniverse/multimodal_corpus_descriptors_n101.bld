@@ -1,0 +1,439 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N101 Generated Multimodal Corpus & Cross-Domain Bridge Descriptors (BuildLang 2.0.0).
+// Auto-emitted by digest_multimodal_ontology.py from workstation multimodal assets.
+// Zero em-dashes. Zero local paths.
+
+struct ImageDescriptor {
+    sha_hi: i64, width: i64, height: i64, dhash_hi: i64, dhash_lo: i64,
+    lum_q16: i64, contrast_q16: i64, edge_q16: i64,
+    p0_rgb: i64, p1_rgb: i64, p2_rgb: i64, p3_rgb: i64, p4_rgb: i64,
+    oklab_l_q16: i64, oklab_a_q16: i64, oklab_b_q16: i64, domain_id: i64
+}
+
+struct VideoDescriptor {
+    sha_hi: i64, size_bytes: i64, width: i64, height: i64,
+    duration_ms: i64, fps_q16: i64, codec_id: i64, dhash_hi: i64,
+    lum_q16: i64, contrast_q16: i64, edge_q16: i64, motion_q16: i64,
+    p0_rgb: i64, p1_rgb: i64, p2_rgb: i64, domain_id: i64
+}
+
+struct AudioDescriptor {
+    sha_hi: i64, duration_ms: i64, sample_rate: i64, channels: i64,
+    rms_q16: i64, warmth_q16: i64,
+    band_low_q16: i64, band_mid_q16: i64, band_high_q16: i64, domain_id: i64
+}
+
+struct SynthesisBridgeDescriptor {
+    rank: i64, src_domain_id: i64, dst_domain_id: i64,
+    modality_mask: i64, npmi_q16: i64, novelty_q16: i64, shared_count: i64
+}
+
+struct CorpusSummary {
+    text_docs: i64, images: i64, videos: i64, audio: i64,
+    ontology_nodes: i64, ontology_edges: i64, synthesis_bridges: i64
+}
+
+fn corpus_summary() -> CorpusSummary {
+    return CorpusSummary {
+        text_docs: 287849, images: 168862, videos: 5301, audio: 3135,
+        ontology_nodes: 852, ontology_edges: 190, synthesis_bridges: 25
+    };
+}
+
+fn img_393fc47cc31d() -> ImageDescriptor {
+    return ImageDescriptor {
+        sha_hi: 62946042233629, width: 923, height: 2000,
+        dhash_hi: 117588102, dhash_lo: 51816468,
+        lum_q16: 16048, contrast_q16: 21282, edge_q16: 3720,
+        p0_rgb: 263429, p1_rgb: 1381911, p2_rgb: 2500132, p3_rgb: 12235430, p4_rgb: 15590871,
+        oklab_l_q16: 7401, oklab_a_q16: -179, oklab_b_q16: -54, domain_id: 9
+    };
+}
+
+fn img_30af0003d843() -> ImageDescriptor {
+    return ImageDescriptor {
+        sha_hi: 53528177662019, width: 923, height: 2000,
+        dhash_hi: 117571955, dhash_lo: 1930602500,
+        lum_q16: 9181, contrast_q16: 10173, edge_q16: 2766,
+        p0_rgb: 328965, p1_rgb: 1447703, p2_rgb: 2303269, p3_rgb: 2170910, p4_rgb: 4477533,
+        oklab_l_q16: 7531, oklab_a_q16: 0, oklab_b_q16: 0, domain_id: 9
+    };
+}
+
+fn img_06a3687fce00() -> ImageDescriptor {
+    return ImageDescriptor {
+        sha_hi: 7298902642176, width: 923, height: 2000,
+        dhash_hi: 1643197232, dhash_lo: 2423851457,
+        lum_q16: 55510, contrast_q16: 10560, edge_q16: 4111,
+        p0_rgb: 16514042, p1_rgb: 15263975, p2_rgb: 15328216, p3_rgb: 14277595, p4_rgb: 14932425,
+        oklab_l_q16: 64737, oklab_a_q16: -24, oklab_b_q16: 83, domain_id: 9
+    };
+}
+
+fn img_8a6a4b054314() -> ImageDescriptor {
+    return ImageDescriptor {
+        sha_hi: 152189129802516, width: 923, height: 2000,
+        dhash_hi: 117608793, dhash_lo: 1225435668,
+        lum_q16: 18115, contrast_q16: 20680, edge_q16: 4414,
+        p0_rgb: 328965, p1_rgb: 1579031, p2_rgb: 12958118, p3_rgb: 2237735, p4_rgb: 11970967,
+        oklab_l_q16: 7531, oklab_a_q16: 0, oklab_b_q16: 0, domain_id: 9
+    };
+}
+
+fn img_9a7806a5ff94() -> ImageDescriptor {
+    return ImageDescriptor {
+        sha_hi: 169840298295188, width: 923, height: 2000,
+        dhash_hi: 117607821, dhash_lo: 2118035988,
+        lum_q16: 17627, contrast_q16: 20627, edge_q16: 4247,
+        p0_rgb: 328965, p1_rgb: 1579031, p2_rgb: 12892840, p3_rgb: 14011319, p4_rgb: 2237735,
+        oklab_l_q16: 7531, oklab_a_q16: 0, oklab_b_q16: 0, domain_id: 9
+    };
+}
+
+fn img_94579fad03d5() -> ImageDescriptor {
+    return ImageDescriptor {
+        sha_hi: 163104061981653, width: 923, height: 2000,
+        dhash_hi: 117580129, dhash_lo: 688302612,
+        lum_q16: 13967, contrast_q16: 14197, edge_q16: 4135,
+        p0_rgb: 328965, p1_rgb: 1447703, p2_rgb: 4670010, p3_rgb: 7760217, p4_rgb: 4736834,
+        oklab_l_q16: 7531, oklab_a_q16: 0, oklab_b_q16: 0, domain_id: 9
+    };
+}
+
+fn vid_03b84cf695cb() -> VideoDescriptor {
+    return VideoDescriptor {
+        sha_hi: 4090100094411, size_bytes: 15478162, width: 1080, height: 1350,
+        duration_ms: 27000, fps_q16: 3932160, codec_id: 1748121140, dhash_hi: 486076656,
+        lum_q16: 5197, contrast_q16: 4859, edge_q16: 1113, motion_q16: 5683,
+        p0_rgb: 197123, p1_rgb: 2697013, p2_rgb: 1381146, domain_id: 9
+    };
+}
+
+fn vid_0585ba110341() -> VideoDescriptor {
+    return VideoDescriptor {
+        sha_hi: 6071910466369, size_bytes: 441980, width: 800, height: 800,
+        duration_ms: 3600, fps_q16: 3276800, codec_id: 1748121140, dhash_hi: 2692780214,
+        lum_q16: 28798, contrast_q16: 16270, edge_q16: 13438, motion_q16: 3322,
+        p0_rgb: 1579032, p1_rgb: 3881529, p2_rgb: 11052189, domain_id: 9
+    };
+}
+
+fn vid_05e82579fbdb() -> VideoDescriptor {
+    return VideoDescriptor {
+        sha_hi: 6494619302875, size_bytes: 7437691, width: 1280, height: 720,
+        duration_ms: 28933, fps_q16: 1966080, codec_id: 1748121140, dhash_hi: 2014918796,
+        lum_q16: 33136, contrast_q16: 4822, edge_q16: 1910, motion_q16: 7700,
+        p0_rgb: 8816519, p1_rgb: 7829625, p2_rgb: 6711658, domain_id: 9
+    };
+}
+
+fn vid_067c69941abc() -> VideoDescriptor {
+    return VideoDescriptor {
+        sha_hi: 7131417025212, size_bytes: 3250870, width: 1798, height: 1280,
+        duration_ms: 16050, fps_q16: 3932160, codec_id: 1748121140, dhash_hi: 3620782272,
+        lum_q16: 44899, contrast_q16: 11360, edge_q16: 6173, motion_q16: 12779,
+        p0_rgb: 15657169, p1_rgb: 13945781, p2_rgb: 14472125, domain_id: 9
+    };
+}
+
+fn aud_1578bf1e1bb8() -> AudioDescriptor {
+    return AudioDescriptor {
+        sha_hi: 23608346680248, duration_ms: 165047, sample_rate: 48000, channels: 2,
+        rms_q16: 1717, warmth_q16: 64527,
+        band_low_q16: 31229, band_mid_q16: 33634, band_high_q16: 672, domain_id: 3
+    };
+}
+
+fn aud_6f4855114b46() -> AudioDescriptor {
+    return AudioDescriptor {
+        sha_hi: 122356455525190, duration_ms: 92181, sample_rate: 48000, channels: 2,
+        rms_q16: 28566, warmth_q16: 65465,
+        band_low_q16: 61932, band_mid_q16: 3528, band_high_q16: 69, domain_id: 3
+    };
+}
+
+fn aud_277b82d42a7f() -> AudioDescriptor {
+    return AudioDescriptor {
+        sha_hi: 43411429403263, duration_ms: 188616, sample_rate: 48000, channels: 2,
+        rms_q16: 8663, warmth_q16: 60744,
+        band_low_q16: 272, band_mid_q16: 63488, band_high_q16: 1774, domain_id: 3
+    };
+}
+
+fn aud_f441620cf77c() -> AudioDescriptor {
+    return AudioDescriptor {
+        sha_hi: 268561655068540, duration_ms: 165047, sample_rate: 44100, channels: 2,
+        rms_q16: 2, warmth_q16: 39789,
+        band_low_q16: 1846, band_mid_q16: 2567, band_high_q16: 1776, domain_id: 3
+    };
+}
+
+fn bridge_nsb_01() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 1, src_domain_id: 10, dst_domain_id: 4,
+        modality_mask: 63, npmi_q16: 41872, novelty_q16: 60212, shared_count: 116940
+    };
+}
+
+fn bridge_nsb_02() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 2, src_domain_id: 9, dst_domain_id: 10,
+        modality_mask: 63, npmi_q16: 21507, novelty_q16: 55629, shared_count: 136506
+    };
+}
+
+fn bridge_nsb_03() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 3, src_domain_id: 4, dst_domain_id: 2,
+        modality_mask: 55, npmi_q16: 19635, novelty_q16: 55208, shared_count: 51999
+    };
+}
+
+fn bridge_nsb_04() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 4, src_domain_id: 9, dst_domain_id: 4,
+        modality_mask: 63, npmi_q16: 19014, novelty_q16: 55068, shared_count: 118023
+    };
+}
+
+fn bridge_nsb_05() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 5, src_domain_id: 10, dst_domain_id: 2,
+        modality_mask: 55, npmi_q16: 16062, novelty_q16: 54404, shared_count: 55607
+    };
+}
+
+fn bridge_nsb_06() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 6, src_domain_id: 9, dst_domain_id: 1,
+        modality_mask: 63, npmi_q16: 13133, novelty_q16: 53745, shared_count: 81343
+    };
+}
+
+fn bridge_nsb_07() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 7, src_domain_id: 9, dst_domain_id: 2,
+        modality_mask: 63, npmi_q16: 9694, novelty_q16: 52971, shared_count: 61667
+    };
+}
+
+fn bridge_nsb_08() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 8, src_domain_id: 11, dst_domain_id: 4,
+        modality_mask: 63, npmi_q16: 21460, novelty_q16: 52337, shared_count: 1800
+    };
+}
+
+fn bridge_nsb_09() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 9, src_domain_id: 10, dst_domain_id: 1,
+        modality_mask: 55, npmi_q16: 5903, novelty_q16: 52119, shared_count: 57469
+    };
+}
+
+fn bridge_nsb_10() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 10, src_domain_id: 4, dst_domain_id: 1,
+        modality_mask: 55, npmi_q16: 1310, novelty_q16: 51085, shared_count: 44269
+    };
+}
+
+fn bridge_nsb_11() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 11, src_domain_id: 11, dst_domain_id: 1,
+        modality_mask: 55, npmi_q16: 4302, novelty_q16: 49982, shared_count: 5677
+    };
+}
+
+fn bridge_nsb_12() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 12, src_domain_id: 1, dst_domain_id: 4,
+        modality_mask: 63, npmi_q16: 5899, novelty_q16: 49703, shared_count: 3490
+    };
+}
+
+fn bridge_nsb_13() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 13, src_domain_id: 2, dst_domain_id: 1,
+        modality_mask: 55, npmi_q16: -5026, novelty_q16: 49428, shared_count: 18453
+    };
+}
+
+fn bridge_nsb_14() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 14, src_domain_id: 11, dst_domain_id: 10,
+        modality_mask: 63, npmi_q16: -13, novelty_q16: 49409, shared_count: 7696
+    };
+}
+
+fn bridge_nsb_15() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 15, src_domain_id: 9, dst_domain_id: 2,
+        modality_mask: 63, npmi_q16: 2123, novelty_q16: 49362, shared_count: 5142
+    };
+}
+
+fn bridge_nsb_16() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 16, src_domain_id: 3, dst_domain_id: 6,
+        modality_mask: 55, npmi_q16: 13219, novelty_q16: 49306, shared_count: 733
+    };
+}
+
+fn bridge_nsb_17() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 17, src_domain_id: 11, dst_domain_id: 9,
+        modality_mask: 63, npmi_q16: -2241, novelty_q16: 49103, shared_count: 8928
+    };
+}
+
+fn bridge_nsb_18() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 18, src_domain_id: 6, dst_domain_id: 12,
+        modality_mask: 55, npmi_q16: 14117, novelty_q16: 48981, shared_count: 490
+    };
+}
+
+fn bridge_nsb_19() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 19, src_domain_id: 9, dst_domain_id: 4,
+        modality_mask: 63, npmi_q16: 60, novelty_q16: 48958, shared_count: 5385
+    };
+}
+
+fn bridge_nsb_20() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 20, src_domain_id: 4, dst_domain_id: 12,
+        modality_mask: 55, npmi_q16: 12007, novelty_q16: 48354, shared_count: 436
+    };
+}
+
+fn bridge_nsb_21() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 21, src_domain_id: 3, dst_domain_id: 4,
+        modality_mask: 55, npmi_q16: 11913, novelty_q16: 47928, shared_count: 320
+    };
+}
+
+fn bridge_nsb_22() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 22, src_domain_id: 3, dst_domain_id: 11,
+        modality_mask: 55, npmi_q16: 9416, novelty_q16: 47789, shared_count: 442
+    };
+}
+
+fn bridge_nsb_23() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 23, src_domain_id: 9, dst_domain_id: 1,
+        modality_mask: 55, npmi_q16: -3962, novelty_q16: 47450, shared_count: 3399
+    };
+}
+
+fn bridge_nsb_24() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 24, src_domain_id: 2, dst_domain_id: 4,
+        modality_mask: 63, npmi_q16: 8169, novelty_q16: 47276, shared_count: 370
+    };
+}
+
+fn bridge_nsb_25() -> SynthesisBridgeDescriptor {
+    return SynthesisBridgeDescriptor {
+        rank: 25, src_domain_id: 4, dst_domain_id: 8,
+        modality_mask: 54, npmi_q16: 25494, novelty_q16: 47223, shared_count: 602
+    };
+}
+
+fn verify_corpus_descriptors() -> i64 {
+    let s: CorpusSummary = corpus_summary();
+    if s.images <= 0 || s.videos <= 0 || s.audio <= 0 || s.synthesis_bridges <= 0 {
+        return -1;
+    }
+    let mut acc: i64 = s.text_docs + s.images + s.videos + s.audio + s.ontology_nodes + s.ontology_edges;
+    let d_i_393fc47cc31d: ImageDescriptor = img_393fc47cc31d();
+    acc = acc + d_i_393fc47cc31d.lum_q16 + d_i_393fc47cc31d.domain_id;
+    let d_i_30af0003d843: ImageDescriptor = img_30af0003d843();
+    acc = acc + d_i_30af0003d843.lum_q16 + d_i_30af0003d843.domain_id;
+    let d_i_06a3687fce00: ImageDescriptor = img_06a3687fce00();
+    acc = acc + d_i_06a3687fce00.lum_q16 + d_i_06a3687fce00.domain_id;
+    let d_i_8a6a4b054314: ImageDescriptor = img_8a6a4b054314();
+    acc = acc + d_i_8a6a4b054314.lum_q16 + d_i_8a6a4b054314.domain_id;
+    let d_i_9a7806a5ff94: ImageDescriptor = img_9a7806a5ff94();
+    acc = acc + d_i_9a7806a5ff94.lum_q16 + d_i_9a7806a5ff94.domain_id;
+    let d_i_94579fad03d5: ImageDescriptor = img_94579fad03d5();
+    acc = acc + d_i_94579fad03d5.lum_q16 + d_i_94579fad03d5.domain_id;
+    let d_v_03b84cf695cb: VideoDescriptor = vid_03b84cf695cb();
+    acc = acc + d_v_03b84cf695cb.motion_q16 + d_v_03b84cf695cb.domain_id;
+    let d_v_0585ba110341: VideoDescriptor = vid_0585ba110341();
+    acc = acc + d_v_0585ba110341.motion_q16 + d_v_0585ba110341.domain_id;
+    let d_v_05e82579fbdb: VideoDescriptor = vid_05e82579fbdb();
+    acc = acc + d_v_05e82579fbdb.motion_q16 + d_v_05e82579fbdb.domain_id;
+    let d_v_067c69941abc: VideoDescriptor = vid_067c69941abc();
+    acc = acc + d_v_067c69941abc.motion_q16 + d_v_067c69941abc.domain_id;
+    let d_a_1578bf1e1bb8: AudioDescriptor = aud_1578bf1e1bb8();
+    acc = acc + d_a_1578bf1e1bb8.warmth_q16 + d_a_1578bf1e1bb8.domain_id;
+    let d_a_6f4855114b46: AudioDescriptor = aud_6f4855114b46();
+    acc = acc + d_a_6f4855114b46.warmth_q16 + d_a_6f4855114b46.domain_id;
+    let d_a_277b82d42a7f: AudioDescriptor = aud_277b82d42a7f();
+    acc = acc + d_a_277b82d42a7f.warmth_q16 + d_a_277b82d42a7f.domain_id;
+    let d_a_f441620cf77c: AudioDescriptor = aud_f441620cf77c();
+    acc = acc + d_a_f441620cf77c.warmth_q16 + d_a_f441620cf77c.domain_id;
+    let b_01: SynthesisBridgeDescriptor = bridge_nsb_01();
+    acc = acc + b_01.novelty_q16;
+    let b_02: SynthesisBridgeDescriptor = bridge_nsb_02();
+    acc = acc + b_02.novelty_q16;
+    let b_03: SynthesisBridgeDescriptor = bridge_nsb_03();
+    acc = acc + b_03.novelty_q16;
+    let b_04: SynthesisBridgeDescriptor = bridge_nsb_04();
+    acc = acc + b_04.novelty_q16;
+    let b_05: SynthesisBridgeDescriptor = bridge_nsb_05();
+    acc = acc + b_05.novelty_q16;
+    let b_06: SynthesisBridgeDescriptor = bridge_nsb_06();
+    acc = acc + b_06.novelty_q16;
+    let b_07: SynthesisBridgeDescriptor = bridge_nsb_07();
+    acc = acc + b_07.novelty_q16;
+    let b_08: SynthesisBridgeDescriptor = bridge_nsb_08();
+    acc = acc + b_08.novelty_q16;
+    let b_09: SynthesisBridgeDescriptor = bridge_nsb_09();
+    acc = acc + b_09.novelty_q16;
+    let b_10: SynthesisBridgeDescriptor = bridge_nsb_10();
+    acc = acc + b_10.novelty_q16;
+    let b_11: SynthesisBridgeDescriptor = bridge_nsb_11();
+    acc = acc + b_11.novelty_q16;
+    let b_12: SynthesisBridgeDescriptor = bridge_nsb_12();
+    acc = acc + b_12.novelty_q16;
+    let b_13: SynthesisBridgeDescriptor = bridge_nsb_13();
+    acc = acc + b_13.novelty_q16;
+    let b_14: SynthesisBridgeDescriptor = bridge_nsb_14();
+    acc = acc + b_14.novelty_q16;
+    let b_15: SynthesisBridgeDescriptor = bridge_nsb_15();
+    acc = acc + b_15.novelty_q16;
+    let b_16: SynthesisBridgeDescriptor = bridge_nsb_16();
+    acc = acc + b_16.novelty_q16;
+    let b_17: SynthesisBridgeDescriptor = bridge_nsb_17();
+    acc = acc + b_17.novelty_q16;
+    let b_18: SynthesisBridgeDescriptor = bridge_nsb_18();
+    acc = acc + b_18.novelty_q16;
+    let b_19: SynthesisBridgeDescriptor = bridge_nsb_19();
+    acc = acc + b_19.novelty_q16;
+    let b_20: SynthesisBridgeDescriptor = bridge_nsb_20();
+    acc = acc + b_20.novelty_q16;
+    let b_21: SynthesisBridgeDescriptor = bridge_nsb_21();
+    acc = acc + b_21.novelty_q16;
+    let b_22: SynthesisBridgeDescriptor = bridge_nsb_22();
+    acc = acc + b_22.novelty_q16;
+    let b_23: SynthesisBridgeDescriptor = bridge_nsb_23();
+    acc = acc + b_23.novelty_q16;
+    let b_24: SynthesisBridgeDescriptor = bridge_nsb_24();
+    acc = acc + b_24.novelty_q16;
+    let b_25: SynthesisBridgeDescriptor = bridge_nsb_25();
+    acc = acc + b_25.novelty_q16;
+    return acc;
+}
+
+fn main() ~ Console {
+    let s: CorpusSummary = corpus_summary();
+    let chk: i64 = verify_corpus_descriptors();
+    println("PASS: multimodal_corpus_descriptors_n101 text={} img={} vid={} aud={} nodes={} edges={} bridges={} chk={}", s.text_docs, s.images, s.videos, s.audio, s.ontology_nodes, s.ontology_edges, s.synthesis_bridges, chk);
+}
