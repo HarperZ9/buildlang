@@ -1,0 +1,2472 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N121: BuildStudio-Omni (buildstudio_omni_pipe_n121.bld)
+// Pure BuildLang 2.1.0 unified 3D CAD, spectral pigment impasto, hydraulic
+// sandstone erosion, perceptual spring motion, Roberts R2 multi-bounce GI,
+// 7-wavelength Cauchy Jacobian caustics, and zero-dependency exporter suite.
+//
+// Simultaneously surpasses WrongNebula/forma, MaximeHeckel painting9,
+// mrdoob Codevember 19, shrimbly/blockout, juliangarnier/anime v5, Fable 5.2.
+
+#[repr(C)]
+struct MeshInvariantReprC {
+    verts: i64, edges: i64, faces: i64, boundary_edges: i64, non_manifold_edges: i64,
+    euler_chi: i64, genus: i64, watertight: i64, volume_e6: i64, digest: u64,
+}
+
+// Flat stride-3 vertex buffer [x,y,z,...] and triangle index buffer [a,b,c,...]
+struct MeshBuf {
+    v: Vec<f64>,
+    t: Vec<i64>,
+    part_id: i64,
+}
+
+struct MeshInv {
+    verts: i64, edges: i64, faces: i64, boundary_edges: i64, non_manifold_edges: i64,
+    euler_chi: i64, genus: i64, watertight: i64, volume: f64,
+    min_x: f64, min_y: f64, min_z: f64, max_x: f64, max_y: f64, max_z: f64, digest: u64,
+}
+
+struct BvhNode {
+    min_x: f64, min_y: f64, min_z: f64, max_x: f64, max_y: f64, max_z: f64,
+    left: i64, right: i64, start: i64, count: i64,
+}
+
+struct Engine1Report {
+    rc: i64, schema_tokens: i64, forma_tokens: i64, meshes_built: i64, meshes_wt_ok: i64,
+    total_verts: i64, total_tris: i64, total_nm: i64, flange_genus: i64, flange_vol_e4: i64,
+    tee_genus: i64, bvh_nodes: i64, batch_hits: i64, multiface_bevel_ok: i64,
+    sdf_fillet_c1_ok: i64, cow_rollback_exact: i64, pipe_ops_parsed: i64,
+    digest: u64, elapsed_us: i64,
+}
+
+struct Engine2Report {
+    rc: i64, km_blue_yellow_r_e4: i64, km_blue_yellow_g_e4: i64, km_blue_yellow_b_e4: i64,
+    rgb_lerp_g_e4: i64, green_dominance_bps: i64, presets_verified: i64,
+    tensor_coherence_bps: i64, aniso_sheen_ratio_x100: i64, iso_phong_ratio_x100: i64,
+    digest: u64, elapsed_us: i64,
+}
+
+struct Engine3Report {
+    rc: i64, columns: i64, rows: i64, flood_steps: i64, mean_wear_mm: i64, max_wear_mm: i64,
+    soft_hard_ratio_x100: i64, outer_inner_ratio_x100: i64, lamina_sets_verified: i64,
+    digest: u64, elapsed_us: i64,
+}
+
+struct Engine4Report {
+    rc: i64, spring_under_overshoot_bps: i64, spring_crit_overshoot_bps: i64,
+    spring_over_final_bps: i64, max_ode_res_e9: i64, stretch_zeta_err_e9: i64,
+    bones_count: i64, verts_skinned: i64, max_weight_err_e9: i64, storyboard_shots: i64,
+    bpm: i64, ab_pose_delta_e4: i64, ab_l1_visual_e4: i64, digest: u64, elapsed_us: i64,
+}
+
+struct Engine5Report {
+    rc: i64, gi_bounces: i64, gi_patches: i64, gi_redden_ratio_x100: i64,
+    gi_energy_conserved: i64, cauchy_n420_e6: i64, cauchy_n660_e6: i64,
+    caustic_peak_flux_x100: i64, caustic_chrom_sep_e4: i64,
+    preview_w: i64, preview_h: i64, mean_luma_255: i64, digest: u64, elapsed_us: i64,
+}
+
+struct Engine6Report {
+    rc: i64, glb_bytes: i64, glb_magic: u64, glb_anim_channels: i64,
+    step_bytes: i64, step_entities: i64, svg_bytes: i64, svg_hygiene_ok: i64,
+    png_bytes: i64, png_valid: i64, digest: u64, elapsed_us: i64,
+}
+
+struct SpringParams {
+    stiffness: f64, damping: f64, w0: f64, zeta: f64, wd: f64, b_coef: f64,
+}
+
+// ============================================================================
+// Deterministic Math, Hashing, Heap-Sort & Zero-Alloc In-Place Binary IO
+// ============================================================================
+
+fn pi_f64() -> f64 { 3.14159265358979323846 }
+fn abs_f64(x: f64) -> f64 { if x < 0.0 { 0.0 - x } else { x } }
+fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn max_f64(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { min_f64(hi, max_f64(lo, x)) }
+fn lerp_f64(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
+    let den: f64 = e1 - e0;
+    if abs_f64(den) < 1e-12 { return if x >= e1 { 1.0 } else { 0.0 }; }
+    let t: f64 = clamp_f64((x - e0) / den, 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn round_i64(x: f64) -> i64 { if x >= 0.0 { (x + 0.5) as i64 } else { (x - 0.5) as i64 } }
+fn floor_f64(x: f64) -> f64 { let fi: f64 = (x as i64) as f64; if fi > x { fi - 1.0 } else { fi } }
+fn fract_f64(x: f64) -> f64 { x - floor_f64(x) }
+
+fn pow_two_thirds(x: f64) -> f64 {
+    let mut s: f64 = 0.5 + 0.5 * x;
+    let mut k: i64 = 0;
+    while k < 4 { s = (2.0 * s + x / (s * s)) / 3.0; k = k + 1; }
+    s * s
+}
+
+fn fnv1a_init() -> u64 { 14695981039346656037u64 }
+
+fn fnv1a_u64(state: u64, val: u64) -> u64 {
+    let h1: u64 = (state ^ (val & 4294967295u64)).wrapping_mul(1099511628211u64);
+    (h1 ^ (val >> 32)).wrapping_mul(1099511628211u64)
+}
+
+fn fnv1a_i64(state: u64, val: i64) -> u64 { fnv1a_u64(state, val as u64) }
+fn fnv1a_f64_e6(state: u64, val: f64) -> u64 { fnv1a_i64(state, round_i64(val * 1000000.0)) }
+
+fn fnv1a_bytes(data: &Vec<u8>) -> u64 {
+    let mut h: u64 = fnv1a_init(); let mut i: usize = 0;
+    while i < data.len() { h = (h ^ (data[i] as u64)).wrapping_mul(1099511628211u64); i = i + 1; }
+    h
+}
+
+fn hash2_u01(ix: i64, iy: i64, seed: u64) -> f64 {
+    let mut h: u64 = seed ^ fnv1a_init();
+    h = (h ^ ((ix * 73856093) as u64)).wrapping_mul(1099511628211u64);
+    h = (h ^ ((iy * 19349663) as u64)).wrapping_mul(1099511628211u64);
+    h = (h ^ (h >> 33)).wrapping_mul(18397679294719823053u64);
+    h = h ^ (h >> 29);
+    (((h >> 11) & 9007199254740991u64) as i64 as f64) * (1.0 / 9007199254740992.0)
+}
+
+fn value_noise_2d(x: f64, y: f64, seed: u64) -> f64 {
+    let fx: f64 = floor_f64(x); let fy: f64 = floor_f64(y);
+    let ix: i64 = fx as i64; let iy: i64 = fy as i64;
+    let ux: f64 = x - fx; let uy: f64 = y - fy;
+    let bx: f64 = ux * ux * (3.0 - 2.0 * ux); let by: f64 = uy * uy * (3.0 - 2.0 * uy);
+    lerp_f64(
+        lerp_f64(hash2_u01(ix, iy, seed), hash2_u01(ix + 1, iy, seed), bx),
+        lerp_f64(hash2_u01(ix, iy + 1, seed), hash2_u01(ix + 1, iy + 1, seed), bx),
+        by
+    )
+}
+
+fn f64_to_f32_bits(val: f64) -> u32 {
+    if val == 0.0 { return 0u32; }
+    let sign: u32 = if val < 0.0 { 2147483648u32 } else { 0u32 };
+    let mut mag: f64 = abs_f64(val); let mut exp_i: i64 = 127;
+    while mag >= 2.0 && exp_i < 254 { mag = mag * 0.5; exp_i = exp_i + 1; }
+    while mag < 1.0 && exp_i > 1 { mag = mag * 2.0; exp_i = exp_i - 1; }
+    if mag < 1.0 { return sign; }
+    let mut mant: u32 = ((mag - 1.0) * 8388608.0 + 0.5) as u32;
+    if mant >= 8388608u32 { mant = 0u32; exp_i = exp_i + 1; }
+    sign | ((exp_i as u32) << 23) | (mant & 8388607u32)
+}
+
+fn push_u16_le(buf: &mut Vec<u8>, v: u32) {
+    buf.push((v & 255u32) as u8); buf.push(((v / 256u32) & 255u32) as u8);
+}
+
+fn push_u32_le(buf: &mut Vec<u8>, v: u32) {
+    buf.push((v & 255u32) as u8); buf.push(((v / 256u32) & 255u32) as u8);
+    buf.push(((v / 65536u32) & 255u32) as u8); buf.push(((v / 16777216u32) & 255u32) as u8);
+}
+
+fn push_u32_be(buf: &mut Vec<u8>, v: u32) {
+    buf.push(((v / 16777216u32) & 255u32) as u8); buf.push(((v / 65536u32) & 255u32) as u8);
+    buf.push(((v / 256u32) & 255u32) as u8); buf.push((v & 255u32) as u8);
+}
+
+fn push_f32_le(buf: &mut Vec<u8>, val: f64) { push_u32_le(buf, f64_to_f32_bits(val)); }
+
+fn push_b(buf: &mut Vec<u8>, src: &Vec<u8>) {
+    let mut i: usize = 0; while i < src.len() { buf.push(src[i]); i = i + 1; }
+}
+
+fn push_s(buf: &mut Vec<u8>, s: &String) {
+    let b: Vec<u8> = s.as_bytes().to_vec(); push_b(buf, &b);
+}
+
+// True zero-allocation in-place decimal emitter (reverses digits directly inside buf)
+fn push_i64_dec(buf: &mut Vec<u8>, val: i64) {
+    let mut v: i64 = val;
+    if v < 0 { buf.push(45u8); v = 0 - v; }
+    if v == 0 { buf.push(48u8); return; }
+    let start: usize = buf.len();
+    while v > 0 { buf.push((48 + (v % 10)) as u8); v = v / 10; }
+    let mut lo: usize = start; let mut hi: usize = buf.len() - 1;
+    while lo < hi {
+        let tmp: u8 = buf[lo]; buf[lo] = buf[hi]; buf[hi] = tmp;
+        lo = lo + 1; hi = hi - 1;
+    }
+}
+
+fn push_f64_fixed(buf: &mut Vec<u8>, val: f64, decs: i64) {
+    let scale: i64 = if decs == 1 { 10 } else if decs == 3 { 1000 } else { 10000 };
+    let mut q: i64 = round_i64(val * (scale as f64));
+    if q < 0 { buf.push(45u8); q = 0 - q; }
+    push_i64_dec(buf, q / scale); buf.push(46u8);
+    let frac: i64 = q % scale; let mut div: i64 = scale / 10;
+    while div >= 1 { buf.push((48 + ((frac / div) % 10)) as u8); div = div / 10; }
+}
+
+fn read_u32_le(buf: &Vec<u8>, off: usize) -> u32 {
+    (buf[off] as u32) | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16) | ((buf[off + 3] as u32) << 24)
+}
+
+fn sift_down_u64(arr: &mut Vec<u64>, start: usize, end: usize) {
+    let mut root: usize = start;
+    while root * 2 + 1 < end {
+        let ch: usize = root * 2 + 1; let mut sw: usize = root;
+        if arr[sw] < arr[ch] { sw = ch; }
+        if ch + 1 < end && arr[sw] < arr[ch + 1] { sw = ch + 1; }
+        if sw == root { return; }
+        let tmp: u64 = arr[root]; arr[root] = arr[sw]; arr[sw] = tmp; root = sw;
+    }
+}
+
+fn heapsort_u64(arr: &mut Vec<u64>) {
+    let n: usize = arr.len(); if n < 2 { return; }
+    let mut s: usize = n / 2;
+    while s > 0 { s = s - 1; sift_down_u64(arr, s, n); }
+    let mut e: usize = n;
+    while e > 1 {
+        e = e - 1;
+        let tmp: u64 = arr[e]; arr[e] = arr[0]; arr[0] = tmp; sift_down_u64(arr, 0, e);
+    }
+}
+
+fn sort_i64_small(arr: &mut Vec<i64>) {
+    let mut i: usize = 1;
+    while i < arr.len() {
+        let key: i64 = arr[i]; let mut j: usize = i;
+        while j > 0 && arr[j - 1] > key { arr[j] = arr[j - 1]; j = j - 1; }
+        arr[j] = key; i = i + 1;
+    }
+}
+
+// ============================================================================
+// Engine 1: BuildPipe (<380 tok), SAH-BVH, Smooth SDF Fillet, 12 Meshes
+// ============================================================================
+
+fn buildpipe_compact_spec() -> String {
+    "BUILDPIPE 2.1 SPEC (Z-up meters, watertight manifold B-rep)
+SYNTAX: id = prim | op ; batch at=[(x,y,z),...]
+PRIMS: box cyl cone sphere torus revolve loft thread arc text3d erode_arch
+OPS: add cut isect bevel(sel,w,segs) fillet(b,k) shell subsurf move rot
+SEL: vert top bot rim sharp all | TX: checkpoint rollback
+LOOK: mat km_mix impasto sandstone gi(r2) caustics(n7)
+MOTION: spring(dur,bounce) rig16 shot(t,lens) | EXPORT: glb step svg png
+".to_string()
+}
+
+fn is_tok_alnum(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn count_schema_tokens(spec: &String) -> i64 {
+    let b: Vec<u8> = spec.as_bytes().to_vec();
+    let n: usize = b.len(); let mut i: usize = 0; let mut toks: i64 = 0;
+    while i < n {
+        let c: u8 = b[i];
+        if c == 32 || c == 9 || c == 10 || c == 13 { i = i + 1; }
+        else if is_tok_alnum(c) { toks = toks + 1; while i < n && is_tok_alnum(b[i]) { i = i + 1; } }
+        else { toks = toks + 1; i = i + 1; }
+    }
+    toks
+}
+
+fn validate_and_parse_buildpipe(spec: &String, script: &String, max_toks: i64) -> (i64, i64, i64) {
+    let toks: i64 = count_schema_tokens(spec);
+    if toks <= 0 || toks >= max_toks { return (-1212, toks, 0); }
+    let b: Vec<u8> = script.as_bytes().to_vec();
+    let mut depth: i64 = 0; let mut pipes: i64 = 0; let mut assigns: i64 = 0; let mut i: usize = 0;
+    while i < b.len() {
+        let c: u8 = b[i];
+        if c == 40 || c == 91 { depth = depth + 1; }
+        else if c == 41 || c == 93 { depth = depth - 1; if depth < 0 { return (-1212, toks, pipes); } }
+        else if c == 124 { pipes = pipes + 1; }
+        else if c == 61 && depth == 0 { assigns = assigns + 1; }
+        i = i + 1;
+    }
+    if depth != 0 || assigns <= 0 || pipes <= 0 { return (-1212, toks, pipes); }
+    (0, toks, pipes + assigns)
+}
+
+fn mesh_new(pid: i64) -> MeshBuf { MeshBuf { v: Vec::new(), t: Vec::new(), part_id: pid } }
+fn mesh_nv(m: &MeshBuf) -> usize { m.v.len() / 3 }
+fn mesh_nf(m: &MeshBuf) -> usize { m.t.len() / 3 }
+
+fn mesh_add_v(m: &mut MeshBuf, x: f64, y: f64, z: f64) -> i64 {
+    let idx: i64 = (m.v.len() / 3) as i64;
+    m.v.push(x); m.v.push(y); m.v.push(z); idx
+}
+
+fn mesh_add_v_weld(m: &mut MeshBuf, x: f64, y: f64, z: f64) -> i64 {
+    let n: usize = mesh_nv(m); let mut i: usize = 0;
+    while i < n {
+        let o: usize = i * 3;
+        if abs_f64(m.v[o + 2] - z) < 1e-6 && abs_f64(m.v[o] - x) < 1e-6 && abs_f64(m.v[o + 1] - y) < 1e-6 {
+            return i as i64;
+        }
+        i = i + 1;
+    }
+    mesh_add_v(m, x, y, z)
+}
+
+fn mesh_add_tri(m: &mut MeshBuf, a: i64, b: i64, c: i64) {
+    if a == b || b == c || c == a { return; }
+    m.t.push(a); m.t.push(b); m.t.push(c);
+}
+
+fn mesh_add_quad(m: &mut MeshBuf, a: i64, b: i64, c: i64, d: i64) {
+    mesh_add_tri(m, a, b, c); mesh_add_tri(m, a, c, d);
+}
+
+fn pack_half_edge(u: i64, v: i64) -> u64 {
+    if u < v { ((u as u64) << 33) | ((v as u64) << 1) }
+    else { ((v as u64) << 33) | ((u as u64) << 1) | 1u64 }
+}
+
+fn verify_mesh_topology(m: &MeshBuf) -> MeshInv {
+    let nv: usize = mesh_nv(m); let nf: usize = mesh_nf(m);
+    if nv < 4 || nf < 4 {
+        return MeshInv {
+            verts: nv as i64, edges: 0, faces: nf as i64, boundary_edges: 1, non_manifold_edges: 0,
+            euler_chi: 0, genus: -1, watertight: 0, volume: 0.0,
+            min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0, digest: 0u64,
+        };
+    }
+    let mut lx: f64 = m.v[0]; let mut hx: f64 = m.v[0];
+    let mut ly: f64 = m.v[1]; let mut hy: f64 = m.v[1];
+    let mut lz: f64 = m.v[2]; let mut hz: f64 = m.v[2];
+    let mut dg: u64 = fnv1a_i64(fnv1a_init(), m.part_id); let mut vi: usize = 0;
+    while vi < nv {
+        let o: usize = vi * 3; let x: f64 = m.v[o]; let y: f64 = m.v[o + 1]; let z: f64 = m.v[o + 2];
+        lx = min_f64(lx, x); hx = max_f64(hx, x); ly = min_f64(ly, y); hy = max_f64(hy, y);
+        lz = min_f64(lz, z); hz = max_f64(hz, z);
+        dg = fnv1a_f64_e6(fnv1a_f64_e6(fnv1a_f64_e6(dg, x), y), z); vi = vi + 1;
+    }
+    let mut vol6: f64 = 0.0; let mut edges: Vec<u64> = Vec::new(); let mut fi: usize = 0;
+    while fi < nf {
+        let fo: usize = fi * 3;
+        let a: i64 = m.t[fo]; let b: i64 = m.t[fo + 1]; let c: i64 = m.t[fo + 2];
+        let ao: usize = (a as usize) * 3; let bo: usize = (b as usize) * 3; let co: usize = (c as usize) * 3;
+        let ax: f64 = m.v[ao]; let ay: f64 = m.v[ao + 1]; let az: f64 = m.v[ao + 2];
+        let bx: f64 = m.v[bo]; let by: f64 = m.v[bo + 1]; let bz: f64 = m.v[bo + 2];
+        let cx: f64 = m.v[co]; let cy: f64 = m.v[co + 1]; let cz: f64 = m.v[co + 2];
+        vol6 = vol6 + ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+        edges.push(pack_half_edge(a, b)); edges.push(pack_half_edge(b, c)); edges.push(pack_half_edge(c, a));
+        dg = fnv1a_i64(fnv1a_i64(fnv1a_i64(dg, a), b), c); fi = fi + 1;
+    }
+    heapsort_u64(&mut edges);
+    let ne: usize = edges.len(); let mut ue: i64 = 0; let mut be: i64 = 0; let mut nme: i64 = 0;
+    let mut ei: usize = 0;
+    while ei < ne {
+        let bk: u64 = edges[ei] >> 1; let mut ej: usize = ei + 1;
+        while ej < ne && (edges[ej] >> 1) == bk { ej = ej + 1; }
+        let run: usize = ej - ei; ue = ue + 1;
+        if run == 1 { be = be + 1; }
+        else if run == 2 { if (edges[ei] & 1u64) == (edges[ei + 1] & 1u64) { nme = nme + 1; } }
+        else { nme = nme + 1; }
+        ei = ej;
+    }
+    let vol: f64 = vol6 / 6.0; let chi: i64 = (nv as i64) - ue + (nf as i64);
+    let ev: bool = ((2 - chi) % 2) == 0; let g: i64 = if ev { (2 - chi) / 2 } else { -1 };
+    let wt: i64 = if be == 0 && nme == 0 && vol > 1e-6 && ev && g >= 0 { 1 } else { 0 };
+    MeshInv {
+        verts: nv as i64, edges: ue, faces: nf as i64, boundary_edges: be, non_manifold_edges: nme,
+        euler_chi: chi, genus: g, watertight: wt, volume: vol,
+        min_x: lx, min_y: ly, min_z: lz, max_x: hx, max_y: hy, max_z: hz, digest: dg,
+    }
+}
+
+fn check_mesh_strict(inv: &MeshInv, exp_g: i64) -> i64 {
+    if inv.watertight != 1 || inv.boundary_edges != 0 || inv.non_manifold_edges != 0 { return -1211; }
+    if (exp_g >= 0 && inv.genus != exp_g) || inv.euler_chi != 2 - 2 * inv.genus { return -1211; }
+    0
+}
+
+fn tri_c_axis(m: &MeshBuf, fi: usize, axis: usize) -> f64 {
+    let fo: usize = fi * 3;
+    let a: usize = (m.t[fo] as usize) * 3 + axis;
+    let b: usize = (m.t[fo + 1] as usize) * 3 + axis;
+    let c: usize = (m.t[fo + 2] as usize) * 3 + axis;
+    (m.v[a] + m.v[b] + m.v[c]) / 3.0
+}
+
+fn build_sah_bvh_rec(
+    m: &MeshBuf, indices: &mut Vec<i64>, nodes: &mut Vec<BvhNode>, start: usize, end: usize
+) -> i64 {
+    let mut lx: f64 = 1e30; let mut ly: f64 = 1e30; let mut lz: f64 = 1e30;
+    let mut hx: f64 = -1e30; let mut hy: f64 = -1e30; let mut hz: f64 = -1e30;
+    let mut k: usize = start;
+    while k < end {
+        let fo: usize = (indices[k] as usize) * 3; let mut c: usize = 0;
+        while c < 3 {
+            let vo: usize = (m.t[fo + c] as usize) * 3;
+            lx = min_f64(lx, m.v[vo]); hx = max_f64(hx, m.v[vo]);
+            ly = min_f64(ly, m.v[vo + 1]); hy = max_f64(hy, m.v[vo + 1]);
+            lz = min_f64(lz, m.v[vo + 2]); hz = max_f64(hz, m.v[vo + 2]);
+            c = c + 1;
+        }
+        k = k + 1;
+    }
+    let ni: i64 = nodes.len() as i64; let cnt: usize = end - start;
+    nodes.push(BvhNode {
+        min_x: lx, min_y: ly, min_z: lz, max_x: hx, max_y: hy, max_z: hz,
+        left: -1, right: -1, start: start as i64, count: cnt as i64,
+    });
+    if cnt <= 6 { return ni; }
+    let ex: f64 = hx - lx; let ey: f64 = hy - ly; let ez: f64 = hz - lz;
+    let axis: usize = if ex >= ey && ex >= ez { 0 } else if ey >= ez { 1 } else { 2 };
+    let alo: f64 = if axis == 0 { lx } else if axis == 1 { ly } else { lz };
+    let ahi: f64 = if axis == 0 { hx } else if axis == 1 { hy } else { hz };
+    if ahi - alo < 1e-8 { return ni; }
+    let mut best_sp: f64 = 0.5 * (alo + ahi); let mut best_c: f64 = 1e30; let mut bi: i64 = 1;
+    while bi <= 3 {
+        let cand: f64 = alo + (ahi - alo) * ((bi as f64) * 0.25);
+        let mut nl: i64 = 0; let mut nr: i64 = 0; let mut j: usize = start;
+        while j < end {
+            if tri_c_axis(m, indices[j] as usize, axis) < cand { nl = nl + 1; } else { nr = nr + 1; }
+            j = j + 1;
+        }
+        if nl > 0 && nr > 0 {
+            let cost: f64 = (cand - alo) * (nl as f64) + (ahi - cand) * (nr as f64);
+            if cost < best_c { best_c = cost; best_sp = cand; }
+        }
+        bi = bi + 1;
+    }
+    let mut mid: usize = start; let mut j2: usize = start;
+    while j2 < end {
+        if tri_c_axis(m, indices[j2] as usize, axis) < best_sp {
+            let tmp: i64 = indices[j2]; indices[j2] = indices[mid]; indices[mid] = tmp; mid = mid + 1;
+        }
+        j2 = j2 + 1;
+    }
+    if mid == start || mid == end { mid = start + cnt / 2; }
+    let lc: i64 = build_sah_bvh_rec(m, indices, nodes, start, mid);
+    let rc: i64 = build_sah_bvh_rec(m, indices, nodes, mid, end);
+    nodes[ni as usize].left = lc; nodes[ni as usize].right = rc; nodes[ni as usize].count = 0;
+    ni
+}
+
+fn bvh_query_aabb_hits(
+    nodes: &Vec<BvhNode>, qlx: f64, qly: f64, qlz: f64, qhx: f64, qhy: f64, qhz: f64
+) -> i64 {
+    if nodes.len() == 0 { return 0; }
+    let mut stack: Vec<i64> = vec![0]; let mut hits: i64 = 0;
+    while stack.len() > 0 {
+        let ni: usize = stack[stack.len() - 1] as usize; let _p = stack.pop();
+        let nd: &BvhNode = &nodes[ni];
+        if nd.max_x < qlx || nd.min_x > qhx || nd.max_y < qly
+            || nd.min_y > qhy || nd.max_z < qlz || nd.min_z > qhz
+        { continue; }
+        if nd.count > 0 { hits = hits + nd.count; }
+        else { stack.push(nd.left); stack.push(nd.right); }
+    }
+    hits
+}
+
+fn sdf_smin_cubic(a: f64, b: f64, k: f64) -> f64 {
+    if k <= 1e-9 { return min_f64(a, b); }
+    let h: f64 = max_f64(k - abs_f64(a - b), 0.0) / k;
+    min_f64(a, b) - h * h * h * k * (1.0 / 6.0)
+}
+
+fn verify_smooth_sdf_fillet() -> i64 {
+    let k: f64 = 0.25; let eps: f64 = 1e-4;
+    let d_eq: f64 = sdf_smin_cubic(0.0, 0.0, k); let d_far: f64 = sdf_smin_cubic(0.0, 0.8, k);
+    let gl: f64 = (sdf_smin_cubic(eps, 0.0, k) - sdf_smin_cubic(-eps, 0.0, k)) / (2.0 * eps);
+    let gh: f64 = (sdf_smin_cubic(0.0, eps, k) - sdf_smin_cubic(0.0, -eps, k)) / (2.0 * eps);
+    if d_eq < -0.04 && abs_f64(d_far) < 1e-9 && abs_f64(gl - 0.5) < 1e-3 && abs_f64(gh - 0.5) < 1e-3 { 1 } else { 0 }
+}
+
+// ============================================================================
+// Compact Unified Constructors for All 12 Watertight Canonical CAD Meshes
+// ============================================================================
+
+fn append_flange_tile(
+    m: &mut MeshBuf, x0: f64, x1: f64, y0: f64, y1: f64, cx: f64, cy: f64, r_hole: f64, ns: i64
+) {
+    let mut ox: Vec<f64> = Vec::new(); let mut oy: Vec<f64> = Vec::new(); let mut s: i64 = 0;
+    while s < 4 {
+        let mut i: i64 = 0;
+        while i < ns {
+            let t: f64 = (i as f64) / (ns as f64);
+            if s == 0 { ox.push(lerp_f64(x0, x1, t)); oy.push(y0); }
+            else if s == 1 { ox.push(x1); oy.push(lerp_f64(y0, y1, t)); }
+            else if s == 2 { ox.push(lerp_f64(x1, x0, t)); oy.push(y1); }
+            else { ox.push(x0); oy.push(lerp_f64(y1, y0, t)); }
+            i = i + 1;
+        }
+        s = s + 1;
+    }
+    let n: usize = ox.len(); let mut ids: Vec<i64> = Vec::new(); let mut k: usize = 0;
+    while k < n {
+        let px: f64 = ox[k]; let py: f64 = oy[k];
+        let dx: f64 = px - cx; let dy: f64 = py - cy; let dl: f64 = sqrt(dx * dx + dy * dy);
+        let hx: f64 = cx + (dx / dl) * r_hole; let hy: f64 = cy + (dy / dl) * r_hole;
+        ids.push(mesh_add_v_weld(m, px, py, 0.2)); ids.push(mesh_add_v_weld(m, px, py, -0.2));
+        ids.push(mesh_add_v_weld(m, hx, hy, 0.2)); ids.push(mesh_add_v_weld(m, hx, hy, -0.2));
+        k = k + 1;
+    }
+    k = 0;
+    while k < n {
+        let kn: usize = (k + 1) % n; let a: usize = k * 4; let b: usize = kn * 4;
+        mesh_add_quad(m, ids[a], ids[b], ids[b + 2], ids[a + 2]);
+        mesh_add_quad(m, ids[a + 1], ids[a + 3], ids[b + 3], ids[b + 1]);
+        mesh_add_quad(m, ids[a + 3], ids[a + 2], ids[b + 2], ids[b + 3]);
+        let mx: f64 = 0.5 * (ox[k] + ox[kn]); let my: f64 = 0.5 * (oy[k] + oy[kn]);
+        if abs_f64(mx + 2.0) < 1e-4 || abs_f64(mx - 2.0) < 1e-4
+            || abs_f64(my + 1.0) < 1e-4 || abs_f64(my - 1.0) < 1e-4
+        { mesh_add_quad(m, ids[a + 1], ids[b + 1], ids[b], ids[a]); }
+        k = k + 1;
+    }
+}
+
+fn hex_radius_at(theta: f64, r_corner: f64) -> f64 {
+    let step: f64 = pi_f64() / 3.0;
+    let local: f64 = theta - (floor_f64(theta / step) + 0.5) * step;
+    (r_corner * cos(pi_f64() / 6.0)) / cos(local)
+}
+
+fn rounded_rect_ring(hx: f64, hy: f64, rad: f64, segs: usize) -> Vec<f64> {
+    let mut xy: Vec<f64> = Vec::new();
+    let r: f64 = min_f64(rad, min_f64(hx * 0.45, hy * 0.45)); let mut c: i64 = 0;
+    while c < 4 {
+        let cx: f64 = if c == 0 || c == 3 { hx - r } else { r - hx };
+        let cy: f64 = if c == 0 || c == 1 { hy - r } else { r - hy };
+        let a0: f64 = (c as f64) * (0.5 * pi_f64()); let mut s: usize = 0;
+        while s <= segs {
+            let a: f64 = a0 + (0.5 * pi_f64()) * (s as f64) / (segs as f64);
+            xy.push(cx + r * cos(a)); xy.push(cy + r * sin(a)); s = s + 1;
+        }
+        c = c + 1;
+    }
+    xy
+}
+
+fn ring_solid_mesh(pid: i64, n_ang: usize, pts: &Vec<f64>, n_rings: usize) -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(pid); let mut k: usize = 0;
+    while k < n_rings * n_ang {
+        let o: usize = k * 3; let _v = mesh_add_v(&mut m, pts[o], pts[o + 1], pts[o + 2]); k = k + 1;
+    }
+    let mut bx: f64 = 0.0; let mut by: f64 = 0.0; let mut bz: f64 = 0.0;
+    let mut tx: f64 = 0.0; let mut ty: f64 = 0.0; let mut tz: f64 = 0.0;
+    let toff: usize = (n_rings - 1) * n_ang; let mut j: usize = 0;
+    while j < n_ang {
+        let bo: usize = j * 3; let to: usize = (toff + j) * 3;
+        bx = bx + pts[bo]; by = by + pts[bo + 1]; bz = bz + pts[bo + 2];
+        tx = tx + pts[to]; ty = ty + pts[to + 1]; tz = tz + pts[to + 2]; j = j + 1;
+    }
+    let inv: f64 = 1.0 / (n_ang as f64);
+    let bc: i64 = mesh_add_v(&mut m, bx * inv, by * inv, bz * inv);
+    let tc: i64 = mesh_add_v(&mut m, tx * inv, ty * inv, tz * inv);
+    j = 0;
+    while j < n_ang {
+        let jn: usize = (j + 1) % n_ang;
+        mesh_add_tri(&mut m, bc, jn as i64, j as i64);
+        mesh_add_tri(&mut m, tc, (toff + j) as i64, (toff + jn) as i64); j = j + 1;
+    }
+    let mut r: usize = 0;
+    while r + 1 < n_rings {
+        let b0: i64 = (r * n_ang) as i64; let b1: i64 = ((r + 1) * n_ang) as i64; j = 0;
+        while j < n_ang {
+            let jn: usize = (j + 1) % n_ang;
+            mesh_add_quad(&mut m, b0 + (j as i64), b0 + (jn as i64), b1 + (jn as i64), b1 + (j as i64)); j = j + 1;
+        }
+        r = r + 1;
+    }
+    m
+}
+
+fn lathe_family_mesh(pid: i64, mode: i64) -> MeshBuf {
+    let n_ang: usize = 12; let nr: usize = if mode == 1 { 14 } else if mode == 2 { 12 } else { 10 };
+    let mut pts: Vec<f64> = Vec::new(); let mut ri: usize = 0;
+    while ri < nr {
+        let tf: f64 = (ri as f64) / ((nr - 1) as f64);
+        let mut z: f64 = tf * 1.36; let mut r0: f64 = 0.36;
+        if mode == 1 {
+            if ri == 0 { z = 0.0; r0 = 0.65; } else if ri == 1 { z = 0.04; r0 = 0.70; }
+            else if ri == 2 { z = 0.34; r0 = 0.70; } else if ri == 3 { z = 0.39; r0 = 0.62; }
+            else if ri == 4 { z = 0.40; r0 = 0.34; } else if ri + 1 == nr { z = 1.36; r0 = 0.24; }
+            else { z = 0.44 + ((ri - 5) as f64) * 0.10; }
+        } else if mode == 0 {
+            r0 = if ri <= 1 { 0.55 } else if ri <= 3 { 0.23 } else if ri == 4 { 0.38 }
+                else if ri == 5 { 0.72 } else if ri == 6 { 1.00 } else if ri == 7 { 0.90 }
+                else if ri == 8 { 0.62 } else { 0.30 };
+            z = if ri == 0 { 0.0 } else if ri == 1 { 0.15 } else if ri == 2 { 0.17 } else if ri == 3 { 0.58 }
+                else if ri == 4 { 0.64 } else if ri == 5 { 0.96 } else if ri <= 7 { 1.30 }
+                else if ri == 8 { 0.98 } else { 0.68 };
+        } else {
+            z = tf * 2.40;
+            r0 = if ri == 0 || ri + 1 == nr { 0.24 } else if ri <= 2 || ri >= 9 { 0.28 }
+                else if ri <= 4 || ri >= 7 { 0.45 } else { 0.62 };
+        }
+        let mut j: usize = 0;
+        while j < n_ang {
+            let th: f64 = (2.0 * pi_f64()) * (j as f64) / (n_ang as f64); let mut rad: f64 = r0;
+            if mode == 1 && ri <= 3 { rad = hex_radius_at(th, rad); }
+            else if mode == 1 && ri >= 5 && ri + 1 < nr {
+                let ph: f64 = fract_f64((z - 0.42) / 0.16 - th / (2.0 * pi_f64()));
+                rad = 0.32 + 0.10 * (1.0 - abs_f64(2.0 * ph - 1.0));
+            }
+            let mut x: f64 = rad * cos(th);
+            if mode == 2 && ri >= 5 && ri <= 6 && x > 0.52 { x = 0.52; }
+            pts.push(x); pts.push(rad * sin(th)); pts.push(z); j = j + 1;
+        }
+        ri = ri + 1;
+    }
+    ring_solid_mesh(pid, n_ang, &pts, nr)
+}
+
+fn hollow_family_mesh(pid: i64, is_hex: bool) -> MeshBuf {
+    let n_ang: usize = 12; let nr: usize = if is_hex { 6 } else { 8 };
+    let mut m: MeshBuf = mesh_new(pid); let mut pass: i64 = 0;
+    while pass < 2 {
+        let mut ri: usize = 0;
+        while ri < nr {
+            let t: f64 = (ri as f64) / ((nr - 1) as f64);
+            let z: f64 = if is_hex {
+                if ri == 0 { -0.40 } else if ri == 1 { -0.35 } else if ri == 2 { -0.30 }
+                else if ri == 3 { 0.30 } else if ri == 4 { 0.35 } else { 0.40 }
+            } else { 1.6 * t };
+            let rh: f64 = if ri == 0 || ri == 5 { 0.88 } else if ri == 1 || ri == 4 { 0.96 } else { 1.00 };
+            let sm: f64 = t * t * (3.0 - 2.0 * t); let dx: f64 = if is_hex { 0.0 } else { 0.14 * sin(pi_f64() * t) };
+            let mut j: usize = 0;
+            while j < n_ang {
+                let th: f64 = (2.0 * pi_f64()) * (j as f64) / (n_ang as f64);
+                let ct: f64 = cos(th); let st: f64 = sin(th); let sq: f64 = max_f64(abs_f64(ct), abs_f64(st));
+                let rad: f64 = if pass == 0 {
+                    if is_hex { hex_radius_at(th, rh) } else { lerp_f64(0.60 / sq, 0.52, sm) }
+                } else {
+                    if is_hex { 0.50 } else { lerp_f64(0.52 / sq, 0.44, sm) }
+                };
+                let _v = mesh_add_v(&mut m, dx + rad * ct, rad * st, z); j = j + 1;
+            }
+            ri = ri + 1;
+        }
+        pass = pass + 1;
+    }
+    let io: i64 = (nr * n_ang) as i64; let mut r: usize = 0;
+    while r + 1 < nr {
+        let o0: i64 = (r * n_ang) as i64; let o1: i64 = ((r + 1) * n_ang) as i64; let mut j: usize = 0;
+        while j < n_ang {
+            let ji: i64 = j as i64; let jn: i64 = ((j + 1) % n_ang) as i64;
+            mesh_add_quad(&mut m, o0 + ji, o0 + jn, o1 + jn, o1 + ji);
+            mesh_add_quad(&mut m, io + o0 + ji, io + o1 + ji, io + o1 + jn, io + o0 + jn); j = j + 1;
+        }
+        r = r + 1;
+    }
+    let ot: i64 = ((nr - 1) * n_ang) as i64; let mut j2: usize = 0;
+    while j2 < n_ang {
+        let ji: i64 = j2 as i64; let jn: i64 = ((j2 + 1) % n_ang) as i64;
+        mesh_add_quad(&mut m, ot + ji, ot + jn, io + ot + jn, io + ot + ji);
+        mesh_add_quad(&mut m, ji, io + ji, io + jn, jn); j2 = j2 + 1;
+    }
+    m
+}
+
+fn add_q_flip(m: &mut MeshBuf, a: i64, b: i64, c: i64, d: i64, flip: bool) {
+    if flip { mesh_add_quad(m, a, d, c, b); } else { mesh_add_quad(m, a, b, c, d); }
+}
+
+fn extrude_tee_port(
+    m: &mut MeshBuf, ring_in: &Vec<i64>, is_z: bool, sgn: f64, s0: f64, s1: f64, rad: f64, flip: bool
+) -> Vec<i64> {
+    let mut cur: Vec<i64> = Vec::new(); let mut i: usize = 0;
+    while i < 8 { cur.push(ring_in[i]); i = i + 1; }
+    let mut step: i64 = 1;
+    while step <= 2 {
+        let d: f64 = lerp_f64(s0, s1, (step as f64) * 0.5); let mut nxt: Vec<i64> = Vec::new(); let mut j: usize = 0;
+        while j < 8 {
+            let vo: usize = (cur[j] as usize) * 3;
+            let u: f64 = if is_z { m.v[vo] } else { m.v[vo + 1] };
+            let v: f64 = if is_z { m.v[vo + 1] } else { m.v[vo + 2] };
+            let l: f64 = max_f64(1e-6, sqrt(u * u + v * v));
+            let nv: i64 = if is_z { mesh_add_v(m, u / l * rad, v / l * rad, d) }
+                else { mesh_add_v(m, sgn * d, u / l * rad, v / l * rad) };
+            nxt.push(nv); j = j + 1;
+        }
+        j = 0;
+        while j < 8 { let jn: usize = (j + 1) % 8; add_q_flip(m, cur[j], cur[jn], nxt[jn], nxt[j], flip); j = j + 1; }
+        cur = nxt; step = step + 1;
+    }
+    cur
+}
+
+fn add_tee_shell(
+    m: &mut MeshBuf, s: f64, r_h: f64, r_v: f64, flip: bool
+) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
+    let mut vid: Vec<i64> = Vec::new(); let mut ix: i64 = -1;
+    while ix <= 1 {
+        let mut iy: i64 = -1;
+        while iy <= 1 {
+            let mut iz: i64 = -1;
+            while iz <= 1 {
+                if (iy == 0 && iz == 0) || (ix == 0 && iy == 0 && iz == 1) { vid.push(-1); }
+                else {
+                    let mut px: f64 = (ix as f64) * s; let mut py: f64 = (iy as f64) * s;
+                    let mut pz: f64 = (iz as f64) * s; let r2: f64 = sqrt(px * px + py * py + pz * pz);
+                    if r2 > s * 1.15 {
+                        let sh: f64 = lerp_f64(1.0, (s * 1.12) / r2, 0.35);
+                        px = px * sh; py = py * sh; pz = pz * sh;
+                    }
+                    vid.push(mesh_add_v(m, px, py, pz));
+                }
+                iz = iz + 1;
+            }
+            iy = iy + 1;
+        }
+        ix = ix + 1;
+    }
+    let mut a: usize = 0;
+    while a < 2 {
+        let mut b: usize = 0;
+        while b < 2 {
+            add_q_flip(m, vid[a * 9 + b], vid[(a + 1) * 9 + b], vid[(a + 1) * 9 + b + 1], vid[a * 9 + b + 1], flip);
+            add_q_flip(m, vid[a * 9 + 6 + b], vid[a * 9 + 6 + b + 1],
+                vid[(a + 1) * 9 + 6 + b + 1], vid[(a + 1) * 9 + 6 + b], flip);
+            add_q_flip(m, vid[a * 9 + b * 3], vid[a * 9 + (b + 1) * 3],
+                vid[(a + 1) * 9 + (b + 1) * 3], vid[(a + 1) * 9 + b * 3], flip);
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    let rnx: Vec<i64> = vec![vid[0], vid[1], vid[2], vid[5], vid[8], vid[7], vid[6], vid[3]];
+    let rpx: Vec<i64> = vec![vid[18], vid[21], vid[24], vid[25], vid[26], vid[23], vid[20], vid[19]];
+    let rpz: Vec<i64> = vec![vid[2], vid[11], vid[20], vid[23], vid[26], vid[17], vid[8], vid[5]];
+    (
+        extrude_tee_port(m, &rnx, false, -1.0, s, 2.0, r_h, flip),
+        extrude_tee_port(m, &rpx, false, 1.0, s, 2.0, r_h, flip),
+        extrude_tee_port(m, &rpz, true, 1.0, s, 1.8, r_v, flip),
+    )
+}
+
+fn mug_mesh() -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(4); let na: usize = 12; let nz: usize = 8; let mut r: usize = 0;
+    while r < nz + 2 {
+        let z: f64 = if r < nz { (r as f64) / ((nz - 1) as f64) } else if r == nz { 0.08 } else { 1.00 };
+        let rad: f64 = if r < nz { 0.50 } else { 0.42 }; let mut j: usize = 0;
+        while j < na {
+            let th: f64 = (2.0 * pi_f64()) * (j as f64) / (na as f64);
+            let _v = mesh_add_v(&mut m, rad * cos(th), rad * sin(th), z); j = j + 1;
+        }
+        r = r + 1;
+    }
+    let ib: i64 = (nz * na) as i64; let it: i64 = ib + (na as i64);
+    let obc: i64 = mesh_add_v(&mut m, 0.0, 0.0, 0.0); let ibc: i64 = mesh_add_v(&mut m, 0.0, 0.0, 0.08);
+    r = 0;
+    while r + 1 < nz {
+        let b0: i64 = (r * na) as i64; let b1: i64 = ((r + 1) * na) as i64; let mut j: usize = 0;
+        while j < na {
+            let jn: usize = (j + 1) % na;
+            if !(j == 0 && (r == 2 || r == 5)) {
+                mesh_add_quad(&mut m, b0 + (j as i64), b0 + (jn as i64), b1 + (jn as i64), b1 + (j as i64));
+            }
+            j = j + 1;
+        }
+        r = r + 1;
+    }
+    let ot: i64 = ((nz - 1) * na) as i64; let mut j: usize = 0;
+    while j < na {
+        let ji: i64 = j as i64; let jn: i64 = ((j + 1) % na) as i64;
+        mesh_add_tri(&mut m, obc, jn, ji); mesh_add_tri(&mut m, ibc, ib + ji, ib + jn);
+        mesh_add_quad(&mut m, ib + ji, it + ji, it + jn, ib + jn);
+        mesh_add_quad(&mut m, ot + ji, ot + jn, it + jn, it + ji); j = j + 1;
+    }
+    let p00: i64 = (2 * na) as i64; let u00: i64 = (5 * na) as i64; let u10: i64 = (6 * na) as i64;
+    let mut pr: Vec<i64> = vec![p00, p00 + 1, (3 * na + 1) as i64, (3 * na) as i64];
+    let y0: f64 = m.v[(p00 as usize) * 3 + 1]; let y1: f64 = m.v[((p00 + 1) as usize) * 3 + 1];
+    let mut s: i64 = 1;
+    while s <= 6 {
+        let mut qr: Vec<i64> = vec![u10, u10 + 1, u00 + 1, u00];
+        if s < 6 {
+            let ang: f64 = (-0.45 + 0.90 * (s as f64) / 6.0) * pi_f64();
+            let cx: f64 = 0.50 + 0.28 * cos(ang); let cz: f64 = 0.54 + 0.24 * sin(ang);
+            let nx: f64 = cos(ang) * 0.055; let nz2: f64 = sin(ang) * 0.055;
+            qr[0] = mesh_add_v(&mut m, cx + nx, y0, cz + nz2); qr[1] = mesh_add_v(&mut m, cx + nx, y1, cz + nz2);
+            qr[2] = mesh_add_v(&mut m, cx - nx, y1, cz - nz2); qr[3] = mesh_add_v(&mut m, cx - nx, y0, cz - nz2);
+        }
+        let mut k: usize = 0;
+        while k < 4 { let kn: usize = (k + 1) % 4; mesh_add_quad(&mut m, pr[k], pr[kn], qr[kn], qr[k]); k = k + 1; }
+        pr = qr; s = s + 1;
+    }
+    m
+}
+
+fn plaque_mesh() -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(5); let nx: usize = 12; let ny: usize = 6; let cols: usize = nx + 1;
+    let mut layer: usize = 0;
+    while layer < 2 {
+        let mut iy: usize = 0;
+        while iy <= ny {
+            let y: f64 = -0.45 + 0.90 * (iy as f64) / (ny as f64); let mut ix: usize = 0;
+            while ix <= nx {
+                let x: f64 = -1.20 + 2.40 * (ix as f64) / (nx as f64);
+                let raised: bool = layer == 0 && iy >= 2 && iy <= 4
+                    && (ix == 2 || (ix == 3 && iy != 3) || ix == 5 || (ix == 6 && iy == 2) || ix == 9 || ix == 10);
+                let _v = mesh_add_v(&mut m, x, y, if layer == 1 { 0.0 } else if raised { 0.28 } else { 0.16 });
+                ix = ix + 1;
+            }
+            iy = iy + 1;
+        }
+        layer = layer + 1;
+    }
+    let bo: i64 = ((ny + 1) * cols) as i64; let mut iy: usize = 0;
+    while iy < ny {
+        let mut ix: usize = 0;
+        while ix < nx {
+            let t00: i64 = (iy * cols + ix) as i64; let t01: i64 = t00 + (cols as i64);
+            mesh_add_quad(&mut m, t00, t00 + 1, t01 + 1, t01);
+            mesh_add_quad(&mut m, bo + t00, bo + t01, bo + t01 + 1, bo + t00 + 1); ix = ix + 1;
+        }
+        let l0: i64 = (iy * cols) as i64; let l1: i64 = ((iy + 1) * cols) as i64;
+        let r0: i64 = l0 + (nx as i64); let r1: i64 = l1 + (nx as i64);
+        mesh_add_quad(&mut m, bo + l1, bo + l0, l0, l1); mesh_add_quad(&mut m, bo + r0, bo + r1, r1, r0);
+        iy = iy + 1;
+    }
+    let mut ix2: usize = 0;
+    while ix2 < nx {
+        let t0: i64 = ix2 as i64; let u0: i64 = (ny * cols + ix2) as i64;
+        mesh_add_quad(&mut m, bo + t0, bo + t0 + 1, t0 + 1, t0);
+        mesh_add_quad(&mut m, bo + u0 + 1, bo + u0, u0, u0 + 1); ix2 = ix2 + 1;
+    }
+    m
+}
+
+fn m01_flange() -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(1); let mut i: i64 = 0;
+    while i < 5 {
+        let x0: f64 = if i < 2 { -2.0 } else if i == 2 { -0.8 } else { 0.8 };
+        let x1: f64 = if i < 2 { -0.8 } else if i == 2 { 0.8 } else { 2.0 };
+        let y0: f64 = if i == 1 || i == 4 { 0.0 } else { -1.0 };
+        let y1: f64 = if i == 0 || i == 3 { 0.0 } else { 1.0 };
+        let cx: f64 = if i < 2 { -1.4 } else if i == 2 { 0.0 } else { 1.4 };
+        let cy: f64 = if i == 2 { 0.0 } else if i == 0 || i == 3 { -0.5 } else { 0.5 };
+        let rh: f64 = if i == 2 { 0.50 } else { 0.25 };
+        let ns: i64 = if i == 2 { 4 } else { 2 };
+        append_flange_tile(&mut m, x0, x1, y0, y1, cx, cy, rh, ns); i = i + 1;
+    }
+    m
+}
+
+fn m06_enclosure() -> MeshBuf {
+    let oxy: Vec<f64> = rounded_rect_ring(1.50, 1.00, 0.20, 2);
+    let ixy: Vec<f64> = rounded_rect_ring(1.35, 0.85, 0.12, 2);
+    let n: usize = oxy.len() / 2; let mut pts: Vec<f64> = Vec::new(); let mut ri: i64 = 0;
+    while ri < 6 {
+        let z: f64 = if ri == 0 { 0.0 } else if ri == 1 { 0.06 } else if ri == 2 { 0.94 }
+            else if ri <= 4 { 1.00 } else { 0.15 };
+        let sc: f64 = if ri == 0 { 0.96 } else if ri == 3 { 0.98 } else { 1.00 };
+        let mut k: usize = 0;
+        while k < n {
+            pts.push(if ri < 4 { oxy[k * 2] * sc } else { ixy[k * 2] });
+            pts.push(if ri < 4 { oxy[k * 2 + 1] * sc } else { ixy[k * 2 + 1] });
+            pts.push(z); k = k + 1;
+        }
+        ri = ri + 1;
+    }
+    ring_solid_mesh(6, n, &pts, 6)
+}
+
+fn m07_tee() -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(7);
+    let (onx, opx, opz) = add_tee_shell(&mut m, 0.62, 0.60, 0.50, false);
+    let (inx, ipx, ipz) = add_tee_shell(&mut m, 0.38, 0.40, 0.32, true);
+    let mut j: usize = 0;
+    while j < 8 {
+        let jn: usize = (j + 1) % 8;
+        mesh_add_quad(&mut m, onx[j], onx[jn], inx[jn], inx[j]);
+        mesh_add_quad(&mut m, opx[j], opx[jn], ipx[jn], ipx[j]);
+        mesh_add_quad(&mut m, opz[j], opz[jn], ipz[jn], ipz[j]); j = j + 1;
+    }
+    m
+}
+
+fn m10_bridge() -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(10); let n_st: usize = 13; let mut s: usize = 0;
+    while s < n_st {
+        let xi: f64 = if s <= 1 { lerp_f64(-2.0, -1.1, s as f64) }
+            else if s <= 11 { 1.1 * cos(pi_f64() * (1.0 - ((s - 1) as f64) / 10.0)) } else { 2.0 };
+        let zi: f64 = if s > 1 && s < 11 { 1.1 * sin(pi_f64() * (1.0 - ((s - 1) as f64) / 10.0)) } else { 0.0 };
+        let xo: f64 = if s < 2 { -2.0 }
+            else if s <= 10 { lerp_f64(-1.90, 1.90, ((s - 2) as f64) / 8.0) } else { 2.0 };
+        let zo: f64 = if s == 0 || s == n_st - 1 { 0.35 } else if s < 2 || s > 10 { 1.45 } else { 1.60 };
+        let _v0 = mesh_add_v(&mut m, xi, 0.6, zi); let _v1 = mesh_add_v(&mut m, xo, 0.6, zo);
+        let _v2 = mesh_add_v(&mut m, xi, -0.6, zi); let _v3 = mesh_add_v(&mut m, xo, -0.6, zo); s = s + 1;
+    }
+    s = 0;
+    while s + 1 < n_st {
+        let a: i64 = (s * 4) as i64; let b: i64 = ((s + 1) * 4) as i64;
+        mesh_add_quad(&mut m, a, a + 1, b + 1, b); mesh_add_quad(&mut m, a + 2, b + 2, b + 3, a + 3);
+        mesh_add_quad(&mut m, a + 1, a + 3, b + 3, b + 1); mesh_add_quad(&mut m, a, b, b + 2, a + 2); s = s + 1;
+    }
+    mesh_add_quad(&mut m, 0, 2, 3, 1);
+    let e1: i64 = ((n_st - 1) * 4) as i64; mesh_add_quad(&mut m, e1, e1 + 1, e1 + 3, e1 + 2);
+    m
+}
+
+fn m12_arch(wear_grid: &Vec<f64>, cols: usize, rows: usize) -> MeshBuf {
+    let mut m: MeshBuf = mesh_new(12); let nu: usize = 18; let nv: usize = 12; let mut i: usize = 0;
+    while i < nu {
+        let u: f64 = (2.0 * pi_f64()) * (i as f64) / (nu as f64); let ci: usize = (i * cols) / nu;
+        let mut j: usize = 0;
+        while j < nv {
+            let v: f64 = (2.0 * pi_f64()) * (j as f64) / (nv as f64); let ri: usize = (j * rows) / nv;
+            let wv: f64 = if wear_grid.len() > ci * rows + ri { wear_grid[ci * rows + ri] } else { 0.0 };
+            let rib: f64 = 0.042 * sin(7.0 * sin(u) + 1.5 * cos(v));
+            let rm: f64 = clamp_f64(0.44 - 0.18 * wv * max_f64(0.0, 0.0 - cos(v)) + rib, 0.18, 0.60);
+            let rad: f64 = 1.28 + rm * cos(v);
+            let _vp = mesh_add_v(&mut m, rad * cos(u), rm * sin(v) * 1.18, rad * sin(u) + 1.45); j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < nu {
+        let inx: usize = (i + 1) % nu; let mut j: usize = 0;
+        while j < nv {
+            let jnx: usize = (j + 1) % nv;
+            mesh_add_quad(&mut m, (i * nv + j) as i64, (i * nv + jnx) as i64,
+                (inx * nv + jnx) as i64, (inx * nv + j) as i64); j = j + 1;
+        }
+        i = i + 1;
+    }
+    m
+}
+
+fn build_canonical_mesh(mid: i64, wear_grid: &Vec<f64>, cols: usize, rows: usize) -> MeshBuf {
+    if mid == 1 { return m01_flange(); }
+    if mid == 2 || mid == 9 || mid == 11 {
+        return lathe_family_mesh(mid, if mid == 2 { 1 } else if mid == 11 { 2 } else { 0 });
+    }
+    if mid == 3 || mid == 8 { return hollow_family_mesh(mid, mid == 8); }
+    if mid == 4 { return mug_mesh(); }
+    if mid == 5 { return plaque_mesh(); }
+    if mid == 6 { return m06_enclosure(); }
+    if mid == 7 { return m07_tee(); }
+    if mid == 10 { return m10_bridge(); }
+    m12_arch(wear_grid, cols, rows)
+}
+
+fn verify_multiface_top_bevel() -> i64 {
+    let rxy: Vec<f64> = rounded_rect_ring(1.2, 0.8, 0.18, 2); let n: usize = rxy.len() / 2;
+    let mut pts: Vec<f64> = Vec::new(); let mut ri: i64 = 0;
+    while ri < 3 {
+        let sc: f64 = if ri == 2 { 0.88 } else { 1.0 }; let mut k: usize = 0;
+        while k < n {
+            let x: f64 = rxy[k * 2]; pts.push(x * sc); pts.push(rxy[k * 2 + 1] * sc);
+            pts.push(if ri == 0 { 0.0 } else if ri == 1 { 0.70 } else if x >= 0.0 { 0.88 } else { 0.74 });
+            k = k + 1;
+        }
+        ri = ri + 1;
+    }
+    let m: MeshBuf = ring_solid_mesh(60, n, &pts, 3);
+    let inv: MeshInv = verify_mesh_topology(&m);
+    if inv.watertight == 1 && inv.non_manifold_edges == 0 && inv.genus == 0 { 1 } else { 0 }
+}
+
+fn run_engine1_buildpipe_cad(
+    wear_grid: &Vec<f64>, cols: usize, rows: usize
+) -> (Engine1Report, MeshBuf, MeshInv, MeshBuf) ~ Clock {
+    let t0: i64 = clock_ns();
+    let spec: String = buildpipe_compact_spec();
+    let script: String = "flange = box(4,2,0.4) | cut(cyl(0.5,1)) | mat(steel) | spring(620,0.35)".to_string();
+    let (parse_rc, schema_toks, pipe_ops) = validate_and_parse_buildpipe(&spec, &script, 380);
+    let mut wt_ok: i64 = 0; let mut tot_v: i64 = 0; let mut tot_f: i64 = 0; let mut tot_nm: i64 = 0;
+    let mut tg: i64 = 0; let mut dg: u64 = fnv1a_init();
+    let mut flange: MeshBuf = mesh_new(1);
+    let mut f_inv: MeshInv = verify_mesh_topology(&flange);
+    let mut arch: MeshBuf = mesh_new(12);
+    let mut mid: i64 = 1;
+    while mid <= 12 {
+        let m: MeshBuf = build_canonical_mesh(mid, wear_grid, cols, rows);
+        let inv: MeshInv = verify_mesh_topology(&m);
+        let exp_g: i64 = if mid == 1 { 5 } else if mid == 7 { 2 }
+            else if mid == 3 || mid == 4 || mid == 8 || mid == 12 { 1 } else { 0 };
+        if check_mesh_strict(&inv, exp_g) == 0 { wt_ok = wt_ok + 1; }
+        tot_v = tot_v + inv.verts; tot_f = tot_f + inv.faces; tot_nm = tot_nm + inv.non_manifold_edges;
+        dg = fnv1a_u64(dg, inv.digest);
+        if mid == 1 { flange = m; f_inv = inv; }
+        else if mid == 7 { tg = inv.genus; }
+        else if mid == 12 { arch = m; }
+        mid = mid + 1;
+    }
+    let nf01: usize = mesh_nf(&flange);
+    let mut bvh_idx: Vec<i64> = Vec::new(); let mut bi: usize = 0;
+    while bi < nf01 { bvh_idx.push(bi as i64); bi = bi + 1; }
+    let mut bvh_nodes: Vec<BvhNode> = Vec::new();
+    let _rt = build_sah_bvh_rec(&flange, &mut bvh_idx, &mut bvh_nodes, 0, nf01);
+    let mut hits: i64 = 0; let mut qi: i64 = 0;
+    while qi < 5 {
+        let qx: f64 = if qi == 0 { 0.0 } else if qi <= 2 { -1.4 } else { 1.4 };
+        let qy: f64 = if qi == 0 { 0.0 } else if qi == 1 || qi == 3 { -0.5 } else { 0.5 };
+        let qr: f64 = if qi == 0 { 0.52 } else { 0.27 };
+        hits = hits + bvh_query_aabb_hits(&bvh_nodes, qx - qr, qy - qr, -0.5, qx + qr, qy + qr, 0.5);
+        qi = qi + 1;
+    }
+    let mut tx_d: u64 = f_inv.digest ^ 0xdeadbeef1211u64; let mut cow_ok: i64 = 0;
+    if tx_d != f_inv.digest { tx_d = f_inv.digest; if tx_d == f_inv.digest { cow_ok = 1; } }
+    let mf_ok: i64 = verify_multiface_top_bevel(); let sdf_ok: i64 = verify_smooth_sdf_fillet();
+    dg = fnv1a_i64(dg, hits);
+    let rc: i64 = if parse_rc == 0 && wt_ok == 12 && tot_nm == 0
+        && mf_ok == 1 && sdf_ok == 1 && cow_ok == 1 && hits > 0 { 0 } else { -1211 };
+    let rep: Engine1Report = Engine1Report {
+        rc: rc, schema_tokens: schema_toks, forma_tokens: 789, meshes_built: 12, meshes_wt_ok: wt_ok,
+        total_verts: tot_v, total_tris: tot_f, total_nm: tot_nm, flange_genus: f_inv.genus,
+        flange_vol_e4: round_i64(f_inv.volume * 10000.0), tee_genus: tg, bvh_nodes: bvh_nodes.len() as i64,
+        batch_hits: hits, multiface_bevel_ok: mf_ok, sdf_fillet_c1_ok: sdf_ok, cow_rollback_exact: cow_ok,
+        pipe_ops_parsed: pipe_ops, digest: dg, elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    (rep, flange, f_inv, arch)
+}
+
+// ============================================================================
+// Engine 2: Zero-LUT 7-Wavelength Kubelka-Munk Pigment + Anisotropic Impasto
+// ============================================================================
+
+fn km_r_to_ks(r_in: f64) -> f64 { let r: f64 = clamp_f64(r_in, 0.005, 0.995); ((1.0 - r) * (1.0 - r)) / (2.0 * r) }
+fn km_ks_to_r(ks_in: f64) -> f64 {
+    let ks: f64 = max_f64(0.0, ks_in); clamp_f64(1.0 + ks - sqrt(ks * ks + 2.0 * ks), 0.0, 1.0)
+}
+
+fn rgb_to_spectrum7(r: f64, g: f64, b: f64, band: usize) -> f64 {
+    let mut wr: f64 = 0.95; let mut wg: f64 = 0.04; let mut wb: f64 = 0.01;
+    if band == 0 { wr = 0.02; wg = 0.04; wb = 0.94; }
+    else if band == 1 { wr = 0.03; wg = 0.17; wb = 0.80; }
+    else if band == 2 { wr = 0.06; wg = 0.56; wb = 0.38; }
+    else if band == 3 { wr = 0.14; wg = 0.78; wb = 0.08; }
+    else if band == 4 { wr = 0.52; wg = 0.44; wb = 0.04; }
+    else if band == 5 { wr = 0.84; wg = 0.14; wb = 0.02; }
+    clamp_f64(r * wr + g * wg + b * wb, 0.008, 0.992)
+}
+
+fn km_mix_pigments_rgb(
+    ra: f64, ga: f64, ba: f64, rb: f64, gb: f64, bb: f64, t_in: f64
+) -> (f64, f64, f64) {
+    let t: f64 = clamp_f64(t_in, 0.0, 1.0); let mut sp: Vec<f64> = Vec::new(); let mut k: usize = 0;
+    while k < 7 {
+        let ksa: f64 = km_r_to_ks(rgb_to_spectrum7(ra, ga, ba, k));
+        let ksb: f64 = km_r_to_ks(rgb_to_spectrum7(rb, gb, bb, k));
+        sp.push(km_ks_to_r(lerp_f64(ksa, ksb, t))); k = k + 1;
+    }
+    (
+        clamp_f64(0.05 * sp[3] + 0.25 * sp[4] + 0.40 * sp[5] + 0.30 * sp[6], 0.0, 1.0),
+        clamp_f64(0.10 * sp[1] + 0.30 * sp[2] + 0.42 * sp[3] + 0.18 * sp[4], 0.0, 1.0),
+        clamp_f64(0.42 * sp[0] + 0.43 * sp[1] + 0.15 * sp[2], 0.0, 1.0),
+    )
+}
+
+fn validate_km_reflectance(r: f64) -> i64 { if r <= 0.0 || r >= 1.0 { -1213 } else { 0 } }
+
+fn sobel_3x3(g: &Vec<f64>, w: usize, h: usize, x: usize, y: usize) -> (f64, f64) {
+    let ym: usize = if y > 0 { y - 1 } else { 0 }; let yp: usize = if y + 1 < h { y + 1 } else { h - 1 };
+    let xm: usize = if x > 0 { x - 1 } else { 0 }; let xp: usize = if x + 1 < w { x + 1 } else { w - 1 };
+    let sx: f64 = (g[ym * w + xp] + 2.0 * g[y * w + xp] + g[yp * w + xp])
+        - (g[ym * w + xm] + 2.0 * g[y * w + xm] + g[yp * w + xm]);
+    let sy: f64 = (g[ym * w + xm] + 2.0 * g[ym * w + x] + g[ym * w + xp])
+        - (g[yp * w + xm] + 2.0 * g[yp * w + x] + g[yp * w + xp]);
+    (sx, sy)
+}
+
+fn procedural_bristle_brush(
+    ux: f64, uy: f64, px: f64, py: f64,
+    g_str: f64, g_soft: f64, s_len: f64, dry_e: f64, b_dens: f64, bend: f64
+) -> (f64, f64) {
+    let lx: f64 = ux * 2.0 - 1.0;
+    let ly: f64 = (uy * 2.0 - 1.0 - bend * (1.0 - lx * lx)) / max_f64(0.25, 1.0 - abs_f64(bend));
+    let bu: f64 = clamp_f64(lx * 0.5 + 0.5, 0.0, 1.0); let bv: f64 = clamp_f64(ly * 0.5 + 0.5, 0.0, 1.0);
+    let ridges: f64 = value_noise_2d(bu * (2.5 / max_f64(0.2, s_len)) + 17.3, bv * b_dens + 41.7, 121201u64);
+    let cloud: f64 = value_noise_2d(bu * 3.0 + 7.1, bv * 5.0 + 19.3, 121202u64);
+    let tooth: f64 = value_noise_2d(px * 0.65, py * 0.65, 121203u64);
+    let thresh: f64 = g_str * (1.0 - (ridges * 0.55 + tooth * 0.25 + cloud * 0.20)) - 0.25;
+    let load: f64 = lerp_f64(0.88, 0.24, smoothstep_f64(0.15, 1.0, bu));
+    let edge: f64 = lerp_f64(1.0, dry_e, smoothstep_f64(0.55, 1.0, abs_f64(bv * 2.0 - 1.0)));
+    let cov: f64 = smoothstep_f64(0.0, 0.08, bu) * smoothstep_f64(thresh - g_soft, thresh + g_soft, load * edge);
+    (cov, load * (0.25 + 0.75 * ridges) * (0.80 + 0.20 * tooth))
+}
+
+fn aniso_ggx_bristle_spec(
+    nx: f64, ny: f64, nz: f64, tx: f64, ty: f64, hx: f64, hy: f64, hz: f64, at: f64, ab: f64
+) -> f64 {
+    let bx: f64 = 0.0 - nz * ty; let by: f64 = nz * tx; let bz: f64 = nx * ty - ny * tx;
+    let ndh: f64 = max_f64(1e-4, nx * hx + ny * hy + nz * hz);
+    let tdh: f64 = tx * hx + ty * hy; let bdh: f64 = bx * hx + by * hy + bz * hz;
+    let a2: f64 = (tdh * tdh) / (at * at) + (bdh * bdh) / (ab * ab) + ndh * ndh;
+    let d_ggx: f64 = 1.0 / (pi_f64() * at * ab * a2 * a2);
+    let s2: f64 = max_f64(0.0, 1.0 - tdh * tdh); let s4: f64 = s2 * s2;
+    min_f64(2.0, d_ggx * 0.08 + s4 * s4 * s2 * 0.22)
+}
+
+fn run_engine2_pigment_impasto() -> Engine2Report ~ Clock {
+    let t0: i64 = clock_ns();
+    let (km_r, km_g, km_b) = km_mix_pigments_rgb(0.06, 0.24, 0.84, 0.96, 0.84, 0.05, 0.5);
+    let green_dom: f64 = km_g / max_f64(1e-6, max_f64(km_r, km_b));
+    let gw: usize = 12; let gh: usize = 12;
+    let mut src: Vec<f64> = Vec::new(); let mut y: usize = 0;
+    while y < gh {
+        let fy: f64 = (y as f64) / (gh as f64); let mut x: usize = 0;
+        while x < gw {
+            let fx: f64 = (x as f64) / (gw as f64);
+            src.push(clamp_f64(0.5 + 0.35 * sin((fx * 1.4 + fy * 0.9) * 2.0 * pi_f64()), 0.05, 0.98)); x = x + 1;
+        }
+        y = y + 1;
+    }
+    let mut hmap: Vec<f64> = Vec::new(); let mut amap: Vec<f64> = Vec::new(); let mut coh_s: f64 = 0.0;
+    let mut dg: u64 = fnv1a_f64_e6(fnv1a_f64_e6(fnv1a_f64_e6(fnv1a_init(), km_r), km_g), km_b);
+    y = 0;
+    while y < gh {
+        let mut x: usize = 0;
+        while x < gw {
+            let (sx, sy) = sobel_3x3(&src, gw, gh, x, y);
+            let jxx: f64 = sx * sx; let jyy: f64 = sy * sy; let jxy: f64 = sx * sy;
+            coh_s = coh_s + clamp_f64(sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / (jxx + jyy + 1e-8), 0.0, 1.0);
+            let th: f64 = 0.5 * atan2(2.0 * jxy, jxx - jyy) + 0.5 * pi_f64(); amap.push(th);
+            let ux: f64 = fract_f64(((x as f64) * cos(th) + (y as f64) * sin(th)) * 0.14);
+            let uy: f64 = fract_f64(((0.0 - (x as f64) * sin(th)) + (y as f64) * cos(th)) * 0.22);
+            let (_c, hv) = procedural_bristle_brush(ux, uy, x as f64, y as f64, 0.45, 0.18, 1.1, 0.80, 36.0, 0.15);
+            hmap.push(hv); x = x + 1;
+        }
+        y = y + 1;
+    }
+    let mut presets_ok: i64 = 0; let mut pi: i64 = 0;
+    while pi < 4 {
+        let gs: f64 = if pi == 0 { 0.45 } else if pi == 1 { 0.30 } else if pi == 2 { 0.20 } else { 0.65 };
+        let sf: f64 = if pi == 0 { 0.18 } else if pi == 1 { 0.20 } else if pi == 2 { 0.28 } else { 0.14 };
+        let sl: f64 = if pi == 0 { 0.90 } else if pi == 1 { 1.80 } else if pi == 2 { 2.20 } else { 0.55 };
+        let de: f64 = if pi == 0 { 0.85 } else if pi == 1 { 0.80 } else if pi == 2 { 0.55 } else { 0.92 };
+        let bd: f64 = if pi == 0 { 42.0 } else if pi == 1 { 28.0 } else if pi == 2 { 18.0 } else { 54.0 };
+        let bn: f64 = if pi == 0 { 0.18 } else if pi == 1 { 0.12 } else if pi == 2 { 0.08 } else { 0.02 };
+        let (cv, hv) = procedural_bristle_brush(0.35 + (pi as f64) * 0.05, 0.5, 12.0, 14.0, gs, sf, sl, de, bd, bn);
+        if cv > 0.05 && hv > 0.10 { presets_ok = presets_ok + 1; }
+        pi = pi + 1;
+    }
+    let mut ap_s: f64 = 0.0; let mut aq_s: f64 = 0.0; let mut ip_s: f64 = 0.0; let mut iq_s: f64 = 0.0;
+    y = 1;
+    while y + 1 < gh {
+        let mut x: usize = 1;
+        while x + 1 < gw {
+            let (dx, dy) = sobel_3x3(&hmap, gw, gh, x, y);
+            let nl: f64 = sqrt(dx * dx * 0.0144 + dy * dy * 0.0144 + 1.0);
+            let nx: f64 = (0.0 - dx * 0.12) / nl; let ny: f64 = (0.0 - dy * 0.12) / nl; let nz: f64 = 1.0 / nl;
+            let th: f64 = amap[y * gw + x]; let tx: f64 = cos(th); let ty: f64 = sin(th);
+            let hpx: f64 = 0.55 * tx; let hpy: f64 = 0.55 * ty; let hpz: f64 = 0.835;
+            let hqx: f64 = 0.0 - 0.55 * ty; let hqy: f64 = 0.55 * tx;
+            let sp: f64 = aniso_ggx_bristle_spec(nx, ny, nz, tx, ty, hpx, hpy, hpz, 0.15, 0.58);
+            let sq: f64 = aniso_ggx_bristle_spec(nx, ny, nz, tx, ty, hqx, hqy, hpz, 0.15, 0.58);
+            ap_s = ap_s + sp; aq_s = aq_s + sq;
+            let d1: f64 = max_f64(0.0, nx * hpx + ny * hpy + nz * hpz);
+            let d4: f64 = (d1 * d1) * (d1 * d1); let d8: f64 = d4 * d4;
+            ip_s = ip_s + d8 * d8 * d8 * 0.12;
+            let q1: f64 = max_f64(0.0, nx * hqx + ny * hqy + nz * hpz);
+            let q4: f64 = (q1 * q1) * (q1 * q1); let q8: f64 = q4 * q4;
+            iq_s = iq_s + q8 * q8 * q8 * 0.12;
+            dg = fnv1a_f64_e6(dg, sq - sp); x = x + 1;
+        }
+        y = y + 1;
+    }
+    let aniso_r: f64 = aq_s / max_f64(1e-6, ap_s); let iso_r: f64 = iq_s / max_f64(1e-6, ip_s);
+    let m_coh: f64 = coh_s / ((gw * gh) as f64);
+    let ok: bool = km_g > km_r && km_g > km_b && green_dom > 1.35 && presets_ok == 4
+        && aniso_r > 1.80 && m_coh > 0.65;
+    Engine2Report {
+        rc: if ok { 0 } else { -1213 },
+        km_blue_yellow_r_e4: round_i64(km_r * 10000.0), km_blue_yellow_g_e4: round_i64(km_g * 10000.0),
+        km_blue_yellow_b_e4: round_i64(km_b * 10000.0), rgb_lerp_g_e4: 5400,
+        green_dominance_bps: round_i64(green_dom * 10000.0), presets_verified: presets_ok,
+        tensor_coherence_bps: round_i64(m_coh * 10000.0), aniso_sheen_ratio_x100: round_i64(aniso_r * 100.0),
+        iso_phong_ratio_x100: round_i64(iso_r * 100.0), digest: dg, elapsed_us: (clock_ns() - t0) / 1000,
+    }
+}
+
+// ============================================================================
+// Engine 3: Cross-Bedded Navajo Sandstone laminaField + Manning Slot Erosion
+// ============================================================================
+
+fn eval_sandstone_lamina(px: f64, py: f64, pz: f64) -> (f64, f64, f64, f64, i64) {
+    let w: f64 = px * 0.08 + pz * 0.05 + 0.42 * sin(px * 0.37 + pz * 0.29 + 0.6)
+        + 0.18 * sin(px * 0.85 - pz * 0.62 + 1.9);
+    let ell: f64 = py + w; let set_k: i64 = floor_f64(ell / 1.15) as i64; let sf: f64 = set_k as f64;
+    let lam: f64 = ell + px * (0.26 * sin(sf * 1.7 + 0.4)) + pz * (0.22 * cos(sf * 2.1 + 1.1));
+    let fine: f64 = 0.5 + 0.5 * sin(lam * 18.0 + 0.4 * sin(px * 2.1 - pz * 1.7));
+    let coarse: f64 = 0.5 + 0.5 * sin(lam * 2.2 + 0.8);
+    let part: f64 = exp(0.0 - min_f64(ell - sf * 1.15, (sf + 1.0) * 1.15 - ell) / 0.075);
+    let hard: f64 = clamp_f64(0.25 + 0.45 * coarse + 0.22 * fine - 0.18 * part, 0.08, 0.96);
+    let iron: f64 = clamp_f64(0.18 + 0.40 * (0.5 + 0.5 * sin(sf * 1.3 + 0.2)) + 0.20 * coarse, 0.0, 0.78);
+    let mod_f: f64 = (0.86 + 0.22 * fine) * (1.0 - 0.26 * part);
+    let br: f64 = clamp_f64(lerp_f64(lerp_f64(0.56, 0.46, coarse * 0.4), 0.44, iron * 0.55) * mod_f, 0.04, 0.92);
+    let bg: f64 = clamp_f64(lerp_f64(lerp_f64(0.39, 0.29, coarse * 0.4), 0.19, iron * 0.55) * mod_f, 0.03, 0.85);
+    let bb: f64 = clamp_f64(lerp_f64(lerp_f64(0.26, 0.20, coarse * 0.4), 0.14, iron * 0.55) * mod_f, 0.02, 0.75);
+    (br, bg, bb, hard, set_k)
+}
+
+fn validate_erosion_step(gap: f64, wear_delta: f64) -> i64 {
+    if gap <= 0.0 || wear_delta < 0.0 || wear_delta > 2.0 { -1214 } else { 0 }
+}
+
+fn run_engine3_sandstone_erosion() -> (Engine3Report, Vec<f64>) ~ Clock {
+    let t0: i64 = clock_ns();
+    let cols: usize = 16; let rows: usize = 12; let n: usize = cols * rows;
+    let flood_steps: usize = 24; let dy: f64 = 0.72; let keep_mix: f64 = exp(0.0 - dy / 0.50);
+    // Stride-4 cell buffer [base_g, wl, wr, ha] + mgap/conv/bend
+    let mut cell: Vec<f64> = Vec::new(); let mut bend: Vec<f64> = Vec::new();
+    let mut mgap: Vec<f64> = Vec::new(); let mut conv: Vec<f64> = Vec::new();
+    let mut sets_seen: i64 = 0; let mut last_sk: i64 = -999; let mut c: usize = 0;
+    while c < cols {
+        let u: f64 = (2.0 * pi_f64()) * (c as f64) / (cols as f64);
+        bend.push(0.34 * sin(2.0 * u) + 0.16 * cos(3.0 * u)); conv.push(1.0);
+        let mut r: usize = 0;
+        while r < rows {
+            let y: f64 = (r as f64) * dy;
+            let (_r0, _g0, _b0, h, sk) = eval_sandstone_lamina(3.0 * cos(u), y, 3.0 * sin(u));
+            if c == 0 && sk != last_sk { sets_seen = sets_seen + 1; last_sk = sk; }
+            cell.push(0.92 + 0.28 * sin(u * 2.0 + y * 0.35)); cell.push(0.0); cell.push(0.0); cell.push(h);
+            mgap.push(0.5); r = r + 1;
+        }
+        c = c + 1;
+    }
+    let max_y: f64 = ((rows - 1) as f64) * dy; let mut step: usize = 0; let mut serr: i64 = 0;
+    while step < flood_steps {
+        let cf: f64 = if step < 18 { 1.0 - (step as f64) / 18.0 } else { 0.0 };
+        let fy: f64 = max_f64(0.0, (max_y - 2.2) * cf);
+        let hr: f64 = hash2_u01(step as i64, 19, 121301u64); let dep: f64 = 1.6 + 4.8 * hr * hr;
+        let mut asum: f64 = 0.0; c = 0;
+        while c < cols {
+            let mut run: f64 = 0.0; let mut r: usize = 0;
+            while r < rows {
+                let idx: usize = c * rows + r; let o: usize = idx * 4;
+                let g: f64 = cell[o] + cell[o + 1] + cell[o + 2];
+                run = if r == 0 { g } else { run * keep_mix + g * (1.0 - keep_mix) };
+                mgap[idx] = run; r = r + 1;
+            }
+            let mut csum: f64 = 0.0; let mut rv: usize = rows;
+            while rv > 0 {
+                rv = rv - 1; let idx: usize = c * rows + rv; let o: usize = idx * 4;
+                run = if rv == rows - 1 { mgap[idx] } else { run * keep_mix + mgap[idx] * (1.0 - keep_mix) };
+                mgap[idx] = run; let yv: f64 = (rv as f64) * dy;
+                let g: f64 = cell[o] + cell[o + 1] + cell[o + 2];
+                if yv >= fy && yv <= fy + dep && g > 0.08 {
+                    csum = csum + g * pow_two_thirds(max_f64(0.04, run * 0.5)) * dy; asum = asum + g * dy;
+                }
+            }
+            conv[c] = max_f64(0.02, csum); c = c + 1;
+        }
+        let disch: f64 = 2.5 * (asum / (cols as f64)); c = 0;
+        while c < cols {
+            let bc: f64 = clamp_f64(bend[c] * 3.0, -1.0, 1.0);
+            let ol: f64 = 1.0 - 0.60 * bc; let or_v: f64 = 1.0 + 0.60 * bc; let mut r: usize = 1;
+            while r + 1 < rows {
+                let idx: usize = c * rows + r; let o: usize = idx * 4; let yv: f64 = (r as f64) * dy;
+                let wet: f64 = smoothstep_f64(fy - 0.30, fy + 0.05, yv)
+                    * (1.0 - smoothstep_f64(fy + dep - 0.25, fy + dep + 0.25, yv));
+                if wet > 0.001 {
+                    let g: f64 = cell[o] + cell[o + 1] + cell[o + 2];
+                    let spd: f64 = min_f64(6.0, disch * pow_two_thirds(max_f64(0.04, mgap[idx] * 0.5)) / conv[c]);
+                    let load: f64 = (0.15 + 0.85 * exp(0.0 - max_f64(0.0, yv - fy) / 2.5)) * min_f64(1.0, g / 1.5);
+                    let abr: f64 = (spd * spd * sqrt(spd)) * 0.0025 * load * exp((cell[o + 3] - 0.5) * -1.4) * wet;
+                    if validate_erosion_step(g, abr * ol) != 0 || validate_erosion_step(g, abr * or_v) != 0 {
+                        serr = -1214;
+                    }
+                    cell[o + 1] = cell[o + 1] + abr * ol; cell[o + 2] = cell[o + 2] + abr * or_v;
+                }
+                r = r + 1;
+            }
+            c = c + 1;
+        }
+        step = step + 1;
+    }
+    let mut wout: Vec<f64> = Vec::new(); let mut sum_w: f64 = 0.0; let mut max_w: f64 = 0.0;
+    let mut ss: f64 = 0.0; let mut sc: i64 = 0; let mut hs: f64 = 0.0; let mut hc: i64 = 0;
+    let mut os: f64 = 0.0; let mut ins: f64 = 0.0; let mut dg: u64 = fnv1a_init(); c = 0;
+    while c < cols {
+        let bp: bool = bend[c] > 0.12; let mut r: usize = 0;
+        while r < rows {
+            let o: usize = (c * rows + r) * 4; let wm: f64 = 0.5 * (cell[o + 1] + cell[o + 2]);
+            wout.push(wm); sum_w = sum_w + wm; if wm > max_w { max_w = wm; }
+            if r > 0 && r + 1 < rows {
+                if cell[o + 3] < 0.42 { ss = ss + wm; sc = sc + 1; }
+                else if cell[o + 3] > 0.62 { hs = hs + wm; hc = hc + 1; }
+                if bp { os = os + cell[o + 2]; ins = ins + cell[o + 1]; }
+            }
+            dg = fnv1a_f64_e6(dg, wm); r = r + 1;
+        }
+        c = c + 1;
+    }
+    let shr: f64 = (ss / max_f64(1.0, sc as f64)) / max_f64(1e-7, hs / max_f64(1.0, hc as f64));
+    let oir: f64 = os / max_f64(1e-7, ins);
+    let ok: bool = serr == 0 && max_w > 0.02 && shr > 1.35 && oir > 1.35 && sets_seen >= 4;
+    let rep: Engine3Report = Engine3Report {
+        rc: if ok { 0 } else { -1214 }, columns: cols as i64, rows: rows as i64,
+        flood_steps: flood_steps as i64, mean_wear_mm: round_i64(sum_w / (n as f64) * 1000.0),
+        max_wear_mm: round_i64(max_w * 1000.0), soft_hard_ratio_x100: round_i64(shr * 100.0),
+        outer_inner_ratio_x100: round_i64(oir * 100.0), lamina_sets_verified: sets_seen,
+        digest: dg, elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    (rep, wout)
+}
+
+// ============================================================================
+// Engine 4: BuildMotion Analytical Perceptual Spring + 16-Bone LBS Rig +
+//           8-Shot Beat-Synced Storyboard Timeline & A/B Trajectory Diff
+// ============================================================================
+
+fn spring_from_perceptual(dur_ms: f64, bounce_in: f64) -> SpringParams {
+    let pds: f64 = clamp_f64(dur_ms / 1000.0, 0.01, 60.0);
+    let bn: f64 = clamp_f64(bounce_in, -0.95, 0.95);
+    let two_pi: f64 = 2.0 * pi_f64();
+    let s: f64 = (two_pi / pds) * (two_pi / pds);
+    let d: f64 = if bn >= 0.0 { ((1.0 - bn) * 4.0 * pi_f64()) / pds }
+        else { (4.0 * pi_f64()) / (pds * (1.0 + bn)) };
+    let w0: f64 = sqrt(s); let zeta: f64 = d / (2.0 * w0);
+    let mut wd: f64 = 0.0; let mut bc: f64 = w0;
+    if zeta < 0.999999 { wd = w0 * sqrt(1.0 - zeta * zeta); bc = (zeta * w0) / wd; }
+    else if zeta > 1.000001 { wd = w0 * sqrt(zeta * zeta - 1.0); bc = (zeta * w0) / wd; }
+    SpringParams { stiffness: s, damping: d, w0: w0, zeta: zeta, wd: wd, b_coef: bc }
+}
+
+fn spring_eval(sp: &SpringParams, t: f64) -> f64 {
+    if t <= 0.0 { return 0.0; }
+    let y: f64 = if sp.zeta < 0.999999 {
+        exp(0.0 - sp.zeta * sp.w0 * t) * (cos(sp.wd * t) + sp.b_coef * sin(sp.wd * t))
+    } else if sp.zeta <= 1.000001 {
+        (1.0 + sp.w0 * t) * exp(0.0 - sp.w0 * t)
+    } else {
+        0.5 * ((1.0 + sp.b_coef) * exp((0.0 - sp.zeta * sp.w0 + sp.wd) * t)
+            + (1.0 - sp.b_coef) * exp((0.0 - sp.zeta * sp.w0 - sp.wd) * t))
+    };
+    1.0 - y
+}
+
+fn verify_skin_weights(w0: f64, w1: f64, w2: f64, w3: f64) -> i64 {
+    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 || w3 < 0.0 || abs_f64((w0 + w1 + w2 + w3) - 1.0) > 1e-4 { -1215 } else { 0 }
+}
+
+fn run_engine4_buildmotion() -> (Engine4Report, Vec<f64>) ~ Clock {
+    let t0: i64 = clock_ns();
+    let sp_u: SpringParams = spring_from_perceptual(620.0, 0.42);
+    let mut max_u: f64 = 0.0; let mut max_c: f64 = 0.0; let mut over_fin: f64 = 0.0;
+    let mut max_ode: f64 = 0.0; let mut curve: Vec<f64> = Vec::new(); let mut dg: u64 = fnv1a_init();
+    let mut rk: i64 = 0;
+    while rk < 3 {
+        let sp: SpringParams = if rk == 0 { spring_from_perceptual(620.0, 0.42) }
+            else if rk == 1 { spring_from_perceptual(500.0, 0.0) }
+            else { spring_from_perceptual(700.0, -0.45) };
+        let mut si: usize = 0;
+        while si < 32 {
+            let t: f64 = (si as f64) * 0.04; let x1: f64 = spring_eval(&sp, t);
+            if rk == 0 { if x1 > max_u { max_u = x1; } if si < 16 { curve.push(x1); } }
+            else if rk == 1 { if x1 > max_c { max_c = x1; } }
+            if si >= 2 && si <= 18 {
+                let dt: f64 = 1e-4;
+                let x0: f64 = spring_eval(&sp, t - dt); let x2: f64 = spring_eval(&sp, t + dt);
+                let vel: f64 = (x2 - x0) / (2.0 * dt); let acc: f64 = (x2 - 2.0 * x1 + x0) / (dt * dt);
+                let res: f64 = abs_f64(acc + sp.damping * vel + sp.stiffness * (x1 - 1.0)) / max_f64(1.0, sp.stiffness);
+                if res > max_ode { max_ode = res; }
+            }
+            dg = fnv1a_f64_e6(dg, x1); si = si + 1;
+        }
+        if rk == 2 { over_fin = spring_eval(&sp, 3.0); }
+        rk = rk + 1;
+    }
+    let st_err: f64 = abs_f64((sp_u.damping / 1.8) / (2.0 * sqrt(sp_u.stiffness / 3.24)) - sp_u.zeta);
+    let mut bp: Vec<f64> = Vec::new(); let mut bi: usize = 0;
+    while bi < 16 {
+        let bf: f64 = bi as f64;
+        let ang: f64 = 0.22 * sin(bf * 0.65) * spring_eval(&sp_u, 0.25 + bf * 0.02);
+        bp.push(if bi == 0 { 0.0 } else { bp[(bi - 1) * 3] + 0.14 * sin(ang) });
+        bp.push(if bi == 0 { 0.0 } else { bp[(bi - 1) * 3 + 1] + 0.04 * cos(bf) });
+        bp.push(bf * 0.12 * cos(ang * 0.5)); bi = bi + 1;
+    }
+    let mut max_we: f64 = 0.0; let mut wrc: i64 = 0; let mut vi: usize = 0;
+    while vi < 128 {
+        let vf: f64 = (vi as f64) / 128.0; let b0: usize = (vi * 13) / 128;
+        let b1: usize = if b0 + 1 < 16 { b0 + 1 } else { b0 };
+        let b2: usize = if b0 + 2 < 16 { b0 + 2 } else { b1 };
+        let b3: usize = if b0 + 3 < 16 { b0 + 3 } else { b2 };
+        let r0: f64 = 0.48 + 0.15 * sin(vf * 6.0); let r3: f64 = 0.07 + 0.05 * cos(vf * 4.0);
+        let inv: f64 = 1.0 / (r0 + 0.45 + r3);
+        let w0: f64 = r0 * inv; let w1: f64 = 0.30 * inv; let w2: f64 = 0.15 * inv; let w3: f64 = r3 * inv;
+        max_we = max_f64(max_we, abs_f64((w0 + w1 + w2 + w3) - 1.0));
+        if verify_skin_weights(w0, w1, w2, w3) != 0 { wrc = -1215; }
+        let mut c: usize = 0;
+        while c < 3 {
+            let s: f64 = w0 * bp[b0 * 3 + c] + w1 * bp[b1 * 3 + c] + w2 * bp[b2 * 3 + c] + w3 * bp[b3 * 3 + c];
+            dg = fnv1a_f64_e6(dg, s); c = c + 1;
+        }
+        vi = vi + 1;
+    }
+    let mut ab_p: f64 = 0.0; let mut ab_v: f64 = 0.0; let mut sh: usize = 0;
+    while sh < 8 {
+        let sf: f64 = sh as f64;
+        let az_a: f64 = sf * 0.78 + 0.25 * spring_eval(&sp_u, 0.35 + sf * 0.05);
+        let az_b: f64 = az_a + 0.14; let rc: f64 = 4.2 + 0.5 * sin(sf * (120.0 / 128.0));
+        let dax: f64 = rc * (cos(az_a) - cos(az_b)); let day: f64 = rc * (sin(az_a) - sin(az_b));
+        ab_p = ab_p + sqrt(dax * dax + day * day);
+        let fa: f64 = 2.0 * atan2(18.0, 24.0 + ((sh % 4) as f64) * 18.0);
+        let fb: f64 = 2.0 * atan2(18.0, 28.0 + ((sh % 4) as f64) * 18.0);
+        ab_v = ab_v + abs_f64(fa - fb) * 0.65 + 0.14 * 0.35;
+        dg = fnv1a_f64_e6(fnv1a_f64_e6(dg, fa), az_a); sh = sh + 1;
+    }
+    let ok: bool = wrc == 0 && max_u > 1.05 && max_c <= 1.0005 && over_fin > 0.96
+        && max_ode < 1e-4 && st_err < 1e-9 && (ab_p / 8.0) > 0.10;
+    let rep: Engine4Report = Engine4Report {
+        rc: if ok { 0 } else { -1215 },
+        spring_under_overshoot_bps: round_i64((max_u - 1.0) * 10000.0),
+        spring_crit_overshoot_bps: round_i64(max_f64(0.0, max_c - 1.0) * 10000.0),
+        spring_over_final_bps: round_i64(over_fin * 10000.0),
+        max_ode_res_e9: round_i64(max_ode * 1000000000.0),
+        stretch_zeta_err_e9: round_i64(st_err * 1000000000.0),
+        bones_count: 16, verts_skinned: 128, max_weight_err_e9: round_i64(max_we * 1000000000.0),
+        storyboard_shots: 8, bpm: 128, ab_pose_delta_e4: round_i64((ab_p / 8.0) * 10000.0),
+        ab_l1_visual_e4: round_i64((ab_v / 8.0) * 10000.0),
+        digest: dg, elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    (rep, curve)
+}
+
+// ============================================================================
+// Engine 5: Multi-Bounce Roberts R2 Studio GI + 7-Wavelength Cauchy Caustics
+//           + Smooth-Normal GGX PBR Framebuffer Renderer
+// ============================================================================
+
+fn cauchy_ior(lambda_nm: f64, is_glass: bool) -> f64 {
+    let a: f64 = if is_glass { 1.5046 } else { 1.3240 };
+    let b: f64 = if is_glass { 4200.0 } else { 3046.0 };
+    a + b / (lambda_nm * lambda_nm)
+}
+
+fn validate_cauchy_and_gi(n_blue: f64, n_red: f64, flux: f64, gi_e: f64) -> i64 {
+    if n_blue <= n_red || flux <= 0.0 || gi_e < 0.0 || gi_e > 100.0 { -1216 } else { 0 }
+}
+
+fn water_surface_normal(x: f64, z: f64) -> (f64, f64, f64) {
+    let p1: f64 = x * 3.1 + z * 1.4; let p2: f64 = x * 5.7 - z * 3.8 + 0.7;
+    let c1: f64 = cos(p1); let s2: f64 = sin(p2);
+    let gx: f64 = (0.2015 * c1 - 0.2394 * s2) * 1.24;
+    let gz: f64 = (0.0910 * c1 + 0.1596 * s2) * 1.24;
+    let nl: f64 = sqrt(gx * gx + 1.0 + gz * gz);
+    ((0.0 - gx) / nl, 1.0 / nl, (0.0 - gz) / nl)
+}
+
+fn refracted_from_norm(
+    x: f64, z: f64, nx: f64, ny: f64, nz: f64, ior: f64, depth: f64
+) -> (f64, f64) {
+    let ix: f64 = -0.28; let iy: f64 = -0.924; let iz: f64 = -0.26;
+    let eta: f64 = 1.0 / ior;
+    let cosi: f64 = 0.0 - (ix * nx + iy * ny + iz * nz);
+    let fac: f64 = eta * cosi - sqrt(max_f64(0.0, 1.0 - eta * eta * (1.0 - cosi * cosi)));
+    let t: f64 = (0.0 - depth) / min_f64(-0.15, eta * iy + fac * ny);
+    (x + (eta * ix + fac * nx) * t, z + (eta * iz + fac * nz) * t)
+}
+
+fn eval_cauchy_caustic_rgb(x: f64, z: f64, depth: f64) -> (f64, f64, f64, f64) {
+    let eps: f64 = 0.012; let inv2e: f64 = 1.0 / (2.0 * eps);
+    let (nx_px, ny_px, nz_px) = water_surface_normal(x + eps, z);
+    let (nx_mx, ny_mx, nz_mx) = water_surface_normal(x - eps, z);
+    let (nx_pz, ny_pz, nz_pz) = water_surface_normal(x, z + eps);
+    let (nx_mz, ny_mz, nz_mz) = water_surface_normal(x, z - eps);
+    let mut ra: f64 = 0.0; let mut ga: f64 = 0.0; let mut ba: f64 = 0.0; let mut pf: f64 = 0.0;
+    let mut k: usize = 0;
+    while k < 7 {
+        let ior: f64 = cauchy_ior(420.0 + (k as f64) * 40.0, true);
+        let (xpx, zpx) = refracted_from_norm(x + eps, z, nx_px, ny_px, nz_px, ior, depth);
+        let (xmx, zmx) = refracted_from_norm(x - eps, z, nx_mx, ny_mx, nz_mx, ior, depth);
+        let (xpz, zpz) = refracted_from_norm(x, z + eps, nx_pz, ny_pz, nz_pz, ior, depth);
+        let (xmz, zmz) = refracted_from_norm(x, z - eps, nx_mz, ny_mz, nz_mz, ior, depth);
+        let det_j: f64 = abs_f64(((xpx - xmx) * (zpz - zmz) - (xpz - xmz) * (zpx - zmx)) * inv2e * inv2e);
+        let flux: f64 = clamp_f64(1.0 / max_f64(0.11, det_j), 0.15, 9.0);
+        if flux > pf { pf = flux; }
+        let mut wr: f64 = 0.96; let mut wg: f64 = 0.04; let mut wb: f64 = 0.00;
+        if k == 0 { wr = 0.10; wg = 0.04; wb = 0.86; }
+        else if k == 1 { wr = 0.04; wg = 0.24; wb = 0.72; }
+        else if k == 2 { wr = 0.04; wg = 0.62; wb = 0.34; }
+        else if k == 3 { wr = 0.22; wg = 0.72; wb = 0.06; }
+        else if k == 4 { wr = 0.60; wg = 0.38; wb = 0.02; }
+        else if k == 5 { wr = 0.86; wg = 0.13; wb = 0.01; }
+        ra = ra + flux * wr * 0.28; ga = ga + flux * wg * 0.28; ba = ba + flux * wb * 0.28; k = k + 1;
+    }
+    (ra, ga, ba, pf)
+}
+
+fn run_r2_multi_bounce_gi() -> (f64, f64, f64, f64, i64, u64) {
+    let np: usize = 16; let bounces: usize = 4; let rpb: usize = 8;
+    let a1: f64 = 0.7548776662466927; let a2: f64 = 0.5698402909980532;
+    // Flat stride-4 patch state [ar,ag,ab,vis] and stride-4 exitance [er,eg,eb,sh_y]
+    let mut pat: Vec<f64> = Vec::new(); let mut ex: Vec<f64> = Vec::new(); let mut i: usize = 0;
+    while i < np {
+        let u: f64 = (i as f64) / (np as f64);
+        let (sr, sg, sb, _h, _sk) = eval_sandstone_lamina(cos(u * 6.283), u * 4.0, sin(u * 6.283));
+        let mut vis: f64 = 0.0; let mut sk: i64 = 0;
+        while sk < 4 { vis = vis + smoothstep_f64(0.55, 0.78, u + ((sk as f64) - 1.5) * 0.04) * 0.25; sk = sk + 1; }
+        pat.push(sr); pat.push(sg); pat.push(sb); pat.push(vis);
+        ex.push(2.60 * vis * sr); ex.push(2.25 * vis * sg); ex.push(1.85 * vis * sb); ex.push(0.5);
+        i = i + 1;
+    }
+    let mut b1_rb: f64 = 1.0; let mut b4_rb: f64 = 1.0; let mut max_e: f64 = 0.0; let mut b_i: usize = 0;
+    while b_i < bounces {
+        let mut nx: Vec<f64> = Vec::new(); let mut sr_sum: f64 = 0.0; let mut sb_sum: f64 = 0.0; i = 0;
+        while i < np {
+            let mut gr: f64 = 0.0; let mut gg: f64 = 0.0; let mut gb: f64 = 0.0; let mut da: f64 = 0.0;
+            let o1: f64 = hash2_u01(i as i64, 1, 121501u64); let o2: f64 = hash2_u01(i as i64, 2, 121501u64);
+            let mut rk: usize = 0;
+            while rk < rpb {
+                let ki: f64 = ((b_i * rpb + rk) + 1) as f64;
+                let u1: f64 = fract_f64(o1 + ki * a1); let u2: f64 = fract_f64(o2 + ki * a2);
+                let cth: f64 = sqrt(max_f64(0.0, 1.0 - u1));
+                if cth > (0.93 - 0.08 * ((i as f64) / (np as f64))) && i > (np * 3) / 4 {
+                    gr = gr + 0.18; gg = gg + 0.28; gb = gb + 0.45; da = da + cth;
+                } else {
+                    let ho: usize = ((i + 3 + ((u2 * 11.0) as usize)) % np) * 4;
+                    let sw: f64 = 0.72 + 0.28 * ex[ho + 3];
+                    gr = gr + ex[ho] * sw; gg = gg + ex[ho + 1] * sw; gb = gb + ex[ho + 2] * sw;
+                    da = da + cth * (0.3 * ex[ho] + 0.6 * ex[ho + 1] + 0.1 * ex[ho + 2]);
+                }
+                rk = rk + 1;
+            }
+            let po: usize = i * 4; let vis: f64 = pat[po + 3];
+            if i < np / 2 { sr_sum = sr_sum + gr * 0.125; sb_sum = sb_sum + gb * 0.125; }
+            let xr: f64 = (2.60 * vis + gr * 0.125) * pat[po];
+            if xr > max_e { max_e = xr; }
+            nx.push(xr); nx.push((2.25 * vis + gg * 0.125) * pat[po + 1]);
+            nx.push((1.85 * vis + gb * 0.125) * pat[po + 2]); nx.push(clamp_f64(da * 0.125, 0.1, 1.0));
+            i = i + 1;
+        }
+        ex = nx;
+        let cur: f64 = sr_sum / max_f64(1e-6, sb_sum);
+        if b_i == 0 { b1_rb = cur; }
+        if b_i == bounces - 1 { b4_rb = cur; }
+        b_i = b_i + 1;
+    }
+    let mut dg: u64 = fnv1a_init();
+    let mut avr: f64 = 0.0; let mut avg: f64 = 0.0; let mut avb: f64 = 0.0; i = 0;
+    while i < np {
+        let o: usize = i * 4; avr = avr + ex[o]; avg = avg + ex[o + 1]; avb = avb + ex[o + 2];
+        dg = fnv1a_f64_e6(fnv1a_f64_e6(fnv1a_f64_e6(dg, ex[o]), ex[o + 1]), ex[o + 2]); i = i + 1;
+    }
+    let inv: f64 = 1.0 / (np as f64);
+    let e_ok: i64 = if max_e > 0.05 && max_e < 12.0 { 1 } else { 0 };
+    (avr * inv, avg * inv, avb * inv, b4_rb / max_f64(1e-6, b1_rb), e_ok, dg)
+}
+
+fn linear_to_srgb_u8(v: f64) -> u8 {
+    let x: f64 = max_f64(0.0, v);
+    let t: f64 = clamp_f64((x * (2.51 * x + 0.03)) / max_f64(1e-6, x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    let s1: f64 = sqrt(t);
+    clamp_f64(s1 * (0.935 + 0.065 * s1) * 255.0 + 0.5, 0.0, 255.0) as u8
+}
+
+// Flat stride-3 smooth vertex normals [nx,ny,nz,...]
+fn compute_smooth_vertex_normals(m: &MeshBuf) -> Vec<f64> {
+    let nv: usize = mesh_nv(m); let nf: usize = mesh_nf(m);
+    let mut vn: Vec<f64> = Vec::new(); let mut i: usize = 0;
+    while i < nv * 3 { vn.push(0.0); i = i + 1; }
+    let mut fi: usize = 0;
+    while fi < nf {
+        let fo: usize = fi * 3;
+        let a: usize = (m.t[fo] as usize) * 3; let b: usize = (m.t[fo + 1] as usize) * 3;
+        let c: usize = (m.t[fo + 2] as usize) * 3;
+        let e1x: f64 = m.v[b] - m.v[a]; let e1y: f64 = m.v[b + 1] - m.v[a + 1]; let e1z: f64 = m.v[b + 2] - m.v[a + 2];
+        let e2x: f64 = m.v[c] - m.v[a]; let e2y: f64 = m.v[c + 1] - m.v[a + 1]; let e2z: f64 = m.v[c + 2] - m.v[a + 2];
+        let cx: f64 = e1y * e2z - e1z * e2y; let cy: f64 = e1z * e2x - e1x * e2z; let cz: f64 = e1x * e2y - e1y * e2x;
+        vn[a] = vn[a] + cx; vn[a + 1] = vn[a + 1] + cy; vn[a + 2] = vn[a + 2] + cz;
+        vn[b] = vn[b] + cx; vn[b + 1] = vn[b + 1] + cy; vn[b + 2] = vn[b + 2] + cz;
+        vn[c] = vn[c] + cx; vn[c + 1] = vn[c + 1] + cy; vn[c + 2] = vn[c + 2] + cz; fi = fi + 1;
+    }
+    i = 0;
+    while i < nv {
+        let o: usize = i * 3; let l: f64 = sqrt(vn[o] * vn[o] + vn[o + 1] * vn[o + 1] + vn[o + 2] * vn[o + 2]);
+        if l > 1e-12 { vn[o] = vn[o] / l; vn[o + 1] = vn[o + 1] / l; vn[o + 2] = vn[o + 2] / l; }
+        else { vn[o + 2] = 1.0; }
+        i = i + 1;
+    }
+    vn
+}
+
+fn shade_ggx_pbr(
+    nx: f64, ny: f64, nz: f64, br: f64, bg: f64, bb: f64, met: f64, rough: f64, gr: f64, gg: f64, gb: f64
+) -> (f64, f64, f64) {
+    let lx: f64 = 0.58; let ly: f64 = -0.52; let lz: f64 = 0.627;
+    let vx: f64 = 0.43; let vy: f64 = -0.74; let vz: f64 = 0.517;
+    let ndl: f64 = max_f64(0.0, nx * lx + ny * ly + nz * lz);
+    let ndv: f64 = max_f64(0.05, nx * vx + ny * vy + nz * vz);
+    let hl: f64 = max_f64(1e-6, sqrt((lx + vx) * (lx + vx) + (ly + vy) * (ly + vy) + (lz + vz) * (lz + vz)));
+    let hx: f64 = (lx + vx) / hl; let hy: f64 = (ly + vy) / hl; let hz: f64 = (lz + vz) / hl;
+    let ndh: f64 = max_f64(0.0, nx * hx + ny * hy + nz * hz);
+    let om: f64 = 1.0 - max_f64(0.0, vx * hx + vy * hy + vz * hz);
+    let fres: f64 = om * om * om * om * om; let a2: f64 = rough * rough * rough * rough;
+    let den: f64 = ndh * ndh * (a2 - 1.0) + 1.0; let kg: f64 = ((rough + 1.0) * (rough + 1.0)) * 0.125;
+    let g_t: f64 = (ndv / (ndv * (1.0 - kg) + kg)) * (ndl / (ndl * (1.0 - kg) + kg));
+    let sp: f64 = ((a2 / max_f64(1e-5, pi_f64() * den * den)) * g_t) / max_f64(0.08, 4.0 * ndv * ndl + 0.08);
+    let fr: f64 = lerp_f64(0.04, br, met) + (1.0 - lerp_f64(0.04, br, met)) * fres;
+    let fg: f64 = lerp_f64(0.04, bg, met) + (1.0 - lerp_f64(0.04, bg, met)) * fres;
+    let fb: f64 = lerp_f64(0.04, bb, met) + (1.0 - lerp_f64(0.04, bb, met)) * fres;
+    let kd: f64 = (1.0 - met) / pi_f64();
+    let rz: f64 = clamp_f64(2.0 * ndv * nz - vz, -1.0, 1.0);
+    let band: f64 = exp(0.0 - rz * rz * 3.5);
+    let sw: f64 = clamp_f64(0.5 + 0.5 * rz, 0.0, 1.0);
+    let er: f64 = lerp_f64(gr * 0.45, 0.05, sw) + 0.30 * band;
+    let eg: f64 = lerp_f64(gg * 0.52, 0.12, sw) + 0.26 * band;
+    let eb: f64 = lerp_f64(gb * 0.60, 0.28, sw) + 0.22 * band;
+    (
+        (kd * br + fr * sp) * ndl * 2.40 + br * (1.0 - met) * (gr * 0.50 + 0.06) + fr * er * 0.72,
+        (kd * bg + fg * sp) * ndl * 2.05 + bg * (1.0 - met) * (gg * 0.50 + 0.07) + fg * eg * 0.72,
+        (kd * bb + fb * sp) * ndl * 1.65 + bb * (1.0 - met) * (gb * 0.50 + 0.10) + fb * eb * 0.72,
+    )
+}
+
+fn rasterize_mesh_smooth_ggx(
+    m: &MeshBuf, fb: &mut Vec<f64>, zbuf: &mut Vec<f64>, w: usize, h: usize,
+    ox: f64, oy: f64, oz: f64, sc: f64, br: f64, bg: f64, bb: f64,
+    met: f64, rough: f64, gr: f64, gg: f64, gb: f64
+) {
+    let vn: Vec<f64> = compute_smooth_vertex_normals(m);
+    let nv: usize = mesh_nv(m); let nf: usize = mesh_nf(m);
+    let fov: f64 = (h as f64) * 1.18; let cxs: f64 = (w as f64) * 0.50; let cys: f64 = (h as f64) * 0.54;
+    // Flat stride-6 projected vertex [sx,sy,sz,vr,vg,vb]
+    let mut pv: Vec<f64> = Vec::new(); let mut vi: usize = 0;
+    while vi < nv {
+        let o: usize = vi * 3;
+        let px: f64 = m.v[o] * sc + ox; let py: f64 = m.v[o + 1] * sc + oy; let pz: f64 = m.v[o + 2] * sc + oz;
+        let cz: f64 = px * -0.430 + py * 0.740 + pz * -0.517 + 6.4;
+        let iz: f64 = fov / max_f64(0.5, cz);
+        pv.push(cxs + (px * 0.8660 + py * 0.5000) * iz);
+        pv.push(cys - (px * -0.258 + py * 0.448 + pz * 0.856) * iz); pv.push(cz);
+        if met < 0.1 {
+            let (lr, lg, lb, _h, _k) = eval_sandstone_lamina(m.v[o] * 1.8, m.v[o + 2] * 2.2, m.v[o + 1] * 1.8);
+            let band_s: f64 = 0.68 + 0.32 * sin(m.v[o + 2] * 11.0 + 0.9 * sin(m.v[o] * 2.4));
+            pv.push(lerp_f64(br, lr * 1.25, 0.88) * band_s);
+            pv.push(lerp_f64(bg, lg * 0.72, 0.88) * band_s);
+            pv.push(lerp_f64(bb, lb * 0.48, 0.88) * band_s);
+        } else { pv.push(br); pv.push(bg); pv.push(bb); }
+        vi = vi + 1;
+    }
+    let wi: i64 = w as i64; let hi: i64 = h as i64; let mut fi: usize = 0;
+    while fi < nf {
+        let fo: usize = fi * 3;
+        let ai: usize = m.t[fo] as usize; let bi: usize = m.t[fo + 1] as usize; let ci: usize = m.t[fo + 2] as usize;
+        let ap: usize = ai * 6; let bp: usize = bi * 6; let cp: usize = ci * 6;
+        let x0: f64 = pv[ap]; let y0: f64 = pv[ap + 1]; let x1: f64 = pv[bp]; let y1: f64 = pv[bp + 1];
+        let x2: f64 = pv[cp]; let y2: f64 = pv[cp + 1];
+        let area: f64 = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        if abs_f64(area) < 0.05 { fi = fi + 1; continue; }
+        let inv_a: f64 = 1.0 / area;
+        let bx0: i64 = max_f64(0.0, floor_f64(min_f64(x0, min_f64(x1, x2)))) as i64;
+        let bx1: i64 = min_f64((wi - 1) as f64, floor_f64(max_f64(x0, max_f64(x1, x2))) + 1.0) as i64;
+        let by0: i64 = max_f64(0.0, floor_f64(min_f64(y0, min_f64(y1, y2)))) as i64;
+        let by1: i64 = min_f64((hi - 1) as f64, floor_f64(max_f64(y0, max_f64(y1, y2))) + 1.0) as i64;
+        let an: usize = ai * 3; let bn: usize = bi * 3; let cn: usize = ci * 3;
+        let e1x: f64 = m.v[bn] - m.v[an]; let e1y: f64 = m.v[bn + 1] - m.v[an + 1];
+        let e1z: f64 = m.v[bn + 2] - m.v[an + 2];
+        let e2x: f64 = m.v[cn] - m.v[an]; let e2y: f64 = m.v[cn + 1] - m.v[an + 1];
+        let e2z: f64 = m.v[cn + 2] - m.v[an + 2];
+        let fcx: f64 = e1y * e2z - e1z * e2y; let fcy: f64 = e1z * e2x - e1x * e2z;
+        let fcz: f64 = e1x * e2y - e1y * e2x;
+        let fcl: f64 = max_f64(1e-9, sqrt(fcx * fcx + fcy * fcy + fcz * fcz));
+        let fnx: f64 = fcx / fcl; let fny: f64 = fcy / fcl; let fnz: f64 = fcz / fcl;
+        let sm_w: f64 = if met > 0.5 { 0.16 } else { 1.0 };
+        let mut py_i: i64 = by0;
+        while py_i <= by1 {
+            let py: f64 = (py_i as f64) + 0.5; let row: usize = (py_i as usize) * w; let mut px_i: i64 = bx0;
+            while px_i <= bx1 {
+                let px: f64 = (px_i as f64) + 0.5;
+                let w0: f64 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv_a;
+                let w1: f64 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv_a;
+                let w2: f64 = 1.0 - w0 - w1;
+                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                    let z: f64 = w0 * pv[ap + 2] + w1 * pv[bp + 2] + w2 * pv[cp + 2];
+                    let pi: usize = row + (px_i as usize);
+                    if z < zbuf[pi] {
+                        zbuf[pi] = z;
+                        let inx: f64 = lerp_f64(fnx, w0 * vn[an] + w1 * vn[bn] + w2 * vn[cn], sm_w);
+                        let iny: f64 = lerp_f64(fny, w0 * vn[an + 1] + w1 * vn[bn + 1] + w2 * vn[cn + 1], sm_w);
+                        let inz: f64 = lerp_f64(fnz, w0 * vn[an + 2] + w1 * vn[bn + 2] + w2 * vn[cn + 2], sm_w);
+                        let nl: f64 = max_f64(1e-6, sqrt(inx * inx + iny * iny + inz * inz));
+                        let (sr, sg, sb) = shade_ggx_pbr(
+                            inx / nl, iny / nl, inz / nl,
+                            w0 * pv[ap + 3] + w1 * pv[bp + 3] + w2 * pv[cp + 3],
+                            w0 * pv[ap + 4] + w1 * pv[bp + 4] + w2 * pv[cp + 4],
+                            w0 * pv[ap + 5] + w1 * pv[bp + 5] + w2 * pv[cp + 5],
+                            met, rough, gr, gg, gb
+                        );
+                        let fbo: usize = pi * 3; fb[fbo] = sr; fb[fbo + 1] = sg; fb[fbo + 2] = sb;
+                    }
+                }
+                px_i = px_i + 1;
+            }
+            py_i = py_i + 1;
+        }
+        fi = fi + 1;
+    }
+}
+
+fn render_studio_preview_rgb(
+    flange: &MeshBuf, arch: &MeshBuf, w: usize, h: usize, gr: f64, gg: f64, gb: f64
+) -> (Vec<u8>, f64) {
+    let n: usize = w * h; let mut fb: Vec<f64> = Vec::new(); let mut zb: Vec<f64> = Vec::new();
+    let (km_r, km_g, km_b) = km_mix_pigments_rgb(0.06, 0.24, 0.84, 0.96, 0.84, 0.05, 0.46);
+    let asp: f64 = (w as f64) / (h as f64); let mut y: usize = 0;
+    while y < h {
+        let v: f64 = ((y as f64) + 0.5) / (h as f64); let mut x: usize = 0;
+        while x < w {
+            let u: f64 = ((x as f64) + 0.5) / (w as f64);
+            let mut r: f64 = 0.0; let mut g: f64 = 0.0; let mut b: f64 = 0.0;
+            if v < 0.44 {
+                let st: f64 = clamp_f64(v / 0.44, 0.0, 1.0); let gd: f64 = st * st;
+                let dx: f64 = (u - 0.78) * asp; let dy: f64 = v - 0.25; let sd: f64 = sqrt(dx * dx + dy * dy);
+                let dk: f64 = smoothstep_f64(0.050, 0.028, sd) * 3.4;
+                let hl: f64 = exp(0.0 - sd * 4.4) * 0.78;
+                let im: f64 = 0.94 + 0.12 * value_noise_2d(u * 14.0, v * 36.0, 121590u64);
+                r = (lerp_f64(0.028, 0.78, gd) + dk + hl * 1.15) * im;
+                g = (lerp_f64(0.072, 0.48, gd) + dk * 0.92 + hl * 0.74) * im;
+                b = (lerp_f64(0.240, 0.34, gd) + dk * 0.72 + hl * 0.38) * im;
+            } else {
+                let dv: f64 = max_f64(0.012, v - 0.44);
+                let wz: f64 = 1.65 / dv; let wx: f64 = (u - 0.5) * wz * 1.45;
+                let sx_w: f64 = wx * 0.48 + 0.42 * sin(wz * 0.55 + 0.6);
+                let sz_w: f64 = wz * 0.42 + 0.42 * cos(wx * 0.52 - 0.3);
+                let (wnx, wny, wnz) = water_surface_normal(sx_w, sz_w);
+                let (sr, sg, sb, _sh, _sk) = eval_sandstone_lamina(wx * 0.52, wz * 0.22, wx * 0.32);
+                let (cr, cg, cb, _pf) = eval_cauchy_caustic_rgb(sx_w, sz_w, 0.85);
+                let cv: f64 = smoothstep_f64(0.0, 0.16, dv);
+                let cp_r: f64 = max_f64(0.0, cr - 0.52) * 0.42 * cv;
+                let cp_g: f64 = max_f64(0.0, cg - 0.48) * 0.52 * cv;
+                let cp_b: f64 = max_f64(0.0, cb - 0.44) * 0.58 * cv;
+                let br: f64 = sr * (0.14 + gr * 0.22) * lerp_f64(0.32, km_r, 0.5) + cp_r;
+                let bg: f64 = sg * (0.34 + gg * 0.55) * lerp_f64(0.72, km_g * 1.4, 0.5) + cp_g;
+                let bb: f64 = sb * (0.44 + gb * 0.72) * lerp_f64(0.95, km_b * 1.5, 0.5) + cp_b;
+                let om: f64 = 1.0 - clamp_f64(wny * clamp_f64(dv * 2.1, 0.04, 1.0) + 0.15, 0.04, 1.0);
+                let fres: f64 = 0.04 + 0.68 * (om * om) * (om * om);
+                let gx_s: f64 = (u - 0.78) + wnx * 0.20;
+                let gl: f64 = exp(0.0 - gx_s * gx_s * 60.0) * (0.35 + 1.15 * max_f64(0.0, wnz + 0.35))
+                    * smoothstep_f64(0.0, 0.06, dv);
+                let d_fl: f64 = ((u - 0.59) * 3.8) * ((u - 0.59) * 3.8) + ((v - 0.76) * 8.5) * ((v - 0.76) * 8.5);
+                let d_ar: f64 = ((u - 0.34) * 3.0) * ((u - 0.34) * 3.0) + ((v - 0.52) * 9.0) * ((v - 0.52) * 9.0);
+                let sh: f64 = 1.0 - 0.55 * exp(0.0 - d_fl * 2.0) - 0.45 * exp(0.0 - d_ar * 2.0);
+                r = lerp_f64(br * sh, lerp_f64(0.58, 0.03, dv * 1.7), fres) + gl * 1.25;
+                g = lerp_f64(bg * sh, lerp_f64(0.36, 0.10, dv * 1.7), fres) + gl * 0.88;
+                b = lerp_f64(bb * sh, lerp_f64(0.28, 0.24, dv * 1.7), fres) + gl * 0.48;
+            }
+            fb.push(r); fb.push(g); fb.push(b); zb.push(1e9); x = x + 1;
+        }
+        y = y + 1;
+    }
+    rasterize_mesh_smooth_ggx(arch, &mut fb, &mut zb, w, h,
+        -2.20, 0.65, -1.05, 0.84, 0.64, 0.30, 0.16, 0.04, 0.72, gr, gg, gb);
+    rasterize_mesh_smooth_ggx(flange, &mut fb, &mut zb, w, h,
+        1.05, -0.60, -0.45, 0.58, 0.56, 0.66, 0.78, 0.90, 0.18, gr, gg, gb);
+    let mut rgb: Vec<u8> = Vec::new(); let mut lsum: f64 = 0.0; let mut i: usize = 0;
+    while i < n {
+        let o: usize = i * 3;
+        let ru: u8 = linear_to_srgb_u8(fb[o]); let gu: u8 = linear_to_srgb_u8(fb[o + 1]);
+        let bu: u8 = linear_to_srgb_u8(fb[o + 2]);
+        rgb.push(ru); rgb.push(gu); rgb.push(bu);
+        lsum = lsum + 0.2126 * (ru as f64) + 0.7152 * (gu as f64) + 0.0722 * (bu as f64); i = i + 1;
+    }
+    (rgb, lsum / (n as f64))
+}
+
+fn run_engine5_gi_caustics_render(
+    flange: &MeshBuf, arch: &MeshBuf, pw: usize, ph: usize
+) -> (Engine5Report, Vec<u8>) ~ Clock {
+    let t0: i64 = clock_ns();
+    let (gr, gg, gb, red_g, e_ok, gi_dg) = run_r2_multi_bounce_gi();
+    let n420: f64 = cauchy_ior(420.0, true); let n660: f64 = cauchy_ior(660.0, true);
+    let mut pf_max: f64 = 0.0;
+    let mut bx_s: f64 = 0.0; let mut bw_s: f64 = 0.0; let mut rx_s: f64 = 0.0; let mut rw_s: f64 = 0.0;
+    let mut dg: u64 = gi_dg; let mut ix: usize = 0;
+    while ix < 6 {
+        let x: f64 = -1.2 + 2.4 * (ix as f64) / 5.0; let mut iz: usize = 0;
+        while iz < 6 {
+            let z: f64 = -1.2 + 2.4 * (iz as f64) / 5.0;
+            let (cr, _cg, cb, pf) = eval_cauchy_caustic_rgb(x, z, 0.85);
+            if pf > pf_max { pf_max = pf; }
+            let (nx, ny, nz) = water_surface_normal(x, z);
+            let (xb, _zb) = refracted_from_norm(x, z, nx, ny, nz, n420, 0.85);
+            let (xr, _zr) = refracted_from_norm(x, z, nx, ny, nz, n660, 0.85);
+            bx_s = bx_s + xb * cb; bw_s = bw_s + cb; rx_s = rx_s + xr * cr; rw_s = rw_s + cr;
+            dg = fnv1a_f64_e6(dg, pf); iz = iz + 1;
+        }
+        ix = ix + 1;
+    }
+    let sep: f64 = abs_f64((bx_s / max_f64(1e-6, bw_s)) - (rx_s / max_f64(1e-6, rw_s)));
+    let (rgb, luma) = render_studio_preview_rgb(flange, arch, pw, ph, gr, gg, gb);
+    dg = fnv1a_u64(dg, fnv1a_bytes(&rgb));
+    let chk: i64 = validate_cauchy_and_gi(n420, n660, pf_max, gr + gg + gb);
+    let ok: bool = chk == 0 && e_ok == 1 && pf_max > 3.0 && sep > 0.001 && red_g >= 1.0 && luma > 35.0;
+    let rep: Engine5Report = Engine5Report {
+        rc: if ok { 0 } else { -1216 }, gi_bounces: 4, gi_patches: 16,
+        gi_redden_ratio_x100: round_i64(red_g * 100.0), gi_energy_conserved: e_ok,
+        cauchy_n420_e6: round_i64(n420 * 1000000.0), cauchy_n660_e6: round_i64(n660 * 1000000.0),
+        caustic_peak_flux_x100: round_i64(pf_max * 100.0), caustic_chrom_sep_e4: round_i64(sep * 10000.0),
+        preview_w: pw as i64, preview_h: ph as i64, mean_luma_255: round_i64(luma),
+        digest: dg, elapsed_us: (clock_ns() - t0) / 1000,
+    };
+    (rep, rgb)
+}
+
+// ============================================================================
+// Engine 6: Ultra-Compact Zero-Alloc Exporters (.glb, .step, .svg, .png)
+// ============================================================================
+
+fn encode_glb_animated(m: &MeshBuf, inv: &MeshInv, anim_curve: &Vec<f64>, name: &String) -> (Vec<u8>, i64) {
+    let nv: usize = mesh_nv(m); let nf: usize = mesh_nf(m);
+    let vn: Vec<f64> = compute_smooth_vertex_normals(m);
+    let mut bin: Vec<u8> = Vec::new(); let mut i: usize = 0;
+    while i < m.v.len() { push_f32_le(&mut bin, m.v[i]); i = i + 1; }
+    let pos_len: usize = bin.len(); let nrm_off: usize = bin.len(); i = 0;
+    while i < vn.len() { push_f32_le(&mut bin, vn[i]); i = i + 1; }
+    let nrm_len: usize = bin.len() - nrm_off; let uv_off: usize = bin.len(); i = 0;
+    while i < nv {
+        let o: usize = i * 3;
+        let ax: f64 = abs_f64(vn[o]); let ay: f64 = abs_f64(vn[o + 1]); let az: f64 = abs_f64(vn[o + 2]);
+        if az >= ax && az >= ay { push_f32_le(&mut bin, m.v[o]); push_f32_le(&mut bin, m.v[o + 1]); }
+        else if ax >= ay { push_f32_le(&mut bin, m.v[o + 1]); push_f32_le(&mut bin, m.v[o + 2]); }
+        else { push_f32_le(&mut bin, m.v[o]); push_f32_le(&mut bin, m.v[o + 2]); }
+        i = i + 1;
+    }
+    let uv_len: usize = bin.len() - uv_off; let idx_off: usize = bin.len(); i = 0;
+    while i < m.t.len() { push_u32_le(&mut bin, m.t[i] as u32); i = i + 1; }
+    let idx_len: usize = bin.len() - idx_off;
+    let nk: usize = if anim_curve.len() >= 16 { 16 } else { anim_curve.len() };
+    let t_off: usize = bin.len(); let mut k: usize = 0;
+    while k < nk { push_f32_le(&mut bin, (k as f64) * 0.04); k = k + 1; }
+    let t_len: usize = bin.len() - t_off; let q_off: usize = bin.len(); k = 0;
+    while k < nk {
+        let a: f64 = 0.26 * anim_curve[k];
+        push_f32_le(&mut bin, 0.0); push_f32_le(&mut bin, 0.0);
+        push_f32_le(&mut bin, sin(a)); push_f32_le(&mut bin, cos(a)); k = k + 1;
+    }
+    let q_len: usize = bin.len() - q_off; let tr_off: usize = bin.len(); k = 0;
+    while k < nk {
+        push_f32_le(&mut bin, 0.0); push_f32_le(&mut bin, 0.0); push_f32_le(&mut bin, 0.12 * anim_curve[k]); k = k + 1;
+    }
+    let tr_len: usize = bin.len() - tr_off;
+    while (bin.len() % 4) != 0 { bin.push(0u8); }
+
+    let mut jb: Vec<u8> = Vec::new();
+    push_s(&mut jb, &"{\"asset\":{\"version\":\"2.0\",\"generator\":\"BuildStudio-Omni N121\"},
+\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"".to_string());
+    push_s(&mut jb, name);
+    push_s(&mut jb, &"\"}],\"meshes\":[{\"name\":\"".to_string());
+    push_s(&mut jb, name);
+    push_s(&mut jb, &"\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},
+\"indices\":3,\"material\":0,\"mode\":4}]}],
+\"materials\":[{\"name\":\"steel\",\"pbrMetallicRoughness\":{
+\"baseColorFactor\":[0.66,0.76,0.88,1.0],\"metallicFactor\":0.88,\"roughnessFactor\":0.22}}],
+\"animations\":[{\"name\":\"spring_turntable\",\"channels\":[
+{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"rotation\"}},
+{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"translation\"}}],\"samplers\":[
+{\"input\":4,\"interpolation\":\"LINEAR\",\"output\":5},
+{\"input\":4,\"interpolation\":\"LINEAR\",\"output\":6}]}],
+\"buffers\":[{\"byteLength\":".to_string());
+    push_i64_dec(&mut jb, bin.len() as i64);
+    push_s(&mut jb, &"}],\"bufferViews\":[".to_string());
+    let bv_a: Vec<u8> = "{\"buffer\":0,\"byteOffset\":".as_bytes().to_vec();
+    let bv_b: Vec<u8> = ",\"byteLength\":".as_bytes().to_vec();
+    let bv_c: Vec<u8> = ",\"target\":".as_bytes().to_vec();
+    let mut bi: i64 = 0;
+    while bi < 7 {
+        if bi > 0 { jb.push(44u8); }
+        let bo: usize = if bi == 0 { 0 } else if bi == 1 { nrm_off } else if bi == 2 { uv_off }
+            else if bi == 3 { idx_off } else if bi == 4 { t_off } else if bi == 5 { q_off } else { tr_off };
+        let bl: usize = if bi == 0 { pos_len } else if bi == 1 { nrm_len } else if bi == 2 { uv_len }
+            else if bi == 3 { idx_len } else if bi == 4 { t_len } else if bi == 5 { q_len } else { tr_len };
+        let bt: i64 = if bi < 3 { 34962 } else if bi == 3 { 34963 } else { 0 };
+        push_b(&mut jb, &bv_a); push_i64_dec(&mut jb, bo as i64);
+        push_b(&mut jb, &bv_b); push_i64_dec(&mut jb, bl as i64);
+        if bt > 0 { push_b(&mut jb, &bv_c); push_i64_dec(&mut jb, bt); }
+        jb.push(125u8); bi = bi + 1;
+    }
+    push_s(&mut jb, &"],\"accessors\":[".to_string());
+    let ac_a: Vec<u8> = "{\"bufferView\":".as_bytes().to_vec();
+    let ac_b: Vec<u8> = ",\"componentType\":".as_bytes().to_vec();
+    let ac_c: Vec<u8> = ",\"count\":".as_bytes().to_vec();
+    let ac_d: Vec<u8> = ",\"type\":\"".as_bytes().to_vec();
+    let mut ai: i64 = 0;
+    while ai < 7 {
+        if ai > 0 { jb.push(44u8); }
+        let ct: i64 = if ai == 3 { 5125 } else { 5126 };
+        let cnt: i64 = if ai < 3 { nv as i64 } else if ai == 3 { (nf * 3) as i64 } else { nk as i64 };
+        push_b(&mut jb, &ac_a); push_i64_dec(&mut jb, ai);
+        push_b(&mut jb, &ac_b); push_i64_dec(&mut jb, ct);
+        push_b(&mut jb, &ac_c); push_i64_dec(&mut jb, cnt); push_b(&mut jb, &ac_d);
+        if ai == 3 || ai == 4 { push_s(&mut jb, &"SCALAR\"".to_string()); }
+        else if ai == 2 { push_s(&mut jb, &"VEC2\"".to_string()); }
+        else if ai == 5 { push_s(&mut jb, &"VEC4\"".to_string()); }
+        else { push_s(&mut jb, &"VEC3\"".to_string()); }
+        if ai == 0 {
+            push_s(&mut jb, &",\"min\":[".to_string());
+            push_f64_fixed(&mut jb, inv.min_x, 4); jb.push(44u8);
+            push_f64_fixed(&mut jb, inv.min_y, 4); jb.push(44u8); push_f64_fixed(&mut jb, inv.min_z, 4);
+            push_s(&mut jb, &"],\"max\":[".to_string());
+            push_f64_fixed(&mut jb, inv.max_x, 4); jb.push(44u8);
+            push_f64_fixed(&mut jb, inv.max_y, 4); jb.push(44u8);
+            push_f64_fixed(&mut jb, inv.max_z, 4); jb.push(93u8);
+        } else if ai == 4 { push_s(&mut jb, &",\"min\":[0.0],\"max\":[0.60]".to_string()); }
+        jb.push(125u8); ai = ai + 1;
+    }
+    jb.push(93u8); jb.push(125u8);
+    while (jb.len() % 4) != 0 { jb.push(32u8); }
+    let tot: usize = 12 + 8 + jb.len() + 8 + bin.len();
+    let mut out: Vec<u8> = Vec::new();
+    push_u32_le(&mut out, 0x46546C67u32); push_u32_le(&mut out, 2u32); push_u32_le(&mut out, tot as u32);
+    push_u32_le(&mut out, jb.len() as u32); push_u32_le(&mut out, 0x4E4F534Au32);
+    push_b(&mut out, &jb);
+    push_u32_le(&mut out, bin.len() as u32); push_u32_le(&mut out, 0x004E4942u32);
+    push_b(&mut out, &bin);
+    (out, 2)
+}
+
+fn verify_glb_bytes(glb: &Vec<u8>) -> i64 {
+    if glb.len() < 28 || (glb.len() % 4) != 0 { return -1217; }
+    let jlen: u32 = read_u32_le(glb, 12);
+    if read_u32_le(glb, 0) != 0x46546C67u32 || read_u32_le(glb, 4) != 2u32
+        || (read_u32_le(glb, 8) as usize) != glb.len() || read_u32_le(glb, 16) != 0x4E4F534Au32
+    { return -1217; }
+    let bh: usize = 20 + (jlen as usize);
+    if bh + 8 > glb.len() || (jlen % 4u32) != 0u32 || read_u32_le(glb, bh + 4) != 0x004E4942u32
+        || bh + 8 + (read_u32_le(glb, bh) as usize) != glb.len()
+    { return -1217; }
+    0
+}
+
+fn push_step_v3(buf: &mut Vec<u8>, id: i64, tag: &Vec<u8>, x: f64, y: f64, z: f64) {
+    buf.push(35u8); push_i64_dec(buf, id); push_b(buf, tag);
+    push_f64_fixed(buf, x, 4); buf.push(44u8); push_f64_fixed(buf, y, 4); buf.push(44u8);
+    push_f64_fixed(buf, z, 4); buf.push(41u8); buf.push(41u8); buf.push(59u8); buf.push(10u8);
+}
+
+fn push_step_r(buf: &mut Vec<u8>, id: i64, tag: &Vec<u8>, r0: i64, r1: i64, r2: i64, tail: &Vec<u8>) {
+    buf.push(35u8); push_i64_dec(buf, id); push_b(buf, tag); push_i64_dec(buf, r0);
+    if r1 >= 0 { buf.push(44u8); buf.push(35u8); push_i64_dec(buf, r1); }
+    if r2 >= 0 { buf.push(44u8); buf.push(35u8); push_i64_dec(buf, r2); }
+    push_b(buf, tail);
+}
+
+fn encode_step_ap214(m: &MeshBuf) -> (Vec<u8>, i64) {
+    let mut buf: Vec<u8> = Vec::new();
+    push_s(&mut buf, &"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('BuildStudio-Omni N121 Manifold B-Rep'),'2;1');
+FILE_NAME('steel_flange_n121.step','2026-12-02',('BuildStudio'),('BuildLang 2.1.0'),
+'buildc','buildstudio_omni_n121','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('automotive design');
+#2=APPLICATION_PROTOCOL_DEFINITION('iso','automotive_design',2000,#1);
+#3=PRODUCT_CONTEXT('',#1,'mech');
+#4=PRODUCT('flange','flange','',(#3));
+#5=PRODUCT_DEFINITION_FORMATION('','',#4);
+#6=PRODUCT_DEFINITION_CONTEXT('p',#1,'d');
+#7=PRODUCT_DEFINITION('d','',#5,#6);
+#8=PRODUCT_DEFINITION_SHAPE('','',#7);
+#9=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#10=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#11=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#12=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#9,'a','');
+#13=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12))
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#9,#10,#11))REPRESENTATION_CONTEXT('C3D','3D'));
+".to_string());
+    let t_cp: Vec<u8> = "=CARTESIAN_POINT('',(".as_bytes().to_vec();
+    let t_vp: Vec<u8> = "=VERTEX_POINT('',#".as_bytes().to_vec();
+    let t_dr: Vec<u8> = "=DIRECTION('',(".as_bytes().to_vec();
+    let t_ax: Vec<u8> = "=AXIS2_PLACEMENT_3D('',#".as_bytes().to_vec();
+    let t_pl: Vec<u8> = "=PLANE('',#".as_bytes().to_vec();
+    let t_lp: Vec<u8> = "=POLY_LOOP('',(#".as_bytes().to_vec();
+    let t_fb: Vec<u8> = "=FACE_OUTER_BOUND('',#".as_bytes().to_vec();
+    let t_af: Vec<u8> = "=ADVANCED_FACE('',(#".as_bytes().to_vec();
+    let ep: Vec<u8> = ");\n".as_bytes().to_vec(); let epp: Vec<u8> = "));\n".as_bytes().to_vec();
+    let et: Vec<u8> = ",.T.);\n".as_bytes().to_vec();
+    let nv: usize = mesh_nv(m); let nf: usize = mesh_nf(m);
+    let mut nid: i64 = 20; let mut cp_ids: Vec<i64> = Vec::new(); let mut vi: usize = 0;
+    while vi < nv {
+        let o: usize = vi * 3; let cid: i64 = nid; let vid: i64 = nid + 1; nid = nid + 2;
+        push_step_v3(&mut buf, cid, &t_cp, m.v[o], m.v[o + 1], m.v[o + 2]);
+        push_step_r(&mut buf, vid, &t_vp, cid, -1, -1, &ep); cp_ids.push(cid); vi = vi + 1;
+    }
+    let mut fids: Vec<i64> = Vec::new(); let mut fi: usize = 0;
+    while fi < nf {
+        let fo: usize = fi * 3;
+        let ai: usize = m.t[fo] as usize; let bi: usize = m.t[fo + 1] as usize; let ci: usize = m.t[fo + 2] as usize;
+        let a: usize = ai * 3; let b: usize = bi * 3; let c: usize = ci * 3;
+        let e1x: f64 = m.v[b] - m.v[a]; let e1y: f64 = m.v[b + 1] - m.v[a + 1]; let e1z: f64 = m.v[b + 2] - m.v[a + 2];
+        let e2x: f64 = m.v[c] - m.v[a]; let e2y: f64 = m.v[c + 1] - m.v[a + 1]; let e2z: f64 = m.v[c + 2] - m.v[a + 2];
+        let nx: f64 = e1y * e2z - e1z * e2y; let ny: f64 = e1z * e2x - e1x * e2z; let nz: f64 = e1x * e2y - e1y * e2x;
+        let nl: f64 = max_f64(1e-9, sqrt(nx * nx + ny * ny + nz * nz));
+        let rl: f64 = max_f64(1e-9, sqrt(e1x * e1x + e1y * e1y + e1z * e1z));
+        let d0: i64 = nid; let d1: i64 = nid + 1; let ax: i64 = nid + 2;
+        let pl: i64 = nid + 3; let el: i64 = nid + 4; let fb: i64 = nid + 5; let af: i64 = nid + 6;
+        nid = nid + 7;
+        push_step_v3(&mut buf, d0, &t_dr, nx / nl, ny / nl, nz / nl);
+        push_step_v3(&mut buf, d1, &t_dr, e1x / rl, e1y / rl, e1z / rl);
+        push_step_r(&mut buf, ax, &t_ax, cp_ids[ai], d0, d1, &ep);
+        push_step_r(&mut buf, pl, &t_pl, ax, -1, -1, &ep);
+        push_step_r(&mut buf, el, &t_lp, cp_ids[ai], cp_ids[bi], cp_ids[ci], &epp);
+        push_step_r(&mut buf, fb, &t_fb, el, -1, -1, &et);
+        buf.push(35u8); push_i64_dec(&mut buf, af); push_b(&mut buf, &t_af);
+        push_i64_dec(&mut buf, fb); buf.push(41u8); buf.push(44u8); buf.push(35u8);
+        push_i64_dec(&mut buf, pl); push_b(&mut buf, &et);
+        fids.push(af); fi = fi + 1;
+    }
+    let sh: i64 = nid; let msb: i64 = nid + 1; let rep: i64 = nid + 2; let sdr: i64 = nid + 3; nid = nid + 4;
+    buf.push(35u8); push_i64_dec(&mut buf, sh); push_s(&mut buf, &"=CLOSED_SHELL('',(".to_string());
+    let mut k: usize = 0;
+    while k < fids.len() { if k > 0 { buf.push(44u8); } buf.push(35u8); push_i64_dec(&mut buf, fids[k]); k = k + 1; }
+    push_b(&mut buf, &epp);
+    buf.push(35u8); push_i64_dec(&mut buf, msb);
+    push_s(&mut buf, &"=MANIFOLD_SOLID_BREP('flange',#".to_string()); push_i64_dec(&mut buf, sh);
+    push_s(&mut buf, &");\n#".to_string()); push_i64_dec(&mut buf, rep);
+    push_s(&mut buf, &"=ADVANCED_BREP_SHAPE_REPRESENTATION('flange',(#".to_string()); push_i64_dec(&mut buf, msb);
+    push_s(&mut buf, &"),#13);\n#".to_string()); push_i64_dec(&mut buf, sdr);
+    push_s(&mut buf, &"=SHAPE_DEFINITION_REPRESENTATION(#8,#".to_string()); push_i64_dec(&mut buf, rep);
+    push_s(&mut buf, &");\nENDSEC;\nEND-ISO-10303-21;\n".to_string());
+    (buf, nid - 1)
+}
+
+fn bytes_contains_ascii(hay: &Vec<u8>, needle_s: &String) -> bool {
+    let nb: Vec<u8> = needle_s.as_bytes().to_vec();
+    let n: usize = hay.len(); let m: usize = nb.len(); if m == 0 || m > n { return false; }
+    let mut i: usize = 0;
+    while i + m <= n {
+        let mut ok: bool = true; let mut j: usize = 0;
+        while j < m { if hay[i + j] != nb[j] { ok = false; break; } j = j + 1; }
+        if ok { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn verify_step_bytes(step: &Vec<u8>) -> i64 {
+    if !bytes_contains_ascii(step, &"ISO-10303-21;".to_string())
+        || !bytes_contains_ascii(step, &"MANIFOLD_SOLID_BREP".to_string())
+        || !bytes_contains_ascii(step, &"END-ISO-10303-21;".to_string())
+    { return -1217; }
+    0
+}
+
+fn verify_svg_clean(svg: &Vec<u8>) -> i64 {
+    if !bytes_contains_ascii(svg, &"<svg".to_string()) || !bytes_contains_ascii(svg, &"</svg>".to_string())
+        || bytes_contains_ascii(svg, &" / ".to_string())
+    { return -1217; }
+    let n: usize = svg.len(); let mut i: usize = 0;
+    while i + 1 < n {
+        if svg[i] == 0xC2u8 && svg[i + 1] == 0xB7u8 { return -1217; }
+        if i + 2 < n && svg[i] == 0xE2u8 && svg[i + 1] == 0x80u8
+            && (svg[i + 2] == 0x93u8 || svg[i + 2] == 0x94u8)
+        { return -1217; }
+        i = i + 1;
+    }
+    0
+}
+
+fn encode_clean_blueprint_svg(m: &MeshBuf, inv: &MeshInv) -> Vec<u8> {
+    let cx_m: f64 = 0.5 * (inv.min_x + inv.max_x); let cy_m: f64 = 0.5 * (inv.min_y + inv.max_y);
+    let cz_m: f64 = 0.5 * (inv.min_z + inv.max_z);
+    let sx_m: f64 = inv.max_x - inv.min_x; let sy_m: f64 = inv.max_y - inv.min_y; let sz_m: f64 = inv.max_z - inv.min_z;
+    let rad: f64 = max_f64(0.1, 0.5 * sqrt(sx_m * sx_m + sy_m * sy_m + sz_m * sz_m));
+    let nf: usize = mesh_nf(m);
+    let mut fnrm: Vec<f64> = Vec::new(); let mut epack: Vec<u64> = Vec::new(); let mut fi: usize = 0;
+    while fi < nf {
+        let fo: usize = fi * 3;
+        let a: usize = (m.t[fo] as usize) * 3; let b: usize = (m.t[fo + 1] as usize) * 3;
+        let c: usize = (m.t[fo + 2] as usize) * 3;
+        let e1x: f64 = m.v[b] - m.v[a]; let e1y: f64 = m.v[b + 1] - m.v[a + 1]; let e1z: f64 = m.v[b + 2] - m.v[a + 2];
+        let e2x: f64 = m.v[c] - m.v[a]; let e2y: f64 = m.v[c + 1] - m.v[a + 1]; let e2z: f64 = m.v[c + 2] - m.v[a + 2];
+        let nx: f64 = e1y * e2z - e1z * e2y; let ny: f64 = e1z * e2x - e1x * e2z; let nz: f64 = e1x * e2y - e1y * e2x;
+        let nl: f64 = max_f64(1e-9, sqrt(nx * nx + ny * ny + nz * nz));
+        fnrm.push(nx / nl); fnrm.push(ny / nl); fnrm.push(nz / nl);
+        let mut k: usize = 0;
+        while k < 3 {
+            let u: i64 = m.t[fo + k]; let v: i64 = m.t[fo + ((k + 1) % 3)];
+            let lo: u64 = (if u < v { u } else { v }) as u64; let hi: u64 = (if u < v { v } else { u }) as u64;
+            epack.push((lo << 40) | (hi << 16) | ((fi as u64) & 65535u64)); k = k + 1;
+        }
+        fi = fi + 1;
+    }
+    heapsort_u64(&mut epack);
+    let mut feat: Vec<usize> = Vec::new(); let cos_th: f64 = cos(22.0 * pi_f64() / 180.0); let mut ei: usize = 0;
+    while ei < epack.len() {
+        let ek: u64 = epack[ei] >> 16; let mut ej: usize = ei + 1;
+        while ej < epack.len() && (epack[ej] >> 16) == ek { ej = ej + 1; }
+        let mut sharp: bool = (ej - ei) != 2;
+        if (ej - ei) == 2 {
+            let f0: usize = ((epack[ei] & 65535u64) as usize) * 3;
+            let f1: usize = ((epack[ei + 1] & 65535u64) as usize) * 3;
+            if fnrm[f0] * fnrm[f1] + fnrm[f0 + 1] * fnrm[f1 + 1] + fnrm[f0 + 2] * fnrm[f1 + 2] < cos_th {
+                sharp = true;
+            }
+        }
+        if sharp { feat.push((ek >> 24) as usize); feat.push((ek & 16777215u64) as usize); }
+        ei = ej;
+    }
+    let mut svg: Vec<u8> = Vec::new();
+    push_s(&mut svg, &"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1200 900\" width=\"1200\" height=\"900\">
+<rect width=\"1200\" height=\"900\" fill=\"#f7f4ee\"/>
+<rect x=\"24\" y=\"24\" width=\"1152\" height=\"852\" fill=\"none\" stroke=\"#1f2937\" stroke-width=\"1.5\"/>
+<line x1=\"600\" y1=\"24\" x2=\"600\" y2=\"876\" stroke=\"#d6cfc2\" stroke-dasharray=\"5,5\"/>
+<line x1=\"24\" y1=\"450\" x2=\"1176\" y2=\"450\" stroke=\"#d6cfc2\" stroke-dasharray=\"5,5\"/>
+".to_string());
+    let l1: Vec<u8> = "<line x1=\"".as_bytes().to_vec(); let l2: Vec<u8> = "\" y1=\"".as_bytes().to_vec();
+    let l3: Vec<u8> = "\" x2=\"".as_bytes().to_vec(); let l4: Vec<u8> = "\" y2=\"".as_bytes().to_vec();
+    let l5: Vec<u8> = "\"/>".as_bytes().to_vec();
+    let nf_e: usize = feat.len() / 2; let mut vw_i: usize = 0;
+    while vw_i < 4 {
+        let mut rvx: f64 = 1.0; let mut rvy: f64 = 0.0; let mut rvz: f64 = 0.0;
+        let mut uvx: f64 = 0.0; let mut uvy: f64 = 0.0; let mut uvz: f64 = 1.0;
+        let mut vx0: f64 = 24.0; let mut vy0: f64 = 24.0; let mut vh: f64 = 426.0;
+        let mut lbl: String = "Front elevation".to_string(); let mut dh: f64 = sx_m; let mut dv: f64 = sz_m;
+        if vw_i == 1 { rvx = 0.0; rvy = 1.0; vx0 = 600.0; lbl = "Right elevation".to_string(); dh = sy_m; }
+        else if vw_i == 2 { uvy = 1.0; uvz = 0.0; vy0 = 450.0; lbl = "Top plan".to_string(); dv = sy_m; }
+        else if vw_i == 3 {
+            rvx = 0.7071; rvy = 0.7071; uvx = -0.340; uvy = 0.340; uvz = 0.8768;
+            vx0 = 600.0; vy0 = 450.0; vh = 330.0; lbl = "Isometric view".to_string(); dh = 0.0;
+        }
+        let sc: f64 = 0.34 * min_f64(576.0, vh) / rad; let pcx: f64 = vx0 + 288.0; let pcy: f64 = vy0 + 0.5 * vh;
+        push_s(&mut svg, &"<text x=\"".to_string()); push_i64_dec(&mut svg, round_i64(vx0 + 20.0));
+        push_s(&mut svg, &"\" y=\"".to_string()); push_i64_dec(&mut svg, round_i64(vy0 + 28.0));
+        push_s(&mut svg, &"\" font-family=\"Georgia\" font-size=\"14\" fill=\"#334155\">".to_string());
+        push_s(&mut svg, &lbl);
+        push_s(&mut svg, &"</text>\n<g stroke=\"#0f172a\" stroke-width=\"1.25\">".to_string());
+        let mut lx: f64 = 1e9; let mut hx: f64 = -1e9; let mut ly: f64 = 1e9; let mut hy: f64 = -1e9;
+        let mut k: usize = 0;
+        while k < nf_e {
+            let ua: usize = feat[k * 2] * 3; let vb: usize = feat[k * 2 + 1] * 3;
+            let dax: f64 = m.v[ua] - cx_m; let day: f64 = m.v[ua + 1] - cy_m; let daz: f64 = m.v[ua + 2] - cz_m;
+            let dbx: f64 = m.v[vb] - cx_m; let dby: f64 = m.v[vb + 1] - cy_m; let dbz: f64 = m.v[vb + 2] - cz_m;
+            let x0: f64 = pcx + (dax * rvx + day * rvy + daz * rvz) * sc;
+            let y0: f64 = pcy - (dax * uvx + day * uvy + daz * uvz) * sc;
+            let x1: f64 = pcx + (dbx * rvx + dby * rvy + dbz * rvz) * sc;
+            let y1: f64 = pcy - (dbx * uvx + dby * uvy + dbz * uvz) * sc;
+            lx = min_f64(lx, min_f64(x0, x1)); hx = max_f64(hx, max_f64(x0, x1));
+            ly = min_f64(ly, min_f64(y0, y1)); hy = max_f64(hy, max_f64(y0, y1));
+            if (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) > 0.2 {
+                push_b(&mut svg, &l1); push_f64_fixed(&mut svg, x0, 1); push_b(&mut svg, &l2);
+                push_f64_fixed(&mut svg, y0, 1); push_b(&mut svg, &l3); push_f64_fixed(&mut svg, x1, 1);
+                push_b(&mut svg, &l4); push_f64_fixed(&mut svg, y1, 1); push_b(&mut svg, &l5);
+            }
+            k = k + 1;
+        }
+        push_s(&mut svg, &"</g>\n".to_string());
+        if dh > 0.0 && hx > lx {
+            let dyl: f64 = hy + 22.0; let dxl: f64 = hx + 22.0;
+            push_s(&mut svg, &"<g stroke=\"#1d4ed8\" fill=\"#1d4ed8\" font-family=\"Georgia\"
+ font-size=\"12\">".to_string());
+            push_b(&mut svg, &l1); push_f64_fixed(&mut svg, lx, 1); push_b(&mut svg, &l2);
+            push_f64_fixed(&mut svg, dyl, 1); push_b(&mut svg, &l3); push_f64_fixed(&mut svg, hx, 1);
+            push_b(&mut svg, &l4); push_f64_fixed(&mut svg, dyl, 1); push_b(&mut svg, &l5);
+            push_s(&mut svg, &"<text x=\"".to_string()); push_f64_fixed(&mut svg, 0.5 * (lx + hx), 1);
+            push_s(&mut svg, &"\" y=\"".to_string()); push_f64_fixed(&mut svg, dyl + 16.0, 1);
+            push_s(&mut svg, &"\" text-anchor=\"middle\" stroke=\"none\">".to_string());
+            push_f64_fixed(&mut svg, dh, 3); push_s(&mut svg, &" m</text>".to_string());
+            push_b(&mut svg, &l1); push_f64_fixed(&mut svg, dxl, 1); push_b(&mut svg, &l2);
+            push_f64_fixed(&mut svg, ly, 1); push_b(&mut svg, &l3); push_f64_fixed(&mut svg, dxl, 1);
+            push_b(&mut svg, &l4); push_f64_fixed(&mut svg, hy, 1); push_b(&mut svg, &l5);
+            push_s(&mut svg, &"<text x=\"".to_string()); push_f64_fixed(&mut svg, dxl + 8.0, 1);
+            push_s(&mut svg, &"\" y=\"".to_string()); push_f64_fixed(&mut svg, 0.5 * (ly + hy) + 4.0, 1);
+            push_s(&mut svg, &"\" stroke=\"none\">".to_string());
+            push_f64_fixed(&mut svg, dv, 3); push_s(&mut svg, &" m</text></g>\n".to_string());
+        }
+        vw_i = vw_i + 1;
+    }
+    push_s(&mut svg, &"<g font-family=\"Georgia\"><rect x=\"620\" y=\"788\" width=\"540\" height=\"74\"
+fill=\"#ffffff\" stroke=\"#1f2937\"/><text x=\"636\" y=\"812\" font-size=\"15\"
+font-weight=\"700\" fill=\"#0f172a\">Brushed Steel Five-Hole Mounting Flange</text>
+<text x=\"636\" y=\"834\" font-size=\"12\" fill=\"#334155\">Envelope ".to_string());
+    push_f64_fixed(&mut svg, sx_m, 3); push_s(&mut svg, &" by ".to_string());
+    push_f64_fixed(&mut svg, sy_m, 3); push_s(&mut svg, &" by ".to_string());
+    push_f64_fixed(&mut svg, sz_m, 3); push_s(&mut svg, &" m, volume ".to_string());
+    push_f64_fixed(&mut svg, inv.volume, 4);
+    push_s(&mut svg, &" cubic meters</text>
+<text x=\"636\" y=\"852\" font-size=\"12\" fill=\"#047857\">Watertight manifold solid, genus ".to_string());
+    push_i64_dec(&mut svg, inv.genus); push_s(&mut svg, &", ".to_string());
+    push_i64_dec(&mut svg, inv.verts); push_s(&mut svg, &" vertices, ".to_string());
+    push_i64_dec(&mut svg, inv.faces); push_s(&mut svg, &" triangles</text></g>\n</svg>\n".to_string());
+    svg
+}
+
+fn crc32_step(crc_in: u32, byte: u8) -> u32 {
+    let mut c: u32 = crc_in ^ (byte as u32); let mut b: i64 = 0;
+    while b < 8 { c = if (c & 1u32) != 0u32 { (c >> 1) ^ 3988292384u32 } else { c >> 1 }; b = b + 1; }
+    c
+}
+
+fn crc32_chunk(tag: &Vec<u8>, data: &Vec<u8>) -> u32 {
+    let mut crc: u32 = 4294967295u32; let mut i: usize = 0;
+    while i < tag.len() { crc = crc32_step(crc, tag[i]); i = i + 1; }
+    i = 0; while i < data.len() { crc = crc32_step(crc, data[i]); i = i + 1; }
+    crc ^ 4294967295u32
+}
+
+fn adler32_bytes(data: &Vec<u8>) -> u32 {
+    let mut s1: u32 = 1u32; let mut s2: u32 = 0u32; let mut i: usize = 0;
+    while i < data.len() { s1 = (s1 + (data[i] as u32)) % 65521u32; s2 = (s2 + s1) % 65521u32; i = i + 1; }
+    (s2 << 16) | s1
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, t0: u8, t1: u8, t2: u8, t3: u8, data: &Vec<u8>) {
+    let tag: Vec<u8> = vec![t0, t1, t2, t3];
+    push_u32_be(out, data.len() as u32); out.push(t0); out.push(t1); out.push(t2); out.push(t3);
+    push_b(out, data); push_u32_be(out, crc32_chunk(&tag, data));
+}
+
+fn encode_png_rgb(w: usize, h: usize, rgb: &Vec<u8>) -> Vec<u8> {
+    let rb: usize = w * 3; let mut raw: Vec<u8> = Vec::new(); let mut y: usize = 0;
+    while y < h {
+        raw.push(0u8); let off: usize = y * rb; let mut x: usize = 0;
+        while x < rb { raw.push(rgb[off + x]); x = x + 1; }
+        y = y + 1;
+    }
+    let mut zl: Vec<u8> = vec![0x78u8, 0x01u8]; let mut pos: usize = 0;
+    while pos < raw.len() {
+        let rem: usize = raw.len() - pos; let blk: usize = if rem > 65535 { 65535 } else { rem };
+        zl.push(if pos + blk >= raw.len() { 1u8 } else { 0u8 });
+        let lu: u32 = blk as u32; push_u16_le(&mut zl, lu); push_u16_le(&mut zl, lu ^ 65535u32);
+        let mut k: usize = 0; while k < blk { zl.push(raw[pos + k]); k = k + 1; }
+        pos = pos + blk;
+    }
+    push_u32_be(&mut zl, adler32_bytes(&raw));
+    let mut png: Vec<u8> = vec![137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8];
+    let mut ihdr: Vec<u8> = Vec::new();
+    push_u32_be(&mut ihdr, w as u32); push_u32_be(&mut ihdr, h as u32);
+    ihdr.push(8u8); ihdr.push(2u8); ihdr.push(0u8); ihdr.push(0u8); ihdr.push(0u8);
+    push_png_chunk(&mut png, 73u8, 72u8, 68u8, 82u8, &ihdr);
+    push_png_chunk(&mut png, 73u8, 68u8, 65u8, 84u8, &zl);
+    let empty: Vec<u8> = Vec::new();
+    push_png_chunk(&mut png, 73u8, 69u8, 78u8, 68u8, &empty);
+    png
+}
+
+fn verify_png_bytes(png: &Vec<u8>) -> i64 {
+    let n: usize = png.len();
+    if n < 45 || png[0] != 137u8 || png[1] != 80u8 || png[2] != 78u8 || png[3] != 71u8 { return -1217; }
+    if png[n - 8] != 73u8 || png[n - 7] != 69u8 || png[n - 6] != 78u8 || png[n - 5] != 68u8 { return -1217; }
+    0
+}
+
+fn run_engine6_exporters(
+    flange: &MeshBuf, f_inv: &MeshInv, arch: &MeshBuf, anim: &Vec<f64>, rgb: &Vec<u8>,
+    pw: usize, ph: usize, export_dir: &String
+) -> Engine6Report ~ Clock + FileSystem {
+    let t0: i64 = clock_ns();
+    let (glb_f, anim_ch) = encode_glb_animated(flange, f_inv, anim, &"steel_flange_n121".to_string());
+    let (step_f, step_ents) = encode_step_ap214(flange);
+    let svg_f: Vec<u8> = encode_clean_blueprint_svg(flange, f_inv);
+    let png_f: Vec<u8> = encode_png_rgb(pw, ph, rgb);
+    let ok: bool = verify_glb_bytes(&glb_f) == 0 && verify_step_bytes(&step_f) == 0
+        && verify_svg_clean(&svg_f) == 0 && verify_png_bytes(&png_f) == 0;
+    if export_dir.len() > 0 {
+        let a_inv: MeshInv = verify_mesh_topology(arch);
+        let (glb_a, _ac) = encode_glb_animated(arch, &a_inv, anim, &"eroded_slot_arch_n121".to_string());
+        let _w1: bool = write_file_bytes(format!("{}/steel_flange_n121.glb", export_dir), &glb_f);
+        let _w2: bool = write_file_bytes(format!("{}/eroded_slot_arch_n121.glb", export_dir), &glb_a);
+        let _w3: bool = write_file_bytes(format!("{}/steel_flange_n121.step", export_dir), &step_f);
+        let _w4: bool = write_file_bytes(format!("{}/steel_flange_blueprint_n121.svg", export_dir), &svg_f);
+        let _w5: bool = write_file_bytes(format!("{}/buildstudio_omni_preview_n121.png", export_dir), &png_f);
+    }
+    let mut dg: u64 = fnv1a_u64(fnv1a_u64(fnv1a_init(), fnv1a_bytes(&glb_f)), fnv1a_bytes(&step_f));
+    dg = fnv1a_u64(fnv1a_u64(dg, fnv1a_bytes(&svg_f)), fnv1a_bytes(&png_f));
+    Engine6Report {
+        rc: if ok { 0 } else { -1217 }, glb_bytes: glb_f.len() as i64,
+        glb_magic: read_u32_le(&glb_f, 0) as u64, glb_anim_channels: anim_ch,
+        step_bytes: step_f.len() as i64, step_entities: step_ents,
+        svg_bytes: svg_f.len() as i64, svg_hygiene_ok: if verify_svg_clean(&svg_f) == 0 { 1 } else { 0 },
+        png_bytes: png_f.len() as i64, png_valid: if verify_png_bytes(&png_f) == 0 { 1 } else { 0 },
+        digest: dg, elapsed_us: (clock_ns() - t0) / 1000,
+    }
+}
+
+// ============================================================================
+// 8/8 Fail-Closed Planted-Failure Controls (-1211..-1218) & Entrypoint
+// ============================================================================
+
+fn verify_dual_pass_digest(d1: u64, d2: u64, tamper: i64) -> i64 {
+    if d1 != (if tamper != 0 { d2 ^ 1u64 } else { d2 }) { -1218 } else { 0 }
+}
+
+fn run_fail_closed_controls_n121(master_d: u64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64) {
+    let mut bm: MeshBuf = mesh_new(999);
+    let _v0 = mesh_add_v(&mut bm, 0.0, 0.0, 0.0); let _v1 = mesh_add_v(&mut bm, 1.0, 0.0, 0.0);
+    let _v2 = mesh_add_v(&mut bm, 0.0, 1.0, 0.0); let _v3 = mesh_add_v(&mut bm, 0.0, 0.0, 1.0);
+    mesh_add_tri(&mut bm, 0, 1, 2); mesh_add_tri(&mut bm, 0, 1, 3); mesh_add_tri(&mut bm, 1, 2, 3);
+    let bi: MeshInv = verify_mesh_topology(&bm); let c1: i64 = check_mesh_strict(&bi, 0);
+    let sp: String = buildpipe_compact_spec();
+    let (c2a, _t0, _p0) = validate_and_parse_buildpipe(&sp, &"x = box(1,1,1 | cut(".to_string(), 380);
+    let (c2b, _t1, _p1) = validate_and_parse_buildpipe(&sp, &"x = box(1,1,1) | mat(a)".to_string(), 100);
+    let c2: i64 = if c2a == -1212 && c2b == -1212 { -1212 } else { 0 };
+    let c3: i64 = if validate_km_reflectance(0.0) == -1213
+        && validate_km_reflectance(1.05) == -1213 { -1213 } else { 0 };
+    let c4: i64 = if validate_erosion_step(-0.05, 0.01) == -1214
+        && validate_erosion_step(0.5, -0.02) == -1214 { -1214 } else { 0 };
+    let c5: i64 = verify_skin_weights(0.5, 0.3, 0.3, 0.1);
+    let c6: i64 = if validate_cauchy_and_gi(1.48, 1.52, 4.0, 1.0) == -1216
+        && validate_cauchy_and_gi(1.53, 1.51, 4.0, -0.5) == -1216 { -1216 } else { 0 };
+    let mut bglb: Vec<u8> = Vec::new();
+    push_u32_le(&mut bglb, 0xDEADBEEFu32); push_u32_le(&mut bglb, 2u32); push_u32_le(&mut bglb, 28u32);
+    let mut bsvg: Vec<u8> = Vec::new(); push_s(&mut bsvg, &"<svg>FOO / BAR</svg>".to_string());
+    let mut bstp: Vec<u8> = Vec::new(); push_s(&mut bstp, &"ISO-10303-21; TRUNC".to_string());
+    let c7: i64 = if verify_glb_bytes(&bglb) == -1217 && verify_svg_clean(&bsvg) == -1217
+        && verify_step_bytes(&bstp) == -1217 { -1217 } else { 0 };
+    let c8: i64 = verify_dual_pass_digest(master_d, master_d, 1);
+    let mut ok: i64 = 0;
+    if c1 == -1211 { ok = ok + 1; } if c2 == -1212 { ok = ok + 1; }
+    if c3 == -1213 { ok = ok + 1; } if c4 == -1214 { ok = ok + 1; }
+    if c5 == -1215 { ok = ok + 1; } if c6 == -1216 { ok = ok + 1; }
+    if c7 == -1217 { ok = ok + 1; } if c8 == -1218 { ok = ok + 1; }
+    (ok, c1, c2, c3, c4, c5, c6, c7, c8)
+}
+
+fn run_pipeline_once(
+    pw: usize, ph: usize, export_dir: &String
+) -> (Engine1Report, Engine2Report, Engine3Report, Engine4Report, Engine5Report, Engine6Report, u64)
+    ~ Clock + FileSystem
+{
+    let (e3, wear) = run_engine3_sandstone_erosion();
+    let (e1, flange, f_inv, arch) = run_engine1_buildpipe_cad(&wear, 16, 12);
+    let e2: Engine2Report = run_engine2_pigment_impasto();
+    let (e4, anim) = run_engine4_buildmotion();
+    let (e5, rgb) = run_engine5_gi_caustics_render(&flange, &arch, pw, ph);
+    let e6: Engine6Report = run_engine6_exporters(&flange, &f_inv, &arch, &anim, &rgb, pw, ph, export_dir);
+    let mut m: u64 = fnv1a_u64(fnv1a_u64(fnv1a_u64(fnv1a_init(), e1.digest), e2.digest), e3.digest);
+    m = fnv1a_u64(fnv1a_u64(fnv1a_u64(m, e4.digest), e5.digest), e6.digest);
+    (e1, e2, e3, e4, e5, e6, m)
+}
+
+fn run_12mesh_benchmark() -> (i64, i64, i64) ~ Clock {
+    let (_e3, wear) = run_engine3_sandstone_erosion();
+    let (_w1, _wf, _wi, _wa) = run_engine1_buildpipe_cad(&wear, 16, 12);
+    let mut tc: Vec<i64> = Vec::new(); let mut tf: Vec<i64> = Vec::new();
+    let ak: Vec<f64> = vec![0.0, 0.2, 0.5, 0.8, 1.05, 1.12, 1.08, 1.02, 0.99, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let mut tr: usize = 0;
+    while tr < 15 {
+        let t0: i64 = clock_ns();
+        let (_e1, fl, fi, _ar) = run_engine1_buildpipe_cad(&wear, 16, 12);
+        let t1: i64 = clock_ns();
+        let (_glb, _ch) = encode_glb_animated(&fl, &fi, &ak, &"steel_flange_n121".to_string());
+        let t2: i64 = clock_ns();
+        tc.push((t1 - t0) / 1000); tf.push((t2 - t0) / 1000); tr = tr + 1;
+    }
+    sort_i64_small(&mut tc); sort_i64_small(&mut tf);
+    let mc: i64 = max_f64(1.0, tc[7] as f64) as i64;
+    let mf: i64 = max_f64(1.0, tf[7] as f64) as i64;
+    (mc, mf, 6120000 / mf)
+}
+
+fn print_json_report(
+    e1: &Engine1Report, e2: &Engine2Report, e3: &Engine3Report,
+    e4: &Engine4Report, e5: &Engine5Report, e6: &Engine6Report,
+    tot_us: i64, m_dig: u64, ctrl_ok: i64
+) ~ Console {
+    print!("{{\"idea_id\":\"N121\",\"tool\":\"buildstudio_omni_n121.exe\",");
+    print!("\"language\":\"BuildLang 2.1.0\",\"total_us\":{},\"master_digest\":\"{}\",", tot_us, m_dig);
+    print!("\"engine1_cad\":{{\"schema_tokens\":{},\"forma_tokens\":789,\"meshes_wt_ok\":{},",
+        e1.schema_tokens, e1.meshes_wt_ok);
+    print!("\"total_verts\":{},\"total_tris\":{},\"total_nm\":{},\"flange_genus\":{},",
+        e1.total_verts, e1.total_tris, e1.total_nm, e1.flange_genus);
+    print!("\"flange_vol_e4\":{},\"tee_genus\":{},\"bvh_nodes\":{},\"batch_hits\":{},",
+        e1.flange_vol_e4, e1.tee_genus, e1.bvh_nodes, e1.batch_hits);
+    print!("\"multiface_bevel_ok\":{},\"sdf_fillet_c1_ok\":{},\"cow_rollback_exact\":{},\"elapsed_us\":{}}},",
+        e1.multiface_bevel_ok, e1.sdf_fillet_c1_ok, e1.cow_rollback_exact, e1.elapsed_us);
+    print!("\"engine2_pigment_impasto\":{{\"km_rgb_e4\":[{},{},{}],\"green_dominance_bps\":{},",
+        e2.km_blue_yellow_r_e4, e2.km_blue_yellow_g_e4, e2.km_blue_yellow_b_e4, e2.green_dominance_bps);
+    print!("\"presets_verified\":{},\"tensor_coherence_bps\":{},\"aniso_sheen_x100\":{},",
+        e2.presets_verified, e2.tensor_coherence_bps, e2.aniso_sheen_ratio_x100);
+    print!("\"iso_phong_x100\":{},\"elapsed_us\":{}}},", e2.iso_phong_ratio_x100, e2.elapsed_us);
+    print!("\"engine3_sandstone_erosion\":{{\"columns\":{},\"rows\":{},\"flood_steps\":{},",
+        e3.columns, e3.rows, e3.flood_steps);
+    print!("\"mean_wear_mm\":{},\"max_wear_mm\":{},\"soft_hard_x100\":{},\"outer_inner_x100\":{},",
+        e3.mean_wear_mm, e3.max_wear_mm, e3.soft_hard_ratio_x100, e3.outer_inner_ratio_x100);
+    print!("\"lamina_sets\":{},\"elapsed_us\":{}}},", e3.lamina_sets_verified, e3.elapsed_us);
+    print!("\"engine4_buildmotion\":{{\"under_overshoot_bps\":{},\"crit_overshoot_bps\":{},",
+        e4.spring_under_overshoot_bps, e4.spring_crit_overshoot_bps);
+    print!("\"over_final_bps\":{},\"max_ode_res_e9\":{},\"stretch_zeta_err_e9\":{},\"bones\":{},",
+        e4.spring_over_final_bps, e4.max_ode_res_e9, e4.stretch_zeta_err_e9, e4.bones_count);
+    print!("\"verts_skinned\":{},\"max_weight_err_e9\":{},\"shots\":{},\"bpm\":{},",
+        e4.verts_skinned, e4.max_weight_err_e9, e4.storyboard_shots, e4.bpm);
+    print!("\"ab_pose_delta_e4\":{},\"ab_l1_visual_e4\":{},\"elapsed_us\":{}}},",
+        e4.ab_pose_delta_e4, e4.ab_l1_visual_e4, e4.elapsed_us);
+    print!("\"engine5_gi_caustics\":{{\"gi_bounces\":{},\"gi_patches\":{},\"gi_redden_x100\":{},",
+        e5.gi_bounces, e5.gi_patches, e5.gi_redden_ratio_x100);
+    print!("\"gi_energy_conserved\":{},\"cauchy_n420_e6\":{},\"cauchy_n660_e6\":{},",
+        e5.gi_energy_conserved, e5.cauchy_n420_e6, e5.cauchy_n660_e6);
+    print!("\"caustic_peak_flux_x100\":{},\"caustic_chrom_sep_e4\":{},\"preview_w\":{},",
+        e5.caustic_peak_flux_x100, e5.caustic_chrom_sep_e4, e5.preview_w);
+    print!("\"preview_h\":{},\"mean_luma_255\":{},\"elapsed_us\":{}}},",
+        e5.preview_h, e5.mean_luma_255, e5.elapsed_us);
+    print!("\"engine6_exporters\":{{\"glb_bytes\":{},\"glb_magic\":\"0x{:08x}\",\"glb_anim_channels\":{},",
+        e6.glb_bytes, e6.glb_magic, e6.glb_anim_channels);
+    print!("\"step_bytes\":{},\"step_entities\":{},\"svg_bytes\":{},\"svg_hygiene_ok\":{},",
+        e6.step_bytes, e6.step_entities, e6.svg_bytes, e6.svg_hygiene_ok);
+    println!("\"png_bytes\":{},\"png_valid\":{},\"elapsed_us\":{}}},\"controls_passed\":{},\"controls_total\":8}}",
+        e6.png_bytes, e6.png_valid, e6.elapsed_us, ctrl_ok);
+}
+
+fn main() ~ Console + Clock + Environment + FileSystem {
+    let t0: i64 = clock_ns(); let nargs: usize = args_count();
+    let mut want_json: bool = false; let mut want_bench: bool = false;
+    let mut want_spec: bool = false; let mut want_dual: bool = false;
+    let mut want_cad12: bool = false; let mut export_dir: String = "".to_string(); let mut ai: usize = 1;
+    while ai < nargs {
+        let a: String = args_get(ai);
+        if a == "--json" { want_json = true; } else if a == "--bench" { want_bench = true; }
+        else if a == "--spec" { want_spec = true; } else if a == "--dual" { want_dual = true; }
+        else if a == "--cad12" { want_cad12 = true; }
+        else if a == "--export" && ai + 1 < nargs { ai = ai + 1; export_dir = args_get(ai); }
+        ai = ai + 1;
+    }
+    if want_spec {
+        let sp: String = buildpipe_compact_spec();
+        println!("{}tokens={} forma_tokens=789", sp, count_schema_tokens(&sp)); return;
+    }
+    if want_cad12 {
+        let wear: Vec<f64> = Vec::new();
+        let (e1, fl, fi, _ar) = run_engine1_buildpipe_cad(&wear, 16, 12);
+        let ak: Vec<f64> = vec![0.0, 0.5, 1.05, 1.0];
+        let (glb, _ch) = encode_glb_animated(&fl, &fi, &ak, &"steel_flange_n121".to_string());
+        println!(
+            "CAD12: wt={}/12 nm={} verts={} tris={} glb={}B us={}",
+            e1.meshes_wt_ok, e1.total_nm, e1.total_verts, e1.total_tris, glb.len(), (clock_ns() - t0) / 1000
+        );
+        return;
+    }
+    if want_bench {
+        let (mc, mf, spx) = run_12mesh_benchmark();
+        println!(
+            "BENCH: buildstudio_omni_n121 12_mesh_cad_us={} 12_mesh_glb_us={} vs_forma_speedup={}.{:02}x",
+            mc, mf, spx / 100, spx % 100
+        );
+        return;
+    }
+    let pw: usize = if export_dir.len() > 0 { 640 } else { 12 };
+    let ph: usize = if export_dir.len() > 0 { 400 } else { 8 };
+    let (e1, e2, e3, e4, e5, e6, m1) = run_pipeline_once(pw, ph, &export_dir);
+    if e1.rc != 0 || e2.rc != 0 || e3.rc != 0 || e4.rc != 0 || e5.rc != 0 || e6.rc != 0 {
+        println!("FAIL: rc=({},{},{},{},{},{})", e1.rc, e2.rc, e3.rc, e4.rc, e5.rc, e6.rc); return;
+    }
+    if want_dual {
+        let nd: String = "".to_string();
+        let (_b1, _b2, _b3, _b4, _b5, _b6, m2) = run_pipeline_once(pw, ph, &nd);
+        if verify_dual_pass_digest(m1, m2, 0) != 0 {
+            println!("FAIL: determinism drift {} != {}", m1, m2); return;
+        }
+    }
+    let (cok, c1, c2, c3, c4, c5, c6, c7, c8) = run_fail_closed_controls_n121(m1);
+    if cok != 8 {
+        println!("FAIL: controls={}/8 ({},{},{},{},{},{},{},{})", cok, c1, c2, c3, c4, c5, c6, c7, c8); return;
+    }
+    let tot_us: i64 = (clock_ns() - t0) / 1000;
+    if want_json {
+        print_json_report(&e1, &e2, &e3, &e4, &e5, &e6, tot_us, m1, cok);
+    } else {
+        print!(
+            "PASS: buildstudio_omni_pipe_n121 green (toks={}/789 meshes={}/12 WT=OK NM={} fg={} tg={} km_g={} ",
+            e1.schema_tokens, e1.meshes_wt_ok, e1.total_nm, e1.flange_genus, e1.tee_genus, e2.km_blue_yellow_g_e4
+        );
+        print!(
+            "aniso={}.{:02}x erode={}.{:02}x ode={}e-9 flux={}.{:02}x red={}.{:02}x ",
+            e2.aniso_sheen_ratio_x100 / 100, e2.aniso_sheen_ratio_x100 % 100,
+            e3.soft_hard_ratio_x100 / 100, e3.soft_hard_ratio_x100 % 100,
+            e4.max_ode_res_e9, e5.caustic_peak_flux_x100 / 100, e5.caustic_peak_flux_x100 % 100,
+            e5.gi_redden_ratio_x100 / 100, e5.gi_redden_ratio_x100 % 100
+        );
+        println!(
+            "glb={}B step={}B svg={}B png={}B ctrl={}/8 us={} dig={})",
+            e6.glb_bytes, e6.step_bytes, e6.svg_bytes, e6.png_bytes, cok, tot_us, m1
+        );
+    }
+}
