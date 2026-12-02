@@ -20,6 +20,10 @@ use std::path::PathBuf;
 pub const FILES: &[(&str, &str)] = &[
     ("algorithms.bld", include_str!("../stdlib/algorithms.bld")),
     ("atomic.bld", include_str!("../stdlib/atomic.bld")),
+    (
+        "bio_cyber_robotics.bld",
+        include_str!("../stdlib/bio_cyber_robotics.bld"),
+    ),
     ("bitwise.bld", include_str!("../stdlib/bitwise.bld")),
     ("bytes.bld", include_str!("../stdlib/bytes.bld")),
     ("complex.bld", include_str!("../stdlib/complex.bld")),
