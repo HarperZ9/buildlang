@@ -75,10 +75,15 @@ pub use analysis::det_repro_audit::{
     audit_mir_determinism, classify_nondeterministic_symbol, compute_det_manifest_sha256,
     DetManifest, DetViolation, DetViolationKind, FunctionDetRecord, DET_MANIFEST_SCHEMA,
 };
+pub use analysis::ownership_safety_audit::{
+    audit_mir_ownership_safety, compute_ownership_manifest_sha256, FunctionOwnershipRecord,
+    OwnershipManifest, OwnershipViolation, OwnershipViolationKind, OWNERSHIP_MANIFEST_SCHEMA,
+};
 pub use analysis::sovereign_audit::{
-    compute_sovereign_root_sha256, default_sovereign_denied_effects, run_sovereign_mir_audit,
-    SovereignAuditConfig, SovereignAuditManifest, SovereignPillarStatus,
-    DEFAULT_SOVEREIGN_STACK_BUDGET_BYTES, SOVEREIGN_AUDIT_SCHEMA,
+    compute_sovereign_root_sha256, compute_sovereign_root_sha256_with_ownership,
+    default_sovereign_denied_effects, run_sovereign_mir_audit, SovereignAuditConfig,
+    SovereignAuditManifest, SovereignPillarStatus, DEFAULT_SOVEREIGN_STACK_BUDGET_BYTES,
+    SOVEREIGN_AUDIT_SCHEMA,
 };
 pub use analysis::wcet_stack_audit::{
     audit_mir_wcet_stack, compute_wcet_manifest_sha256, FunctionWcetRecord, WcetManifest,
