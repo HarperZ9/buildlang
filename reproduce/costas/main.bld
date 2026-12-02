@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Independent Reproduction Benchmark 4: Costas Array Enumeration (OEIS A008404)
+// Exact backtracking search with distinct difference-triangle constraints.
+// Identical algorithm to main.c and main.rs.
+
+fn search_costas(
+    col: i64,
+    n: i64,
+    stride: i64,
+    perm: &mut Vec<i64>,
+    used_row: &mut Vec<i64>,
+    diff_used: &mut Vec<i64>,
+    stats: &mut Vec<i64>,
+) {
+    if col == n {
+        stats[0] = stats[0] + 1;
+        let mut h: i64 = 0;
+        let mut k: i64 = 0;
+        while k < n {
+            h = (h * 31 + perm[k] + 1) % 2147483647;
+            k = k + 1;
+        }
+        stats[1] = (stats[1] + h) % 2147483647;
+        return;
+    }
+    let mut r: i64 = 0;
+    while r < n {
+        if used_row[r] == 0 {
+            let mut ok = true;
+            let mut marked: i64 = 0;
+            let mut prev: i64 = 0;
+            while prev < col {
+                let idx = (col - prev) * stride + (r - perm[prev] + n);
+                if diff_used[idx] != 0 {
+                    ok = false;
+                    prev = col;
+                } else {
+                    diff_used[idx] = 1;
+                    marked = marked + 1;
+                    prev = prev + 1;
+                }
+            }
+            if ok {
+                used_row[r] = 1;
+                perm[col] = r;
+                search_costas(col + 1, n, stride, perm, used_row, diff_used, stats);
+                used_row[r] = 0;
+            }
+            let mut u: i64 = 0;
+            while u < marked {
+                let idx = (col - u) * stride + (r - perm[u] + n);
+                diff_used[idx] = 0;
+                u = u + 1;
+            }
+        }
+        r = r + 1;
+    }
+}
+
+fn main() ~ Console + Environment {
+    let n: i64 = if args_count() > 1 { args_get(1).parse_int() } else { 11 };
+    let stride = 2 * n;
+    let mut perm: Vec<i64> = Vec::new();
+    let mut used_row: Vec<i64> = Vec::new();
+    let mut diff_used: Vec<i64> = Vec::new();
+    let mut stats: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < n {
+        perm.push(0);
+        used_row.push(0);
+        i = i + 1;
+    }
+    let total_cells = n * stride;
+    i = 0;
+    while i < total_cells {
+        diff_used.push(0);
+        i = i + 1;
+    }
+    stats.push(0);
+    stats.push(0);
+    search_costas(0, n, stride, &mut perm, &mut used_row, &mut diff_used, &mut stats);
+    println!("costas({}) = {} checksum={}", n, stats[0], stats[1]);
+}

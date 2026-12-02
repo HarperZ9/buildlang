@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 Zain Dana Harper
+# SPDX-License-Identifier: MIT
+#
+# Zero-Trust One-Command Independent Reproduction Container (Ubuntu 24.04)
+# Any external reviewer can run:
+#   docker build --progress=plain -f Dockerfile.reproduce .
+#
+# Builds buildc 2.1.0 from source inside a clean Ubuntu 24.04 image alongside
+# stock upstream gcc, rustc, libsqlite3, and spirv-val, then executes the pure
+# BuildLang verification harness (zero Python) covering PolyBench/C 4.2.1, CLBG,
+# Costas, WAND vs SQLite3, 0-ULP DETMATH, TPC-H Q1/Q6 SQL (BuildDB vs SQLite3),
+# Stage0->Stage1->Stage2->Stage3 5-target zero-C self-hosting, 5-backend GPU
+# Shader IR + verify-cert, and planted tamper controls.
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    gcc \
+    git \
+    glslang-tools \
+    libsqlite3-dev \
+    spirv-tools \
+    sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install stock upstream Rust toolchain (rustc + cargo)
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /workspace/buildlang
+COPY . /workspace/buildlang
+
+# Build buildc from checked-out source with lockfile enforcement
+RUN cd /workspace/buildlang/compiler && cargo build --release --locked
+
+# Execute the pure BuildLang zero-trust reproduction suite (zero Python)
+ENV BUILDLANG_STDLIB=/workspace/buildlang/stdlib
+ENV REPRO_ROUNDS=5
+ENV REPRO_WORK=/workspace/buildlang/reproduce/out
+RUN bash /workspace/buildlang/reproduce/run_independent.sh
+
+CMD ["cat", "/workspace/buildlang/reproduce/out/reproduce_summary.md"]

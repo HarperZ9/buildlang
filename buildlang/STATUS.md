@@ -1,9 +1,11 @@
-# Status: buildlang/ (Self-Hosted Compiler + Standard Library)
+# Status: buildlang/ (Historical March 2026 Self-Hosted Design Draft)
 
-Last audited: 2026-03-21
+> **v2.1.0 Supersession Note (2026-12-02):** This directory (`buildlang/`) is an **archived March 2026 design draft** preserved for architectural lineage. Active, compiled, and cryptographically verified Stage-2/Stage-3 self-hosting now lives in **`universe/selfhost/buildc_selfhost_quadarch.bld`** (bit-identical `stage2.c == stage3.c` fixed point plus `5/5` zero-C Stage1==Stage2 native emitters across `x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, and `wasm` with live host execution). See [`SELF_HOSTING_PROGRESS.md`](../SELF_HOSTING_PROGRESS.md), [`STATUS.md`](../STATUS.md), and [`reproduce/LATEST_VERIFIED_RESULTS.md`](../reproduce/LATEST_VERIFIED_RESULTS.md).
 
-## Working
-- Nothing in this directory can be compiled or executed. The BuildLang compiler (written in Rust) cannot compile these `.bld` files. There is no self-hosting capability.
+Historical audit date of this archived draft: 2026-03-21
+
+## Scope of Archived Draft (`buildlang/`)
+- The historical 217K-line design sketches under `buildlang/` were written before the current BuildLang v2.1.0 module system and are not compiled directly; active self-hosting is implemented and tested in `universe/selfhost/`.
 
 ## Partial
 - None.
@@ -38,14 +40,9 @@ Last audited: 2026-03-21
 - **Std** (`stdlib/std/`, 9 files): `fs`, `thread`, `sync`, `net`, `time`, `process`, `path`, `env`, `error`, plus `sys/linux.bld`. OS-level abstractions.
 
 ### Test Suite (`tests/`, 7,505 lines)
-- 7 test files: `basic_tests`, `control_tests`, `function_tests`, `type_tests`, `memory_tests`, `codegen_tests`, plus framework/runner infrastructure. **None of these can be executed** since the compiler cannot compile BuildLang.
+- 7 archived design test files (`basic_tests`, `control_tests`, `function_tests`, `type_tests`, `memory_tests`, `codegen_tests`, plus runner sketches). Active executable compiler and self-host tests live in `tests/features/` (`0` open gaps) and `reproduce/`.
 
-## Not Started
-- Self-hosting: the Rust-based compiler cannot parse/compile these `.bld` files.
-- Bootstrap chain: no path from Rust compiler to self-hosted compiler.
-- Any execution of `.bld` source files.
-
-## Honest Assessment
-This directory contains a **massive, detailed vision** of what a self-hosted BuildLang ecosystem would look like -- compiler, standard library, package manager, formatter, linter, test framework, build system, doc generator, and LSP server, all written in BuildLang. The code is syntactically consistent and architecturally coherent. However, **none of it can be compiled or executed**. The Rust-based BuildLang compiler does not support compiling `.bld` files that use this module system, import syntax, or standard library. This entire directory is aspirational architecture -- a target to build toward, not working software.
+## Historical Assessment (2026-03-21)
+This directory preserves the original March 2026 long-horizon vision of a 217K-line self-hosted ecosystem draft written before the current `BuildLang v2.1.0` module system. Active self-hosting was subsequently built and verified in `universe/selfhost/buildc_selfhost_quadarch.bld` (Stage0->Stage1->Stage2->Stage3 fixed point and `5/5` zero-C native emitters; see `SELF_HOSTING_PROGRESS.md`).
 
 The `Build.toml` manifest claims 21,785 lines and lists module line counts, but these are self-reported and the code has grown well beyond that. A live repository count on 2026-06-15 shows 217,961 lines in `src/`, 26,124 in `stdlib/`, and 7,505 in `tests/`.

@@ -221,7 +221,8 @@ Run the full domain integration suite or benchmark all 15 categories locally:
 
 ```bash
 buildc run --release stdlib/domains/domains_integration_test.bld
-python benchmarks/categorical_2026_12/run_benchmarks.py
+bash reproduce/run_independent.sh
+buildc benchmarks/categorical_2026_12/run_benchmarks.bld -O 2 -o run_benchmarks && ./run_benchmarks buildc 5 linux
 ```
 
 ### Next Steps

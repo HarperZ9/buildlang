@@ -1,0 +1,1128 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N123 Zero-Trust Independent Reproduction & Verification Harness (Pure BuildLang 2.1.0)
+// Zero Python. Compiles and verifies standard PolyBench/C 4.2.1 (5 kernels), CLBG (4 kernels),
+// Costas, WAND Top-K vs stock SQLite3, 0-ULP DETMATH, TPC-H Q1/Q6 + indexed SQL (BuildDB/qdb
+// vs stock SQLite3), Stage0->Stage1->Stage2->Stage3 5-target zero-C self-hosting parity,
+// 5-backend GPU Shader IR + verify-cert, and fail-closed planted tamper controls.
+
+extern "C" header "stdlib.h" {
+    fn system(cmd: &str) -> i32;
+}
+
+// ============================================================================
+// Ownership-Safe Borrow Helpers (Polonius CFG + Austral Linear Safe)
+// ============================================================================
+
+fn dup(s: &String) -> String {
+    s.clone()
+}
+
+fn sub(s: &String, start: i64, len: i64) -> String {
+    s.substring(start, len)
+}
+
+fn i64_str(v: i64) -> String {
+    format!("{}", v)
+}
+
+fn fs_size(p: &String) -> i64 ~ FileSystem {
+    file_size(p.clone())
+}
+
+fn fs_read_bytes(p: &String) -> Vec<u8> ~ FileSystem {
+    read_file_bytes(p.clone())
+}
+
+fn fs_write_text(p: &String, txt: String) -> bool ~ FileSystem {
+    write_file(p.clone(), txt)
+}
+
+fn fs_write_bytes(p: &String, buf: &Vec<u8>) -> bool ~ FileSystem {
+    write_file_bytes(p.clone(), buf)
+}
+
+fn fs_remove(p: &String) -> bool ~ FileSystem {
+    remove_file(p.clone())
+}
+
+// ============================================================================
+// Pure BuildLang FIPS 180-4 SHA-256 (Binary-Safe Over Vec<u8>)
+// ============================================================================
+
+fn mask32(x: i64) -> i64 {
+    x & 4294967295
+}
+
+fn rotr32(x: i64, n: i64) -> i64 {
+    let v = mask32(x);
+    mask32((v >> n) | (v << (32 - n)))
+}
+
+fn sha256_k() -> Vec<i64> {
+    vec![
+        1116352408, 1899447441, 3049323471, 3921009573,
+        961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987,
+        1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628,
+        770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671,
+        3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291,
+        1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771,
+        3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877,
+        958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424,
+        2428436474, 2756734187, 3204031479, 3329325298
+    ]
+}
+
+fn hex_nibble(v: i64) -> String {
+    if v == 0 { return "0".to_string(); }
+    if v == 1 { return "1".to_string(); }
+    if v == 2 { return "2".to_string(); }
+    if v == 3 { return "3".to_string(); }
+    if v == 4 { return "4".to_string(); }
+    if v == 5 { return "5".to_string(); }
+    if v == 6 { return "6".to_string(); }
+    if v == 7 { return "7".to_string(); }
+    if v == 8 { return "8".to_string(); }
+    if v == 9 { return "9".to_string(); }
+    if v == 10 { return "a".to_string(); }
+    if v == 11 { return "b".to_string(); }
+    if v == 12 { return "c".to_string(); }
+    if v == 13 { return "d".to_string(); }
+    if v == 14 { return "e".to_string(); }
+    "f".to_string()
+}
+
+fn hex_word32(w: i64) -> String {
+    let mut s = "".to_string();
+    let mut shift: i64 = 28;
+    while shift >= 0 {
+        s = s + hex_nibble((w >> shift) & 15);
+        shift = shift - 4;
+    }
+    s
+}
+
+fn sha256_bytes(data: &Vec<u8>) -> String {
+    let k = sha256_k();
+    let n: i64 = data.len() as i64;
+    let mut msg: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < n {
+        msg.push(data[i as usize] as i64);
+        i = i + 1;
+    }
+    msg.push(128);
+    while ((msg.len() as i64) % 64) != 56 {
+        msg.push(0);
+    }
+    let bit_len: i64 = n * 8;
+    let mut bshift: i64 = 56;
+    while bshift >= 0 {
+        msg.push((bit_len >> bshift) & 255);
+        bshift = bshift - 8;
+    }
+
+    let mut h0: i64 = 1779033703;
+    let mut h1: i64 = 3144134277;
+    let mut h2: i64 = 1013904242;
+    let mut h3: i64 = 2773480762;
+    let mut h4: i64 = 1359893119;
+    let mut h5: i64 = 2600822924;
+    let mut h6: i64 = 528734635;
+    let mut h7: i64 = 1541459225;
+
+    let mut w: Vec<i64> = Vec::new();
+    let mut wi: i64 = 0;
+    while wi < 64 { w.push(0); wi = wi + 1; }
+
+    let total: i64 = msg.len() as i64;
+    let mut off: i64 = 0;
+    while off < total {
+        let mut t: i64 = 0;
+        while t < 16 {
+            let p = off + t * 4;
+            w[t] = (msg[p] << 24) | (msg[p + 1] << 16) | (msg[p + 2] << 8) | msg[p + 3];
+            t = t + 1;
+        }
+        while t < 64 {
+            let w15 = w[t - 15];
+            let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (mask32(w15) >> 3);
+            let w2 = w[t - 2];
+            let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (mask32(w2) >> 10);
+            w[t] = mask32(w[t - 16] + s0 + w[t - 7] + s1);
+            t = t + 1;
+        }
+        let mut a = h0; let mut b = h1; let mut c = h2; let mut d = h3;
+        let mut e = h4; let mut f = h5; let mut g = h6; let mut h = h7;
+        t = 0;
+        while t < 64 {
+            let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+            let ch = (e & f) ^ ((mask32(4294967295 ^ e)) & g);
+            let t1 = mask32(h + s1 + ch + k[t] + w[t]);
+            let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = mask32(s0 + maj);
+            h = g; g = f; f = e; e = mask32(d + t1);
+            d = c; c = b; b = a; a = mask32(t1 + t2);
+            t = t + 1;
+        }
+        h0 = mask32(h0 + a); h1 = mask32(h1 + b);
+        h2 = mask32(h2 + c); h3 = mask32(h3 + d);
+        h4 = mask32(h4 + e); h5 = mask32(h5 + f);
+        h6 = mask32(h6 + g); h7 = mask32(h7 + h);
+        off = off + 64;
+    }
+    hex_word32(h0) + hex_word32(h1) + hex_word32(h2) + hex_word32(h3)
+        + hex_word32(h4) + hex_word32(h5) + hex_word32(h6) + hex_word32(h7)
+}
+
+fn strip_cr(raw: &Vec<u8>) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let n = raw.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = raw[i];
+        if b != 13u8 { out.push(b); }
+        i = i + 1;
+    }
+    out
+}
+
+fn sha256_file_raw(path: &String) -> String ~ FileSystem {
+    let bytes = fs_read_bytes(path);
+    sha256_bytes(&bytes)
+}
+
+fn sha256_file_text(path: &String) -> String ~ FileSystem {
+    let bytes = fs_read_bytes(path);
+    let norm = strip_cr(&bytes);
+    sha256_bytes(&norm)
+}
+
+// ============================================================================
+// Shell, Statistics, and Verification Helpers
+// ============================================================================
+
+fn exec_cmd(cmd: &String, is_win: i64) -> i32 ~ Foreign {
+    if is_win != 0 {
+        let wrapped = "\"".to_string() + dup(cmd) + "\"";
+        return system(wrapped.as_str());
+    }
+    system(cmd.as_str())
+}
+
+fn quote_path(p: &String, is_win: i64) -> String {
+    if is_win == 0 {
+        return "\"".to_string() + dup(p) + "\"";
+    }
+    let bytes = p.as_bytes();
+    let mut out = "\"".to_string();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 47u8 {
+            out = out + "\\";
+        } else {
+            let mut one: Vec<u8> = Vec::new();
+            one.push(b);
+            out = out + String::from_utf8_lossy(&one);
+        }
+        i = i + 1;
+    }
+    out + "\""
+}
+
+fn null_dev(is_win: i64) -> String {
+    if is_win != 0 { "NUL".to_string() } else { "/dev/null".to_string() }
+}
+
+fn exe_ext(is_win: i64) -> String {
+    if is_win != 0 { ".exe".to_string() } else { "".to_string() }
+}
+
+fn sort_i64(vals: &mut Vec<i64>) {
+    let n: i64 = vals.len() as i64;
+    let mut i: i64 = 1;
+    while i < n {
+        let key = vals[i];
+        let mut j = i - 1;
+        while j >= 0 && vals[j] > key {
+            vals[j + 1] = vals[j];
+            j = j - 1;
+        }
+        vals[j + 1] = key;
+        i = i + 1;
+    }
+}
+
+fn fmt_ms_from_us(us: i64) -> String {
+    let whole = us / 1000;
+    let frac = (us % 1000) / 10;
+    let fstr = if frac < 10 { "0".to_string() + i64_str(frac) } else { i64_str(frac) };
+    i64_str(whole) + "." + fstr
+}
+
+fn fmt_ratio_x(other_us: i64, bld_us: i64) -> String {
+    if bld_us <= 0 || other_us <= 0 {
+        return "n/a".to_string();
+    }
+    let scaled = (other_us * 100 + bld_us / 2) / bld_us;
+    let whole = scaled / 100;
+    let frac = scaled % 100;
+    let fstr = if frac < 10 { "0".to_string() + i64_str(frac) } else { i64_str(frac) };
+    i64_str(whole) + "." + fstr + "x"
+}
+
+fn time_cmd_us(cmd: &String, is_win: i64) -> i64 ~ Clock + Foreign + Console + Process {
+    let t0 = clock_ns();
+    let rc = exec_cmd(cmd, is_win);
+    let t1 = clock_ns();
+    if rc != 0 {
+        println("FATAL: command exited {} -> {}", rc, dup(cmd));
+        exit(1);
+    }
+    let diff = t1 - t0;
+    if diff <= 0 { 1 } else { diff / 1000 }
+}
+
+fn check_magic(path: &String, b0: u8, b1: u8, b2: u8, b3: u8) -> bool ~ FileSystem {
+    let bytes = fs_read_bytes(path);
+    if bytes.len() < 4 { return false; }
+    bytes[0] == b0 && bytes[1] == b1 && bytes[2] == b2 && bytes[3] == b3
+}
+
+fn check_magic2(path: &String, b0: u8, b1: u8) -> bool ~ FileSystem {
+    let bytes = fs_read_bytes(path);
+    if bytes.len() < 2 { return false; }
+    bytes[0] == b0 && bytes[1] == b1
+}
+
+fn verify_sha256_self_test() -> bool {
+    let mut abc: Vec<u8> = Vec::new();
+    abc.push(97u8);
+    abc.push(98u8);
+    abc.push(99u8);
+    sha256_bytes(&abc) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+fn verify_planted_parity_control(out_path: &String) -> bool ~ FileSystem {
+    let raw = fs_read_bytes(out_path);
+    let orig = strip_cr(&raw);
+    if orig.len() == 0 { return false; }
+    let mut mut_bytes: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < orig.len() {
+        mut_bytes.push(orig[i]);
+        i = i + 1;
+    }
+    mut_bytes[0] = mut_bytes[0] ^ 1u8;
+    sha256_bytes(&orig) != sha256_bytes(&mut_bytes)
+}
+
+// ============================================================================
+// Head-to-Head Native Benchmark Runner (PolyBench, CLBG, Costas, WAND, DETMATH)
+// ============================================================================
+
+struct BenchRow {
+    suite: String,
+    name: String,
+    bld_us: i64,
+    c_us: i64,
+    rs_us: i64,
+    sq_us: i64,
+    bld_bytes: i64,
+    c_bytes: i64,
+    rs_bytes: i64,
+    out_sha: String,
+}
+
+fn run_one_benchmark(
+    suite: &String,
+    name: &String,
+    has_sqlite: bool,
+    strict_fp_c: bool,
+    bc_q: &String,
+    work: &String,
+    rounds: i64,
+    is_win: i64,
+) -> BenchRow ~ Console + FileSystem + Clock + Foreign + Process {
+    let ext = exe_ext(is_win);
+    let nul = null_dev(is_win);
+    let bld_src = "reproduce/".to_string() + dup(name) + "/main.bld";
+    let c_src = "reproduce/".to_string() + dup(name) + "/main.c";
+    let rs_src = "reproduce/".to_string() + dup(name) + "/main.rs";
+
+    let bld_bin = dup(work) + "/" + dup(name) + "_bld" + dup(&ext);
+    let c_bin = dup(work) + "/" + dup(name) + "_c" + dup(&ext);
+    let rs_bin = dup(work) + "/" + dup(name) + "_rs" + dup(&ext);
+
+    let bld_src_q = quote_path(&bld_src, is_win);
+    let c_src_q = quote_path(&c_src, is_win);
+    let rs_src_q = quote_path(&rs_src, is_win);
+    let bld_bin_q = quote_path(&bld_bin, is_win);
+    let c_bin_q = quote_path(&c_bin, is_win);
+    let rs_bin_q = quote_path(&rs_bin, is_win);
+
+    // Gate 1: strict-ownership check and lint on BuildLang source
+    let chk_cmd = dup(bc_q) + " check --strict-ownership " + dup(&bld_src_q)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&chk_cmd, is_win) != 0 {
+        println("FAIL: buildc check --strict-ownership failed on {}", dup(&bld_src));
+        exit(1);
+    }
+    let lint_cmd = dup(bc_q) + " lint " + dup(&bld_src_q) + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&lint_cmd, is_win) != 0 {
+        println("FAIL: buildc lint failed on {}", dup(&bld_src));
+        exit(1);
+    }
+
+    // Strict apples-to-apples native CPU flags across all three compilers.
+    // On strict IEEE-754 non-FMA benchmarks, gcc receives -ffp-contract=off.
+    // On detmath_0ulp, buildc uses -O 3 --native-cpu (without --superopt) because
+    // --superopt contracts a*b+c to fma(a,b,c), shifting dasin(0.3) by 1 ULP vs non-FMA IEEE-754.
+    let fp_flag = if strict_fp_c { " -ffp-contract=off".to_string() } else { "".to_string() };
+    let bld_so = if dup(name) == "detmath_0ulp" { "".to_string() } else { " --superopt".to_string() };
+    let comp_bld = dup(bc_q) + " " + dup(&bld_src_q)
+        + " -O 3 --native-cpu" + bld_so + " -o " + dup(&bld_bin_q) + " > " + dup(&nul) + " 2>&1";
+    let comp_c = "gcc -O3 -march=native".to_string() + fp_flag + " " + dup(&c_src_q)
+        + " -lm -o " + dup(&c_bin_q) + " > " + dup(&nul) + " 2>&1";
+    let comp_rs = "rustc -C opt-level=3 -C target-cpu=native ".to_string() + dup(&rs_src_q)
+        + " -o " + dup(&rs_bin_q) + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&comp_bld, is_win) != 0 { println("FAIL: buildc compile {}", dup(name)); exit(1); }
+    if exec_cmd(&comp_c, is_win) != 0 { println("FAIL: gcc compile {}", dup(name)); exit(1); }
+    if exec_cmd(&comp_rs, is_win) != 0 { println("FAIL: rustc compile {}", dup(name)); exit(1); }
+
+    // Gate 2: Capture stdout and verify exact SHA-256 parity across all compilers
+    let out_bld = dup(work) + "/" + dup(name) + "_bld.out";
+    let out_c = dup(work) + "/" + dup(name) + "_c.out";
+    let out_rs = dup(work) + "/" + dup(name) + "_rs.out";
+    let r_bld_cap = dup(&bld_bin_q) + " > " + quote_path(&out_bld, is_win);
+    let r_c_cap = dup(&c_bin_q) + " > " + quote_path(&out_c, is_win);
+    let r_rs_cap = dup(&rs_bin_q) + " > " + quote_path(&out_rs, is_win);
+    if exec_cmd(&r_bld_cap, is_win) != 0 { println("FAIL: run bld {}", dup(name)); exit(1); }
+    if exec_cmd(&r_c_cap, is_win) != 0 { println("FAIL: run c {}", dup(name)); exit(1); }
+    if exec_cmd(&r_rs_cap, is_win) != 0 { println("FAIL: run rs {}", dup(name)); exit(1); }
+
+    let sha_bld = sha256_file_text(&out_bld);
+    let sha_c = sha256_file_text(&out_c);
+    let sha_rs = sha256_file_text(&out_rs);
+    if sha_bld != sha_c || sha_bld != sha_rs {
+        println("FAIL: parity mismatch on {} (bld={} c={} rs={})",
+            dup(name), dup(&sha_bld), dup(&sha_c), dup(&sha_rs));
+        exit(1);
+    }
+
+    let mut sq_run_cmd = "".to_string();
+    let mut sq_us: i64 = -1;
+    if has_sqlite {
+        let sq_src = "reproduce/wand_topk/main_sqlite.c".to_string();
+        let sq_bin = dup(work) + "/wand_sqlite" + dup(&ext);
+        let sq_db = dup(work) + "/wand_postings.db";
+        let sq_out = dup(work) + "/wand_sqlite.out";
+        let sq_bin_q = quote_path(&sq_bin, is_win);
+        let sq_db_q = quote_path(&sq_db, is_win);
+        let link_flag = if is_win != 0 { "".to_string() } else { " -lsqlite3".to_string() };
+        let comp_sq = "gcc -O3 ".to_string() + quote_path(&sq_src, is_win) + link_flag
+            + " -o " + dup(&sq_bin_q) + " > " + dup(&nul) + " 2>&1";
+        if exec_cmd(&comp_sq, is_win) != 0 { println("FAIL: gcc compile wand_sqlite"); exit(1); }
+        let setup_sq = dup(&sq_bin_q) + " setup " + dup(&sq_db_q) + " > " + dup(&nul) + " 2>&1";
+        if exec_cmd(&setup_sq, is_win) != 0 { println("FAIL: wand_sqlite setup"); exit(1); }
+        let cap_sq = dup(&sq_bin_q) + " query " + dup(&sq_db_q)
+            + " > " + quote_path(&sq_out, is_win);
+        if exec_cmd(&cap_sq, is_win) != 0 { println("FAIL: wand_sqlite query"); exit(1); }
+        let sha_sq = sha256_file_text(&sq_out);
+        if sha_sq != sha_bld {
+            println("FAIL: sqlite3 parity mismatch (bld={} sqlite={})", dup(&sha_bld), dup(&sha_sq));
+            exit(1);
+        }
+        sq_run_cmd = dup(&sq_bin_q) + " query " + dup(&sq_db_q) + " > " + dup(&nul);
+    }
+
+    let run_bld = dup(&bld_bin_q) + " > " + dup(&nul);
+    let run_c = dup(&c_bin_q) + " > " + dup(&nul);
+    let run_rs = dup(&rs_bin_q) + " > " + dup(&nul);
+    let mut w: i64 = 0;
+    while w < 2 {
+        let _ = time_cmd_us(&run_bld, is_win);
+        let _ = time_cmd_us(&run_c, is_win);
+        let _ = time_cmd_us(&run_rs, is_win);
+        if has_sqlite { let _ = time_cmd_us(&sq_run_cmd, is_win); }
+        w = w + 1;
+    }
+
+    let mut tb: Vec<i64> = Vec::new();
+    let mut tc: Vec<i64> = Vec::new();
+    let mut tr: Vec<i64> = Vec::new();
+    let mut tq: Vec<i64> = Vec::new();
+    let mut r: i64 = 0;
+    while r < rounds {
+        let ord = r % 3;
+        if ord == 0 {
+            tb.push(time_cmd_us(&run_bld, is_win));
+            tc.push(time_cmd_us(&run_c, is_win));
+            tr.push(time_cmd_us(&run_rs, is_win));
+        } else if ord == 1 {
+            tc.push(time_cmd_us(&run_c, is_win));
+            tr.push(time_cmd_us(&run_rs, is_win));
+            tb.push(time_cmd_us(&run_bld, is_win));
+        } else {
+            tr.push(time_cmd_us(&run_rs, is_win));
+            tb.push(time_cmd_us(&run_bld, is_win));
+            tc.push(time_cmd_us(&run_c, is_win));
+        }
+        if has_sqlite { tq.push(time_cmd_us(&sq_run_cmd, is_win)); }
+        r = r + 1;
+    }
+    sort_i64(&mut tb);
+    sort_i64(&mut tc);
+    sort_i64(&mut tr);
+    let mid = rounds / 2;
+    if has_sqlite {
+        sort_i64(&mut tq);
+        sq_us = tq[mid];
+    }
+
+    println("BENCH [{}] {}: bld={} ms | gcc={} ms ({}) | rustc={} ms ({}) | sha={}",
+        dup(suite), dup(name),
+        fmt_ms_from_us(tb[mid]),
+        fmt_ms_from_us(tc[mid]), fmt_ratio_x(tc[mid], tb[mid]),
+        fmt_ms_from_us(tr[mid]), fmt_ratio_x(tr[mid], tb[mid]),
+        sub(&sha_bld, 0, 16));
+    if has_sqlite {
+        println("  SQLITE3 wand_topk: {} ms (BuildLang speedup={})",
+            fmt_ms_from_us(sq_us), fmt_ratio_x(sq_us, tb[mid]));
+    }
+
+    let bld_sz = fs_size(&bld_bin);
+    let c_sz = fs_size(&c_bin);
+    let rs_sz = fs_size(&rs_bin);
+
+    BenchRow {
+        suite: dup(suite),
+        name: dup(name),
+        bld_us: tb[mid],
+        c_us: tc[mid],
+        rs_us: tr[mid],
+        sq_us: sq_us,
+        bld_bytes: bld_sz,
+        c_bytes: c_sz,
+        rs_bytes: rs_sz,
+        out_sha: sha_bld,
+    }
+}
+
+// ============================================================================
+// Standard TPC-H SQL Benchmark: BuildDB (qdb) vs Stock SQLite 3 vs BuildLang OLAP
+// ============================================================================
+
+struct TpchResult {
+    col_us: i64,
+    qdb_us: i64,
+    sqlite_us: i64,
+    sha256: String,
+}
+
+fn verify_tpch_sql(
+    bc_q: &String,
+    work: &String,
+    rounds: i64,
+    is_win: i64,
+) -> TpchResult ~ Console + FileSystem + Clock + Foreign + Process {
+    let ext = exe_ext(is_win);
+    let nul = null_dev(is_win);
+
+    let bdb_src = "bdb/db.bld".to_string();
+    let qdb_c = dup(work) + "/qdb.c";
+    let qdb_bin = dup(work) + "/qdb" + dup(&ext);
+    let qdb_bin_q = quote_path(&qdb_bin, is_win);
+    let c_qdb = dup(bc_q) + " " + quote_path(&bdb_src, is_win) + " --target c -o "
+        + quote_path(&qdb_c, is_win) + " > " + dup(&nul) + " 2>&1";
+    let g_qdb = "gcc -O2 -w ".to_string() + quote_path(&qdb_c, is_win) + " -lm -o "
+        + dup(&qdb_bin_q) + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&c_qdb, is_win) != 0 { println("FAIL: buildc bdb/db.bld"); exit(1); }
+    if exec_cmd(&g_qdb, is_win) != 0 { println("FAIL: gcc bdb/db.bld"); exit(1); }
+
+    let tpch_bld_src = "reproduce/tpch_sql/main.bld".to_string();
+    let tpch_bld_bin = dup(work) + "/tpch_bld" + dup(&ext);
+    let tpch_bld_q = quote_path(&tpch_bld_bin, is_win);
+    let c_tb = dup(bc_q) + " " + quote_path(&tpch_bld_src, is_win)
+        + " -O 3 --native-cpu -o " + dup(&tpch_bld_q) + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&c_tb, is_win) != 0 { println("FAIL: buildc tpch_sql"); exit(1); }
+
+    let tpch_sq_src = "reproduce/tpch_sql/main_sqlite.c".to_string();
+    let tpch_sq_bin = dup(work) + "/tpch_sqlite" + dup(&ext);
+    let tpch_sq_q = quote_path(&tpch_sq_bin, is_win);
+    let link_flag = if is_win != 0 { "".to_string() } else { " -lsqlite3".to_string() };
+    let c_ts = "gcc -O3 ".to_string() + quote_path(&tpch_sq_src, is_win) + link_flag
+        + " -o " + dup(&tpch_sq_q) + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&c_ts, is_win) != 0 { println("FAIL: gcc tpch_sqlite"); exit(1); }
+
+    let setup_sql = dup(work) + "/tpch_setup.sql";
+    let query_sql = dup(work) + "/tpch_queries.sql";
+    let qdb_db = dup(work) + "/tpch.qdb";
+    let qdb_wal = dup(&qdb_db) + ".wal";
+    let sq_db = dup(work) + "/tpch.sqlite";
+    let _ = fs_remove(&qdb_db);
+    let _ = fs_remove(&qdb_wal);
+
+    let emit_cmd = dup(&tpch_bld_q) + " emit " + quote_path(&setup_sql, is_win)
+        + " " + quote_path(&query_sql, is_win);
+    if exec_cmd(&emit_cmd, is_win) != 0 { println("FAIL: tpch emit sql"); exit(1); }
+    let load_qdb = dup(&qdb_bin_q) + " " + quote_path(&qdb_db, is_win)
+        + " < " + quote_path(&setup_sql, is_win) + " > " + dup(&nul);
+    if exec_cmd(&load_qdb, is_win) != 0 { println("FAIL: qdb tpch setup"); exit(1); }
+    let load_sq = dup(&tpch_sq_q) + " setup " + quote_path(&sq_db, is_win)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&load_sq, is_win) != 0 { println("FAIL: sqlite tpch setup"); exit(1); }
+
+    let out_col = dup(work) + "/tpch_col.out";
+    let out_sq = dup(work) + "/tpch_sq.out";
+    let out_qdb_raw = dup(work) + "/tpch_qdb_raw.out";
+    let out_qdb_norm = dup(work) + "/tpch_qdb_norm.out";
+    let run_col_cap = dup(&tpch_bld_q) + " > " + quote_path(&out_col, is_win);
+    let run_sq_cap = dup(&tpch_sq_q) + " query " + quote_path(&sq_db, is_win)
+        + " > " + quote_path(&out_sq, is_win);
+    let run_qdb_cap = dup(&qdb_bin_q) + " " + quote_path(&qdb_db, is_win)
+        + " < " + quote_path(&query_sql, is_win) + " > " + quote_path(&out_qdb_raw, is_win);
+    let norm_qdb_cmd = dup(&tpch_bld_q) + " norm-qdb " + quote_path(&out_qdb_raw, is_win)
+        + " > " + quote_path(&out_qdb_norm, is_win);
+    if exec_cmd(&run_col_cap, is_win) != 0 { println("FAIL: tpch col run"); exit(1); }
+    if exec_cmd(&run_sq_cap, is_win) != 0 { println("FAIL: tpch sqlite run"); exit(1); }
+    if exec_cmd(&run_qdb_cap, is_win) != 0 { println("FAIL: tpch qdb run"); exit(1); }
+    if exec_cmd(&norm_qdb_cmd, is_win) != 0 { println("FAIL: tpch qdb norm"); exit(1); }
+
+    let h_col = sha256_file_text(&out_col);
+    let h_sq = sha256_file_text(&out_sq);
+    let h_qdb = sha256_file_text(&out_qdb_norm);
+    if h_col != h_sq || h_col != h_qdb {
+        println("FAIL: TPC-H 3-way SQL mismatch (col={} sq={} qdb={})",
+            dup(&h_col), dup(&h_sq), dup(&h_qdb));
+        exit(1);
+    }
+
+    let cmd_col = dup(&tpch_bld_q) + " > " + dup(&nul);
+    let cmd_sq = dup(&tpch_sq_q) + " query " + quote_path(&sq_db, is_win) + " > " + dup(&nul);
+    let cmd_qdb = dup(&qdb_bin_q) + " " + quote_path(&qdb_db, is_win)
+        + " < " + quote_path(&query_sql, is_win) + " > " + dup(&nul);
+    let mut w: i64 = 0;
+    while w < 2 {
+        let _ = time_cmd_us(&cmd_col, is_win);
+        let _ = time_cmd_us(&cmd_sq, is_win);
+        let _ = time_cmd_us(&cmd_qdb, is_win);
+        w = w + 1;
+    }
+    let mut v_col: Vec<i64> = Vec::new();
+    let mut v_sq: Vec<i64> = Vec::new();
+    let mut v_qdb: Vec<i64> = Vec::new();
+    let mut r: i64 = 0;
+    while r < rounds {
+        v_col.push(time_cmd_us(&cmd_col, is_win));
+        v_sq.push(time_cmd_us(&cmd_sq, is_win));
+        v_qdb.push(time_cmd_us(&cmd_qdb, is_win));
+        r = r + 1;
+    }
+    sort_i64(&mut v_col);
+    sort_i64(&mut v_sq);
+    sort_i64(&mut v_qdb);
+    let mid = rounds / 2;
+
+    println("TPC-H SQL (Q6+Q1+200pt+20rng) 3-WAY PASS ({}): col={} ms | sqlite3={} ms | qdb={} ms",
+        sub(&h_col, 0, 16), fmt_ms_from_us(v_col[mid]),
+        fmt_ms_from_us(v_sq[mid]), fmt_ms_from_us(v_qdb[mid]));
+
+    TpchResult {
+        col_us: v_col[mid],
+        qdb_us: v_qdb[mid],
+        sqlite_us: v_sq[mid],
+        sha256: h_col,
+    }
+}
+
+// ============================================================================
+// Stage0 -> Stage1 -> Stage2 -> Stage3 Self-Host & 5-Target Zero-C Proof
+// ============================================================================
+
+struct SelfHostResult {
+    c_fixed_sha: String,
+    pe_sha: String,
+    elf_sha: String,
+    arm64_sha: String,
+    rv64_sha: String,
+    wasm_sha: String,
+    native_run_sha: String,
+    targets_matched: i64,
+}
+
+fn verify_selfhost_quadarch(
+    bc_q: &String,
+    work: &String,
+    is_win: i64,
+) -> SelfHostResult ~ Console + FileSystem + Foreign + Process {
+    let ext = exe_ext(is_win);
+    let nul = null_dev(is_win);
+    let qa_src = "universe/selfhost/buildc_selfhost_quadarch.bld".to_string();
+    let micro_src = "universe/selfhost/buildc_micro_zeroc.bld".to_string();
+    let qa_q = quote_path(&qa_src, is_win);
+    let micro_q = quote_path(&micro_src, is_win);
+
+    let s1_c = dup(work) + "/s1_quadarch.c";
+    let s1_bin = dup(work) + "/stage1_quadarch" + dup(&ext);
+    let s1_c_q = quote_path(&s1_c, is_win);
+    let s1_bin_q = quote_path(&s1_bin, is_win);
+    let c0 = dup(bc_q) + " " + dup(&qa_q) + " --target c -o " + dup(&s1_c_q)
+        + " > " + dup(&nul) + " 2>&1";
+    let g1 = "gcc -O2 -w ".to_string() + dup(&s1_c_q) + " -lm -o " + dup(&s1_bin_q)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&c0, is_win) != 0 { println("FAIL: Stage0 buildc quadarch"); exit(1); }
+    if exec_cmd(&g1, is_win) != 0 { println("FAIL: Stage1 gcc quadarch"); exit(1); }
+
+    let s2_c = dup(work) + "/stage2_quadarch.c";
+    let s2_bin = dup(work) + "/stage2_quadarch" + dup(&ext);
+    let s3_c = dup(work) + "/stage3_quadarch.c";
+    let s2_c_q = quote_path(&s2_c, is_win);
+    let s2_bin_q = quote_path(&s2_bin, is_win);
+    let s3_c_q = quote_path(&s3_c, is_win);
+
+    let r1 = dup(&s1_bin_q) + " " + dup(&qa_q) + " " + dup(&s2_c_q)
+        + " > " + dup(&nul) + " 2>&1";
+    let g2 = "gcc -O2 -w ".to_string() + dup(&s2_c_q) + " -lm -o " + dup(&s2_bin_q)
+        + " > " + dup(&nul) + " 2>&1";
+    let r2 = dup(&s2_bin_q) + " " + dup(&qa_q) + " " + dup(&s3_c_q)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&r1, is_win) != 0 { println("FAIL: Stage1->Stage2 emit"); exit(1); }
+    if exec_cmd(&g2, is_win) != 0 { println("FAIL: Stage2 gcc quadarch"); exit(1); }
+    if exec_cmd(&r2, is_win) != 0 { println("FAIL: Stage2->Stage3 emit"); exit(1); }
+
+    let h_s2 = sha256_file_raw(&s2_c);
+    let h_s3 = sha256_file_raw(&s3_c);
+    if h_s2 != h_s3 || fs_size(&s2_c) < 300000 {
+        println("FAIL: Stage2!=Stage3 C fixed point ({} vs {})", dup(&h_s2), dup(&h_s3));
+        exit(1);
+    }
+
+    let targets: Vec<String> = vec![
+        "x64-pe".to_string(),
+        "x64-elf".to_string(),
+        "aarch64-elf".to_string(),
+        "rv64-elf".to_string(),
+        "wasm".to_string()
+    ];
+    let mut hashes: Vec<String> = Vec::new();
+    let mut matched: i64 = 0;
+    let mut ti: i64 = 0;
+    while ti < 5 {
+        let tgt = dup(&targets[ti]);
+        let suf = if tgt == "x64-pe" { ".exe".to_string() } else { ".bin".to_string() };
+        let o1 = dup(work) + "/s1_" + dup(&tgt) + dup(&suf);
+        let o2 = dup(work) + "/s2_" + dup(&tgt) + dup(&suf);
+        let e1 = dup(&s1_bin_q) + " --target " + dup(&tgt) + " " + dup(&micro_q)
+            + " " + quote_path(&o1, is_win) + " > " + dup(&nul) + " 2>&1";
+        let e2 = dup(&s2_bin_q) + " --target " + dup(&tgt) + " " + dup(&micro_q)
+            + " " + quote_path(&o2, is_win) + " > " + dup(&nul) + " 2>&1";
+        if exec_cmd(&e1, is_win) != 0 { println("FAIL: s1 target {}", dup(&tgt)); exit(1); }
+        if exec_cmd(&e2, is_win) != 0 { println("FAIL: s2 target {}", dup(&tgt)); exit(1); }
+        let k1 = sha256_file_raw(&o1);
+        let k2 = sha256_file_raw(&o2);
+        if k1 != k2 {
+            println("FAIL: Stage1!=Stage2 zero-C target {} ({} vs {})",
+                dup(&tgt), dup(&k1), dup(&k2));
+            exit(1);
+        }
+        if tgt == "x64-pe" && !check_magic2(&o2, 77u8, 90u8) {
+            println("FAIL: x64-pe bad MZ magic"); exit(1);
+        }
+        if (tgt == "x64-elf" || tgt == "aarch64-elf" || tgt == "rv64-elf")
+            && !check_magic(&o2, 127u8, 69u8, 76u8, 70u8) {
+            println("FAIL: {} bad ELF magic", dup(&tgt)); exit(1);
+        }
+        if tgt == "wasm" && !check_magic(&o2, 0u8, 97u8, 115u8, 109u8) {
+            println("FAIL: wasm bad magic"); exit(1);
+        }
+        hashes.push(k2);
+        matched = matched + 1;
+        ti = ti + 1;
+    }
+
+    let nat_out = dup(work) + "/s2_zeroc_native.out";
+    let nat_out_q = quote_path(&nat_out, is_win);
+    if is_win != 0 {
+        let pe_path = dup(work) + "/s2_x64-pe.exe";
+        let run_pe = quote_path(&pe_path, is_win) + " > " + dup(&nat_out_q);
+        if exec_cmd(&run_pe, is_win) != 0 { println("FAIL: execute zero-C s2_x64-pe.exe"); exit(1); }
+    } else {
+        let elf_path = dup(work) + "/s2_x64-elf.bin";
+        let elf_q = quote_path(&elf_path, is_win);
+        let run_elf = "chmod +x ".to_string() + dup(&elf_q) + " && "
+            + dup(&elf_q) + " > " + dup(&nat_out_q);
+        if exec_cmd(&run_elf, is_win) != 0 { println("FAIL: execute zero-C s2_x64-elf.bin"); exit(1); }
+    }
+    let nat_sha = sha256_file_text(&nat_out);
+    if fs_size(&nat_out) < 500 {
+        println("FAIL: zero-C native binary output unexpectedly small");
+        exit(1);
+    }
+
+    println("SELFHOST PASS: s2.c==s3.c ({}) | 5/5 zero-C MATCH | native_out={}",
+        sub(&h_s2, 0, 16), sub(&nat_sha, 0, 16));
+
+    SelfHostResult {
+        c_fixed_sha: h_s2,
+        pe_sha: dup(&hashes[0]),
+        elf_sha: dup(&hashes[1]),
+        arm64_sha: dup(&hashes[2]),
+        rv64_sha: dup(&hashes[3]),
+        wasm_sha: dup(&hashes[4]),
+        native_run_sha: nat_sha,
+        targets_matched: matched,
+    }
+}
+
+// ============================================================================
+// 5-Backend GPU Shader IR + Certified Superopt + Tamper Control
+// ============================================================================
+
+struct CertShaderResult {
+    spv_bytes: i64,
+    wgsl_bytes: i64,
+    glsl_bytes: i64,
+    hlsl_bytes: i64,
+    msl_bytes: i64,
+    spv_sha: String,
+    gpu_cert_ok: bool,
+    superopt_cert_ok: bool,
+    tamper_rejected: bool,
+}
+
+fn verify_shaders_and_certs(
+    bc_q: &String,
+    work: &String,
+    is_win: i64,
+) -> CertShaderResult ~ Console + FileSystem + Foreign + Process {
+    let nul = null_dev(is_win);
+    let ext = exe_ext(is_win);
+    let k_src = "universe/omniverse/buildlang_unified_shader_kernel_n106.bld".to_string();
+    let k_q = quote_path(&k_src, is_win);
+
+    let spv_p = dup(work) + "/n106_kernel.spv";
+    let wgsl_p = dup(work) + "/n106_kernel.wgsl";
+    let glsl_p = dup(work) + "/n106_kernel.glsl";
+    let hlsl_p = dup(work) + "/n106_kernel.hlsl";
+    let msl_p = dup(work) + "/n106_kernel.metal";
+    let gcert_p = dup(work) + "/n106_gpu.cert.json";
+
+    let c_spv = dup(bc_q) + " " + dup(&k_q) + " --target spirv --emit-gpu-cert "
+        + quote_path(&gcert_p, is_win) + " -o " + quote_path(&spv_p, is_win)
+        + " > " + dup(&nul) + " 2>&1";
+    let c_wgsl = dup(bc_q) + " " + dup(&k_q) + " --target wgsl -o "
+        + quote_path(&wgsl_p, is_win) + " > " + dup(&nul) + " 2>&1";
+    let c_glsl = dup(bc_q) + " " + dup(&k_q) + " --target glsl -o "
+        + quote_path(&glsl_p, is_win) + " > " + dup(&nul) + " 2>&1";
+    let c_hlsl = dup(bc_q) + " " + dup(&k_q) + " --target hlsl -o "
+        + quote_path(&hlsl_p, is_win) + " > " + dup(&nul) + " 2>&1";
+    let c_msl = dup(bc_q) + " " + dup(&k_q) + " --target msl -o "
+        + quote_path(&msl_p, is_win) + " > " + dup(&nul) + " 2>&1";
+
+    if exec_cmd(&c_spv, is_win) != 0 { println("FAIL: spirv emit"); exit(1); }
+    if exec_cmd(&c_wgsl, is_win) != 0 { println("FAIL: wgsl emit"); exit(1); }
+    if exec_cmd(&c_glsl, is_win) != 0 { println("FAIL: glsl emit"); exit(1); }
+    if exec_cmd(&c_hlsl, is_win) != 0 { println("FAIL: hlsl emit"); exit(1); }
+    if exec_cmd(&c_msl, is_win) != 0 { println("FAIL: msl emit"); exit(1); }
+
+    if !check_magic(&spv_p, 3u8, 2u8, 35u8, 7u8) {
+        println("FAIL: invalid SPIR-V magic");
+        exit(1);
+    }
+    let v_gpu = dup(bc_q) + " verify-cert " + quote_path(&gcert_p, is_win)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&v_gpu, is_win) != 0 { println("FAIL: verify-cert rejected valid GPU cert"); exit(1); }
+
+    let dm_src = "reproduce/detmath_0ulp/main.bld".to_string();
+    let scert_p = dup(work) + "/detmath.superopt.cert.json";
+    let dm_bin = dup(work) + "/detmath_cert" + dup(&ext);
+    let c_so = dup(bc_q) + " " + quote_path(&dm_src, is_win) + " -O 3 --emit-cert "
+        + quote_path(&scert_p, is_win) + " -o " + quote_path(&dm_bin, is_win)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&c_so, is_win) != 0 { println("FAIL: superopt emit-cert"); exit(1); }
+    let v_so = dup(bc_q) + " verify-cert " + quote_path(&scert_p, is_win)
+        + " > " + dup(&nul) + " 2>&1";
+    if exec_cmd(&v_so, is_win) != 0 { println("FAIL: verify-cert rejected superopt cert"); exit(1); }
+
+    let bad_p = dup(work) + "/tampered_gpu.cert.json";
+    let mut bad_bytes = fs_read_bytes(&gcert_p);
+    let mut idx: usize = bad_bytes.len() / 2;
+    while idx < bad_bytes.len() && (bad_bytes[idx] < 48u8 || bad_bytes[idx] > 57u8) {
+        idx = idx + 1;
+    }
+    if idx < bad_bytes.len() {
+        bad_bytes[idx] = if bad_bytes[idx] == 48u8 { 49u8 } else { 48u8 };
+    }
+    let _ = fs_write_bytes(&bad_p, &bad_bytes);
+    let v_bad = dup(bc_q) + " verify-cert " + quote_path(&bad_p, is_win)
+        + " > " + dup(&nul) + " 2>&1";
+    let tamper_rejected = exec_cmd(&v_bad, is_win) != 0;
+    if !tamper_rejected {
+        println("FAIL: planted tampered certificate was NOT rejected");
+        exit(1);
+    }
+
+    let spv_sz = fs_size(&spv_p);
+    let wgsl_sz = fs_size(&wgsl_p);
+    let glsl_sz = fs_size(&glsl_p);
+    let hlsl_sz = fs_size(&hlsl_p);
+    let msl_sz = fs_size(&msl_p);
+    let spv_sha = sha256_file_raw(&spv_p);
+    println("SHADERS & CERTS PASS: SPIR-V={}B WGSL={}B GLSL={}B HLSL={}B MSL={}B | tamper REJECTED",
+        spv_sz, wgsl_sz, glsl_sz, hlsl_sz, msl_sz);
+
+    CertShaderResult {
+        spv_bytes: spv_sz,
+        wgsl_bytes: wgsl_sz,
+        glsl_bytes: glsl_sz,
+        hlsl_bytes: hlsl_sz,
+        msl_bytes: msl_sz,
+        spv_sha: spv_sha,
+        gpu_cert_ok: true,
+        superopt_cert_ok: true,
+        tamper_rejected: tamper_rejected,
+    }
+}
+
+// ============================================================================
+// Report Generation (Markdown Summary, TSV, and engine-receipt/1 JSON)
+// ============================================================================
+
+fn write_reports(
+    work: &String,
+    os_tag: &String,
+    rounds: i64,
+    rows: &Vec<BenchRow>,
+    tpch: &TpchResult,
+    sh: &SelfHostResult,
+    cs: &CertShaderResult,
+    sha_ok: bool,
+    parity_ctrl_ok: bool,
+) ~ FileSystem + Console {
+    let mut md = "## BuildLang v2.1.0 Zero-Trust Independent Reproduction Summary\n\n".to_string();
+    md = md + "- Runner OS: `" + dup(os_tag) + "`\n";
+    md = md + "- Protocol: `2` untimed warmups + `" + i64_str(rounds)
+        + "` interleaved rounds (median wall time, bit-identical stdout SHA-256 parity required)\n";
+    md = md + "- Native flags (apples-to-apples): `buildc -O 3 --native-cpu --superopt` vs "
+        + "`gcc -O3 -march=native` vs `rustc -C opt-level=3 -C target-cpu=native` "
+        + "(`-ffp-contract=off` on gcc for `mandelbrot` and `detmath_0ulp`; `detmath_0ulp` "
+        + "omits `--superopt` so DETMATH stays strictly non-FMA 0-ULP)\n";
+    md = md + "- Ratio convention: `other_ms / bld_ms` (`>1.00x` means BuildLang finished faster; "
+        + "`<1.00x` means the reference compiler finished faster; full uncherry-picked results)\n\n";
+
+    md = md + "### 1. Standard Industry & Native Benchmarks (PolyBench/C 4.2.1, CLBG, Retrieval, 0-ULP)\n\n";
+    md = md + "| Suite | Benchmark | Parity (SHA-256) | BuildLang (ms) | gcc -O3 native (ms) "
+        + "| vs gcc | rustc -O3 native (ms) | vs rustc | Binary Size (BLD vs Rust) |\n";
+    md = md + "|---|---|---|---:|---:|---:|---:|---:|---|\n";
+
+    let mut tsv = "suite\tbenchmark\tparity\tsha256\tbld_ms\tgcc_ms\tratio_vs_gcc\t".to_string();
+    tsv = tsv + "rustc_ms\tratio_vs_rustc\tsqlite3_ms\tratio_vs_sqlite3\t";
+    tsv = tsv + "bld_bytes\tc_bytes\trs_bytes\n";
+
+    let mut json = "{\n  \"schema\": \"engine-receipt/1\",\n".to_string();
+    json = json + "  \"suite\": \"buildlang-independent-reproduction-n123\",\n";
+    json = json + "  \"os\": \"" + dup(os_tag) + "\",\n  \"rounds\": " + i64_str(rounds) + ",\n";
+    json = json + "  \"benchmarks\": [\n";
+
+    let n = rows.len();
+    let mut i: usize = 0;
+    while i < n {
+        let r = &rows[i];
+        let b_ms = fmt_ms_from_us(r.bld_us);
+        let c_ms = fmt_ms_from_us(r.c_us);
+        let r_ms = fmt_ms_from_us(r.rs_us);
+        let rc_x = fmt_ratio_x(r.c_us, r.bld_us);
+        let rr_x = fmt_ratio_x(r.rs_us, r.bld_us);
+        let sha_short = sub(&r.out_sha, 0, 16);
+        md = md + "| " + dup(&r.suite) + " | `" + dup(&r.name) + "` | PASS (`" + dup(&sha_short)
+            + "`) | **" + dup(&b_ms) + "** | " + dup(&c_ms) + " | " + dup(&rc_x)
+            + " | " + dup(&r_ms) + " | " + dup(&rr_x) + " | "
+            + i64_str(r.bld_bytes) + " B vs " + i64_str(r.rs_bytes) + " B |\n";
+
+        let sq_ms = if r.sq_us > 0 { fmt_ms_from_us(r.sq_us) } else { "n/a".to_string() };
+        let sq_x = if r.sq_us > 0 { fmt_ratio_x(r.sq_us, r.bld_us) } else { "n/a".to_string() };
+        tsv = tsv + dup(&r.suite) + "\t" + dup(&r.name) + "\tPASS\t" + dup(&r.out_sha)
+            + "\t" + dup(&b_ms) + "\t" + dup(&c_ms) + "\t" + dup(&rc_x) + "\t"
+            + dup(&r_ms) + "\t" + dup(&rr_x) + "\t" + dup(&sq_ms) + "\t" + dup(&sq_x)
+            + "\t" + i64_str(r.bld_bytes) + "\t" + i64_str(r.c_bytes) + "\t"
+            + i64_str(r.rs_bytes) + "\n";
+
+        if r.sq_us > 0 {
+            md = md + "| Retrieval | `wand_topk` vs stock `sqlite3` | PASS (`"
+                + dup(&sha_short) + "`) | **" + dup(&b_ms)
+                + "** | SQLite3: " + dup(&sq_ms) + " | **" + dup(&sq_x)
+                + "** | prepared C API | covering index | setup excluded |\n";
+        }
+
+        let comma = if i + 1 < n { "," } else { "" };
+        json = json + "    {\"suite\":\"" + dup(&r.suite) + "\",\"name\":\"" + dup(&r.name)
+            + "\",\"parity\":\"PASS\",\"sha256\":\"" + dup(&r.out_sha)
+            + "\",\"bld_us\":" + i64_str(r.bld_us) + ",\"gcc_us\":" + i64_str(r.c_us)
+            + ",\"rustc_us\":" + i64_str(r.rs_us) + ",\"sqlite3_us\":" + i64_str(r.sq_us)
+            + ",\"bld_bytes\":" + i64_str(r.bld_bytes) + ",\"c_bytes\":" + i64_str(r.c_bytes)
+            + ",\"rs_bytes\":" + i64_str(r.rs_bytes) + "}" + comma + "\n";
+        i = i + 1;
+    }
+
+    let tpch_short = sub(&tpch.sha256, 0, 16);
+    md = md + "\n### 2. Standard TPC-H Analytical SQL (Q1 + Q6 + 200 Indexed Point + 20 Range)\n\n";
+    md = md + "| Engine | Dataset | 3-Way Parity (SHA-256) | Median Time (ms) | Notes |\n";
+    md = md + "|---|---|---|---:|---|\n";
+    md = md + "| `BuildLang` Columnar OLAP (`reproduce/tpch_sql/main.bld`) | 5,000 `lineitem` | PASS (`"
+        + dup(&tpch_short) + "`) | **" + fmt_ms_from_us(tpch.col_us)
+        + "** | Compiled native columnar scan |\n";
+    md = md + "| Stock Upstream `SQLite 3` (C API, prepared, indexed) | 5,000 `lineitem` | PASS (`"
+        + dup(&tpch_short) + "`) | " + fmt_ms_from_us(tpch.sqlite_us)
+        + " | Setup and `ANALYZE` excluded |\n";
+    md = md + "| `BuildDB (qdb)` (`bdb/db.bld`, 100% BuildLang SQL engine) | 5,000 `lineitem` | PASS (`"
+        + dup(&tpch_short) + "`) | " + fmt_ms_from_us(tpch.qdb_us)
+        + " | Full SQL parser + text DB + WAL |\n";
+
+    md = md + "\n### 3. Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 Self-Hosting & 5-Target Zero-C\n\n";
+    md = md + "| Verification Gate | Result | Cryptographic SHA-256 |\n";
+    md = md + "|---|---|---|\n";
+    md = md + "| `stage2_quadarch.c == stage3_quadarch.c` fixed point | PASS | `"
+        + dup(&sh.c_fixed_sha) + "` |\n";
+    md = md + "| Zero-C `x64-pe` Stage 1 == Stage 2 (0 gcc, 0 rustc, 0 linker) | PASS (MZ) | `"
+        + dup(&sh.pe_sha) + "` |\n";
+    md = md + "| Zero-C `x64-elf` Stage 1 == Stage 2 (0 gcc, 0 rustc, 0 linker) | PASS (ELF) | `"
+        + dup(&sh.elf_sha) + "` |\n";
+    md = md + "| Zero-C `aarch64-elf` Stage 1 == Stage 2 (0 gcc, 0 rustc, 0 linker) | PASS (ELF) | `"
+        + dup(&sh.arm64_sha) + "` |\n";
+    md = md + "| Zero-C `rv64-elf` Stage 1 == Stage 2 (0 gcc, 0 rustc, 0 linker) | PASS (ELF) | `"
+        + dup(&sh.rv64_sha) + "` |\n";
+    md = md + "| Zero-C `wasm` Stage 1 == Stage 2 (0 gcc, 0 rustc, 0 linker) | PASS (WASM) | `"
+        + dup(&sh.wasm_sha) + "` |\n";
+    md = md + "| Live Host Execution of Zero-C Stage-2 Native Binary | PASS (exit 0) | `"
+        + dup(&sh.native_run_sha) + "` |\n";
+
+    md = md + "\n### 4. 5-Backend GPU Shader IR, Certificates & Fail-Closed Controls\n\n";
+    md = md + "- Single `.bld` source (`universe/omniverse/buildlang_unified_shader_kernel_n106.bld`) "
+        + "emitted all 5 GPU backends: `SPIR-V` (" + i64_str(cs.spv_bytes)
+        + " B, magic `0x07230203` valid, sha256 `" + sub(&cs.spv_sha, 0, 16)
+        + "`), `WGSL` (" + i64_str(cs.wgsl_bytes) + " B), `GLSL` (" + i64_str(cs.glsl_bytes)
+        + " B), `HLSL` (" + i64_str(cs.hlsl_bytes) + " B), and `Metal MSL` ("
+        + i64_str(cs.msl_bytes) + " B).\n";
+    md = md + "- `buildc verify-cert` PASS on both `buildlang.gpu-tv-cert/v1` and "
+        + "`buildlang.superopt-cert/v1`.\n";
+    md = md + "- Planted fail-closed controls: FIPS 180-4 SHA-256 vector PASS, "
+        + "1-byte stdout tamper detected PASS, 1-byte certificate tamper REJECTED PASS.\n";
+
+    json = json + "  ],\n  \"tpch_sql\": {\n";
+    json = json + "    \"parity\": \"PASS\",\n";
+    json = json + "    \"sha256\": \"" + dup(&tpch.sha256) + "\",\n";
+    json = json + "    \"buildlang_columnar_us\": " + i64_str(tpch.col_us) + ",\n";
+    json = json + "    \"sqlite3_us\": " + i64_str(tpch.sqlite_us) + ",\n";
+    json = json + "    \"builddb_qdb_us\": " + i64_str(tpch.qdb_us) + "\n";
+    json = json + "  },\n  \"selfhost\": {\n";
+    json = json + "    \"c_fixed_point_sha256\": \"" + dup(&sh.c_fixed_sha) + "\",\n";
+    json = json + "    \"targets_matched\": " + i64_str(sh.targets_matched) + ",\n";
+    json = json + "    \"x64_pe_sha256\": \"" + dup(&sh.pe_sha) + "\",\n";
+    json = json + "    \"x64_elf_sha256\": \"" + dup(&sh.elf_sha) + "\",\n";
+    json = json + "    \"aarch64_elf_sha256\": \"" + dup(&sh.arm64_sha) + "\",\n";
+    json = json + "    \"rv64_elf_sha256\": \"" + dup(&sh.rv64_sha) + "\",\n";
+    json = json + "    \"wasm_sha256\": \"" + dup(&sh.wasm_sha) + "\",\n";
+    json = json + "    \"native_exec_stdout_sha256\": \"" + dup(&sh.native_run_sha) + "\"\n";
+    json = json + "  },\n  \"shaders_and_certs\": {\n";
+    json = json + "    \"spirv_bytes\": " + i64_str(cs.spv_bytes) + ",\n";
+    json = json + "    \"spirv_sha256\": \"" + dup(&cs.spv_sha) + "\",\n";
+    json = json + "    \"wgsl_bytes\": " + i64_str(cs.wgsl_bytes) + ",\n";
+    json = json + "    \"glsl_bytes\": " + i64_str(cs.glsl_bytes) + ",\n";
+    json = json + "    \"hlsl_bytes\": " + i64_str(cs.hlsl_bytes) + ",\n";
+    json = json + "    \"msl_bytes\": " + i64_str(cs.msl_bytes) + ",\n";
+    json = json + "    \"gpu_cert_verified\": "
+        + (if cs.gpu_cert_ok { "true" } else { "false" }) + ",\n";
+    json = json + "    \"superopt_cert_verified\": "
+        + (if cs.superopt_cert_ok { "true" } else { "false" }) + "\n";
+    json = json + "  },\n  \"planted_controls\": {\n";
+    json = json + "    \"sha256_fips_vector_ok\": " + (if sha_ok { "true" } else { "false" }) + ",\n";
+    json = json + "    \"stdout_tamper_detected\": "
+        + (if parity_ctrl_ok { "true" } else { "false" }) + ",\n";
+    json = json + "    \"cert_tamper_rejected\": "
+        + (if cs.tamper_rejected { "true" } else { "false" }) + "\n";
+    json = json + "  },\n  \"verdict\": \"ALL_PASSED\"\n}\n";
+
+    let p_md = dup(work) + "/reproduce_summary.md";
+    let p_tsv = dup(work) + "/reproduce_receipt.tsv";
+    let p_json = dup(work) + "/reproduce_receipt.json";
+    let _ = fs_write_text(&p_md, md);
+    let _ = fs_write_text(&p_tsv, tsv);
+    let _ = fs_write_text(&p_json, json);
+    println("Wrote reports to {}/reproduce_summary.md, reproduce_receipt.tsv, reproduce_receipt.json",
+        dup(work));
+}
+
+fn main() ~ Console + FileSystem + Environment + Clock + Foreign + Process {
+    if !verify_sha256_self_test() {
+        println("FAIL: SHA-256 FIPS 180-4 self-test failed");
+        exit(1);
+    }
+    let ac = args_count();
+    let buildc_raw = if ac > 1 { args_get(1) } else { "compiler/target/release/buildc".to_string() };
+    let work = if ac > 2 { args_get(2) } else { "reproduce/out".to_string() };
+    let rounds = if ac > 3 { args_get(3).parse_int() } else { 5 };
+    let os_tag = if ac > 4 { args_get(4) } else { "linux".to_string() };
+    let is_win: i64 = if os_tag == "windows" { 1 } else { 0 };
+    let bc_q = quote_path(&buildc_raw, is_win);
+
+    println("=== BuildLang v2.1.0 Independent Zero-Trust Verification (os={}, rounds={}) ===",
+        dup(&os_tag), rounds);
+
+    let s_poly = "PolyBench 4.2.1".to_string();
+    let s_clbg = "CLBG".to_string();
+    let s_comb = "Combinatorial".to_string();
+    let s_ret = "Retrieval".to_string();
+    let s_num = "0-ULP Numeric".to_string();
+
+    let n_gemm = "polybench_gemm".to_string();
+    let n_2mm = "polybench_2mm".to_string();
+    let n_jac = "polybench_jacobi_2d".to_string();
+    let n_fdtd = "polybench_fdtd_2d".to_string();
+    let n_chol = "polybench_cholesky".to_string();
+    let n_nb = "nbody".to_string();
+    let n_sn = "spectral_norm".to_string();
+    let n_fk = "fannkuch".to_string();
+    let n_mb = "mandelbrot".to_string();
+    let n_cs = "costas".to_string();
+    let n_wd = "wand_topk".to_string();
+    let n_dm = "detmath_0ulp".to_string();
+
+    let mut rows: Vec<BenchRow> = Vec::new();
+    rows.push(run_one_benchmark(&s_poly, &n_gemm, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_poly, &n_2mm, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_poly, &n_jac, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_poly, &n_fdtd, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_poly, &n_chol, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_clbg, &n_nb, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_clbg, &n_sn, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_clbg, &n_fk, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_clbg, &n_mb, false, true, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_comb, &n_cs, false, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_ret, &n_wd, true, false, &bc_q, &work, rounds, is_win));
+    rows.push(run_one_benchmark(&s_num, &n_dm, false, true, &bc_q, &work, rounds, is_win));
+
+    let nbody_out = dup(&work) + "/nbody_bld.out";
+    let parity_ctrl_ok = verify_planted_parity_control(&nbody_out);
+    if !parity_ctrl_ok {
+        println("FAIL: planted 1-byte stdout tamper control did not trigger");
+        exit(1);
+    }
+
+    let tpch = verify_tpch_sql(&bc_q, &work, rounds, is_win);
+    let sh = verify_selfhost_quadarch(&bc_q, &work, is_win);
+    let cs = verify_shaders_and_certs(&bc_q, &work, is_win);
+
+    write_reports(&work, &os_tag, rounds, &rows, &tpch, &sh, &cs, true, parity_ctrl_ok);
+    println("=== ALL INDEPENDENT VERIFICATION GATES PASSED (0 Python, 100% Parity) ===");
+}

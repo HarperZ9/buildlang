@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Standard PolyBench/C 4.2.1 Kernel: Cholesky Factorization (A = L * L^T)
+// Canonical PolyBench init + kernel_cholesky structure, identical to main.c and main.rs.
+
+fn kernel_cholesky(n: i64, a: &mut Vec<f64>) {
+    let mut i: i64 = 0;
+    while i < n {
+        let row_i = i * n;
+        let mut j: i64 = 0;
+        while j < i {
+            let row_j = j * n;
+            let mut s = a[row_i + j];
+            let mut k: i64 = 0;
+            while k < j {
+                s = s - a[row_i + k] * a[row_j + k];
+                k = k + 1;
+            }
+            a[row_i + j] = s / a[row_j + j];
+            j = j + 1;
+        }
+        let mut diag = a[row_i + i];
+        let mut k: i64 = 0;
+        while k < i {
+            let v = a[row_i + k];
+            diag = diag - v * v;
+            k = k + 1;
+        }
+        a[row_i + i] = sqrt(diag);
+        i = i + 1;
+    }
+}
+
+fn main() ~ Console {
+    let n: i64 = 320;
+    let mut a: Vec<f64> = Vec::new();
+    let total = n * n;
+    let mut p: i64 = 0;
+    while p < total { a.push(0.0); p = p + 1; }
+
+    let mut acc = 0.0;
+    let mut r: i64 = 0;
+    while r < 4 {
+        let mut i: i64 = 0;
+        while i < n {
+            let row = i * n;
+            let mut j: i64 = 0;
+            while j < n {
+                if i == j {
+                    a[row + j] = (n as f64) + 1.0;
+                } else {
+                    a[row + j] = (((i * j + 1) % n) as f64) / (n as f64);
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        kernel_cholesky(n, &mut a);
+        i = 0;
+        while i < n {
+            let row_i = i * n;
+            let mut j: i64 = 0;
+            while j <= i { acc = acc + a[row_i + j]; j = j + 1; }
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    println!("polybench_cholesky {:.6}", acc);
+}

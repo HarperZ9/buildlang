@@ -1,22 +1,15 @@
-# BUILD-UNIVERSE — Module Maturity Ledger (Canonical)
+# BUILD-UNIVERSE Module Maturity Ledger
 
-Last verified: 2026-06-05. This file is the single source of truth for module
-reality. Where README, ENGINEERING, CHANGELOG, UNIVERSE.toml, or CATALOG.json
-disagree, this file wins. Scores are engineering concreteness (0-10) from direct
-source audit: real, correct, extractable logic vs scaffolding/showcase.
+> **v2.1.0 Update (2026-12-02):** The snapshot below was written on `2026-06-05` for `BuildLang 1.0.0` before the November-December 2026 compiler, self-hosting, and Omniverse upgrades. For current `BuildLang v2.1.0` status (Stage-2/Stage-3 self-hosting fixed point in `universe/selfhost/`, `0` open language gaps in `tests/features/GAPS.txt`, `5`-backend GPU shaders, `122+` certified kernels in `universe/omniverse/`, and neutral CI verification), see [`STATUS.md`](../STATUS.md), [`SELF_HOSTING_PROGRESS.md`](../SELF_HOSTING_PROGRESS.md), [`ARCHITECTURE.md`](../ARCHITECTURE.md), and [`reproduce/LATEST_VERIFIED_RESULTS.md`](../reproduce/LATEST_VERIFIED_RESULTS.md).
 
-## Canonical facts
+## Historical Audit Snapshot (2026-06-05, BuildLang 1.0.0)
 
-- Version: 1.0.0  |  License: MIT (see LICENSE)
-- Compiler: 612 tests pass / 0 fail on cargo test (755 #[test] annotations incl. ignored/multi-bin); only the C backend is end-to-end.
-  HLSL/GLSL emit text; x86-64/ARM64/WASM/LLVM/SPIR-V emit output but have no
-  linker/assembler integration (no runnable artifacts yet).
-- Each .bld module transpiles to C individually. Whole-ecosystem cross-module
-  compilation and compiler self-hosting are not yet achieved.
-- ~6 GB of local disk is Cargo target/ build cache (already git-ignored; the
-  compiler dir buildlang/ is itself git-ignored, a separate repo).
+Last verified in the original June 2026 audit: 2026-06-05. Scores below reflect that historical source audit of early `universe/` directories prior to `universe/omniverse/` and `universe/selfhost/`.
 
-## Tier 1 — Load-bearing, real, extractable (the engine)
+- Historical version at audit time: 1.0.0 | License: MIT (see LICENSE)
+- Historical compiler note (2026-06-05): 612 tests passed on the June 2026 baseline before the v2.1.0 multi-target, shader, and self-hosting milestones landed.
+
+## Tier 1: Load-bearing, real, extractable (the engine)
 
 | Component | Score | What is real |
 |---|---|---|
@@ -27,7 +20,7 @@ source audit: real, correct, extractable logic vs scaffolding/showcase.
 | delta (options pricing) | 8.0 | Black-Scholes exact, full Greeks, Newton-Raphson + Brent IV |
 | foundation math / crypto | 8.0 / 7.0 | SHA-256 FIPS 180-4 correct; trig/pow/log via intrinsics |
 
-## Tier 2 — Real kernel inside scaffolding (extract the core)
+## Tier 2: Real kernel inside scaffolding (extract the core)
 
 | Component | Score | Real core | Scaffolding |
 |---|---|---|---|
@@ -41,7 +34,7 @@ source audit: real, correct, extractable logic vs scaffolding/showcase.
 | axiom | 5.0 | Forward-mode dual-number autodiff correct | Mutation ops stubbed; MAML/CMA-ES sketched |
 | foundation collections | 6.0 | Vec correct | HashMap/BTreeMap sparse; regex executor missing |
 
-## Tier 3 — Sketch / showcase (design intent, not engineering)
+## Tier 3: Sketch and showcase (design intent, not engineering)
 
 These remain in-tree (interlaced into build/interconnect wiring) but are not to
 be represented as implemented engineering.

@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Standard TPC-H Analytical SQL (Q1, Q6) + Indexed Point/Range Lookups
+// Supports three modes:
+//   tpch_sql                         Run BuildLang columnar OLAP reference (5,000 lineitem rows)
+//   tpch_sql emit <setup> <queries>  Emit identical SQL setup and query scripts for BuildDB (qdb)
+//   tpch_sql norm-qdb <qdb_out>      Normalize BuildDB (qdb) stdout into canonical 7-line summary
+//
+// Matches stock upstream SQLite 3 (main_sqlite.c) and BuildDB (bdb/db.bld) row-for-row.
+
+fn i64_str(v: i64) -> String {
+    format!("{}", v)
+}
+
+fn flag_name(code: i64) -> String {
+    if code == 0 { return "A_F".to_string(); }
+    if code == 1 { return "N_F".to_string(); }
+    if code == 2 { return "N_O".to_string(); }
+    "R_F".to_string()
+}
+
+fn emit_sql_files(setup_path: String, query_path: String) ~ FileSystem + Console {
+    let n: i64 = 5000;
+    let mod_mask: i64 = 2147483647;
+    let mut seed: i64 = 19940101;
+    let mut s = "CREATE TABLE lineitem (l_orderkey INTEGER PRIMARY KEY, l_quantity INTEGER, ".to_string();
+    s = s + "l_extendedprice INTEGER, l_discount INTEGER, l_tax INTEGER, ";
+    s = s + "l_flag TEXT, l_shipdate INTEGER);\n";
+    s = s + "CREATE INDEX idx_li_ok ON lineitem (l_orderkey);\nBEGIN;\n";
+
+    let mut chunks: Vec<String> = Vec::new();
+    chunks.push(s);
+    let mut batch = "".to_string();
+    let mut i: i64 = 0;
+    while i < n {
+        let ok = i + 1;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let qty = 1 + ((seed / 256) % 50);
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let price = qty * (900 + ((seed / 256) % 1200));
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let disc = (seed / 256) % 11;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let tax = (seed / 256) % 9;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let fc = (seed / 256) % 4;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let yr = 1992 + ((seed / 256) % 7);
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let mo = 1 + ((seed / 256) % 12);
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let dy = 1 + ((seed / 256) % 28);
+        let ship = yr * 10000 + mo * 100 + dy;
+
+        batch = batch + "INSERT INTO lineitem VALUES (" + i64_str(ok) + ", "
+            + i64_str(qty) + ", " + i64_str(price) + ", " + i64_str(disc) + ", "
+            + i64_str(tax) + ", '" + flag_name(fc) + "', " + i64_str(ship) + ");\n";
+        if (i % 100) == 99 {
+            chunks.push(batch);
+            batch = "".to_string();
+        }
+        i = i + 1;
+    }
+    if batch.len() > 0 { chunks.push(batch); }
+    chunks.push("COMMIT;\n.quit\n".to_string());
+
+    let mut full_setup = "".to_string();
+    let mut ci: usize = 0;
+    while ci < chunks.len() {
+        full_setup = full_setup + chunks[ci].clone();
+        ci = ci + 1;
+    }
+    let _ = write_file(setup_path, full_setup);
+
+    let mut q = "SELECT SUM(l_extendedprice * l_discount) FROM lineitem ".to_string();
+    q = q + "WHERE l_shipdate >= 19940101 AND l_shipdate < 19950101 ";
+    q = q + "AND l_discount >= 5 AND l_discount <= 7 AND l_quantity < 24;\n";
+    q = q + "SELECT l_flag, COUNT(*), SUM(l_quantity), SUM(l_extendedprice) ";
+    q = q + "FROM lineitem WHERE l_shipdate <= 19980902 GROUP BY l_flag ORDER BY l_flag;\n";
+    let mut k_i: i64 = 0;
+    while k_i < 200 {
+        let key = 1 + ((k_i * 7919) % n);
+        q = q + "SELECT l_extendedprice, l_quantity FROM lineitem WHERE l_orderkey = "
+            + i64_str(key) + ";\n";
+        k_i = k_i + 1;
+    }
+    let mut r_i: i64 = 0;
+    while r_i < 20 {
+        let lo = 1 + r_i * 200;
+        let hi = lo + 250;
+        q = q + "SELECT COUNT(*), SUM(l_extendedprice) FROM lineitem WHERE l_orderkey >= "
+            + i64_str(lo) + " AND l_orderkey <= " + i64_str(hi) + ";\n";
+        r_i = r_i + 1;
+    }
+    q = q + ".quit\n";
+    let _ = write_file(query_path, q);
+}
+
+fn is_space_b(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8
+}
+
+fn parse_ints_on_line(line: &String) -> Vec<i64> {
+    let bytes = line.as_bytes();
+    let mut out: Vec<i64> = Vec::new();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    while i < n {
+        if bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+            let mut v: i64 = 0;
+            while i < n && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+                v = v * 10 + ((bytes[i] - 48u8) as i64);
+                i = i + 1;
+            }
+            out.push(v);
+        } else {
+            i = i + 1;
+        }
+    }
+    out
+}
+
+fn trim_str(s: &String) -> String {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut lo: usize = 0;
+    while lo < n && is_space_b(bytes[lo]) { lo = lo + 1; }
+    let mut hi: usize = n;
+    while hi > lo && is_space_b(bytes[hi - 1]) { hi = hi - 1; }
+    s.substring(lo as i64, (hi - lo) as i64)
+}
+
+fn norm_qdb_output(path: String) ~ FileSystem + Console + Process {
+    let raw = read_file(path);
+    let lines = raw.split("\n");
+    let mut q6_val: i64 = -1;
+    let mut q1_lines: Vec<String> = Vec::new();
+    let mut pt_sum: i64 = 0;
+    let mut pt_cnt: i64 = 0;
+    let mut rng_cnt_sum: i64 = 0;
+    let mut rng_price_sum: i64 = 0;
+    let mut rng_seen: i64 = 0;
+
+    let mut section: i64 = 0; // 1=Q6, 2=Q1, 3=PT, 4=RNG
+    let mut i: usize = 0;
+    while i < lines.len() {
+        let ln = trim_str(&lines[i]);
+        if ln.contains("col1") {
+            section = 1;
+        } else if ln.contains("l_flag") && ln.contains("COUNT(*)") {
+            section = 2;
+        } else if ln.contains("l_extendedprice") && ln.contains("l_quantity") {
+            section = 3;
+        } else if ln.contains("COUNT(*)") && ln.contains("SUM(l_extendedprice)") {
+            section = 4;
+        } else if ln.len() > 0 && !ln.starts_with("-") && !ln.starts_with("qdb>") {
+            let nums = parse_ints_on_line(&ln);
+            if section == 1 && nums.len() >= 1 && q6_val < 0 {
+                q6_val = nums[0];
+            } else if section == 2 && nums.len() >= 3 {
+                let tag = ln.substring(0, 3);
+                q1_lines.push("Q1 ".to_string() + tag + " " + i64_str(nums[0])
+                    + " " + i64_str(nums[1]) + " " + i64_str(nums[2]));
+            } else if section == 3 && nums.len() >= 2 {
+                pt_sum = pt_sum + nums[0] + nums[1];
+                pt_cnt = pt_cnt + 1;
+            } else if section == 4 && nums.len() >= 2 {
+                rng_cnt_sum = rng_cnt_sum + nums[0];
+                rng_price_sum = rng_price_sum + nums[1];
+                rng_seen = rng_seen + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if q6_val < 0 || q1_lines.len() != 4 || pt_cnt != 200 || rng_seen != 20 {
+        println("ERROR: unexpected qdb parse counts (q6={} q1={} pt={} rng={})",
+            q6_val, q1_lines.len() as i64, pt_cnt, rng_seen);
+        exit(1);
+    }
+    println("Q6 {}", q6_val);
+    let mut k: usize = 0;
+    while k < q1_lines.len() {
+        println("{}", q1_lines[k].clone());
+        k = k + 1;
+    }
+    println("PT {}", pt_sum);
+    println("RNG {} {}", rng_cnt_sum, rng_price_sum);
+}
+
+fn run_columnar() ~ Console {
+    let n: i64 = 5000;
+    let mod_mask: i64 = 2147483647;
+    let mut seed: i64 = 19940101;
+
+    let mut c_qty: Vec<i64> = Vec::new();
+    let mut c_price: Vec<i64> = Vec::new();
+    let mut c_disc: Vec<i64> = Vec::new();
+    let mut c_flag: Vec<i64> = Vec::new();
+    let mut c_ship: Vec<i64> = Vec::new();
+
+    let mut i: i64 = 0;
+    while i < n {
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let qty = 1 + ((seed / 256) % 50);
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let price = qty * (900 + ((seed / 256) % 1200));
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let disc = (seed / 256) % 11;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let _tax = (seed / 256) % 9;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let fc = (seed / 256) % 4;
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let yr = 1992 + ((seed / 256) % 7);
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let mo = 1 + ((seed / 256) % 12);
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let dy = 1 + ((seed / 256) % 28);
+        c_qty.push(qty);
+        c_price.push(price);
+        c_disc.push(disc);
+        c_flag.push(fc);
+        c_ship.push(yr * 10000 + mo * 100 + dy);
+        i = i + 1;
+    }
+
+    // Q6: Forecasting Revenue Change
+    let mut q6: i64 = 0;
+    i = 0;
+    while i < n {
+        let sd = c_ship[i];
+        let ds = c_disc[i];
+        if sd >= 19940101 && sd < 19950101 && ds >= 5 && ds <= 7 && c_qty[i] < 24 {
+            q6 = q6 + c_price[i] * ds;
+        }
+        i = i + 1;
+    }
+
+    // Q1: Pricing Summary Report (4 returnflag_linestatus groups)
+    let mut g_cnt: Vec<i64> = vec![0, 0, 0, 0];
+    let mut g_qty: Vec<i64> = vec![0, 0, 0, 0];
+    let mut g_pr: Vec<i64> = vec![0, 0, 0, 0];
+    i = 0;
+    while i < n {
+        if c_ship[i] <= 19980902 {
+            let f = c_flag[i];
+            g_cnt[f] = g_cnt[f] + 1;
+            g_qty[f] = g_qty[f] + c_qty[i];
+            g_pr[f] = g_pr[f] + c_price[i];
+        }
+        i = i + 1;
+    }
+
+    // 200 indexed point lookups
+    let mut pt_sum: i64 = 0;
+    let mut k_i: i64 = 0;
+    while k_i < 200 {
+        let idx = (k_i * 7919) % n;
+        pt_sum = pt_sum + c_price[idx] + c_qty[idx];
+        k_i = k_i + 1;
+    }
+
+    // 20 range aggregations
+    let mut rng_cnt: i64 = 0;
+    let mut rng_sum: i64 = 0;
+    let mut r_i: i64 = 0;
+    while r_i < 20 {
+        let lo = r_i * 200;
+        let hi = lo + 250;
+        let mut p = lo;
+        while p <= hi && p < n {
+            rng_cnt = rng_cnt + 1;
+            rng_sum = rng_sum + c_price[p];
+            p = p + 1;
+        }
+        r_i = r_i + 1;
+    }
+
+    println("Q6 {}", q6);
+    let mut g: i64 = 0;
+    while g < 4 {
+        println("Q1 {} {} {} {}", flag_name(g), g_cnt[g], g_qty[g], g_pr[g]);
+        g = g + 1;
+    }
+    println("PT {}", pt_sum);
+    println("RNG {} {}", rng_cnt, rng_sum);
+}
+
+fn main() ~ Console + FileSystem + Environment + Process {
+    let ac = args_count();
+    if ac >= 4 && args_get(1) == "emit" {
+        emit_sql_files(args_get(2), args_get(3));
+        return;
+    }
+    if ac >= 3 && args_get(1) == "norm-qdb" {
+        norm_qdb_output(args_get(2));
+        return;
+    }
+    run_columnar();
+}

@@ -1,10 +1,10 @@
-# BuildLang as a Quantum Host — Direction & Spike
+# BuildLang as a Quantum Host - Direction & Spike
 
 > Status: **exploratory spike** (2026-06-30). This documents a direction, an
 > honest assessment of fit, a working first demonstration, and the concrete
 > path. Nothing here is production. The framing is deliberate: BuildLang is not
 > trying to *be* Qiskit; it is exploring whether it can be the **unifying
-> classical-quantum host** — one effect-typed language where classical control
+> classical-quantum host** - one effect-typed language where classical control
 > and quantum kernels live together, with the quantum parts lowering to QIR /
 > OpenQASM and the classical parts to C/LLVM.
 
@@ -27,7 +27,7 @@
    quantum kernels in one language, lowering each part to its substrate, *is* the
    universal-transpiler thesis applied to a new target.
 
-**The one load-bearing gap — linear types.** Quantum programming requires the
+**The one load-bearing gap: linear types.** Quantum programming requires the
 **no-cloning** rule enforced in the type system: a qubit cannot be silently
 copied or dropped. That needs **linear (or strict affine) types**. BuildLang's
 move/borrow analysis is affine-*ish* and a real head start, **but a probe this
@@ -42,7 +42,7 @@ toolchains (tket, Catalyst/MLIR-quantum), not to reimplement them. And BuildLang
 is research-grade; hardware vendors demand extreme correctness, which is why the
 ongoing codegen-hardening loop matters.
 
-## The spike — a Bell state, simulated in BuildLang today
+## The spike: a Bell state, simulated in BuildLang today
 
 `examples/quantum/bell.bld` builds the canonical entangled pair
 `(|00> + |11>) / sqrt(2)` with an `H` gate and a `CNOT`, as an explicit 2-qubit
@@ -85,13 +85,12 @@ indexed assignment, arithmetic, the `~ Clock` effect).
    rule** rejects a non-`#[linear]` aggregate holding a linear field, so the
    resource cannot be laundered out of an untracked wrapper. Built on the
    existing move/borrow analysis; verified by three adversarial passes that
-   closed 14 compositional escape classes (each a regression test). **Status:
-   experimental, not yet fully sound** - a third pass still found a few open
-   classes (pattern-match-through-a-borrow, enum-variant shorthand init, generic
-   deref/result, match-guard fall-through, borrow-after-move). Full no-cloning
-   soundness needs an affine/borrow checker on MIR. Honest scope is in
-   `docs/LINEAR-TYPES.md`. *Also deferred to brick 1b: drop-without-consume
-   ("must use") enforcement and per-path branch tracking.*
+   closed 14 compositional escape classes (each a regression test). **v2.1.0
+   Update (2026-12-02):** Pillar 6 MIR-level Polonius CFG borrow/loan checking
+   and Austral linear ownership (`--strict-ownership`, `#435`) now enforce
+   single-consumption and region safety directly on MIR, alongside `N113`
+   Quantum 1,024-Qubit Stabilizer and 6D MPS simulation in
+   `universe/omniverse/`. See `docs/LINEAR-TYPES.md` and `STATUS.md`.
 2. **`~ Quantum` effect + gate intrinsics** - `qubit() -> Qubit`, `h(Qubit)`,
    `cnot(Qubit, Qubit)`, `measure(Qubit) -> i32`, expressed in MIR/stdlib, with
    measurement carrying the effect.
@@ -103,7 +102,7 @@ indexed assignment, arithmetic, the `~ Clock` effect).
    interop with the Python-dominated ecosystem.
 6. **Defer optimization / routing** to existing QIR/OpenQASM consumers.
 
-Steps 1–3 are language + runtime work we can do here; 4–5 reuse machinery that
+Steps 1-3 are language + runtime work we can do here; 4-5 reuse machinery that
 already exists in the compiler.
 
 ## Bottom line

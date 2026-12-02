@@ -1,128 +1,72 @@
-# BuildLang Architecture
+# BuildLang Architecture (v2.1.0, 2026-12-02)
 
-## Overview
+BuildLang (`buildc v2.1.0`) is a deterministic, capability-effect-typed systems, scientific compute, database, WebAssembly, GPU shader, and hardware RTL language. This document maps every active directory in the repository, distinguishes clearly between the Stage 0 host compiler and the Stage 1/2/3 self-hosted native compiler, and points to the automated verification suite for each subsystem.
 
-BuildLang -- "The Effects Language" -- has a working Rust-based compiler and a large body
-of aspirational self-hosted code. This document explains what each directory contains and
-what actually works today.
+## Repository Map
 
-## `compiler/` -- The Real Compiler (Rust)
+| Path | Language | Role and Current Verification Status |
+|---|---|---|
+| `compiler/` | Rust | **Stage 0 host compiler (`buildc v2.1.0`)**: full frontend, effect checker, Polonius + Austral linear ownership (`--strict-ownership`), MIR, V7 e-graph superoptimizer (`--emit-cert`, `verify-cert`), SMT contract prover (`verify`), 5-backend GPU Shader IR (`SPIR-V`, `WGSL`, `HLSL`, `GLSL`, `MSL`), WASM, Verilog RTL, `DETMATH` C99 backend, direct `x86_64-native` PE64/ELF64 emitter, `bql`, `bdf`, `fmt`, `lint`, `lsp`, `mcp`. Tested in `.github/workflows/ci.yml`. |
+| `universe/selfhost/` | BuildLang | **Stage 1 -> Stage 2 -> Stage 3 self-hosted compiler ladder**: `buildc_selfhost_quadarch.bld` (202 KB, 55,791 tokens) compiles itself to a byte-identical `326,979`-byte C99 fixed point (`sha256(stage2.c) == sha256(stage3.c)`) and directly emits standalone binaries for `x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, and `wasm` with zero C compiler or linker. Verified in `.github/workflows/independent-reproduction.yml`. |
+| `reproduce/` | BuildLang, C99, Rust | **Zero-trust independent reproduction suite (`N123`)**: side-by-side identical-algorithm benchmarks (PolyBench/C 4.2.1, CLBG, Costas, WAND vs stock SQLite3, 0-ULP DETMATH, TPC-H Q1/Q6 SQL for BuildDB vs SQLite3), Stage0->Stage1->Stage2->Stage3 self-host checks, 5-backend GPU Shader IR checks, and planted tamper controls, driven by pure BuildLang (`reproduce/verify_independent_claims.bld`) and `Dockerfile.reproduce`. |
+| `bdb/` | BuildLang | **BuildDB and BuildQL (`bdb/db.bld`, `qdb`)**: single-file SQL engine written in BuildLang with `4 KiB` FNV-1a page checksums, append-only WAL, sorted-array indexes, prepared C static library (`bdb/lib`), `314` SQL regression tests, `2,000/2,000` SQLite differential agreement, `10,000/10,000` seeded power-cut recovery, and TPC-H Q1/Q6 parity in `reproduce/tpch_sql/`. Verified in `.github/workflows/bdb.yml`. |
+| `stdlib/` | BuildLang | Core standard library plus `stdlib/domains/` (`N105` 7-domain 0-ULP library: lock-free systems, RNS-CRT linear algebra, PQC ML-KEM NTT, hybrid voxel/polygon rendering, audio DSP, symplectic physics, VSA/SDM ML). |
+| `port/` | BuildLang | Deterministic 12-language source transpiler (`C`, `C++`, `Rust`, `Python`, `TypeScript`, `JavaScript`, `Go`, `Zig`, `Lua`, `SQL`, `HLSL`/`GLSL`/`WGSL`, `Verilog`) with fail-closed diagnostics (`exit 2`). Verified in `.github/workflows/port.yml` and `port-universal.yml`. |
+| `typeset/` | BuildLang | BuildTeX typesetting and Knuth-Plass line-breaking engine (`buildlang.doc/v0`). Verified in `.github/workflows/ci.yml`. |
+| `universe/` | BuildLang | Build Universe libraries and `universe/omniverse/` certified domain kernels (including `N93`/`N95` `Debuild` lifter, `N97` GPU Ozaki-II RNS-CRT, `N100` Anti-Cheat Sentinel, `N104` `HyperSym-SDM`, `N106` Unified Shader IR and VM, `N112` Universal AST Bus, `N119` Sovereign SSA Forge, `N120`..`N122`). Verified in `.github/workflows/universe.yml`. |
+| `benchmarks/` | BuildLang, C, Rust, JS | `benchmarks/categorical_2026_12/` 15-category cross-language benchmark suite with pure-BuildLang runner `run_benchmarks.bld`. |
+| `tests/` | BuildLang | `tests/features/` (`0` open gaps in `GAPS.txt`), `tests/detmath/` (`0`-ULP IEEE-754 golden vectors), `tests/programs/`, `tests/proofkernel/`, and differential suites. |
+| `editors/` | TypeScript, JSON | VS Code extension (`editors/vscode/`) and TextMate grammar (`editors/tmLanguage/`) wired to `buildc lsp`. Verified in `.github/workflows/editors.yml`. |
+| `buildlang/` | BuildLang | Historical early-2026 aspirational design archive retained for provenance; superseded by `compiler/` and `universe/selfhost/`. |
 
-This is the working implementation. It compiles BuildLang source to C99, invokes a system
-C compiler (gcc/clang/MSVC), and produces native executables.
+## Compilation Pipelines
 
-**Pipeline:** Lexer -> Parser -> Type Checker -> MIR -> C Backend -> Executable
+### 1. Optimizing Host Pipeline (`buildc`, Default `--target c`)
 
-What works end-to-end:
-- Variables, functions, control flow (if/else, while, match)
-- Structs, enums, pattern matching, recursion
-- Algebraic effects (define, perform, handle) via setjmp/longjmp C runtime
-- 868-test CI-shaped local baseline as of 2026-06-15: 666 library tests,
-  10 doctest/auxiliary tests, 192 CLI tests, and 10 ignored tests, with
-  4 SPIR-V tests filtered in the documented command
-
-What exists with narrower maturity:
-- Rust, LLVM, WASM, SPIR-V, x86-64, and ARM64 backends are selectable through
-  `buildc build --target`, but remain specialized target lanes rather
-  than production targets.
-- HLSL and GLSL shader output are useful public adjuncts, with less release
-  weight than the C backend.
-- LSP server, code formatter, and package manager have CLI entry points
-  (`buildc lsp`, `buildc fmt`, `buildc pkg`), but LSP request dispatch is
-  still limited and the package manager has no live registry.
-
-Key paths:
-- `compiler/src/lexer/` -- tokenizer
-- `compiler/src/parser/` -- recursive descent + Pratt parsing
-- `compiler/src/types/` -- Hindley-Milner inference, effect tracking
-- `compiler/src/codegen/` -- MIR builder, C backend, native backends
-- `compiler/src/lsp/` -- language server
-- `compiler/src/fmt/` -- code formatter
-- `compiler/src/pkg/` -- package manager
-- `compiler/tests/` -- integration tests
-
-CLI today:
-```
-buildc lex <file>       # Tokenize and print tokens
-buildc parse <file>     # Parse and print AST
-buildc check <file>     # Type-check
-buildc build [path]     # Compile to C -> native executable
-buildc build --target <target>
-buildc run <file>       # Compile and run
-buildc test             # Legacy fixture runner; not the current release gate
-buildc fmt <file>       # Format source
-buildc pkg <subcommand> # Package manager surface
-buildc watch [path]     # Watch and recompile
-buildc lsp              # Start current LSP server loop
-buildc doctor           # Toolchain/backend readiness diagnostics
-buildc corpus verify    # Verify semantic corpus receipts and C stdout
-buildc policy ...       # Built-in check policy profiles
-buildc receipt verify   # Verify saved check receipts
-buildc repl             # Interactive REPL
-buildc version          # Print version
+```text
+.bld source
+  -> Lexer & Pratt Parser (compiler/src/lexer, parser)
+  -> Hindley-Milner Type, Unit & Capability-Effect Checker (compiler/src/types)
+  -> Polonius CFG + Austral Linear Ownership Gate (--strict-ownership)
+  -> Typed MIR & Drop Insertion (compiler/src/codegen/ir.rs)
+  -> V7 E-Graph Superoptimizer (--superopt, --emit-cert -> buildlang.superopt-cert/v1)
+  -> C99 DETMATH Emitter (-ffp-contract=off -fno-fast-math, --native-cpu)
+  -> System C Compiler (gcc / clang / MSVC) -> Native Executable / Static Library
 ```
 
-## `future/` -- Aspirational Self-Hosted Compiler
+### 2. Multi-Backend GPU, WebAssembly, Hardware RTL, and Direct Native Pipelines (`buildc --target`)
 
-**The self-hosted compiler in `future/` is a design document expressed as code. It
-represents the future vision but cannot be compiled by the current compiler.**
+- **5-Backend GPU Shader IR (`--target spirv|wgsl|hlsl|glsl|msl`):** Single `.bld` compute or fragment kernel compiles to all five GPU targets with `--emit-gpu-cert` (`buildlang.gpu-tv-cert/v1`), `spirv-val` Vulkan 1.0 validation, and cross-ABI layout verification (`std140`, `std430`, HLSL `cbuffer`, Metal packed).
+- **WebAssembly (`--target wasm` / `wat`):** Direct binary `.wasm` emission powering zero-JS-dependency interactive browser kernels.
+- **Ring -1 Verilog RTL (`--target verilog`):** Synchronous hardware RTL generation from deterministic `.bld` functions.
+- **Direct Native Executables (`--target x86_64-native`, `x86_64-windows`, `x86_64-linux`):** Direct PE32+ and ELF64 emission from `buildc` with no C compiler, assembler, or linker for the supported integer/control-flow subset.
 
-This directory contains 251,590 lines of `.bld` code: a complete self-hosted compiler,
-standard library, and test suite. None of it compiles or executes. The Rust compiler does
-not yet support the module system, import syntax, generics, or standard library that this
-code relies on.
+### 3. Self-Hosted Zero-C Pipeline (`universe/selfhost/buildc_selfhost_quadarch.bld`)
 
-Key paths:
-- `future/self-hosted-compiler/` -- self-hosted compiler (lexer, parser, AST, HIR, MIR,
-  codegen for x86_64/AArch64/WASM, driver, LSP, package manager, formatter, linter,
-  doc generator, test framework, build system)
-- `future/stdlib/` -- standard library (core, alloc, std -- modeled after Rust's stdlib)
-- `future/tests/` -- test suite for the self-hosted compiler
-- `future/release/` -- release packaging
+```text
+Stage 0 (buildc) -> builds Stage 1 (stage1_quadarch)
+Stage 1 -> compiles buildc_selfhost_quadarch.bld -> Stage 2 (stage2_quadarch.c -> stage2_quadarch)
+Stage 2 -> compiles buildc_selfhost_quadarch.bld -> Stage 3 (stage3_quadarch.c)
+Assert: sha256(stage2_quadarch.c) == sha256(stage3_quadarch.c)
 
-This code is valuable as a specification and roadmap. It defines what BuildLang's syntax,
-standard library, and tooling should look like when the language is capable of self-hosting.
+Stage 1 & Stage 2 -> emit 5 standalone binaries with 0 gcc, 0 rustc, 0 linker:
+  x64-pe (PE32+), x64-elf (ELF64), aarch64-elf (ARM64), rv64-elf (RISC-V 64), wasm (WASM 1.0)
+Assert: sha256(stage1_target) == sha256(stage2_target) for 5/5 targets + live host execution
+```
 
-## `buildlang/` -- Aspirational Self-Hosted Tree and Historical Release Materials
+## CLI Surface (`buildc v2.1.0`)
 
-What remains in this directory:
-- `examples/` -- aspirational example programs (effects demos, HTTP server,
-  CLI tool, concurrency)
-- `docs/` -- aspirational language guides, release docs, and API docs
-- `scripts/` -- installer
-- `website/` -- historical website mockup, not the current public status page
-- `STATUS.md`, `ASPIRATIONAL.md` -- status tracking
+```text
+buildc <file> [flags]           Compile (-O 0..3, --native-cpu, --superopt, --target, --emit-cert, --emit-gpu-cert)
+buildc run <file>               Compile and execute (--emit-receipt, --invariant)
+buildc check <file>             Type, effect, and safety checks (--strict-ownership, --sovereign-audit, --no-ub-arith, --constant-time, --max-stack-bytes)
+buildc verify <file>            SMT/SAT contract prover for requires/ensures laws
+buildc verify-cert <cert.json>  Independent fail-closed verifier for superopt-cert/v1 and gpu-tv-cert/v1
+buildc build-hash <file>        Multi-run deterministic build SHA-256 verification
+buildc build [path]             Package build (Build.toml, --emit staticlib, --emit header)
+buildc bql / bdf / mir          BuildDB/BuildQL program queries, canonical BDF, MIR JSON round-trip
+buildc receipt verify|chain     Re-execute and verify scientific/check receipts offline
+buildc test / fmt / lint / lsp / mcp / doctor / version
+```
 
-Treat this tree as future-facing source material unless a file explicitly says
-it is verified by the Rust compiler in `compiler/`.
-
-## `tests/` -- Legacy and Targeted Test Programs
-
-This directory contains legacy fixture programs, shader fixtures, cross-target
-artifacts, and focused examples. Some files still compile and run with the
-current Rust compiler, but the historical `buildc test` sweep is no longer a
-green release gate because older fixtures predate explicit capability
-annotations.
-
-The active release-shaped proof is the Cargo baseline in `README.md` and
-`STATUS.md`, plus semantic-corpus receipt verification. A live `buildc test`
-run on 2026-06-15 starts 137 legacy fixtures and stops at
-`tests/programs/04_if_else.bld` because that fixture lacks the now-required
-`Console` capability annotation.
-
-## `src/` -- Top-Level Source
-
-Contains additional BuildLang source files (lexer, parser, stdlib, VM) at the project
-root level. Like `buildlang/buildlang/`, these are aspirational and do not compile with
-the current compiler.
-
-## Line Counts
-
-| Directory | Lines | Language | Status |
-|---|---|---|---|
-| `compiler/src/` | 88,946 | Rust | Working core, partial tools |
-| `compiler/tests/` | 10,976 | Rust | Working CLI/integration tests |
-| `tests/programs/` | 153 `.bld` files | BuildLang | Legacy/current mixed fixtures |
-| `future/self-hosted-compiler/` | 217,961 | BuildLang | Aspirational |
-| `future/stdlib/` | 26,124 | BuildLang | Aspirational |
-| `future/tests/` | 7,505 | BuildLang | Aspirational |
+See [STATUS.md](STATUS.md), [compiler/src/codegen/backend/STATUS.md](compiler/src/codegen/backend/STATUS.md), and [reproduce/README.md](reproduce/README.md) for current verification receipts and exact backend coverage boundaries.

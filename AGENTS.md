@@ -35,19 +35,34 @@ These points apply to every session and every model working here.
   The Commons at `HarperZ9/cmmns`; the site at `HarperZ9/HarperZ9.github.io`.
 - **Look for what exists before building.** Search this repository and the siblings first.
 
-## Product Boundary
+## Product Boundary (v2.1.0, 2026-12-02)
 
-BuildLang is the public language/compiler anchor for the Build ecosystem.
-Treat it as a release-candidate product with several maturity layers:
+BuildLang is the public language and compiler anchor for the Build ecosystem.
+Treat its maturity layers accurately and honestly:
 
-- Primary: C backend, CLI, parser/typechecker/MIR pipeline, docs, examples, and
-  test programs.
-- Supported public adjuncts: HLSL/GLSL shader output, VS Code extension sources,
-  semantic corpus, language docs, and release packaging docs.
-- Experimental: Rust, LLVM, WASM, SPIR-V, x86-64, and ARM64 backends. These must
-  state their maturity plainly and fail loudly on unsupported MIR.
-- Aspirational: self-hosting and broader `buildlang/` release materials. Keep
-  them described as future or partial unless the compiler can build them.
+- Primary verified host execution: C99 backend (`--target c`, default), CLI,
+  parser/typechecker/MIR pipeline, Polonius CFG plus Austral linear ownership
+  (`--strict-ownership`, `#435`), certified V5/V7 e-graph superoptimizer
+  (`--emit-cert`, `verify-cert`), BuildDB/BuildQL (`bdb/db.bld`, `qdb`),
+  semantic corpus, and independent zero-trust CI reproduction (`reproduce/`,
+  `.github/workflows/independent-reproduction.yml`).
+- Certified 5-backend GPU, WebAssembly, and RTL outputs: `--target spirv`
+  (`spirv-val` Vulkan 1.0 verified plus `--emit-gpu-cert`), `--target wgsl`,
+  `--target hlsl`, `--target glsl`, `--target msl` (Apple Metal 3.1),
+  `--target wasm` (zero-dependency browser and V8 modules), and
+  `--target verilog` (synchronous Ring -1 RTL).
+- Verified self-hosted fixed-point compiler and zero-C native emitters:
+  `universe/selfhost/buildc_selfhost_quadarch.bld` (Stage0->Stage1->Stage2->Stage3
+  bit-identical C fixed point plus 5/5 Stage1==Stage2 zero-C emitters for
+  `x64-pe`, `x64-elf`, `aarch64-elf`, `rv64-elf`, and `wasm` with live host
+  execution verified in `reproduce/`). See `SELF_HOSTING_PROGRESS.md`.
+- Specialized compiler target lanes (`--target x86-64`, `x86_64-native`,
+  `arm64`, `riscv64`, `llvm`, `rust`): maintained direct-ISA and IR emitters
+  whose exact coverage and fail-closed boundaries are documented in
+  `compiler/src/codegen/backend/STATUS.md`.
+- Historical design draft: `buildlang/` holds the archived March 2026
+  self-hosted architecture draft; active self-hosting lives in
+  `universe/selfhost/`.
 
 Publishable surfaces:
 

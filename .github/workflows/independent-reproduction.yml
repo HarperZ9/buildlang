@@ -1,0 +1,117 @@
+name: Independent Zero-Trust Reproduction
+
+# Neutral GitHub-hosted runner verification of every public BuildLang v2.1.0 claim:
+#   - Standard PolyBench/C 4.2.1 (gemm, 2mm, jacobi_2d, fdtd_2d, cholesky)
+#   - Standard CLBG (nbody, spectral_norm, fannkuch, mandelbrot)
+#   - Costas array enumeration, WAND top-K vs stock SQLite3, 0-ULP DETMATH
+#   - Standard TPC-H Q1/Q6 + indexed point/range SQL (BuildDB/qdb vs stock SQLite3)
+#   - Stage0 -> Stage1 -> Stage2 -> Stage3 quadarch self-host fixed point + 5-target zero-C parity
+#   - 5-backend GPU Shader IR (SPIR-V, WGSL, GLSL, HLSL, MSL) + verify-cert + planted tamper controls
+#   - Cryptographically unforgeable GitHub OIDC build provenance attestation (actions/attest-build-provenance)
+# Runs 100% pure BuildLang 2.1.0 + stock upstream gcc, rustc, and libsqlite3 (zero Python).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Interleaved timed rounds per benchmark"
+        required: false
+        default: "5"
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: independent-reproduction-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  DXC_TAG: v1.9.2609
+  DXC_ASSET: linux_dxc_2026_09_28.x86_x64.tar.gz
+  DXC_SHA256: 96faadc7f5c282d2ffda49804beb4c3ee38127bc252b723234e3c5cdf7aa39a1
+  SPIRV_TOOLS_WIN_URL: https://conda.anaconda.org/conda-forge/win-64/spirv-tools-2026.4-h49e36cd_0.conda
+  SPIRV_TOOLS_WIN_SHA256: 1dc41c5196116e25c2da19288839462f4b6ded5013d39a5798631096632a7734
+  GLSLANG_WIN_URL: https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip
+  GLSLANG_WIN_SHA256: 82bf434e69b9bb4829de7e2b4bc2c5e7a7861e53d66cf75e5cc70f5f694a8d9b
+  DXC_WIN_URL: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip
+  DXC_WIN_SHA256: ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1
+
+jobs:
+  reproduce:
+    name: Neutral VM Verification (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: compiler
+
+      - name: Install stock gcc, libsqlite3, and shader validators (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libsqlite3-dev sqlite3
+          bash .github/install-shader-tools.sh
+
+      - name: Install shader validators (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash .github/install-shader-tools-windows.sh
+
+      - name: Build buildc from checked-out source
+        working-directory: compiler
+        run: cargo build --release --locked
+
+      - name: Run zero-trust independent verification suite (Pure BuildLang 2.1.0, 0 Python)
+        shell: bash
+        env:
+          REPRO_ROUNDS: ${{ inputs.rounds || '5' }}
+          REPRO_WORK: reproduce/out
+        run: bash reproduce/run_independent.sh
+
+      - name: Verify categorical 15-lane BuildLang harness compiles cleanly
+        shell: bash
+        run: |
+          BUILDC="compiler/target/release/buildc"
+          STDLIB_DIR="$PWD/stdlib"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            BUILDC="${BUILDC}.exe"
+            STDLIB_DIR="$(pwd -W)/stdlib"
+          fi
+          export BUILDLANG_STDLIB="$STDLIB_DIR"
+          "$BUILDC" check --strict-ownership benchmarks/categorical_2026_12/run_benchmarks.bld
+          "$BUILDC" lint benchmarks/categorical_2026_12/run_benchmarks.bld
+
+      - name: Upload signed JSON, TSV, and Markdown receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-reproduction-receipt-${{ matrix.os }}
+          path: |
+            reproduce/out/reproduce_receipt.json
+            reproduce/out/reproduce_receipt.tsv
+            reproduce/out/reproduce_summary.md
+          retention-days: 90
+
+      - name: Attest benchmark receipt provenance via GitHub OIDC
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            reproduce/out/reproduce_receipt.json
+            reproduce/out/reproduce_receipt.tsv
+            reproduce/out/reproduce_summary.md

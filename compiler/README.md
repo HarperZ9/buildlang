@@ -19,22 +19,26 @@
 **The Effects Language** - a Rust-built compiler for typed effects, systems
 experiments, and shader-oriented code generation.
 
-BuildLang compiles `.bld` source files to **C** as the primary verified
-execution path, emits **HLSL** and **GLSL** for shader work, and keeps SPIR-V,
-LLVM IR, WebAssembly, Rust source, x86-64, and ARM64 backends labeled as
-specialized target surfaces.
+BuildLang compiles `.bld` source files through the Stage-0 Rust compiler
+(`buildc v2.1.0`) to **C99** as the primary verified host execution path,
+emits certified **5-backend GPU shaders** (`SPIR-V` validated by `spirv-val`,
+`WGSL`, `HLSL`, `GLSL`, and `Apple Metal MSL 3.1`), **WebAssembly** (`.wasm`),
+and **synchronous Verilog RTL** (`.v`), and ships direct ISA/IR emitters
+(`x86-64`, `x86_64-native`, `arm64`, `riscv64`, `llvm`, `rust`) alongside the
+self-hosted Stage-2/Stage-3 fixed-point compiler in `universe/selfhost/`.
 
 **Landing page:** [harperz9.github.io/buildlang](https://harperz9.github.io/buildlang/)
 
-## Current status
+## Current status (v2.1.0, 2026-12-02)
 
-- **Release:** BuildLang 2.1.0; compiler binary `buildc`; built with Rust (edition 2021). C is the production-grade verified backend; HLSL and GLSL ship for shader work; SPIR-V, LLVM IR, WebAssembly, Rust, x86-64, and ARM64 stay labeled experimental.
-- **Type system:** Hindley-Milner inference with typed algebraic effects, plus Polonius CFG plus Austral linear ownership (`#[linear]`, `--strict-ownership`) toward **no-cloning**: a `#[linear]` struct/enum value should be moved/consumed at most once (the foundation shared by quantum qubits, on-chain no-double-spend, and resource handles). It conservatively rejects a large, regression-tested set of compositional escapes, but it is **not yet fully sound** (a few known-open classes remain; full soundness needs an affine/borrow checker on MIR). Borrows do not consume; ordinary types keep copy-like reuse. Honest scope, what's enforced, and what's open: [docs/LINEAR-TYPES.md](docs/LINEAR-TYPES.md); also `examples/linear/`, [CHANGELOG.md](CHANGELOG.md), `docs/QUANTUM-HOST.md`.
-- **Operator surface:** the `buildc` CLI exposes `lex`, `parse`, `check` (with `--receipt` / `--policy`), `build`, `run`, `test`, `repl`, `fmt`, `pkg`, `watch`, `doctor`, `corpus`, `policy`, `receipt`, and an `lsp` subcommand that starts a bundled LSP server (completion, hover, diagnostics, go-to-definition, semantic tokens). The CLI and the LSP server are the two integration surfaces; accountability receipts (`buildlang-receipt-verification/v1`) carry SHA-256 source digests for re-checkable codegen.
-- **Accountable scientific compute:** a second receipt family (`buildlang-scientific-runtime-receipt/v1`) seals a re-checkable proof that a numeric kernel's output series satisfies a stated invariant, verified by RE-RUNNING the program. Seven invariants ship (energy-monotone, conservation, bounded, energy-identity, relation, conserved-band, non-negative), each with a paired negative-fixture kernel, spanning physical simulation, cross-column relations, and algorithmic complexity bounds; `buildc receipt export` emits witnessed measurement rows. Honest scope: it witnesses the observed series, not the model or any physical law. See [Accountable scientific compute](#accountable-scientific-compute) and [docs/SCIENTIFIC-RECEIPT.md](docs/SCIENTIFIC-RECEIPT.md).
-- **Umbrella:** part of the Build ecosystem alongside Build Universe (`universe/`), the Build suite (`suite/`) and the editor support (`editors/`), all in this repository; standalone and not dependent on any single host.
+- **Release:** BuildLang `2.1.0`; compiler binary `buildc`; Stage-0 host crate built with Rust (edition 2021). C99 (`--target c`) is the primary production host backend; all five GPU targets (`spirv`, `wgsl`, `hlsl`, `glsl`, `msl`), `wasm`, and `verilog` are verified emitters; direct ISA/IR targets (`x86-64`, `x86_64-native`, `arm64`, `riscv64`, `llvm`, `rust`) have exact scope and fail-closed boundaries tracked in `compiler/src/codegen/backend/STATUS.md`.
+- **Type system:** Hindley-Milner inference with typed algebraic effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), plus Pillar 6 MIR-level Polonius CFG borrow/loan checking and Austral linear resource ownership (`#[linear]`, `--strict-ownership`, `#435`) enforcing single-consumption and region safety at compile time alongside Pillar 5 integer UB freedom (`--no-ub-arith`, `#420`). Full details: [docs/LINEAR-TYPES.md](../docs/LINEAR-TYPES.md), `examples/linear/`, and [STATUS.md](../STATUS.md).
+- **Independent zero-trust verification:** Standard PolyBench/C 4.2.1, CLBG, TPC-H SQL, Stage0->Stage1->Stage2->Stage3 self-host fixed point, 5-backend GPU shaders, and `verify-cert` run on neutral GitHub-hosted runners in `.github/workflows/independent-reproduction.yml` and `reproduce/`.
+- **Operator surface:** the `buildc` CLI exposes `lex`, `parse`, `check` (with `--receipt`, `--policy`, `--sovereign-audit`, `--strict-ownership`, `--no-ub-arith`), `verify`, `verify-cert`, `build-hash`, `tv`, `bql`, `bdf`, `mir`, `build`, `run`, `bench`, `test`, `repl`, `fmt`, `lint`, `pkg`, `watch`, `doctor`, `corpus`, `policy`, `receipt`, `lsp`, and `mcp`.
+- **Accountable scientific compute:** `buildlang-scientific-runtime-receipt/v1` seals a re-checkable proof that a numeric kernel's output series satisfies stated invariants (`energy-monotone`, `conservation`, `bounded`, `energy-identity`, `relation`, `conserved-band`, `non-negative`, `cross_backend_columns_agree`), verified by re-running the program (`docs/SCIENTIFIC-RECEIPT.md`).
+- **Umbrella:** part of the Build ecosystem alongside Build Universe (`universe/`), the Build suite (`suite/`), BuildDB (`bdb/`), and editor support (`editors/`), all in this repository.
 - **Repository naming:** public product names are BuildLang, `buildc`, and `.bld`; the crate is [`buildlang`](https://crates.io/crates/buildlang) on crates.io and the repo is [`HarperZ9/buildlang`](https://github.com/HarperZ9/buildlang) on GitHub. The former `quantalang` crate is deprecated and points here.
-- **Housekeeping:** ground-truth release evidence lives in `STATUS.md`; [CHANGELOG.md](CHANGELOG.md) tracks the current presentation pass under Unreleased.
+- **Ground truth:** current verified status lives in [`STATUS.md`](../STATUS.md), [`SELF_HOSTING_PROGRESS.md`](../SELF_HOSTING_PROGRESS.md), and [`reproduce/LATEST_VERIFIED_RESULTS.md`](../reproduce/LATEST_VERIFIED_RESULTS.md).
 
 ## Install
 
