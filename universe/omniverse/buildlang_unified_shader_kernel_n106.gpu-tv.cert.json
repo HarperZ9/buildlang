@@ -1,0 +1,175 @@
+{
+  "schema": "buildlang.gpu-tv-cert/v1",
+  "target": "spirv",
+  "subgroup_intrinsic": "OpGroupNonUniformFAdd",
+  "superopt_cert": {
+    "schema": "buildlang.superopt-cert/v1",
+    "target": "spirv",
+    "mir_before_sha256": "40a8ccac8b2b81f109c8f50674fcbce7bd855e18e7f84e9edcd3afa048983b1e",
+    "mir_after_sha256": "2d055b3d5d134a96ba350a5d067612e92147b01382facee97bb04c85f049d252",
+    "functions_visited": 2,
+    "rewrites_applied": 2,
+    "total_cost_before": 12,
+    "total_cost_after": 3,
+    "verified": true,
+    "steps": [
+      {
+        "function": "unified_fma_reduce",
+        "block_id": 1,
+        "stmt_index": 3,
+        "dest_local": 17,
+        "rule": "R18_FMA_CONTRACT",
+        "before": {
+          "BinOp": {
+            "op": "Add",
+            "left": {
+              "BinOp": {
+                "op": "Mul",
+                "left": {
+                  "Local": 1
+                },
+                "right": {
+                  "Local": 14
+                }
+              }
+            },
+            "right": {
+              "Local": 16
+            }
+          }
+        },
+        "after": {
+          "Call": {
+            "func": "fma",
+            "args": [
+              {
+                "Local": 1
+              },
+              {
+                "Local": 14
+              },
+              {
+                "Local": 16
+              }
+            ],
+            "ret_ty": {
+              "Float": "F32"
+            }
+          }
+        },
+        "cost_before": 4,
+        "cost_after": 2,
+        "error_witness": {
+          "kind": "bounded_ulp",
+          "max_ulps": 1
+        }
+      },
+      {
+        "function": "unified_fma_reduce",
+        "block_id": 9,
+        "stmt_index": 1,
+        "dest_local": 27,
+        "rule": "R24_UINT_DIV_POW2_SHR",
+        "before": {
+          "BinOp": {
+            "op": "Div",
+            "left": {
+              "Local": 19
+            },
+            "right": {
+              "Uint": [
+                2,
+                {
+                  "Int": [
+                    "I32",
+                    false
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "after": {
+          "BinOp": {
+            "op": "Shr",
+            "left": {
+              "Local": 19
+            },
+            "right": {
+              "Uint": [
+                1,
+                {
+                  "Int": [
+                    "I32",
+                    false
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "cost_before": 8,
+        "cost_after": 1,
+        "error_witness": {
+          "kind": "bit_exact"
+        }
+      }
+    ],
+    "cert_sha256": "2eb86351d07123c67cdeaa69b288051b06b8b822ad6c83cbfc499bc9d4ae79f4"
+  },
+  "polyhedral_schedules": [
+    {
+      "function": "unified_fma_reduce",
+      "dimensions": 1,
+      "hyperplanes": [
+        [
+          1
+        ]
+      ],
+      "tile_sizes": [
+        64
+      ],
+      "sram_bank_stride": [
+        65
+      ],
+      "parallel_axes": [
+        true
+      ],
+      "dependences": [],
+      "cooperative_tile": {
+        "api_surface": "spv_khr_cooperative_matrix",
+        "tile_m": 16,
+        "tile_n": 16,
+        "tile_k": 16,
+        "legal_subgroup_widths": [
+          16,
+          32,
+          64
+        ],
+        "microscaling_block_size": 16,
+        "shared_mem_bytes": 2176,
+        "reduced_concurrency_verified": true
+      }
+    }
+  ],
+  "subgroup_plan": {
+    "mode": {
+      "kind": "strict_bit_exact",
+      "scale_shift": 16,
+      "fixed_block_size": 256
+    },
+    "reduction_op": "sum",
+    "intrinsic": "OpGroupNonUniformFAdd",
+    "uniformity_verified": true,
+    "widths_verified": [
+      16,
+      32,
+      64
+    ],
+    "width_invariance_sha256": "713d66653fd78c183a24bac80c5f419036d6b45569cc2f467d4d6af203d76684",
+    "max_cross_width_abs_diff": 0.0
+  },
+  "shader_sha256": "dadaeb603ecd37144f233bab8638c389f334a5440ed289c2c476b95edba88089",
+  "verified": true,
+  "cert_sha256": "f024011a21011df35c5f597141e56e82f54654fe089f3bbab1900470c3bde1c9"
+}
