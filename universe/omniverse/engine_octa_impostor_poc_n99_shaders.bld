@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N99: 8-Strip Silhouette-Fitted Octahedral Impostor & Frustum Culling GPU Shaders (BuildLang 2.0.0).
+// Emits validated Vulkan 1.0 SPIR-V and HLSL/GLSL compute shaders for:
+//   1. cs_octa_8strip_merge_verts: GPU-resident 3-view 8-strip silhouette merger reading 2x u32 (8 B/view)
+//      and computing merged left/right edges + active pixel area with zero CPU geometry rebuild.
+//   2. cs_frustum_aabb_cull: Parallel Q16.16 6-plane frustum-vs-AABB p-vertex visibility culling.
+// Zero em-dashes.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn cs_octa_8strip_merge_verts(
+    n_instances: u32,
+    view_v0: &[u32],
+    view_v1: &[u32],
+    view_v2: &[u32],
+    atlas_lo: &[u32],
+    atlas_hi: &[u32],
+    out_lo: &mut [u32],
+    out_hi: &mut [u32],
+    out_active_px: &mut [u32]
+) ~ Gpu {
+    let idx = gl_GlobalInvocationID.x;
+    if idx < n_instances {
+        let i0 = view_v0[idx];
+        let i1 = view_v1[idx];
+        let i2 = view_v2[idx];
+
+        let lo0 = atlas_lo[i0];
+        let hi0 = atlas_hi[i0];
+        let lo1 = atlas_lo[i1];
+        let hi1 = atlas_hi[i1];
+        let lo2 = atlas_lo[i2];
+        let hi2 = atlas_hi[i2];
+
+        let mut m_lo: u32 = 0;
+        let mut m_hi: u32 = 0;
+        let mut active_px: u32 = 0;
+        let mut s: u32 = 0;
+
+        while s < 8 {
+            let mut b0: u32 = 0;
+            let mut b1: u32 = 0;
+            let mut b2: u32 = 0;
+            if s < 4 {
+                let sh = s.wrapping_mul(8);
+                b0 = (lo0 >> sh) & 255;
+                b1 = (lo1 >> sh) & 255;
+                b2 = (lo2 >> sh) & 255;
+            } else {
+                let sh = (s.wrapping_sub(4)).wrapping_mul(8);
+                b0 = (hi0 >> sh) & 255;
+                b1 = (hi1 >> sh) & 255;
+                b2 = (hi2 >> sh) & 255;
+            }
+
+            let l0 = b0 & 15;
+            let r0 = (b0 >> 4) & 15;
+            let l1 = b1 & 15;
+            let r1 = (b1 >> 4) & 15;
+            let l2 = b2 & 15;
+            let r2 = (b2 >> 4) & 15;
+
+            let mut ml: u32 = 15;
+            let mut mr: u32 = 0;
+            let mut nonempty: u32 = 0;
+
+            if l0 <= r0 {
+                if l0 < ml { ml = l0; }
+                if r0 > mr { mr = r0; }
+                nonempty = 1;
+            }
+            if l1 <= r1 {
+                if l1 < ml { ml = l1; }
+                if r1 > mr { mr = r1; }
+                nonempty = 1;
+            }
+            if l2 <= r2 {
+                if l2 < ml { ml = l2; }
+                if r2 > mr { mr = r2; }
+                nonempty = 1;
+            }
+
+            let mut mb: u32 = 15;
+            if nonempty != 0 {
+                mb = (ml & 15) | ((mr & 15) << 4);
+                let width_q = (mr.wrapping_sub(ml)).wrapping_add(1);
+                active_px = active_px.wrapping_add(width_q.wrapping_mul(32));
+            }
+
+            if s < 4 {
+                m_lo = m_lo | (mb << (s.wrapping_mul(8)));
+            } else {
+                m_hi = m_hi | (mb << ((s.wrapping_sub(4)).wrapping_mul(8)));
+            }
+            s = s.wrapping_add(1);
+        }
+
+        out_lo[idx] = m_lo;
+        out_hi[idx] = m_hi;
+        out_active_px[idx] = active_px;
+    }
+}
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn cs_frustum_aabb_cull(
+    n_boxes: u32,
+    planes_nx: &[f32],
+    planes_ny: &[f32],
+    planes_nz: &[f32],
+    planes_d: &[f32],
+    box_minx: &[f32],
+    box_miny: &[f32],
+    box_minz: &[f32],
+    box_maxx: &[f32],
+    box_maxy: &[f32],
+    box_maxz: &[f32],
+    out_vis: &mut [u32]
+) ~ Gpu {
+    let idx = gl_GlobalInvocationID.x;
+    if idx < n_boxes {
+        let minx = box_minx[idx];
+        let miny = box_miny[idx];
+        let minz = box_minz[idx];
+        let maxx = box_maxx[idx];
+        let maxy = box_maxy[idx];
+        let maxz = box_maxz[idx];
+
+        let mut vis: u32 = 1;
+        let mut p: u32 = 0;
+        while p < 6 {
+            let nx = planes_nx[p];
+            let ny = planes_ny[p];
+            let nz = planes_nz[p];
+            let d = planes_d[p];
+
+            let mut px = minx;
+            if nx >= 0.0 { px = maxx; }
+            let mut py = miny;
+            if ny >= 0.0 { py = maxy; }
+            let mut pz = minz;
+            if nz >= 0.0 { pz = maxz; }
+
+            let dot = nx * px + ny * py + nz * pz + d;
+            if dot < 0.0 {
+                vis = 0;
+            }
+            p = p.wrapping_add(1);
+        }
+        out_vis[idx] = vis;
+    }
+}
