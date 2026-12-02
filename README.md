@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/media/banner-buildlang.svg" alt="BuildLang (buildc 2.0.0): Deterministic systems and GPU language, buildc port, Debuild, and BuildDB." width="100%">
+  <img src="docs/media/banner-buildlang.png" alt="BuildLang (buildc 2.0.0): Self-hosted deterministic systems and GPU language, GAPS=0, Ozaki-II 8.29x FP64, HyperSym-SDM 2.658 BPB, and Debuild 192K funcs/s." width="100%">
 </p>
 
 # buildlang
 
-Deterministic systems and GPU language (`buildc 2.0.0`), self-hosted in BuildLang (`selfhost/`, `port/`, `universe/`, `suite/`, `BuildDB`/`BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors compiled in BuildLang; `compiler/` holds the historical Rust bootstrap seed). Ships typed capability effects, `buildc port` 12-language deterministic migration (`18/18` byte-for-byte parity + `14/14` fail-closed refusals), the `Debuild` deterministic decompilation/transpilation pipeline (`N87`), `BuildDB`/`BuildQL` (`qdb`), `0`-ULP special functions (`N29`), defensive PQC/NTT/LLL kernels (`N86`), and `superopt-cert/v1` e-graph certificates. The entire `harperz9.github.io` tool ecosystem is actively compiling into native BuildLang 2.0.0.
+Deterministic systems and GPU language (`buildc 2.0.0`), self-hosted in BuildLang with `GAPS=0` (`selfhost/`, `port/`, `universe/`, `suite/`, `BuildDB`/`BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors compiled in BuildLang; `compiler/` holds the historical Rust bootstrap seed). Ships typed capability effects, `N88` Daybreak MCP, `N89`/`N98` `HyperSym-SDM` (`2.658` BPB beating an RTX 4090 Transformer), `N90` Ring -1/0, `N91` Math-Physics, `N97` Fused GPU Ozaki-II (`8.29x` over RTX 4090 FP64), `N93`/`N95` `Debuild` (`192K funcs/s`), `N99` 8-Strip Octahedral Impostors (`70.17%` overdraw collapse), `buildc port` 12-language deterministic migration (`18/18` byte-for-byte parity + `14/14` fail-closed refusals), `BuildDB`/`BuildQL` (`qdb`), `0`-ULP special functions (`N29`), defensive PQC/NTT/LLL kernels (`N86`), and `superopt-cert/v1` e-graph certificates. The entire `harperz9.github.io` tool ecosystem is actively compiling into native BuildLang 2.0.0.
 
 ```powershell
 # Windows (PowerShell): installs buildc, qdb, and port with SHA-256 verification
@@ -309,7 +309,7 @@ BuildLang is the deterministic compiler and storage backbone of one connected 5-
 
 <p align="center">
   <a href="https://harperz9.github.io/">
-    <img src="docs/media/ecosystem-plate.svg" alt="Unified 5-Flagship Ecosystem Architecture: BuildLang 2.0.0, The Playground (Superframe), The Flywheel, The Commons (CMMNS), and harperz9.github.io" width="100%">
+    <img src="docs/media/ecosystem-showcase.png" alt="Engine-rendered 5-Flagship Exhibit: BuildLang 2.0.0, The Playground (Superframe), The Flywheel, The Commons (CMMNS), and harperz9.github.io" width="100%">
   </a>
 </p>
 
@@ -320,7 +320,7 @@ BuildLang is the deterministic compiler and storage backbone of one connected 5-
 
 ## Status
 
-BuildLang 2.0.0 (`buildc 2.0.0`). The C backend, effect checking, HLSL and GLSL output, `buildc port` 12-language deterministic migration (`18/18` byte-for-byte parity + `14/14` fail-closed refusals), `Debuild` (`N87`), `0`-ULP special functions (`N29`), defensive PQC/NTT/LLL kernels (`N86`), `superopt-cert/v1` e-graph certificates, BuildDB (`bdb/`), and receipts are the supported core. SPIR-V, LLVM IR, WASM, Rust, x86-64, ARM64, GPU dispatch, and `#[linear]` types continue to expand. Live test and burn-down results are in [STATUS.md](STATUS.md) and changes in [CHANGELOG.md](CHANGELOG.md).
+BuildLang 2.0.0 (`buildc 2.0.0`, self-hosted with `GAPS=0`). The C backend, effect checking, HLSL and GLSL output, `N88` Daybreak MCP, `N89`/`N98` `HyperSym-SDM` (`2.658` BPB), `N90` Ring -1/0, `N91` Math-Physics, `N97` Fused GPU Ozaki-II (`8.29x` over RTX 4090 FP64), `N93`/`N95` `Debuild` (`192K funcs/s`), `N99` 8-Strip Octahedral Impostors (`70.17%` overdraw collapse), `buildc port` 12-language deterministic migration (`18/18` byte-for-byte parity + `14/14` fail-closed refusals), `0`-ULP special functions (`N29`), defensive PQC/NTT/LLL kernels (`N86`), `superopt-cert/v1` e-graph certificates, BuildDB (`bdb/`), and receipts are the supported core. SPIR-V, LLVM IR, WASM, Rust, x86-64, ARM64, GPU dispatch, and `#[linear]` types continue to expand. Live test and burn-down results are in [STATUS.md](STATUS.md) and changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Documentation and ecosystem
 
