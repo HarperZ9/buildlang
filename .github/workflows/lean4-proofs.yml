@@ -1,0 +1,103 @@
+name: Lean 4 Formal Proofs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "proofs/**"
+      - "docs/SUPEROPT_CERT_SPEC.md"
+      - ".github/workflows/lean4-proofs.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "proofs/**"
+      - "docs/SUPEROPT_CERT_SPEC.md"
+      - ".github/workflows/lean4-proofs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: lean4-proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean4-trust-zero:
+    name: Lean 4.36.0 Machine-Checked Proofs (--trust=0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4.36.0 via elan
+        run: |
+          set -euo pipefail
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Fail-closed audit rejecting sorry and custom axiom declarations
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/lean-tamper-test
+          printf 'theorem bad : 1 = 2 := by sorry\n' > /tmp/lean-tamper-test/Bad.lean
+          if ! grep -Eq '(^|[^A-Za-z0-9_])(sorry|axiom)([^A-Za-z0-9_]|$)' /tmp/lean-tamper-test/Bad.lean; then
+            echo "FATAL: planted sorry control was not detected"
+            exit 1
+          fi
+          rm -rf /tmp/lean-tamper-test
+
+          for f in proofs/lean4/BuildLang/SuperoptSoundness.lean \
+                   proofs/lean4/BuildOS/MicrokernelRefinement.lean \
+                   proofs/lean4/Sciences/MathPhysicsSuite.lean \
+                   proofs/lean4/Security/PostQuantumHotShield.lean; do
+            stripped="$(sed 's/--.*$//' "$f")"
+            if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(sorry|admit|axiom)([^A-Za-z0-9_]|$)'; then
+              echo "FATAL: forbidden sorry/admit/axiom token found in $f"
+              exit 1
+            fi
+          done
+          echo "PASS: 0 sorry, 0 admit, 0 custom axiom across all Lean 4 proof modules."
+
+      - name: Machine-check all Lean 4 proof modules at --trust=0
+        run: |
+          set -euo pipefail
+          mkdir -p proofs/out
+          lean --trust=0 proofs/lean4/BuildLang/SuperoptSoundness.lean
+          lean --trust=0 proofs/lean4/BuildOS/MicrokernelRefinement.lean
+          lean --trust=0 proofs/lean4/Sciences/MathPhysicsSuite.lean
+          lean --trust=0 proofs/lean4/Security/PostQuantumHotShield.lean
+
+          sha256sum \
+            proofs/lean4/BuildLang/SuperoptSoundness.lean \
+            proofs/lean4/BuildOS/MicrokernelRefinement.lean \
+            proofs/lean4/Sciences/MathPhysicsSuite.lean \
+            proofs/lean4/Security/PostQuantumHotShield.lean > proofs/out/lean4_proof_hashes.sha256
+
+          {
+            echo "## Lean 4.36.0 Zero-Trust Kernel Verification (--trust=0)"
+            echo ""
+            echo "- Toolchain: \`$(lean --version)\`"
+            echo "- Forbidden token check (\`sorry\`, \`admit\`, \`axiom\`): **PASS (0 found, planted control rejected)**"
+            echo ""
+            echo "| Proof Module | Domain | Machine-Checked Verdict | SHA-256 |"
+            echo "|---|---|---|---|"
+            while read -r hash file; do
+              echo "| \`$file\` | Formal Verification | **PASS (\`lean --trust=0\`, exit 0)** | \`${hash:0:16}...\` |"
+            done < proofs/out/lean4_proof_hashes.sha256
+          } | tee proofs/out/lean4_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified Lean 4 proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean4-proof-receipts
+          path: proofs/out/
+
+      - name: Attest Lean 4 proof digests with GitHub OIDC
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "proofs/out/lean4_proof_hashes.sha256"

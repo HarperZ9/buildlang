@@ -1,0 +1,876 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "9c77b998f81179c2e367e876bb3f133d1085dfb622b845acb72436e7749ab3e6",
+  "mir_after_sha256": "63d580b092eeb60794ff0559a8bd8a844bb8c1b1892bb53b0973b3682c096cc0",
+  "functions_visited": 35,
+  "rewrites_applied": 19,
+  "total_cost_before": 51,
+  "total_cost_after": 1,
+  "verified": true,
+  "steps": [
+    {
+      "function": "fnv1a_u64",
+      "block_id": 0,
+      "stmt_index": 37,
+      "dest_local": 33,
+      "rule": "R39_UINT_SHIFT_MASK_SIMPLIFY",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "BinOp": {
+              "op": "Shr",
+              "left": {
+                "Local": 1
+              },
+              "right": {
+                "Uint": [
+                  56,
+                  {
+                    "Int": [
+                      "I64",
+                      false
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Uint": [
+              255,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shr",
+          "left": {
+            "Local": 1
+          },
+          "right": {
+            "Uint": [
+              56,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ct_select_i64",
+      "block_id": 0,
+      "stmt_index": 1,
+      "dest_local": 5,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          -1,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "intt16_mlkem",
+      "block_id": 1,
+      "stmt_index": 1,
+      "dest_local": 5,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Int": [
+              3329,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          3327,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "intt16_mlkem",
+      "block_id": 2,
+      "stmt_index": 4,
+      "dest_local": 11,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Int": [
+              3329,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          3327,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "intt16_mlkem",
+      "block_id": 3,
+      "stmt_index": 1,
+      "dest_local": 14,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Int": [
+              3329,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          3327,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_pqc_and_hotshield_suite",
+      "block_id": 18,
+      "stmt_index": 2,
+      "dest_local": 49,
+      "rule": "R6_INT_MUL_ONE",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 46
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Local": 46
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_pqc_and_hotshield_suite",
+      "block_id": 19,
+      "stmt_index": 1,
+      "dest_local": 55,
+      "rule": "R6_INT_MUL_ONE",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 46
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Local": 46
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_pqc_and_hotshield_suite",
+      "block_id": 40,
+      "stmt_index": 2,
+      "dest_local": 143,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "Int": [
+              7,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              3,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          3,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1291_classical_ecdsa_only_rejected",
+      "block_id": 0,
+      "stmt_index": 1,
+      "dest_local": 2,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Eq",
+          "left": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1292_tampered_mlkem_ciphertext",
+      "block_id": 0,
+      "stmt_index": 2,
+      "dest_local": 3,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ne",
+          "left": {
+            "Uint": [
+              9911223344556677,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              9911223344556678,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1293_secret_branch_timing_leak",
+      "block_id": 0,
+      "stmt_index": 1,
+      "dest_local": 2,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ne",
+          "left": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1294_secret_cache_table_index",
+      "block_id": 0,
+      "stmt_index": 1,
+      "dest_local": 2,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ne",
+          "left": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1295_mldsa_norm_bound_forgery",
+      "block_id": 0,
+      "stmt_index": 2,
+      "dest_local": 3,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ge",
+          "left": {
+            "Int": [
+              131000,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              130994,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1296_hotshield_privilege_escalation",
+      "block_id": 0,
+      "stmt_index": 2,
+      "dest_local": 3,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "Int": [
+              3,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              11,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          3,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1296_hotshield_privilege_escalation",
+      "block_id": 0,
+      "stmt_index": 4,
+      "dest_local": 5,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "Int": [
+              3,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              8,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Int": [
+          0,
+          {
+            "Int": [
+              "I64",
+              true
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1296_hotshield_privilege_escalation",
+      "block_id": 0,
+      "stmt_index": 5,
+      "dest_local": 6,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Eq",
+          "left": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1297_zdr_canary_token_exfil",
+      "block_id": 0,
+      "stmt_index": 1,
+      "dest_local": 2,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ne",
+          "left": {
+            "Uint": [
+              18446744073709551557,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              0,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1298_unattested_cloud_tee_quote",
+      "block_id": 0,
+      "stmt_index": 0,
+      "dest_local": 1,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Eq",
+          "left": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "ctrl_1298_unattested_cloud_tee_quote",
+      "block_id": 1,
+      "stmt_index": 0,
+      "dest_local": 3,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Eq",
+          "left": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Bool": true
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "016b3af2e4025ed8f8aa677fe63417005655efcaf1770c1ca97fcc379696b679"
+}
