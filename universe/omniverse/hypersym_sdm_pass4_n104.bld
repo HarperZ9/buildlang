@@ -1,0 +1,1791 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N104: HyperSym-SDM Pass 4: 10+ MB Multi-Domain Scaling, Cache-Aligned Flat Arena,
+//       4-Stream Batched Evaluation, 4096-Byte Causal Skip-Context Cache,
+//       and Pure-Integer Q16 Top-K / Nucleus (top-p) Sampling + 64-Byte Sliding-Window
+//       Repetition Penalty (BuildLang 2.0.0).
+//
+// Pure integer / bit-packed non-GPT home-trainable comprehension engine:
+//   - ZERO FP multiply, ZERO transformer attention, ZERO hardcoded concepts, ZERO VRAM.
+//   - Stage 1: Unsupervised MDL Symbolic Extractor + E-Graph Rule Induction + O(1) LUT.
+//   - Stage 2: 10+ MB Cache-Aligned Flat Arena Order-1..12 Adaptive MDL Context-Tree / PPM-D
+//              (interleaved 16-byte key/meta slots, 26-bit edge pool up to 67.1M edges,
+//              lazy suffix-promotion pruning) + Bit-Sliced SWAR Kanerva SDM (256 hard locs)
+//              + O(1) Causal Long-Range Skip-Context Cache (4096-byte window).
+//   - Stage 3: Zero-Allocation 4-Stream Lockstep Multi-Stream Q16 PPM-D / Modified Kneser-Ney
+//              Held-Out Evaluator + Pure-Integer Q16 Top-K / Nucleus (top-p) Sampler with
+//              64-Byte Sliding-Window Repetition Penalty (deterministic xorshift64* PRNG).
+//   - Stage 4: Anti-Cheat / Zero-Hardcode Fail-Closed Gate (6/6 planted controls -1041..-1046):
+//       -1041 hardcoded concept table injection, -1042 train/test split leakage,
+//       -1043 exact probability normalization / non-degeneracy,
+//       -1044 repetition-penalty monotonicity, -1045 bounded RAM / termination / SDM health,
+//       -1046 deterministic seed replay verification.
+// Zero external dependencies. Zero em-dashes. Zero local paths.
+
+struct Hv256 {
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+}
+
+struct MdlRule {
+    sym_id: i64,
+    lhs: i64,
+    rhs: i64,
+    freq: i64,
+    mdl_gain_bits: i64,
+    first_byte: i64,
+    last_byte: i64,
+    eclass_id: i64,
+}
+
+struct GuardConfig {
+    hardcoded_concepts: i64,
+    max_mdl_iters: i64,
+    axioms_verified: i64,
+    sdm_sat_cap: i64,
+    max_ctx_order: i64,
+    max_ram_mb: i64,
+}
+
+struct SampleConfig {
+    mode: i64,
+    top_k: usize,
+    top_p_q16: i64,
+    rep_pen_q16: i64,
+    horizon: usize,
+    seed: u64,
+}
+
+struct EvalMetrics {
+    rc: i64,
+    test_bytes: i64,
+    bpb_milli: i64,
+    top1_hits: i64,
+    top5_hits: i64,
+    motifs_found: i64,
+    egraph_rules: i64,
+    sdm_active_locs: i64,
+    ctx_nodes: i64,
+    edge_count: i64,
+    long_cache_hits: i64,
+    eval_streams: i64,
+    train_ms: i64,
+    eval_ms: i64,
+    mem_kb: i64,
+}
+
+fn rdiv(num: i64, den: i64) -> i64 {
+    let half = den / 2;
+    if num >= 0 { (num + half) / den } else { 0 - ((0 - num + half) / den) }
+}
+
+// Exact Q16.16 log2(x) for x > 0 (where x=65536 represents 1.0 -> returns 0).
+fn q16_log2(x: i64) -> i64 {
+    if x <= 0 { return -1048576; }
+    let mut k: i64 = 0;
+    let mut m: i64 = x << 14;
+    let s30: i64 = 1073741824;
+    let s31: i64 = 2147483648;
+    while m >= s31 { m = m >> 1; k = k + 1; }
+    while m < s30 { m = m << 1; k = k - 1; }
+    let mut frac: i64 = 0;
+    let mut bit: i64 = 524288;
+    while bit > 0 {
+        m = rdiv(m * m, s30);
+        if m >= s31 { m = m >> 1; frac = frac + bit; }
+        bit = bit >> 1;
+    }
+    (k << 16) + rdiv(frac, 16)
+}
+
+fn mix64(seed: u64) -> u64 {
+    let mut z: u64 = seed ^ 0x9e3779b97f4a7c15;
+    z = z ^ (z << 13);
+    z = z ^ (z >> 7);
+    z = z ^ (z << 17);
+    z = z ^ (z >> 31);
+    z = z ^ (z << 11);
+    z = z ^ (z >> 23);
+    z
+}
+
+// Exact 64-bit wrapping multiplication via 32-bit limbs (zero overflow traps, zero FP).
+fn wrapping_mul64(a: u64, b: u64) -> u64 {
+    let a_lo = a & 0xffffffff;
+    let a_hi = a >> 32;
+    let b_lo = b & 0xffffffff;
+    let b_hi = b >> 32;
+    let lo = a_lo * b_lo;
+    let mid = ((a_lo * b_hi) & 0xffffffff) + ((a_hi * b_lo) & 0xffffffff);
+    let hi = ((lo >> 32) + mid) & 0xffffffff;
+    (hi << 32) | (lo & 0xffffffff)
+}
+
+// Deterministic seeded xorshift64* PRNG (zero FP).
+fn xorshift64star_next(state: u64) -> (u64, u64) {
+    let mut x = state;
+    if x == 0 { x = 0x9e3779b97f4a7c15; }
+    x = x ^ (x >> 12);
+    x = x ^ (x << 25);
+    x = x ^ (x >> 27);
+    let out = wrapping_mul64(x, 0x2545f4914f6cdd1d);
+    (x, out)
+}
+
+fn hash_ctx_key(k: u64) -> usize {
+    mix64(k) as usize
+}
+
+fn rotl64(x: u64, r: i64) -> u64 {
+    let s = (r & 63) as u64;
+    if s == 0 { return x; }
+    (x << s) | (x >> (64 - s))
+}
+
+// SWAR parallel 64-bit population count (zero loops, zero branches).
+fn popcount64(mut x: u64) -> i64 {
+    x = x - ((x >> 1) & 0x5555555555555555);
+    x = (x & 0x3333333333333333) + ((x >> 2) & 0x3333333333333333);
+    x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0f;
+    x = x + (x >> 8);
+    x = x + (x >> 16);
+    x = x + (x >> 32);
+    (x & 127) as i64
+}
+
+fn sym_to_hv(sym_id: i64) -> Hv256 {
+    let base: u64 = mix64((sym_id + 1) as u64);
+    Hv256 {
+        w0: mix64(base ^ 0x1111111111111111),
+        w1: mix64(base ^ 0x2222222222222222),
+        w2: mix64(base ^ 0x3333333333333333),
+        w3: mix64(base ^ 0x4444444444444444),
+    }
+}
+
+fn hv_perm_xor(acc: &Hv256, v: &Hv256, shift: i64) -> Hv256 {
+    Hv256 {
+        w0: acc.w0 ^ rotl64(v.w0, shift),
+        w1: acc.w1 ^ rotl64(v.w1, shift + 3),
+        w2: acc.w2 ^ rotl64(v.w2, shift + 7),
+        w3: acc.w3 ^ rotl64(v.w3, shift + 11),
+    }
+}
+
+fn hv_hamming(a: &Hv256, b: &Hv256) -> i64 {
+    popcount64(a.w0 ^ b.w0)
+        + popcount64(a.w1 ^ b.w1)
+        + popcount64(a.w2 ^ b.w2)
+        + popcount64(a.w3 ^ b.w3)
+}
+
+fn fnv1a_window(bytes: &Vec<i64>, start: usize, len: usize) -> u64 {
+    let mut h1: u64 = 2166136261;
+    let mut h2: u64 = 33554467;
+    let mut i: usize = 0;
+    while i < len {
+        let v = (bytes[start + i] & 255) as u64;
+        h1 = ((h1 ^ v) * 16777619) & 0xffffffff;
+        h2 = ((h2 ^ (v + (i as u64))) * 16777619) & 0xffffffff;
+        i = i + 1;
+    }
+    (h2 << 32) | h1
+}
+
+// Fail-closed split-leakage detector (-1042) over 32-byte non-overlapping windows.
+fn check_split_leakage(train: &Vec<i64>, test: &Vec<i64>, win: usize) -> i64 {
+    if train.len() < win || test.len() < win { return 0; }
+    let tsize: usize = 524288;
+    let mask: usize = tsize - 1;
+    let mut seen: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < tsize { seen.push(0); i = i + 1; }
+    let mut p: usize = 0;
+    while p + win <= train.len() {
+        let h = fnv1a_window(train, p, win) | 1;
+        seen[(h as usize) & mask] = h;
+        p = p + win;
+    }
+    let mut q: usize = 0;
+    while q + win <= test.len() {
+        let h = fnv1a_window(test, q, win) | 1;
+        if seen[(h as usize) & mask] == h {
+            return -1042;
+        }
+        q = q + win;
+    }
+    0
+}
+
+// Fail-closed probability normalization & non-degeneracy check (-1043).
+fn verify_prob_dist(probs: &Vec<i64>) -> i64 {
+    if probs.len() != 256 { return -1043; }
+    let mut sum: i64 = 0;
+    let mut max_p: i64 = 0;
+    let mut nonzero: i64 = 0;
+    let mut has_zero: i64 = 0;
+    let mut i: usize = 0;
+    while i < 256 {
+        let p = probs[i];
+        if p < 0 { return -1043; }
+        if p == 0 { has_zero = 1; }
+        sum = sum + p;
+        if p > max_p { max_p = p; }
+        if p > 0 { nonzero = nonzero + 1; }
+        i = i + 1;
+    }
+    let diff = if sum > 65536 { sum - 65536 } else { 65536 - sum };
+    if diff > 16 { return -1043; }
+    if max_p >= 65536 || nonzero < 2 { return -1043; }
+    if has_zero != 0 { return -1043; }
+    0
+}
+
+fn find_best_mdl_pair(seq: &Vec<i64>) -> (i64, i64, i64) {
+    let tsize: usize = 4096;
+    let mask: usize = tsize - 1;
+    let mut keys: Vec<i64> = Vec::new();
+    let mut cnts: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < tsize { keys.push(-1); cnts.push(0); i = i + 1; }
+    let mut best_k: i64 = -1;
+    let mut best_c: i64 = 0;
+    let mut p: usize = 0;
+    while p + 1 < seq.len() {
+        let a = seq[p];
+        let b = seq[p + 1];
+        let k = (a << 12) | (b & 4095);
+        let mut idx = ((k ^ (k >> 7) ^ (k >> 13)) as usize) & mask;
+        let mut probe: usize = 0;
+        while probe < 16 {
+            if keys[idx] == -1 || keys[idx] == k {
+                keys[idx] = k;
+                cnts[idx] = cnts[idx] + 1;
+                if cnts[idx] > best_c {
+                    best_c = cnts[idx];
+                    best_k = k;
+                }
+                break;
+            }
+            idx = (idx + 1) & mask;
+            probe = probe + 1;
+        }
+        p = p + 1;
+    }
+    if best_k < 0 { return (-1, -1, 0); }
+    (best_k >> 12, best_k & 4095, best_c)
+}
+
+fn extract_mdl_egraph(train: &Vec<i64>, cfg: &GuardConfig) -> (i64, Vec<MdlRule>, i64) {
+    let mut rules: Vec<MdlRule> = Vec::new();
+    if cfg.hardcoded_concepts != 0 { return (-1041, rules, 0); }
+    if cfg.max_mdl_iters <= 0 || cfg.max_mdl_iters > 128
+        || cfg.axioms_verified != 1
+        || cfg.max_ctx_order < 1 || cfg.max_ctx_order > 12
+        || cfg.max_ram_mb <= 0 || cfg.max_ram_mb > 4096
+    {
+        return (-1045, rules, 0);
+    }
+    // Sample evenly across train corpus (up to 65536 bytes) for multi-domain motif coverage.
+    let mut seq: Vec<i64> = Vec::new();
+    let cap: usize = if train.len() > 65536 { 65536 } else { train.len() };
+    let stride: usize = if train.len() > 65536 { train.len() / 65536 } else { 1 };
+    let mut i: usize = 0;
+    let mut pos: usize = 0;
+    while i < cap && pos < train.len() {
+        seq.push(train[pos] & 255);
+        pos = pos + stride;
+        i = i + 1;
+    }
+    let mut first_b: Vec<i64> = Vec::new();
+    let mut last_b: Vec<i64> = Vec::new();
+    let mut b: i64 = 0;
+    while b < 256 { first_b.push(b); last_b.push(b); b = b + 1; }
+    let mut iter: i64 = 0;
+    while iter < cfg.max_mdl_iters {
+        let (ba, bb, bc) = find_best_mdl_pair(&seq);
+        let gain = bc * 8 - 24;
+        if bc < 4 || gain <= 0 { break; }
+        let sym_id = 256 + iter;
+        let fb = first_b[ba as usize];
+        let lb = last_b[bb as usize];
+        first_b.push(fb);
+        last_b.push(lb);
+        let mut ec = sym_id;
+        let mut rj: usize = 0;
+        while rj < rules.len() {
+            if rules[rj].lhs == ba || rules[rj].rhs == bb {
+                ec = rules[rj].eclass_id;
+                break;
+            }
+            rj = rj + 1;
+        }
+        rules.push(MdlRule {
+            sym_id: sym_id, lhs: ba, rhs: bb, freq: bc,
+            mdl_gain_bits: gain, first_byte: fb, last_byte: lb, eclass_id: ec,
+        });
+        let mut next_seq: Vec<i64> = Vec::new();
+        let mut p: usize = 0;
+        while p < seq.len() {
+            if p + 1 < seq.len() && seq[p] == ba && seq[p + 1] == bb {
+                next_seq.push(sym_id);
+                p = p + 2;
+            } else {
+                next_seq.push(seq[p]);
+                p = p + 1;
+            }
+        }
+        seq = next_seq;
+        iter = iter + 1;
+    }
+    let mut egraph_merges: i64 = 0;
+    let mut k: usize = 0;
+    while k < rules.len() {
+        if rules[k].eclass_id != rules[k].sym_id { egraph_merges = egraph_merges + 1; }
+        k = k + 1;
+    }
+    (0, rules, egraph_merges)
+}
+
+fn build_eclass_lut(rules: &Vec<MdlRule>) -> Vec<i64> {
+    let mut lut: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < 65536 {
+        lut.push((i & 255) as i64);
+        i = i + 1;
+    }
+    let mut r: usize = rules.len();
+    while r > 0 {
+        r = r - 1;
+        let idx = (((rules[r].first_byte & 255) << 8) | (rules[r].last_byte & 255)) as usize;
+        lut[idx] = rules[r].eclass_id;
+    }
+    lut
+}
+
+// Bit-sliced LSH Kanerva SDM: 16 buckets x 16 addresses = 256 hard locations.
+fn init_sdm_addrs(num_locs: usize) -> Vec<Hv256> {
+    let mut addrs: Vec<Hv256> = Vec::new();
+    let mut m: usize = 0;
+    while m < num_locs {
+        let mut h = sym_to_hv(10000 + (m as i64));
+        let bucket = ((m >> 4) & 15) as u64;
+        h.w0 = (h.w0 & 0x0fffffffffffffff) | (bucket << 60);
+        addrs.push(h);
+        m = m + 1;
+    }
+    addrs
+}
+
+fn sdm_top4_resonant(ctx: &Hv256, addrs: &Vec<Hv256>) -> (usize, usize, usize, usize) {
+    let bucket = ((ctx.w0 >> 60) & 15) as usize;
+    let base = bucket << 4;
+    let end = base + 16;
+    let mut i0: usize = base; let mut d0: i64 = 999;
+    let mut i1: usize = base; let mut d1: i64 = 999;
+    let mut i2: usize = base; let mut d2: i64 = 999;
+    let mut i3: usize = base; let mut d3: i64 = 999;
+    let mut m: usize = base;
+    while m < end {
+        let d = hv_hamming(ctx, &addrs[m]);
+        if d < d0 {
+            d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d0; i1 = i0; d0 = d; i0 = m;
+        } else if d < d1 {
+            d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d; i1 = m;
+        } else if d < d2 {
+            d3 = d2; i3 = i2; d2 = d; i2 = m;
+        } else if d < d3 {
+            d3 = d; i3 = m;
+        }
+        m = m + 1;
+    }
+    (i0, i1, i2, i3)
+}
+
+fn sat_add(arr: &mut Vec<i64>, idx: usize, delta: i64, cap: i64) {
+    let v = arr[idx] + delta;
+    arr[idx] = if v < cap { v } else { cap };
+}
+
+fn check_sdm_health(sdm_tot: &Vec<i64>, cap: i64) -> (i64, i64) {
+    let mut active: i64 = 0;
+    let mut saturated: i64 = 0;
+    let mut i: usize = 0;
+    while i < sdm_tot.len() {
+        if sdm_tot[i] > 0 { active = active + 1; }
+        if sdm_tot[i] >= cap { saturated = saturated + 1; }
+        i = i + 1;
+    }
+    if active < 4 || (saturated * 2 >= (sdm_tot.len() as i64)) {
+        return (-1045, active);
+    }
+    (0, active)
+}
+
+fn alloc_zeros(n: usize) -> Vec<i64> {
+    let mut v: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n { v.push(0); i = i + 1; }
+    v
+}
+
+fn alloc_zeros_u64(n: usize) -> Vec<u64> {
+    let mut v: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n { v.push(0); i = i + 1; }
+    v
+}
+
+fn alloc_zeros_usize(n: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    while i < n { v.push(0); i = i + 1; }
+    v
+}
+
+// Cache-aligned interleaved flat arena for Order-2..12 context-tree (26-bit edge pool, up to 67.1M edges):
+// ctx_arena[slot * 2]     = key (0 = empty)
+// ctx_arena[slot * 2 + 1] = meta (64 bits):
+//   bits  0..25: head edge index (1-based; 0 = empty; max 67,108,863)
+//   bits 26..34: uniq follower count U (0..256)
+//   bits 35..43: singleton follower count N1 (0..256)
+//   bits 44..63: total observations T (0..1,048,575)
+// edge_pack layout (64 bits):
+//   bits  0..25: next edge index (1-based; 0 = end)
+//   bits 26..33: byte value (0..255)
+//   bits 34..63: count c (1..1,073,741,823)
+
+fn ctx_insert(
+    ctx_arena: &mut Vec<u64>,
+    edges: &mut Vec<u64>,
+    mask: usize,
+    key: u64,
+    y: usize
+) -> i64 {
+    let mut slot = hash_ctx_key(key) & mask;
+    let mut probe: usize = 0;
+    while probe < 64 {
+        let base = slot << 1;
+        let k = ctx_arena[base];
+        if k == 0 {
+            let new_idx = edges.len() as u64;
+            if new_idx >= 0x3ffffff { return 0; }
+            let e_pack: u64 = ((1 as u64) << 34) | ((y as u64) << 26);
+            edges.push(e_pack);
+            ctx_arena[base] = key;
+            let meta: u64 = ((1 as u64) << 44) | ((1 as u64) << 35) | ((1 as u64) << 26) | new_idx;
+            ctx_arena[base + 1] = meta;
+            return 0;
+        }
+        if k == key {
+            let meta = ctx_arena[base + 1];
+            let head = (meta & 0x3ffffff) as usize;
+            let uniq = (meta >> 26) & 511;
+            let n1 = (meta >> 35) & 511;
+            let tot = (meta >> 44) & 0xfffff;
+            let mut cur = head;
+            while cur != 0 {
+                let ep = edges[cur];
+                let eb = ((ep >> 26) & 255) as usize;
+                if eb == y {
+                    let old_c = ep >> 34;
+                    let new_c = if old_c < 0x3fffffff { old_c + 1 } else { old_c };
+                    edges[cur] = (ep & 0x3ffffffff) | (new_c << 34);
+                    let new_n1 = if old_c == 1 && n1 > 0 { n1 - 1 } else { n1 };
+                    let new_tot = if tot < 0xfffff { tot + 1 } else { tot };
+                    ctx_arena[base + 1] = (new_tot << 44) | (new_n1 << 35) | (uniq << 26) | (head as u64);
+                    return tot as i64;
+                }
+                cur = (ep & 0x3ffffff) as usize;
+            }
+            let new_idx = edges.len() as u64;
+            if new_idx < 0x3ffffff {
+                let e_pack: u64 = ((1 as u64) << 34) | ((y as u64) << 26) | (head as u64);
+                edges.push(e_pack);
+                let new_uniq = if uniq < 256 { uniq + 1 } else { uniq };
+                let new_n1 = if n1 < 256 { n1 + 1 } else { n1 };
+                let new_tot = if tot < 0xfffff { tot + 1 } else { tot };
+                ctx_arena[base + 1] = (new_tot << 44) | (new_n1 << 35) | (new_uniq << 26) | new_idx;
+            }
+            return tot as i64;
+        }
+        slot = (slot + 1) & mask;
+        probe = probe + 1;
+    }
+    0
+}
+
+// Single cache-line probe returning meta directly (0 = not found).
+fn ctx_lookup_meta(ctx_arena: &Vec<u64>, mask: usize, key: u64) -> u64 {
+    let mut slot = hash_ctx_key(key) & mask;
+    let mut probe: usize = 0;
+    while probe < 64 {
+        let base = slot << 1;
+        let k = ctx_arena[base];
+        if k == key { return ctx_arena[base + 1]; }
+        if k == 0 { return 0; }
+        slot = (slot + 1) & mask;
+        probe = probe + 1;
+    }
+    0
+}
+
+// Compute Order 2..12 keys at position pos (strictly causal: reads stream[pos-1..pos-12]).
+fn build_order_keys(stream: &Vec<i64>, pos: usize, max_order: usize, keys: &mut Vec<u64>) {
+    let mut o: usize = 0;
+    while o < 13 { keys[o] = 0; o = o + 1; }
+    if pos < 2 { return; }
+    let c1 = (stream[pos - 1] & 255) as u64;
+    let c2 = (stream[pos - 2] & 255) as u64;
+    let mut packed: u64 = (c2 << 8) | c1;
+    if max_order >= 2 { keys[2] = ((2 as u64) << 60) | packed; }
+    if pos >= 3 && max_order >= 3 {
+        let c3 = (stream[pos - 3] & 255) as u64;
+        packed = packed | (c3 << 16);
+        keys[3] = ((3 as u64) << 60) | packed;
+    } else { return; }
+    if pos >= 4 && max_order >= 4 {
+        let c4 = (stream[pos - 4] & 255) as u64;
+        packed = packed | (c4 << 24);
+        keys[4] = ((4 as u64) << 60) | packed;
+    } else { return; }
+    if pos >= 5 && max_order >= 5 {
+        let c5 = (stream[pos - 5] & 255) as u64;
+        packed = packed | (c5 << 32);
+        keys[5] = ((5 as u64) << 60) | packed;
+    } else { return; }
+    if pos >= 6 && max_order >= 6 {
+        let c6 = (stream[pos - 6] & 255) as u64;
+        packed = packed | (c6 << 40);
+        keys[6] = ((6 as u64) << 60) | packed;
+    } else { return; }
+    if pos >= 7 && max_order >= 7 {
+        let c7 = (stream[pos - 7] & 255) as u64;
+        packed = packed | (c7 << 48);
+        keys[7] = ((7 as u64) << 60) | packed;
+    } else { return; }
+    let mut h: u64 = mix64(packed);
+    let mut k: usize = 8;
+    while k <= max_order && k <= 12 && pos >= k {
+        let ck = (stream[pos - k] & 255) as u64;
+        h = mix64(h ^ ((ck << 8) | (k as u64)));
+        let hk = (h & 0x0fffffffffffffff) | 1;
+        keys[k] = ((k as u64) << 60) | hk;
+        k = k + 1;
+    }
+}
+
+fn ctx_escape_q16(meta: u64) -> i64 {
+    let tot = ((meta >> 44) & 0xfffff) as i64;
+    if tot <= 0 { return 65536; }
+    let t_q8 = tot << 8;
+    let uniq = ((meta >> 26) & 511) as i64;
+    let n1 = ((meta >> 35) & 511) as i64;
+    // PPM-D / Modified Kneser-Ney Q8 discounting (D1=152/256, D2+=196/256)
+    let disc = n1 * 152 + (uniq - n1) * 196;
+    let mut esc = (disc * 65536) / t_q8;
+    if esc < 1 { esc = 1; }
+    if esc > 65535 { esc = 65535; }
+    esc
+}
+
+fn add_sparse_ctx_mass(
+    probs: &mut Vec<i64>,
+    meta: u64,
+    edges: &Vec<u64>,
+    mult_q16: i64
+) {
+    let tot = ((meta >> 44) & 0xfffff) as i64;
+    if tot <= 0 || mult_q16 <= 0 { return; }
+    let t_q8 = tot << 8;
+    let inv_q36: i64 = 68719476736 / t_q8;
+    let mut cur = (meta & 0x3ffffff) as usize;
+    while cur != 0 {
+        let ep = edges[cur];
+        let eb = ((ep >> 26) & 255) as usize;
+        let c = (ep >> 34) as i64;
+        let d = if c == 1 { 152 } else { 196 };
+        let p_disc = (((c << 8) - d) * inv_q36) >> 20;
+        probs[eb] = probs[eb] + ((p_disc * mult_q16) >> 16);
+        cur = (ep & 0x3ffffff) as usize;
+    }
+}
+
+// Fast scalar probability query for a single target byte y (discriminative SDM Pass 2).
+fn query_single_prob_q16(
+    p0: &Vec<i64>,
+    b1_cnt: &Vec<i64>, b1_tot: &Vec<i64>, b1_uniq: &Vec<i64>, b1_n1: &Vec<i64>, c1: usize,
+    ctx_arena: &Vec<u64>, edges: &Vec<u64>, mask: usize,
+    keys: &Vec<u64>, max_order: usize, y: usize
+) -> i64 {
+    let mut p = p0[y];
+    let t1 = b1_tot[c1];
+    if t1 > 0 {
+        let t1_q8 = t1 << 8;
+        let u1 = b1_uniq[c1];
+        let n1_1 = b1_n1[c1];
+        let disc1 = n1_1 * 152 + (u1 - n1_1) * 196;
+        let mut esc1 = (disc1 * 65536) / t1_q8;
+        if esc1 < 1 { esc1 = 1; }
+        if esc1 > 65535 { esc1 = 65535; }
+        let c = b1_cnt[c1 * 256 + y];
+        let mut add1: i64 = 0;
+        if c > 0 {
+            let d = if c == 1 { 152 } else { 196 };
+            add1 = (((c << 8) - d) * 65536) / t1_q8;
+        }
+        p = ((p * esc1) >> 16) + add1;
+    }
+    let mut oi: usize = 2;
+    while oi <= max_order && oi <= 12 {
+        let key = keys[oi];
+        if key == 0 { break; }
+        let meta = ctx_lookup_meta(ctx_arena, mask, key);
+        if meta == 0 { break; }
+        let tot = ((meta >> 44) & 0xfffff) as i64;
+        if tot > 0 {
+            let esc = ctx_escape_q16(meta);
+            let t_q8 = tot << 8;
+            let mut add_k: i64 = 0;
+            let mut cur = (meta & 0x3ffffff) as usize;
+            while cur != 0 {
+                let ep = edges[cur];
+                if (((ep >> 26) & 255) as usize) == y {
+                    let c = (ep >> 34) as i64;
+                    let d = if c == 1 { 152 } else { 196 };
+                    add_k = (((c << 8) - d) * 65536) / t_q8;
+                    break;
+                }
+                cur = (ep & 0x3ffffff) as usize;
+            }
+            p = ((p * esc) >> 16) + add_k;
+        }
+        oi = oi + 1;
+    }
+    if p < 1 { 1 } else if p > 65535 { 65535 } else { p }
+}
+
+// O(1) Causal Long-Range Skip-Context Cache lookup (4096-byte causal window, per-stream base).
+fn query_long_range_cache(
+    stream: &Vec<i64>,
+    stream_start: usize,
+    pos: usize,
+    cache_pos: &Vec<i64>,
+    cache_base: usize
+) -> (usize, i64) {
+    if pos < stream_start + 8 { return (0, 0); }
+    let c1 = (stream[pos - 1] & 255) as u64;
+    let c2 = (stream[pos - 2] & 255) as u64;
+    let c3 = (stream[pos - 3] & 255) as u64;
+    let c4 = (stream[pos - 4] & 255) as u64;
+    let raw4: u64 = (c4 << 24) | (c3 << 16) | (c2 << 8) | c1;
+    let h4 = (mix64(raw4) & 65535) as usize;
+    let prev_i = cache_pos[cache_base + h4];
+    if prev_i <= ((stream_start + 4) as i64) { return (0, 0); }
+    let prev = prev_i as usize;
+    if prev >= pos { return (0, 0); }
+    let dist = pos - prev;
+    if dist < 5 || dist > 4096 { return (0, 0); }
+    // Verify exact backward match length strictly within [stream_start..pos-1]
+    let max_back = prev - stream_start;
+    let mut ml: usize = 0;
+    while ml < 32 && ml < max_back && ml < (pos - stream_start) {
+        if (stream[prev - 1 - ml] & 255) != (stream[pos - 1 - ml] & 255) {
+            break;
+        }
+        ml = ml + 1;
+    }
+    if ml < 4 { return (0, 0); }
+    let pred_b = (stream[prev] & 255) as usize;
+    (pred_b, ml as i64)
+}
+
+fn update_long_range_cache(
+    stream: &Vec<i64>,
+    stream_start: usize,
+    pos: usize,
+    cache_pos: &mut Vec<i64>,
+    cache_base: usize
+) {
+    if pos < stream_start + 4 { return; }
+    let c1 = (stream[pos - 1] & 255) as u64;
+    let c2 = (stream[pos - 2] & 255) as u64;
+    let c3 = (stream[pos - 3] & 255) as u64;
+    let c4 = (stream[pos - 4] & 255) as u64;
+    let raw4: u64 = (c4 << 24) | (c3 << 16) | (c2 << 8) | c1;
+    let h4 = (mix64(raw4) & 65535) as usize;
+    cache_pos[cache_base + h4] = pos as i64;
+}
+
+// Zero-allocation hot-path distribution predictor (uses caller-owned scratch metas & mults).
+fn predict_byte_dist_inplace(
+    probs: &mut Vec<i64>,
+    metas: &mut Vec<u64>,
+    mults: &mut Vec<i64>,
+    p0: &Vec<i64>,
+    b1_cnt: &Vec<i64>, b1_tot: &Vec<i64>, b1_uniq: &Vec<i64>, b1_n1: &Vec<i64>, c1: usize,
+    ctx_arena: &Vec<u64>, edges: &Vec<u64>, mask: usize,
+    keys: &Vec<u64>, max_order: usize, km: u64, ks1: u64, ks2: u64,
+    sdm_cnt: &Vec<i64>, sdm_tot: &Vec<i64>, l0: usize, l1: usize, l2: usize, l3: usize,
+    cache_b: usize, cache_ml: i64
+) {
+    let mut highest_hit: usize = 1;
+    let mut oi: usize = 2;
+    while oi <= max_order && oi <= 12 {
+        let key = keys[oi];
+        if key == 0 { break; }
+        let meta = ctx_lookup_meta(ctx_arena, mask, key);
+        if meta != 0 {
+            metas[oi] = meta;
+            highest_hit = oi;
+        } else {
+            break;
+        }
+        oi = oi + 1;
+    }
+
+    let mm = if km != 0 { ctx_lookup_meta(ctx_arena, mask, km) } else { 0 };
+    let ms1 = if ks1 != 0 { ctx_lookup_meta(ctx_arena, mask, ks1) } else { 0 };
+    let ms2 = if ks2 != 0 { ctx_lookup_meta(ctx_arena, mask, ks2) } else { 0 };
+
+    let ts = sdm_tot[l0] + sdm_tot[l1] + sdm_tot[l2] + sdm_tot[l3];
+    let deep_hit = if highest_hit >= 6 { 1 } else { 0 };
+    let mid_hit = if highest_hit >= 4 { 1 } else { 0 };
+    let w_mdl: i64 = if mm != 0 { if deep_hit == 1 { 768 } else if mid_hit == 1 { 1536 } else { 3584 } } else { 0 };
+    let w_s1: i64 = if ms1 != 0 { if deep_hit == 1 { 768 } else if mid_hit == 1 { 1536 } else { 3584 } } else { 0 };
+    let w_s2: i64 = if ms2 != 0 { if deep_hit == 1 { 512 } else if mid_hit == 1 { 1024 } else { 2048 } } else { 0 };
+    let w_sdm: i64 = if ts > 0 { if deep_hit == 1 { 512 } else if mid_hit == 1 { 1024 } else { 2560 } } else { 0 };
+    let mut w_cache: i64 = 0;
+    if cache_ml >= 4 {
+        w_cache = cache_ml * 1536;
+        if w_cache > 26624 { w_cache = 26624; }
+        if highest_hit >= 10 { w_cache = w_cache >> 1; }
+    }
+    let w_main: i64 = 65536 - w_mdl - w_s1 - w_s2 - w_sdm - w_cache;
+
+    let mut cur_mult: i64 = w_main;
+    let mut k: usize = highest_hit;
+    while k >= 2 {
+        mults[k] = cur_mult;
+        let ek = ctx_escape_q16(metas[k]);
+        cur_mult = (cur_mult * ek) >> 16;
+        k = k - 1;
+    }
+    let mult1 = cur_mult;
+    let t1 = b1_tot[c1];
+    let e1 = if t1 > 0 {
+        let t1_q8 = t1 << 8;
+        let u1 = b1_uniq[c1];
+        let n1_1 = b1_n1[c1];
+        let disc1 = n1_1 * 152 + (u1 - n1_1) * 196;
+        let mut esc = (disc1 * 65536) / t1_q8;
+        if esc < 1 { esc = 1; }
+        if esc > 65535 { esc = 65535; }
+        esc
+    } else {
+        65536
+    };
+    let mult0 = (mult1 * e1) >> 16;
+
+    let inv_t1_q36: i64 = if t1 > 0 { 68719476736 / (t1 << 8) } else { 0 };
+    let inv_ts_q36: i64 = if ts > 0 { 68719476736 / (ts + 256) } else { 0 };
+    let b1_base = c1 * 256;
+    let sdm_b0 = l0 * 256;
+    let sdm_b1 = l1 * 256;
+    let sdm_b2 = l2 * 256;
+    let sdm_b3 = l3 * 256;
+    let mut b: usize = 0;
+    while b < 256 {
+        let mut p = (p0[b] * mult0) >> 16;
+        if t1 > 0 {
+            let c = b1_cnt[b1_base + b];
+            if c > 0 {
+                let d = if c == 1 { 152 } else { 196 };
+                let p1_disc = (((c << 8) - d) * inv_t1_q36) >> 20;
+                p = p + ((p1_disc * mult1) >> 16);
+            }
+        }
+        if w_sdm > 0 {
+            let sc = sdm_cnt[sdm_b0 + b] + sdm_cnt[sdm_b1 + b]
+                   + sdm_cnt[sdm_b2 + b] + sdm_cnt[sdm_b3 + b] + 1;
+            let ps = (sc * inv_ts_q36) >> 20;
+            p = p + ((ps * w_sdm) >> 16);
+        }
+        probs[b] = p;
+        b = b + 1;
+    }
+
+    let mut mo: usize = 2;
+    while mo <= highest_hit {
+        if metas[mo] != 0 && mults[mo] > 0 {
+            add_sparse_ctx_mass(probs, metas[mo], edges, mults[mo]);
+        }
+        mo = mo + 1;
+    }
+
+    let mut back_p0: i64 = 0;
+    if w_mdl > 0 {
+        let em = ctx_escape_q16(mm);
+        add_sparse_ctx_mass(probs, mm, edges, w_mdl);
+        back_p0 = back_p0 + ((w_mdl * em) >> 16);
+    }
+    if w_s1 > 0 {
+        let es1 = ctx_escape_q16(ms1);
+        add_sparse_ctx_mass(probs, ms1, edges, w_s1);
+        back_p0 = back_p0 + ((w_s1 * es1) >> 16);
+    }
+    if w_s2 > 0 {
+        let es2 = ctx_escape_q16(ms2);
+        add_sparse_ctx_mass(probs, ms2, edges, w_s2);
+        back_p0 = back_p0 + ((w_s2 * es2) >> 16);
+    }
+    if w_cache > 0 {
+        let c_hit = (w_cache * 7) >> 3;
+        let c_esc = w_cache - c_hit;
+        probs[cache_b] = probs[cache_b] + c_hit;
+        back_p0 = back_p0 + c_esc;
+    }
+    if back_p0 > 0 {
+        let mut j: usize = 0;
+        while j < 256 {
+            probs[j] = probs[j] + ((p0[j] * back_p0) >> 16);
+            j = j + 1;
+        }
+    }
+
+    // Strict positivity (p >= 1) and exact Q16 mass conservation (sum == 65536)
+    let mut sum_p: i64 = 0;
+    let mut max_idx: usize = 0;
+    let mut max_v: i64 = 0;
+    let mut r: usize = 0;
+    while r < 256 {
+        let mut v = probs[r];
+        if v < 1 { v = 1; probs[r] = 1; }
+        sum_p = sum_p + v;
+        if v > max_v { max_v = v; max_idx = r; }
+        r = r + 1;
+    }
+    let delta = 65536 - sum_p;
+    if probs[max_idx] + delta >= 1 {
+        probs[max_idx] = probs[max_idx] + delta;
+    } else if sum_p > 0 {
+        let mut new_sum: i64 = 0;
+        let mut z: usize = 0;
+        while z < 256 {
+            let mut v = (probs[z] * 65536) / sum_p;
+            if v < 1 { v = 1; }
+            probs[z] = v;
+            new_sum = new_sum + v;
+            z = z + 1;
+        }
+        probs[max_idx] = probs[max_idx] + (65536 - new_sum);
+    }
+}
+
+// Pure-integer Q16 sliding-window repetition penalty (64-byte horizon).
+// Penalizes both single-byte over-frequency and 2-gram / 3-gram phrase repeats in [pos-horizon..pos).
+// Monotonicity invariant: increasing rep_pen_q16 (>= 65536) never increases a repeated byte's raw weight.
+fn apply_rep_penalty_q16(
+    probs: &Vec<i64>,
+    gbuf: &Vec<i64>,
+    pos: usize,
+    horizon: usize,
+    rep_pen_q16: i64,
+    recent_cnt: &mut Vec<i64>,
+    ng2_cnt: &mut Vec<i64>,
+    ng3_cnt: &mut Vec<i64>,
+    out: &mut Vec<i64>
+) -> i64 {
+    if rep_pen_q16 < 65536 || horizon == 0 { return -1044; }
+    let mut b: usize = 0;
+    while b < 256 {
+        recent_cnt[b] = 0;
+        ng2_cnt[b] = 0;
+        ng3_cnt[b] = 0;
+        b = b + 1;
+    }
+    let win_start = if pos > horizon { pos - horizon } else { 0 };
+    let c1 = if pos >= 1 { gbuf[pos - 1] & 255 } else { -1 };
+    let c2 = if pos >= 2 { gbuf[pos - 2] & 255 } else { -1 };
+    let c3 = if pos >= 3 { gbuf[pos - 3] & 255 } else { -1 };
+    let mut i: usize = win_start;
+    while i < pos {
+        let cur_b = (gbuf[i] & 255) as usize;
+        recent_cnt[cur_b] = recent_cnt[cur_b] + 1;
+        if i >= win_start + 2 && i >= 2 {
+            if (gbuf[i - 1] & 255) == c1 && (gbuf[i - 2] & 255) == c2 {
+                ng2_cnt[cur_b] = ng2_cnt[cur_b] + 1;
+                if i >= win_start + 3 && i >= 3 && (gbuf[i - 3] & 255) == c3 {
+                    ng3_cnt[cur_b] = ng3_cnt[cur_b] + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    let delta_pen = rep_pen_q16 - 65536;
+    let max_denom: i64 = 65536 * 64;
+    let mut sum_w: i64 = 0;
+    let mut bb: usize = 0;
+    while bb < 256 {
+        let mut p = probs[bb];
+        if delta_pen > 0 {
+            let mut denom: i64 = 65536;
+            let rc = recent_cnt[bb];
+            if rc > 0 {
+                // Mild unigram damping scaled by recency count inside the 64-byte window
+                denom = denom + (delta_pen * rc) / 8;
+            }
+            let n2 = ng2_cnt[bb];
+            if n2 > 0 {
+                denom = denom + delta_pen * 4 * n2;
+            }
+            let n3 = ng3_cnt[bb];
+            if n3 > 0 {
+                denom = denom + delta_pen * 24 * n3;
+            }
+            if denom > max_denom { denom = max_denom; }
+            if denom > 65536 {
+                p = (p * 65536) / denom;
+                if p < 1 { p = 1; }
+            }
+        }
+        out[bb] = p;
+        sum_w = sum_w + p;
+        bb = bb + 1;
+    }
+    // Re-normalize to exact Q16 sum == 65536
+    let mut new_sum: i64 = 0;
+    let mut max_i: usize = 0;
+    let mut max_v: i64 = 0;
+    let mut z: usize = 0;
+    while z < 256 {
+        let mut v = (out[z] * 65536) / sum_w;
+        if v < 1 { v = 1; }
+        out[z] = v;
+        new_sum = new_sum + v;
+        if v > max_v { max_v = v; max_i = z; }
+        z = z + 1;
+    }
+    let diff = 65536 - new_sum;
+    if out[max_i] + diff >= 1 {
+        out[max_i] = out[max_i] + diff;
+    }
+    0
+}
+
+// Pure-integer Q16 Top-K / Nucleus (top-p) sampler using deterministic xorshift64* PRNG.
+fn sample_top_k_nucleus_q16(
+    probs: &Vec<i64>,
+    top_k: usize,
+    top_p_q16: i64,
+    rng_state: u64,
+    cand_b: &mut Vec<usize>,
+    cand_p: &mut Vec<i64>,
+    used: &mut Vec<i64>
+) -> (usize, u64) {
+    let k_eff = if top_k < 1 { 1 } else if top_k > 256 { 256 } else { top_k };
+    let mut u: usize = 0;
+    while u < 256 { used[u] = 0; u = u + 1; }
+    let mut sel: usize = 0;
+    let mut cum: i64 = 0;
+    while sel < k_eff {
+        let mut best_b: usize = 0;
+        let mut best_p: i64 = -1;
+        let mut b: usize = 0;
+        while b < 256 {
+            if used[b] == 0 && probs[b] > best_p {
+                best_p = probs[b];
+                best_b = b;
+            }
+            b = b + 1;
+        }
+        used[best_b] = 1;
+        cand_b[sel] = best_b;
+        cand_p[sel] = best_p;
+        cum = cum + best_p;
+        sel = sel + 1;
+        if cum >= top_p_q16 && sel >= 1 {
+            break;
+        }
+    }
+    if sel == 0 || cum <= 0 {
+        return (32, rng_state);
+    }
+    let (next_rng, r) = xorshift64star_next(rng_state);
+    let target = (r % (cum as u64)) as i64;
+    let mut acc: i64 = 0;
+    let mut j: usize = 0;
+    while j < sel {
+        acc = acc + cand_p[j];
+        if acc > target {
+            return (cand_b[j], next_rng);
+        }
+        j = j + 1;
+    }
+    (cand_b[sel - 1], next_rng)
+}
+
+fn rank_in_dist(probs: &Vec<i64>, target: usize) -> i64 {
+    let tp = probs[target];
+    let mut higher: i64 = 0;
+    let mut b: usize = 0;
+    while b < 256 {
+        if probs[b] > tp { higher = higher + 1; }
+        b = b + 1;
+    }
+    higher
+}
+
+fn choose_ctx_cap(train_len: usize) -> usize {
+    if train_len <= 4096 { return 16384; }
+    if train_len <= 65536 { return 262144; }
+    if train_len <= 524288 { return 2097152; }
+    if train_len <= 4194304 { return 8388608; }
+    16777216
+}
+
+fn hex_nibble(n: i64) -> String {
+    if n == 0 { "0".to_string() }
+    else if n == 1 { "1".to_string() }
+    else if n == 2 { "2".to_string() }
+    else if n == 3 { "3".to_string() }
+    else if n == 4 { "4".to_string() }
+    else if n == 5 { "5".to_string() }
+    else if n == 6 { "6".to_string() }
+    else if n == 7 { "7".to_string() }
+    else if n == 8 { "8".to_string() }
+    else if n == 9 { "9".to_string() }
+    else if n == 10 { "a".to_string() }
+    else if n == 11 { "b".to_string() }
+    else if n == 12 { "c".to_string() }
+    else if n == 13 { "d".to_string() }
+    else if n == 14 { "e".to_string() }
+    else { "f".to_string() }
+}
+
+fn bytes_to_hex(buf: &Vec<i64>, start: usize) -> String {
+    let mut out = "".to_string();
+    let mut i: usize = start;
+    while i < buf.len() {
+        let b = buf[i] & 255;
+        out = out + hex_nibble((b >> 4) & 15) + hex_nibble(b & 15);
+        i = i + 1;
+    }
+    out
+}
+
+fn generate_continuation(
+    prompt: &Vec<i64>,
+    gen_bytes: usize,
+    scfg: &SampleConfig,
+    p0: &Vec<i64>,
+    b1_cnt: &Vec<i64>, b1_tot: &Vec<i64>, b1_uniq: &Vec<i64>, b1_n1: &Vec<i64>,
+    ctx_arena: &Vec<u64>, edges: &Vec<u64>, ctx_mask: usize, max_ord: usize,
+    eclass_lut: &Vec<i64>, b_hvs: &Vec<Hv256>, addrs: &Vec<Hv256>,
+    sdm_cnt: &Vec<i64>, sdm_tot: &Vec<i64>
+) -> (i64, String) {
+    if gen_bytes == 0 || prompt.len() < 6 { return (0, "".to_string()); }
+    let z_hv = Hv256 { w0: 0, w1: 0, w2: 0, w3: 0 };
+    let mut gbuf: Vec<i64> = Vec::new();
+    let mut gi: usize = 0;
+    while gi < prompt.len() { gbuf.push(prompt[gi] & 255); gi = gi + 1; }
+    let mut gcache = alloc_zeros(65536);
+    let mut gp: usize = 4;
+    while gp < gbuf.len() {
+        update_long_range_cache(&gbuf, 0, gp, &mut gcache, 0);
+        gp = gp + 1;
+    }
+    let mut probs = alloc_zeros(256);
+    let mut pen_probs = alloc_zeros(256);
+    let mut metas = alloc_zeros_u64(13);
+    let mut mults = alloc_zeros(13);
+    let mut keys = alloc_zeros_u64(13);
+    let mut recent_cnt = alloc_zeros(256);
+    let mut ng2_cnt = alloc_zeros(256);
+    let mut ng3_cnt = alloc_zeros(256);
+    let mut cand_b = alloc_zeros_usize(256);
+    let mut cand_p = alloc_zeros(256);
+    let mut used = alloc_zeros(256);
+    let mut rng_state = scfg.seed;
+    let start_len = gbuf.len();
+    let mut step: usize = 0;
+    while step < gen_bytes {
+        let pos = gbuf.len();
+        let c1 = (gbuf[pos - 1] & 255) as u64;
+        let c2 = (gbuf[pos - 2] & 255) as u64;
+        let c3 = (gbuf[pos - 3] & 255) as u64;
+        let c4 = (gbuf[pos - 4] & 255) as u64;
+        let c6 = (gbuf[pos - 6] & 255) as u64;
+        build_order_keys(&gbuf, pos, max_ord, &mut keys);
+        let ec = eclass_lut[((c2 << 8) | c1) as usize] as u64;
+        let km: u64 = ((13 as u64) << 60) | (ec << 16) | (c3 << 8) | c1;
+        let ks1: u64 = ((14 as u64) << 60) | (c4 << 16) | (c2 << 8) | c1;
+        let ks2: u64 = ((15 as u64) << 60) | (c6 << 16) | (c3 << 8) | c1;
+        let h1 = hv_perm_xor(&z_hv, &b_hvs[c1 as usize], 1);
+        let h2 = hv_perm_xor(&h1, &b_hvs[c2 as usize], 7);
+        let h3 = hv_perm_xor(&h2, &b_hvs[c3 as usize], 17);
+        let h4 = hv_perm_xor(&h3, &b_hvs[c4 as usize], 29);
+        let (l0, l1, l2, l3) = sdm_top4_resonant(&h4, addrs);
+        let (cache_b, cache_ml) = query_long_range_cache(&gbuf, 0, pos, &gcache, 0);
+        predict_byte_dist_inplace(
+            &mut probs, &mut metas, &mut mults, p0,
+            b1_cnt, b1_tot, b1_uniq, b1_n1, c1 as usize,
+            ctx_arena, edges, ctx_mask,
+            &keys, max_ord, km, ks1, ks2,
+            sdm_cnt, sdm_tot, l0, l1, l2, l3,
+            cache_b, cache_ml
+        );
+        let mut chosen: usize = 32;
+        if scfg.mode == 0 {
+            // Pass 3 greedy baseline (deterministic argmax, no repetition penalty)
+            let mut best_p: i64 = -1;
+            let mut bb: usize = 0;
+            while bb < 256 {
+                if probs[bb] > best_p {
+                    best_p = probs[bb];
+                    chosen = bb;
+                }
+                bb = bb + 1;
+            }
+        } else {
+            // Pass 4 pure-integer Q16 repetition penalty + top-k / nucleus (top-p) sampling
+            let pen_rc = apply_rep_penalty_q16(
+                &probs, &gbuf, pos, scfg.horizon, scfg.rep_pen_q16,
+                &mut recent_cnt, &mut ng2_cnt, &mut ng3_cnt, &mut pen_probs
+            );
+            if pen_rc != 0 { return (pen_rc, "".to_string()); }
+            let (ch, next_rng) = sample_top_k_nucleus_q16(
+                &pen_probs, scfg.top_k, scfg.top_p_q16, rng_state,
+                &mut cand_b, &mut cand_p, &mut used
+            );
+            chosen = ch;
+            rng_state = next_rng;
+        }
+        update_long_range_cache(&gbuf, 0, pos, &mut gcache, 0);
+        gbuf.push(chosen as i64);
+        step = step + 1;
+    }
+    (0, bytes_to_hex(&gbuf, start_len))
+}
+
+// Parse newline-separated prompts from a multi-prompt buffer using "---PROMPT---" delimiter.
+fn split_prompts(raw: &Vec<i64>) -> Vec<Vec<i64>> {
+    let mut out: Vec<Vec<i64>> = Vec::new();
+    let mut cur: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < raw.len() {
+        // Check for delimiter "\n---PROMPT---\n" (14 bytes) or start-of-file "---PROMPT---\n"
+        if i + 12 <= raw.len()
+            && raw[i] == 45 && raw[i + 1] == 45 && raw[i + 2] == 45
+            && raw[i + 3] == 80 && raw[i + 4] == 82 && raw[i + 5] == 79
+            && raw[i + 6] == 77 && raw[i + 7] == 80 && raw[i + 8] == 84
+            && raw[i + 9] == 45 && raw[i + 10] == 45 && raw[i + 11] == 45
+        {
+            if cur.len() > 0 {
+                out.push(cur);
+                cur = Vec::new();
+            }
+            i = i + 12;
+            while i < raw.len() && (raw[i] == 10 || raw[i] == 13) { i = i + 1; }
+        } else {
+            cur.push(raw[i]);
+            i = i + 1;
+        }
+    }
+    if cur.len() > 0 { out.push(cur); }
+    out
+}
+
+fn run_hypersym_pass4(
+    train: &Vec<i64>,
+    test: &Vec<i64>,
+    cfg: &GuardConfig,
+    prompts: &Vec<Vec<i64>>,
+    gen_bytes: usize,
+    scfg: &SampleConfig
+) -> (EvalMetrics, Vec<String>, Vec<String>) ~ Clock {
+    let empty = EvalMetrics {
+        rc: 0, test_bytes: 0, bpb_milli: 0, top1_hits: 0, top5_hits: 0,
+        motifs_found: 0, egraph_rules: 0, sdm_active_locs: 0,
+        ctx_nodes: 0, edge_count: 0, long_cache_hits: 0, eval_streams: 0,
+        train_ms: 0, eval_ms: 0, mem_kb: 0,
+    };
+    let empty_s1: Vec<String> = Vec::new();
+    let empty_s2: Vec<String> = Vec::new();
+    let leak_rc = check_split_leakage(train, test, 32);
+    if leak_rc != 0 { return (EvalMetrics { rc: leak_rc, ..empty }, empty_s1, empty_s2); }
+
+    let t_train0 = clock_ns();
+    let (mdl_rc, rules, eg_cnt) = extract_mdl_egraph(train, cfg);
+    if mdl_rc != 0 { return (EvalMetrics { rc: mdl_rc, ..empty }, empty_s1, empty_s2); }
+
+    let ctx_cap = choose_ctx_cap(train.len());
+    let est_arena_mb: i64 = (((ctx_cap as i64) * 16) + 4194304) / 1048576;
+    if est_arena_mb > cfg.max_ram_mb {
+        return (EvalMetrics { rc: -1045, ..empty }, empty_s1, empty_s2);
+    }
+
+    let max_ord = cfg.max_ctx_order as usize;
+    let eclass_lut = build_eclass_lut(&rules);
+    let mut b_hvs: Vec<Hv256> = Vec::new();
+    let mut bi: i64 = 0;
+    while bi < 256 { b_hvs.push(sym_to_hv(bi)); bi = bi + 1; }
+    let addrs = init_sdm_addrs(256);
+
+    // Dense Order-0 & Order-1 tables
+    let mut u_cnt = alloc_zeros(256);
+    let mut u_tot: i64 = 0;
+    let mut b1_cnt = alloc_zeros(256 * 256);
+    let mut b1_tot = alloc_zeros(256);
+    let mut b1_uniq = alloc_zeros(256);
+    let mut b1_n1 = alloc_zeros(256);
+
+    // Cache-aligned flat arena for Order-2..12 context-tree (interleaved key/meta)
+    let ctx_mask = ctx_cap - 1;
+    let mut ctx_arena = alloc_zeros_u64(ctx_cap * 2);
+    let mut edges: Vec<u64> = Vec::new();
+    edges.push(0); // 1-based edge pool (0 = sentinel)
+
+    // Bit-sliced Kanerva SDM (256 hard locations)
+    let mut sdm_cnt = alloc_zeros(256 * 256);
+    let mut sdm_tot = alloc_zeros(256);
+
+    let z_hv = Hv256 { w0: 0, w1: 0, w2: 0, w3: 0 };
+    let mut keys: Vec<u64> = alloc_zeros_u64(13);
+    let mut ctx_nodes: i64 = 0;
+    let dense_promo_ord: usize = if train.len() > 2097152 { 4 } else { 5 };
+
+    // Training Pass 1: Adaptive Order-1..12 Context-Tree + MDL/Skip-VSA + Hebbian SDM
+    let mut i: usize = 6;
+    while i < train.len() {
+        let y = (train[i] & 255) as usize;
+        let c1 = (train[i - 1] & 255) as u64;
+        let c2 = (train[i - 2] & 255) as u64;
+        let c3 = (train[i - 3] & 255) as u64;
+        let c4 = (train[i - 4] & 255) as u64;
+        let c6 = (train[i - 6] & 255) as u64;
+        let c1u = c1 as usize;
+
+        u_cnt[y] = u_cnt[y] + 1;
+        u_tot = u_tot + 1;
+
+        let b1_idx = c1u * 256 + y;
+        let old1 = b1_cnt[b1_idx];
+        b1_cnt[b1_idx] = old1 + 1;
+        b1_tot[c1u] = b1_tot[c1u] + 1;
+        if old1 == 0 {
+            b1_uniq[c1u] = b1_uniq[c1u] + 1;
+            b1_n1[c1u] = b1_n1[c1u] + 1;
+        } else if old1 == 1 {
+            b1_n1[c1u] = b1_n1[c1u] - 1;
+        }
+
+        build_order_keys(train, i, max_ord, &mut keys);
+        let mut prev_existed: i64 = 1;
+        let mut o: usize = 2;
+        while o <= max_ord && o <= 12 {
+            let ko = keys[o];
+            if ko == 0 { break; }
+            if o <= dense_promo_ord || prev_existed > 0 {
+                let prev_t = ctx_insert(&mut ctx_arena, &mut edges, ctx_mask, ko, y);
+                if prev_t == 0 { ctx_nodes = ctx_nodes + 1; }
+                prev_existed = prev_t;
+            } else {
+                break;
+            }
+            o = o + 1;
+        }
+
+        let ec = eclass_lut[((c2 << 8) | c1) as usize] as u64;
+        let km: u64 = ((13 as u64) << 60) | (ec << 16) | (c3 << 8) | c1;
+        let ks1: u64 = ((14 as u64) << 60) | (c4 << 16) | (c2 << 8) | c1;
+        let ks2: u64 = ((15 as u64) << 60) | (c6 << 16) | (c3 << 8) | c1;
+        if ctx_insert(&mut ctx_arena, &mut edges, ctx_mask, km, y) == 0 {
+            ctx_nodes = ctx_nodes + 1;
+        }
+        if ctx_insert(&mut ctx_arena, &mut edges, ctx_mask, ks1, y) == 0 {
+            ctx_nodes = ctx_nodes + 1;
+        }
+        if ctx_insert(&mut ctx_arena, &mut edges, ctx_mask, ks2, y) == 0 {
+            ctx_nodes = ctx_nodes + 1;
+        }
+
+        let h1 = hv_perm_xor(&z_hv, &b_hvs[c1u], 1);
+        let h2 = hv_perm_xor(&h1, &b_hvs[c2 as usize], 7);
+        let h3 = hv_perm_xor(&h2, &b_hvs[c3 as usize], 17);
+        let h4 = hv_perm_xor(&h3, &b_hvs[c4 as usize], 29);
+        let (l0, l1, l2, l3) = sdm_top4_resonant(&h4, &addrs);
+        sat_add(&mut sdm_cnt, l0 * 256 + y, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_tot, l0, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_cnt, l1 * 256 + y, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_tot, l1, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_cnt, l2 * 256 + y, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_tot, l2, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_cnt, l3 * 256 + y, 1, cfg.sdm_sat_cap);
+        sat_add(&mut sdm_tot, l3, 1, cfg.sdm_sat_cap);
+        i = i + 1;
+    }
+
+    // Precompute exact Q16 unigram distribution p0[0..255]
+    let mut p0 = alloc_zeros(256);
+    let mut p0_sum: i64 = 0;
+    let mut p0_max_i: usize = 0;
+    let mut p0_max_v: i64 = 0;
+    let mut ub: usize = 0;
+    while ub < 256 {
+        let mut pv = ((u_cnt[ub] * 65536) + 256) / (u_tot + 256);
+        if pv < 1 { pv = 1; }
+        p0[ub] = pv;
+        p0_sum = p0_sum + pv;
+        if pv > p0_max_v { p0_max_v = pv; p0_max_i = ub; }
+        ub = ub + 1;
+    }
+    p0[p0_max_i] = p0[p0_max_i] + (65536 - p0_sum);
+
+    // Training Pass 2: Error-driven discriminative integer Kanerva SDM refinement
+    let disc_cap = if cfg.sdm_sat_cap > 4 { cfg.sdm_sat_cap - 1 } else { cfg.sdm_sat_cap };
+    let disc_stride: usize = if train.len() > 400000 { train.len() / 200000 } else { 2 };
+    let mut di: usize = 12;
+    while di < train.len() {
+        let y = (train[di] & 255) as usize;
+        let c1 = (train[di - 1] & 255) as usize;
+        let c2 = (train[di - 2] & 255) as usize;
+        let c3 = (train[di - 3] & 255) as usize;
+        let c4 = (train[di - 4] & 255) as usize;
+        build_order_keys(train, di, max_ord, &mut keys);
+        let py = query_single_prob_q16(
+            &p0, &b1_cnt, &b1_tot, &b1_uniq, &b1_n1, c1,
+            &ctx_arena, &edges, ctx_mask, &keys, max_ord, y
+        );
+        let err_q16 = 65536 - py;
+        if err_q16 > 16384 {
+            let step = err_q16 >> 14;
+            let h1 = hv_perm_xor(&z_hv, &b_hvs[c1], 1);
+            let h2 = hv_perm_xor(&h1, &b_hvs[c2], 7);
+            let h3 = hv_perm_xor(&h2, &b_hvs[c3], 17);
+            let h4 = hv_perm_xor(&h3, &b_hvs[c4], 29);
+            let (l0, l1, l2, l3) = sdm_top4_resonant(&h4, &addrs);
+            if sdm_tot[l0] + step < disc_cap {
+                sdm_cnt[l0 * 256 + y] = sdm_cnt[l0 * 256 + y] + step;
+                sdm_tot[l0] = sdm_tot[l0] + step;
+            }
+            if sdm_tot[l1] + step < disc_cap {
+                sdm_cnt[l1 * 256 + y] = sdm_cnt[l1 * 256 + y] + step;
+                sdm_tot[l1] = sdm_tot[l1] + step;
+            }
+            if sdm_tot[l2] + step < disc_cap {
+                sdm_cnt[l2 * 256 + y] = sdm_cnt[l2 * 256 + y] + step;
+                sdm_tot[l2] = sdm_tot[l2] + step;
+            }
+            if sdm_tot[l3] + step < disc_cap {
+                sdm_cnt[l3 * 256 + y] = sdm_cnt[l3 * 256 + y] + step;
+                sdm_tot[l3] = sdm_tot[l3] + step;
+            }
+        }
+        di = di + disc_stride;
+    }
+
+    let (h_rc, active_locs) = check_sdm_health(&sdm_tot, cfg.sdm_sat_cap);
+    if h_rc != 0 { return (EvalMetrics { rc: h_rc, ..empty }, empty_s1, empty_s2); }
+    let train_ms = (clock_ns() - t_train0) / 1000000;
+
+    // Multi-Stream Held-Out Evaluation (4 concurrent lockstep streams with isolated 4096-byte caches)
+    let t_eval0 = clock_ns();
+    let n_streams: usize = if test.len() >= 256 { 4 } else { 1 };
+    let shard_len: usize = test.len() / n_streams;
+    let mut probs = alloc_zeros(256);
+    let mut metas = alloc_zeros_u64(13);
+    let mut mults = alloc_zeros(13);
+    let mut cache_pos = alloc_zeros(n_streams * 65536);
+    let mut total_bits_q16: i64 = 0;
+    let mut top1: i64 = 0;
+    let mut top5: i64 = 0;
+    let mut eval_n: i64 = 0;
+    let mut long_cache_hits: i64 = 0;
+
+    let mut off: usize = 6;
+    while off < shard_len {
+        let mut s: usize = 0;
+        while s < n_streams {
+            let s_start = s * shard_len;
+            let t = s_start + off;
+            let c_base = s * 65536;
+            let y = (test[t] & 255) as usize;
+            let c1 = (test[t - 1] & 255) as u64;
+            let c2 = (test[t - 2] & 255) as u64;
+            let c3 = (test[t - 3] & 255) as u64;
+            let c4 = (test[t - 4] & 255) as u64;
+            let c6 = (test[t - 6] & 255) as u64;
+
+            build_order_keys(test, t, max_ord, &mut keys);
+            let ec = eclass_lut[((c2 << 8) | c1) as usize] as u64;
+            let km: u64 = ((13 as u64) << 60) | (ec << 16) | (c3 << 8) | c1;
+            let ks1: u64 = ((14 as u64) << 60) | (c4 << 16) | (c2 << 8) | c1;
+            let ks2: u64 = ((15 as u64) << 60) | (c6 << 16) | (c3 << 8) | c1;
+
+            let h1 = hv_perm_xor(&z_hv, &b_hvs[c1 as usize], 1);
+            let h2 = hv_perm_xor(&h1, &b_hvs[c2 as usize], 7);
+            let h3 = hv_perm_xor(&h2, &b_hvs[c3 as usize], 17);
+            let h4 = hv_perm_xor(&h3, &b_hvs[c4 as usize], 29);
+            let (l0, l1, l2, l3) = sdm_top4_resonant(&h4, &addrs);
+
+            let (cache_b, cache_ml) = query_long_range_cache(test, s_start, t, &cache_pos, c_base);
+            if cache_ml >= 4 { long_cache_hits = long_cache_hits + 1; }
+
+            predict_byte_dist_inplace(
+                &mut probs, &mut metas, &mut mults, &p0,
+                &b1_cnt, &b1_tot, &b1_uniq, &b1_n1, c1 as usize,
+                &ctx_arena, &edges, ctx_mask,
+                &keys, max_ord, km, ks1, ks2,
+                &sdm_cnt, &sdm_tot, l0, l1, l2, l3,
+                cache_b, cache_ml
+            );
+            if (off & 1023) == 6 && s == 0 {
+                let p_rc = verify_prob_dist(&probs);
+                if p_rc != 0 { return (EvalMetrics { rc: p_rc, ..empty }, empty_s1, empty_s2); }
+            }
+            let logp_q16 = q16_log2(probs[y]);
+            total_bits_q16 = total_bits_q16 + (0 - logp_q16);
+            let r = rank_in_dist(&probs, y);
+            if r == 0 { top1 = top1 + 1; }
+            if r < 5 { top5 = top5 + 1; }
+            eval_n = eval_n + 1;
+
+            update_long_range_cache(test, s_start, t, &mut cache_pos, c_base);
+            s = s + 1;
+        }
+        off = off + 1;
+    }
+    let eval_ms = (clock_ns() - t_eval0) / 1000000;
+
+    // Generate continuations for all supplied unseen prompts (both Pass 3 greedy & Pass 4 nucleus)
+    let mut greedy_hexes: Vec<String> = Vec::new();
+    let mut nucleus_hexes: Vec<String> = Vec::new();
+    if gen_bytes > 0 && prompts.len() > 0 {
+        let greedy_cfg = SampleConfig {
+            mode: 0, top_k: 1, top_p_q16: 65536, rep_pen_q16: 65536,
+            horizon: scfg.horizon, seed: scfg.seed,
+        };
+        let mut pi: usize = 0;
+        while pi < prompts.len() {
+            let (rc_g, hg) = generate_continuation(
+                &prompts[pi], gen_bytes, &greedy_cfg,
+                &p0, &b1_cnt, &b1_tot, &b1_uniq, &b1_n1,
+                &ctx_arena, &edges, ctx_mask, max_ord,
+                &eclass_lut, &b_hvs, &addrs, &sdm_cnt, &sdm_tot
+            );
+            if rc_g != 0 { return (EvalMetrics { rc: rc_g, ..empty }, greedy_hexes, nucleus_hexes); }
+            greedy_hexes.push(hg);
+
+            let nuc_cfg = SampleConfig {
+                mode: 1, top_k: scfg.top_k, top_p_q16: scfg.top_p_q16,
+                rep_pen_q16: scfg.rep_pen_q16, horizon: scfg.horizon,
+                seed: scfg.seed ^ mix64((pi + 1) as u64),
+            };
+            let (rc_n, hn) = generate_continuation(
+                &prompts[pi], gen_bytes, &nuc_cfg,
+                &p0, &b1_cnt, &b1_tot, &b1_uniq, &b1_n1,
+                &ctx_arena, &edges, ctx_mask, max_ord,
+                &eclass_lut, &b_hvs, &addrs, &sdm_cnt, &sdm_tot
+            );
+            if rc_n != 0 { return (EvalMetrics { rc: rc_n, ..empty }, greedy_hexes, nucleus_hexes); }
+            nucleus_hexes.push(hn);
+            pi = pi + 1;
+        }
+    }
+
+    let bpb_milli = if eval_n > 0 { ((total_bits_q16 / eval_n) * 1000) / 65536 } else { 8000 };
+    let mem_bytes: i64 = ((ctx_cap as i64) * 16)
+        + ((edges.len() as i64) * 8)
+        + ((65536 + 65536 + 65536 + (n_streams as i64) * 65536) * 8);
+    let mem_kb = mem_bytes / 1024;
+    let m = EvalMetrics {
+        rc: 0, test_bytes: eval_n, bpb_milli: bpb_milli, top1_hits: top1, top5_hits: top5,
+        motifs_found: rules.len() as i64, egraph_rules: eg_cnt,
+        sdm_active_locs: active_locs, ctx_nodes: ctx_nodes,
+        edge_count: (edges.len() as i64) - 1, long_cache_hits: long_cache_hits,
+        eval_streams: n_streams as i64, train_ms: train_ms, eval_ms: eval_ms, mem_kb: mem_kb,
+    };
+    (m, greedy_hexes, nucleus_hexes)
+}
+
+fn gen_synthetic_stream(seed: u64, n: usize) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    let mut s: u64 = seed;
+    let mut i: usize = 0;
+    while i < n {
+        s = mix64(s);
+        let grp = (s & 7) as i64;
+        if grp < 3 {
+            out.push(97 + ((grp * 3) % 12));
+            out.push(101);
+            out.push(114);
+            out.push(32);
+        } else if grp < 6 {
+            out.push(116);
+            out.push(104);
+            out.push(101);
+            out.push(32);
+        } else {
+            out.push(105);
+            out.push(110);
+            out.push(103);
+            out.push(32);
+        }
+        i = i + 4;
+    }
+    out
+}
+
+// Fail-closed control 4 (-1044): verify repetition-penalty monotonicity and reject invalid penalty.
+fn verify_rep_penalty_monotonicity() -> i64 {
+    let mut base = alloc_zeros(256);
+    let mut b: usize = 0;
+    while b < 256 { base[b] = 200; b = b + 1; }
+    // Give byte 'a' (97) and byte 'b' (98) strong mass; sum = 65536
+    base[97] = 14336;
+    base[98] = 200;
+    let mut sum: i64 = 0;
+    let mut k: usize = 0;
+    while k < 256 { sum = sum + base[k]; k = k + 1; }
+    base[99] = base[99] + (65536 - sum);
+
+    // Recent 64-byte window containing repeated "the a" -> byte 97 repeats heavily
+    let mut gbuf: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < 16 {
+        gbuf.push(116); gbuf.push(104); gbuf.push(101); gbuf.push(97);
+        i = i + 1;
+    }
+    // End with "the" so next 'a' triggers 3-gram repeat
+    gbuf.push(116); gbuf.push(104); gbuf.push(101);
+    let pos = gbuf.len();
+
+    let mut rc = alloc_zeros(256);
+    let mut n2 = alloc_zeros(256);
+    let mut n3 = alloc_zeros(256);
+    let mut out_bad = alloc_zeros(256);
+    let mut out_lo = alloc_zeros(256);
+    let mut out_hi = alloc_zeros(256);
+
+    // Planted invalid penalty (< 1.0 in Q16) must fail closed with -1044
+    let rc_bad = apply_rep_penalty_q16(&base, &gbuf, pos, 64, 32768, &mut rc, &mut n2, &mut n3, &mut out_bad);
+    if rc_bad != -1044 { return 141; }
+
+    let rc_lo = apply_rep_penalty_q16(&base, &gbuf, pos, 64, 65536, &mut rc, &mut n2, &mut n3, &mut out_lo);
+    let rc_hi = apply_rep_penalty_q16(&base, &gbuf, pos, 64, 98304, &mut rc, &mut n2, &mut n3, &mut out_hi);
+    if rc_lo != 0 || rc_hi != 0 { return 142; }
+    // Repeated byte 97 must strictly decrease under higher repetition penalty
+    if out_hi[97] >= out_lo[97] { return 143; }
+    // Valid normalized distribution required
+    if verify_prob_dist(&out_hi) != 0 { return 144; }
+    -1044
+}
+
+// Fail-closed control 6 (-1046): verify deterministic seed replay and catch non-deterministic perturbation.
+fn verify_deterministic_seed_replay() -> i64 {
+    let mut dist = alloc_zeros(256);
+    let mut i: usize = 0;
+    while i < 256 { dist[i] = 256; i = i + 1; }
+    dist[65] = 8192;
+    dist[66] = 8192;
+    dist[67] = 8192;
+    dist[68] = 8192;
+    let mut sum: i64 = 0;
+    let mut k: usize = 0;
+    while k < 256 { sum = sum + dist[k]; k = k + 1; }
+    dist[69] = dist[69] + (65536 - sum);
+
+    let mut cb = alloc_zeros_usize(256);
+    let mut cp = alloc_zeros(256);
+    let mut used = alloc_zeros(256);
+
+    let mut s1: u64 = 0x1046cafe;
+    let mut s2: u64 = 0x1046cafe;
+    let mut step: usize = 0;
+    while step < 32 {
+        let (b1, ns1) = sample_top_k_nucleus_q16(&dist, 32, 58982, s1, &mut cb, &mut cp, &mut used);
+        let (b2, ns2) = sample_top_k_nucleus_q16(&dist, 32, 58982, s2, &mut cb, &mut cp, &mut used);
+        if b1 != b2 || ns1 != ns2 { return 161; }
+        s1 = ns1;
+        s2 = ns2;
+        step = step + 1;
+    }
+    // Planted non-deterministic seed drift must be detected and rejected with -1046
+    let mut s_a: u64 = 0x1046cafe;
+    let mut s_b: u64 = 0x1046caff;
+    let mut diff_found: i64 = 0;
+    let mut t: usize = 0;
+    while t < 32 {
+        let (ba, nsa) = sample_top_k_nucleus_q16(&dist, 32, 58982, s_a, &mut cb, &mut cp, &mut used);
+        let (bb, nsb) = sample_top_k_nucleus_q16(&dist, 32, 58982, s_b, &mut cb, &mut cp, &mut used);
+        if ba != bb { diff_found = 1; }
+        s_a = nsa;
+        s_b = nsb;
+        t = t + 1;
+    }
+    if diff_found == 0 { return 162; }
+    -1046
+}
+
+fn verify_planted_controls(train: &Vec<i64>, test: &Vec<i64>) -> i64 ~ Clock {
+    let empty_prompts: Vec<Vec<i64>> = Vec::new();
+    let scfg = SampleConfig {
+        mode: 1, top_k: 32, top_p_q16: 58982, rep_pen_q16: 98304, horizon: 64, seed: 0x1040,
+    };
+    // Control 1 (-1041): hardcoded concept table injection
+    let bad_c1 = GuardConfig {
+        hardcoded_concepts: 1, max_mdl_iters: 16, axioms_verified: 1,
+        sdm_sat_cap: 4096, max_ctx_order: 12, max_ram_mb: 1024,
+    };
+    let (r1, _, _) = run_hypersym_pass4(train, test, &bad_c1, &empty_prompts, 0, &scfg);
+    if r1.rc != -1041 { return 11; }
+
+    // Control 2 (-1042): train/test split leakage
+    let mut leaked_test: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < 64 { leaked_test.push(train[i]); i = i + 1; }
+    if check_split_leakage(train, &leaked_test, 32) != -1042 { return 12; }
+
+    // Control 3 (-1043): exact probability normalization / zero-entropy rejection
+    let mut unnorm = alloc_zeros(256);
+    let mut k: usize = 0;
+    while k < 256 { unnorm[k] = 100; k = k + 1; }
+    if verify_prob_dist(&unnorm) != -1043 { return 13; }
+    let mut zero_ent = alloc_zeros(256);
+    zero_ent[65] = 65536;
+    if verify_prob_dist(&zero_ent) != -1043 { return 13; }
+
+    // Control 4 (-1044): repetition-penalty monotonicity
+    if verify_rep_penalty_monotonicity() != -1044 { return 14; }
+
+    // Control 5 (-1045): bounded RAM / termination / SDM saturation collapse
+    let bad_c5 = GuardConfig {
+        hardcoded_concepts: 0, max_mdl_iters: 16, axioms_verified: 0,
+        sdm_sat_cap: 4096, max_ctx_order: 12, max_ram_mb: 1024,
+    };
+    let (r5, _, _) = run_hypersym_pass4(train, test, &bad_c5, &empty_prompts, 0, &scfg);
+    if r5.rc != -1045 { return 15; }
+    let mut bad_sdm = alloc_zeros(256);
+    let mut m: usize = 0;
+    while m < 256 { bad_sdm[m] = 4096; m = m + 1; }
+    let (rc5b, _) = check_sdm_health(&bad_sdm, 4096);
+    if rc5b != -1045 { return 15; }
+
+    // Control 6 (-1046): deterministic seed replay
+    if verify_deterministic_seed_replay() != -1046 { return 16; }
+    0
+}
+
+fn string_to_bytes(s: String) -> Vec<i64> {
+    let raw = s.as_bytes();
+    let mut out: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < raw.len() {
+        out.push((raw[i] as i64) & 255);
+        i = i + 1;
+    }
+    out
+}
+
+fn parse_pos_usize(s: String, fallback: usize) -> usize {
+    let b = s.as_bytes();
+    if b.len() == 0 { return fallback; }
+    let mut v: usize = 0;
+    let mut i: usize = 0;
+    while i < b.len() {
+        let ch = b[i] as i64;
+        if ch < 48 || ch > 57 { return fallback; }
+        v = v * 10 + ((ch - 48) as usize);
+        i = i + 1;
+    }
+    v
+}
+
+fn run_self_test() -> i64 ~ Console + Clock {
+    let train = gen_synthetic_stream(0x1041, 4096);
+    let test = gen_synthetic_stream(0x1042, 1024);
+    let mut p0: Vec<i64> = Vec::new();
+    let mut pi: usize = 0;
+    while pi < 24 { p0.push(test[pi]); pi = pi + 1; }
+    let mut prompts: Vec<Vec<i64>> = Vec::new();
+    prompts.push(p0);
+    let cfg = GuardConfig {
+        hardcoded_concepts: 0, max_mdl_iters: 24, axioms_verified: 1,
+        sdm_sat_cap: 8192, max_ctx_order: 12, max_ram_mb: 1024,
+    };
+    let scfg = SampleConfig {
+        mode: 1, top_k: 32, top_p_q16: 58982, rep_pen_q16: 98304, horizon: 64, seed: 0x1040,
+    };
+    let (m, g_hexes, n_hexes) = run_hypersym_pass4(&train, &test, &cfg, &prompts, 24, &scfg);
+    if m.rc != 0 { return 1; }
+    if g_hexes.len() != 1 || n_hexes.len() != 1 { return 2; }
+    if g_hexes[0].len() != 48 || n_hexes[0].len() != 48 { return 3; }
+    let c_rc = verify_planted_controls(&train, &test);
+    if c_rc != 0 { return c_rc; }
+    println!(
+        "PASS: hypersym_sdm_pass4_n104 green (bpb_milli={} top1={}/{} top5={}/{} motifs={} egraph={} sdm_locs={} ctx_nodes={} edges={} cache_hits={} streams={} train_ms={} eval_ms={} mem_kb={} controls=6/6)",
+        m.bpb_milli, m.top1_hits, m.test_bytes, m.top5_hits, m.test_bytes,
+        m.motifs_found, m.egraph_rules, m.sdm_active_locs, m.ctx_nodes, m.edge_count,
+        m.long_cache_hits, m.eval_streams, m.train_ms, m.eval_ms, m.mem_kb
+    );
+    0
+}
+
+fn main() ~ Console + Clock + Environment + FileSystem {
+    let nargs = args_count();
+    if nargs >= 4 && args_get(1) == "--bench" {
+        let train_s = read_file(args_get(2));
+        let test_s = read_file(args_get(3));
+        let train = string_to_bytes(train_s);
+        let test = string_to_bytes(test_s);
+        let mut prompts: Vec<Vec<i64>> = Vec::new();
+        let mut gen_len: usize = 0;
+        let mut top_k: usize = 32;
+        let mut top_p_q16: i64 = 58982;
+        let mut rep_pen_q16: i64 = 98304;
+        let mut seed: u64 = 0x10401040;
+        if nargs >= 6 {
+            let prompt_s = read_file(args_get(4));
+            let prompt_raw = string_to_bytes(prompt_s);
+            prompts = split_prompts(&prompt_raw);
+            gen_len = parse_pos_usize(args_get(5), 200);
+        }
+        if nargs >= 7 { top_k = parse_pos_usize(args_get(6), 32); }
+        if nargs >= 8 { top_p_q16 = parse_pos_usize(args_get(7), 58982) as i64; }
+        if nargs >= 9 { rep_pen_q16 = parse_pos_usize(args_get(8), 98304) as i64; }
+        if nargs >= 10 { seed = parse_pos_usize(args_get(9), 272633920) as u64; }
+        let cfg = GuardConfig {
+            hardcoded_concepts: 0, max_mdl_iters: 48, axioms_verified: 1,
+            sdm_sat_cap: 524288, max_ctx_order: 12, max_ram_mb: 2048,
+        };
+        let scfg = SampleConfig {
+            mode: 1, top_k: top_k, top_p_q16: top_p_q16,
+            rep_pen_q16: rep_pen_q16, horizon: 64, seed: seed,
+        };
+        let (m, g_hexes, n_hexes) = run_hypersym_pass4(&train, &test, &cfg, &prompts, gen_len, &scfg);
+        if m.rc != 0 {
+            println!("FAIL: hypersym_sdm_pass4_n104 bench rc={}", m.rc);
+        } else {
+            println!(
+                "BENCH: hypersym_sdm_pass4_n104 (train_bytes={} test_bytes={} bpb_milli={} top1={}/{} top5={}/{} motifs={} egraph={} sdm_locs={} ctx_nodes={} edges={} cache_hits={} streams={} train_ms={} eval_ms={} mem_kb={})",
+                train.len(), m.test_bytes, m.bpb_milli, m.top1_hits, m.test_bytes,
+                m.top5_hits, m.test_bytes, m.motifs_found, m.egraph_rules, m.sdm_active_locs,
+                m.ctx_nodes, m.edge_count, m.long_cache_hits, m.eval_streams,
+                m.train_ms, m.eval_ms, m.mem_kb
+            );
+            let mut k: usize = 0;
+            while k < g_hexes.len() {
+                println!("GEN_GREEDY_{}: {}", k, g_hexes[k]);
+                println!("GEN_NUCLEUS_{}: {}", k, n_hexes[k]);
+                k = k + 1;
+            }
+        }
+    } else {
+        let rc = run_self_test();
+        if rc != 0 { println!("FAIL: N104 self_test rc={}", rc); }
+    }
+}
