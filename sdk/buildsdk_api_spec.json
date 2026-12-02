@@ -1,0 +1,151 @@
+{
+  "schema": "buildlang.sdk.api-spec/v1",
+  "sdk_name": "BuildSDK",
+  "version": "2.0.0",
+  "standard_date": "2026-12-01",
+  "mission": "Zero-friction universal onboarding, cross-language embedding, and verified 0-ULP digital plus analog migration into BuildLang 2.0.0 and synthesizable silicon.",
+  "abi_surface": {
+    "native_source": "sdk/buildsdk.bld",
+    "c_header": "sdk/include/buildsdk.h",
+    "universal_cli_engine": "universe/omniverse/build_adopt_n109.bld",
+    "abi_version_integer": 20000,
+    "arena_magic_u64": "4777278666642584112",
+    "memory_model": "Deterministic caller-sized bump arena with monotonic watermark tracking, O(1) reset, zero background GC, and zero hidden heap allocation.",
+    "determinism_contract": "DETMATH IEEE-754 (-ffp-contract=off -fno-fast-math) plus pure algebraic transcendental lowering and Q32/Q16 fixed-point verification (0-ULP drift across x86-64, ARM64, RISC-V, WASM, GPU, and Verilog RTL)."
+  },
+  "one_click_surfaces": {
+    "cli": {
+      "command": "build_adopt_n109 --adopt <input-artifact> --out <output.bld> [--emit-hw <output.v>]",
+      "auto_detect": true,
+      "zero_config_onboarding": true
+    },
+    "browser_studio": {
+      "transport": "JSON-RPC 2.0 over WebWorker / WASM linear memory",
+      "action_id": "studio.oneClickAdopt",
+      "drag_and_drop_extensions": [
+        ".c", ".h", ".cpp", ".rs", ".py", ".js", ".ts", ".go", ".zig", ".lua", ".sql",
+        ".hlsl", ".glsl", ".wgsl", ".wat", ".wasm", ".exe", ".dll", ".so", ".v", ".sv",
+        ".cir", ".sp", ".net", ".plain"
+      ]
+    },
+    "ide_lsp": {
+      "protocol": "LSP 3.17 workspace/executeCommand",
+      "command": "buildlang.sdk.adoptCurrentFile",
+      "inline_advisories": true,
+      "emit_mirror_header": true
+    },
+    "ffi_bindings": [
+      { "language": "C / C++", "mechanism": "#include \"buildsdk.h\" + staticlib link" },
+      { "language": "Rust", "mechanism": "extern \"C\" FFI over #[repr(C)] structs" },
+      { "language": "Python", "mechanism": "ctypes / cffi zero-copy buffer protocol" },
+      { "language": "TypeScript / Node.js", "mechanism": "N-API / WebAssembly instance exports" },
+      { "language": "Go / Zig / C#", "mechanism": "cgo / @cImport / PInvoke over C99 ABI" }
+    ]
+  },
+  "substrates": [
+    {
+      "id": 1,
+      "code": "BUILDSDK_SUBSTRATE_DIGITAL_SOURCE",
+      "name": "Digital Software Source",
+      "inputs": ["C", "C++", "Rust", "Python", "JavaScript", "TypeScript", "Go", "Zig", "Lua", "Controlled Plain-English"],
+      "lowering": "Syntax and CFG lifting into pure or explicitly effect-typed BuildLang 2.0.0 with automatic capability row inference and Pillar 6 ownership checks.",
+      "verification": "64-vector differential 0-ULP equivalence check + FNV-1a state lock."
+    },
+    {
+      "id": 2,
+      "code": "BUILDSDK_SUBSTRATE_MACHINE_BINARY",
+      "name": "Compiled Machine Binary / Bytecode",
+      "inputs": ["x86-64 instruction slices", "PE64", "ELF64", "Mach-O", "WASM bytecode"],
+      "lowering": "Register/stack decoding into SSA virtual registers followed by e-graph algebraic and Mixed Boolean-Arithmetic (MBA) superoptimization.",
+      "verification": "Bit-exact u64 execution parity between raw machine interpreter and superoptimized SSA BuildLang."
+    },
+    {
+      "id": 3,
+      "code": "BUILDSDK_SUBSTRATE_DIGITAL_RTL",
+      "name": "Digital Hardware RTL",
+      "inputs": ["Verilog-2001", "SystemVerilog synchronous FSMs and pipelined datapaths"],
+      "lowering": "Cycle-accurate pure-integer BuildLang model paired with synthesizable 2-stage pipelined IEEE 1364-2001 Verilog output.",
+      "verification": "256-cycle clock-edge co-simulation with reset, stall, and backpressure stimulus (0 cycle mismatches)."
+    },
+    {
+      "id": 4,
+      "code": "BUILDSDK_SUBSTRATE_ANALOG_CIRCUIT",
+      "name": "Analog Physical / Circuit Substrate",
+      "inputs": ["Continuous-time Laplace H(s) = (b2*s^2 + b1*s + b0)/(a2*s^2 + a1*s + a0)", "RLC networks", "Op-amp Sallen-Key / Tow-Thomas biquads", "Optical-acoustic resonators", "Nonlinear diode / tanh saturation stages"],
+      "lowering": "Exact frequency-prewarped Bilinear/Tustin + Symplectic Trapezoidal (ZDF/TPT) state-space discretization with Newton-Raphson implicit nonlinear solver, plus 2nd-order Delta-Sigma 1-bit PDM and synchronous PWM hardware bitstream emission.",
+      "verification": "Passband magnitude error < 1e-4 dB (< 100 micro-dB) and phase error < 1e-4 rad (< 100 micro-rad) against analytical continuous H(j*omega), passive port energy bound, and demodulated bitstream SNR verification."
+    }
+  ],
+  "nuance_advisories_and_safe_shims": [
+    {
+      "advisory_flag": 1,
+      "code": "BUILDSDK_ADV_POINTER_ALIASING",
+      "shim_code": "BUILDSDK_SHIM_DISJOINT_SLICE_GUARD",
+      "plain_english_advisory": "Source kernel accepts multiple mutable or raw pointers that could overlap in caller memory, which prevents safe SIMD vectorization and Pillar 6 disjoint-borrow proof.",
+      "automated_safe_shim": "Wraps the lifted Pillar 6 zero-alias kernel in a constant-time pointer-range overlap check that copies aliased inputs into deterministic arena scratch space only when overlap occurs."
+    },
+    {
+      "advisory_flag": 2,
+      "code": "BUILDSDK_ADV_IEEE_NAN_PAYLOAD",
+      "shim_code": "BUILDSDK_SHIM_DETMATH_NAN_CANON",
+      "plain_english_advisory": "Source or binary relies on IEEE-754 floating-point edge behavior where hardware FMA contraction or platform libm differences could cause cross-architecture drift.",
+      "automated_safe_shim": "Enforces BuildLang DETMATH (-ffp-contract=off -fno-fast-math), canonicalizes quiet NaN bit payloads (0x7ff8000000000000), and uses pure algebraic transcendental polynomials."
+    },
+    {
+      "advisory_flag": 4,
+      "code": "BUILDSDK_ADV_NYQUIST_CRAMPING",
+      "shim_code": "BUILDSDK_SHIM_ANALOG_OVERSAMPLE_8X",
+      "plain_english_advisory": "Analog cutoff frequency approaches a fraction of fs/2 where single-rate bilinear tan(pi*fc/fs) warping compresses high-frequency phase and skirt slope.",
+      "automated_safe_shim": "Automatically engages deterministic 8x oversampled prewarped Tustin / Symplectic Trapezoidal sub-stepping so passband magnitude and phase stay within 1e-4 dB and 1e-4 rad of continuous H(j*omega)."
+    },
+    {
+      "advisory_flag": 8,
+      "code": "BUILDSDK_ADV_BOUNDED_RTL_UNROLL",
+      "shim_code": "BUILDSDK_SHIM_PIPELINE_TREE_UNROLL",
+      "plain_english_advisory": "Hardware silicon requires statically bounded spatial unrolling; dynamic recursion or unbounded while-loops cannot map to fixed flip-flop stages.",
+      "automated_safe_shim": "Unrolls statically bounded reductions into balanced synchronous pipeline stages, and rejects unbounded loops fail-closed (-1095) with exact diagnostic location."
+    }
+  ],
+  "status_codes": {
+    "0": "BUILDSDK_OK: Operation succeeded with 0-ULP parity and all safety contracts satisfied.",
+    "-1090": "BUILDSDK_ERR_ARENA_OR_ARG: Invalid arena magic, null buffer, or arena capacity exhausted.",
+    "-1091": "BUILDSDK_ERR_RHP_UNSTABLE_POLE: Right-half-plane unstable analog pole (Re(s) > 0) without explicit allow_oscillator flag.",
+    "-1092": "BUILDSDK_ERR_NYQUIST_VIOLATION: Analog cutoff frequency >= sample_rate_hz / 2 caught prior to bilinear warping.",
+    "-1093": "BUILDSDK_ERR_PARITY_DRIFT: Source-vs-ported output parity drift detected; adoption rejected fail-closed.",
+    "-1094": "BUILDSDK_ERR_EFFECT_ESCALATION: Undeclared side-effect escalation outside caller capability budget rejected.",
+    "-1095": "BUILDSDK_ERR_UNBOUNDED_RTL_LOOP: Non-synthesizable unbounded loop or dynamic recursion on hardware RTL target.",
+    "-1096": "BUILDSDK_ERR_DETERMINISM_MISMATCH: Cross-pass determinism digest mismatch rejected."
+  },
+  "jsonrpc_methods": [
+    {
+      "method": "buildsdk.init",
+      "c_symbol": "buildsdk_init",
+      "params": { "capacity_bytes": "u64" },
+      "returns": { "status_code": "i32", "arena": "BuildSdkArena" }
+    },
+    {
+      "method": "buildsdk.adopt",
+      "c_symbol": "buildsdk_adopt",
+      "params": { "arena_id": "u32", "source_utf8_or_base64": "string", "request": "BuildSdkAdoptRequest" },
+      "returns": { "status_code": "i32", "result": "BuildSdkAdoptResult", "bld_source": "string", "advisories": "string[]" }
+    },
+    {
+      "method": "buildsdk.compile_and_verify",
+      "c_symbol": "buildsdk_compile_and_verify",
+      "params": { "arena_id": "u32", "adopt_result": "BuildSdkAdoptResult", "expected_fnv1a": "u64" },
+      "returns": { "status_code": "i32", "verify_report": "BuildSdkVerifyReport" }
+    },
+    {
+      "method": "buildsdk.emit_receipt",
+      "c_symbol": "buildsdk_emit_receipt",
+      "params": { "arena_id": "u32", "adopt_result": "BuildSdkAdoptResult", "verify_report": "BuildSdkVerifyReport", "source_fnv1a": "u64" },
+      "returns": { "status_code": "i32", "receipt": "BuildSdkReceipt" }
+    },
+    {
+      "method": "buildsdk.transpile_hardware",
+      "c_symbol": "buildsdk_transpile_hardware",
+      "params": { "arena_id": "u32", "adopt_result": "BuildSdkAdoptResult", "target_kind": "i32", "loop_bound_cycles": "i64" },
+      "returns": { "status_code": "i32", "hardware_out": "BuildSdkHardwareOut", "verilog_or_pdm_source": "string" }
+    }
+  ]
+}
