@@ -69,15 +69,22 @@ pub struct CBackend {
     /// Optimization level (0-3). When `>= 1`, enables sound interval-proven
     /// elimination of redundant arithmetic overflow/div-by-zero checks.
     opt_level: u8,
-    /// Module-wide proven-safe integer ops (`fn_name -> (block_id, stmt_idx) -> SafeOp`).
-    module_safe_ops: std::collections::HashMap<
-        String,
-        std::collections::HashMap<(u32, usize), int_range::SafeOp>,
-    >,
+    /// Module-wide proven-safe integer ops and Vec bounds (`int_range`).
+    module_range_info: int_range::ModuleRangeInfo,
     /// Proven-safe integer ops for the current function (`(block_id, stmt_idx) -> SafeOp`).
     current_safe_ops: std::collections::HashMap<(u32, usize), int_range::SafeOp>,
+    /// Proven-in-bounds Vec statement accesses for the current function.
+    current_safe_vec_stmts: std::collections::HashSet<(u32, usize)>,
+    /// Proven-in-bounds Vec get/set Call blocks for the current function.
+    current_safe_vec_calls: std::collections::HashSet<u32>,
     /// Proven-safe lowering for the statement currently being emitted.
     current_stmt_safe: Option<int_range::SafeOp>,
+    /// Whether the Vec access currently being emitted is proven `0 <= idx < len`.
+    current_vec_bounds_safe: bool,
+    /// Whether the current module calls any `build_args_*` / `args*` runtime helper.
+    module_uses_args: bool,
+    /// Small acyclic `Linkage::Internal` functions eligible for `static inline` at `-O2..3`.
+    inline_hint_fns: std::collections::HashSet<String>,
     /// Function parameter types - indexed by function name, stores param types.
     fn_params: std::collections::HashMap<String, Vec<MirType>>,
     /// Return type of the current function being generated.
@@ -168,9 +175,14 @@ impl CBackend {
             temp_counter: 0,
             stdio_mode: StdioMode::Native,
             opt_level: 0,
-            module_safe_ops: std::collections::HashMap::new(),
+            module_range_info: int_range::ModuleRangeInfo::default(),
             current_safe_ops: std::collections::HashMap::new(),
+            current_safe_vec_stmts: std::collections::HashSet::new(),
+            current_safe_vec_calls: std::collections::HashSet::new(),
             current_stmt_safe: None,
+            current_vec_bounds_safe: false,
+            module_uses_args: false,
+            inline_hint_fns: std::collections::HashSet::new(),
             fn_params: std::collections::HashMap::new(),
             current_ret_ty: MirType::Void,
             current_fn_name: None,
@@ -1649,10 +1661,43 @@ impl CBackend {
         self.plain_structs = vec_hoist_stores::plain_structs(module);
         self.vector_free_fns = vec_hoist::vector_free_functions(module, &self.plain_structs);
         self.struct_fields = aggregates::struct_fields(module);
-        self.module_safe_ops = if self.opt_level >= 1 {
+        self.module_uses_args = module.functions.iter().any(|f| {
+            f.blocks.iter().flatten().any(|b| {
+                if let Some(MirTerminator::Call { func: callee, .. }) = &b.terminator {
+                    Self::callee_name(callee).is_some_and(|n| {
+                        n.starts_with("build_args_")
+                            || n == "args"
+                            || n == "args_count"
+                            || n == "arg"
+                            || n == "env_args"
+                    })
+                } else {
+                    false
+                }
+            })
+        });
+        self.inline_hint_fns = if self.opt_level >= 2 {
+            module
+                .functions
+                .iter()
+                .filter(|f| {
+                    f.linkage == Linkage::Internal
+                        && !f.is_c_export
+                        && f.shader_stage.is_none()
+                        && f.name.as_ref() != "main"
+                        && f.blocks
+                            .as_ref()
+                            .is_some_and(|bs| !bs.is_empty() && bs.len() <= 8)
+                })
+                .map(|f| f.name.to_string())
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        self.module_range_info = if self.opt_level >= 1 {
             int_range::analyze_module(module)
         } else {
-            std::collections::HashMap::new()
+            int_range::ModuleRangeInfo::default()
         };
         for func in &module.functions {
             if !func.is_declaration() {
@@ -2606,8 +2651,10 @@ impl CBackend {
                     self.output.push_str("__build_init_portable_lf_stdio();\n")
                 }
             }
-            self.write_indent();
-            self.output.push_str("build_args_init(argc, argv);\n");
+            if self.opt_level == 0 || self.module_uses_args {
+                self.write_indent();
+                self.output.push_str("build_args_init(argc, argv);\n");
+            }
         }
 
         // Dead local elimination: collect all referenced local IDs from the
@@ -2706,11 +2753,25 @@ impl CBackend {
 
         // Sound interval range analysis results at -O1..3.
         self.current_safe_ops = self
-            .module_safe_ops
+            .module_range_info
+            .safe_ops
+            .get(func.name.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        self.current_safe_vec_stmts = self
+            .module_range_info
+            .safe_vec_stmts
+            .get(func.name.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        self.current_safe_vec_calls = self
+            .module_range_info
+            .safe_vec_calls
             .get(func.name.as_ref())
             .cloned()
             .unwrap_or_default();
         self.current_stmt_safe = None;
+        self.current_vec_bounds_safe = false;
 
         // Generate basic blocks (all labels emitted; trivial goto→label pairs
         // are cleaned up by eliminate_trivial_gotos after generation).
@@ -2752,9 +2813,12 @@ impl CBackend {
                 // Generate statements
                 for (si, stmt) in block.stmts.iter().enumerate() {
                     self.current_stmt_safe = self.current_safe_ops.get(&(block.id.0, si)).copied();
+                    self.current_vec_bounds_safe =
+                        self.current_safe_vec_stmts.contains(&(block.id.0, si));
                     self.generate_statement(stmt, &func.locals)?;
                 }
                 self.current_stmt_safe = None;
+                self.current_vec_bounds_safe = self.current_safe_vec_calls.contains(&block.id.0);
 
                 // Generate terminator
                 if let Some(term) = &block.terminator {
@@ -3153,7 +3217,13 @@ impl CBackend {
 
         // Linkage
         match func.linkage {
-            Linkage::Internal => self.output.push_str("static "),
+            Linkage::Internal => {
+                if self.inline_hint_fns.contains(func.name.as_ref()) {
+                    self.output.push_str("static inline ");
+                } else {
+                    self.output.push_str("static ");
+                }
+            }
             Linkage::External => {}
             Linkage::Weak => self.output.push_str("__attribute__((weak)) "),
             Linkage::LinkOnce => self.output.push_str("static inline "),
@@ -3705,7 +3775,16 @@ impl CBackend {
                     }
                 }
 
-                // An element store into a hoisted vector (see `c/vec_hoist.rs`).
+                // An element load/store on a hoisted vector (see `c/vec_hoist.rs`).
+                if let Some(code) = self.hoisted_get_call(&func_str, args, *dest, locals) {
+                    self.write_indent();
+                    self.output.push_str(&code);
+                    if let Some(target) = target {
+                        self.write_indent();
+                        write!(self.output, "goto bb{};\n", target.0).unwrap();
+                    }
+                    return Ok(());
+                }
                 if let Some(code) = self.hoisted_set_call(&func_str, args, dest.is_some(), locals) {
                     self.output.push_str(&code);
                     if let Some(target) = target {
@@ -5582,7 +5661,7 @@ impl CBackend {
                     _ => false,
                 };
                 if base_is_vec {
-                    if let Some(read) = self.hoisted_vec_read(base, &index_str, elem_ty) {
+                    if let Some(read) = self.hoisted_vec_read(base, &index_str, elem_ty, locals) {
                         return Ok(read);
                     }
                     // Scalar/string elements use the typed getters; aggregate elements
