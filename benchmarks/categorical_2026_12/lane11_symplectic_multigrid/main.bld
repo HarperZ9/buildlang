@@ -1,0 +1,91 @@
+// Lane 11: Symplectic Stormer-Verlet + RG Multigrid + FWHT Physics (BuildLang 2.0.0)
+// 2,000 Stormer-Verlet steps over 256 coupled oscillators + 64 RG Multigrid sweeps + FWHT.
+
+fn q16_mul(a: i64, b: i64) -> i64 { (a * b) / 65536 }
+
+fn run_physics() -> i64 ~ Console {
+    let n: i64 = 256;
+    let steps: i64 = 2000;
+    let mut q: Vec<i64> = Vec::new();
+    let mut p: Vec<i64> = Vec::new();
+    let mut u: Vec<i64> = Vec::new();
+    let mut rhs: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < n {
+        q.push(((i * 512) % 65536) - 32768);
+        p.push(((i * 256) % 32768) - 16384);
+        u.push(0);
+        rhs.push((i & 15) * 64);
+        i = i + 1;
+    }
+
+    let k_q16: i64 = 65536;
+    let dt_q16: i64 = 4096;
+    let half_dt: i64 = 2048;
+    let mut s: i64 = 0;
+    while s < steps {
+        i = 0;
+        while i < n {
+            let q0 = q[i];
+            let p0 = p[i];
+            let f0 = -q16_mul(k_q16, q0);
+            let p_half = p0 + q16_mul(f0, half_dt);
+            let q1 = q0 + q16_mul(p_half, dt_q16);
+            let f1 = -q16_mul(k_q16, q1);
+            let p1 = p_half + q16_mul(f1, half_dt);
+            q[i] = q1;
+            p[i] = p1;
+            i = i + 1;
+        }
+        s = s + 1;
+    }
+
+    // 64 Red-Black Gauss-Seidel Multigrid sweeps
+    s = 0;
+    while s < 64 {
+        let mut color: i64 = 0;
+        while color < 2 {
+            i = 1 + color;
+            while i < n - 1 {
+                u[i] = (u[i - 1] + u[i + 1] + rhs[i]) / 2;
+                i = i + 2;
+            }
+            color = color + 1;
+        }
+        s = s + 1;
+    }
+
+    // In-place 256-point FWHT on q
+    let mut len: i64 = 1;
+    while len < n {
+        let step = len * 2;
+        i = 0;
+        while i < n {
+            let mut j: i64 = 0;
+            while j < len {
+                let a = q[i + j];
+                let b = q[i + j + len];
+                q[i + j] = (a + b) / 2;
+                q[i + j + len] = (a - b) / 2;
+                j = j + 1;
+            }
+            i = i + step;
+        }
+        len = step;
+    }
+
+    let mod_mask: i64 = 2147483647;
+    let mut hash: i64 = 2166136261;
+    i = 0;
+    while i < n {
+        let mix = ((q[i] + p[i] + u[i]) & 65535);
+        hash = ((hash ^ mix) * 16777619) & mod_mask;
+        i = i + 1;
+    }
+    println!("{} {} {}", q[0], u[128], hash);
+    hash
+}
+
+fn main() ~ Console {
+    let _ = run_physics();
+}

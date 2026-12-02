@@ -1,0 +1,60 @@
+// BuildLang Unified Domain Standard Library Integration Test
+// Imports all 7 domain modules together and verifies zero symbol clashes + exact results.
+
+mod rns_crt_linalg;
+mod symplectic_physics;
+mod pqc_crypto;
+mod vsa_sdm_ml;
+mod audio_dsp;
+mod hybrid_render;
+mod systems_lockfree;
+
+fn main() ~ Console {
+    // 1. RNS-CRT Exact Linear Algebra
+    let mut a: Vec<i64> = Vec::new();
+    let mut b: Vec<i64> = Vec::new();
+    a.push(123); a.push(-45); a.push(67); a.push(-89);
+    b.push(10);  b.push(20);  b.push(-30); b.push(40);
+    let dot = ozaki2_dot_rns3(&a, &b, 4); // 1230 - 900 - 2010 - 3560 = -5240
+
+    // 2. Symplectic Physics + FWHT
+    let mut q: Vec<i64> = Vec::new();
+    let mut p: Vec<i64> = Vec::new();
+    q.push(65536); p.push(0);
+    let energy = verlet_step_harmonic(&mut q, &mut p, 0, 65536, 6553);
+    let mut fw: Vec<i64> = Vec::new();
+    fw.push(1); fw.push(2); fw.push(3); fw.push(4);
+    let fw0 = fwht_inplace(&mut fw, 4); // 10
+
+    // 3. PQC Crypto (ChaCha20 QR + CT Select)
+    let mut cst: Vec<i64> = Vec::new();
+    cst.push(287454020); cst.push(19088743); cst.push(2309737967); cst.push(4275878552);
+    let qr = chacha20_quarter_round(&mut cst, 0, 1, 2, 3);
+    let cts = pqc_ct_select(-1, 42, 99);
+
+    // 4. VSA / SDM ML
+    let mut hv1: Vec<i64> = Vec::new();
+    let mut hv2: Vec<i64> = Vec::new();
+    hv1.push(2863311530); hv2.push(1431655765);
+    let hdist = vsa_hamming_dist(&hv1, &hv2, 1); // 32
+
+    // 5. Audio DSP
+    let mut bst: Vec<i64> = Vec::new();
+    bst.push(0); bst.push(0);
+    let y0 = biquad_step_q16(32768, 32768, 16384, 8192, -16384, 8192, &mut bst, 0);
+
+    // 6. Hybrid Render
+    let oct_idx = octa_encode_8strip(32768, 32768, 32768);
+    let hit_t = bvh_ray_aabb_q16(0, 0, -131072, 65536, 65536, 65536, -65536, -65536, 0, 65536, 65536, 65536);
+
+    // 7. Systems Lock-Free
+    let mut ring: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < 8 { ring.push(0); i = i + 1; }
+    let mut ht: Vec<i64> = Vec::new();
+    ht.push(0); ht.push(0);
+    let pushed = spsc_ring_push(&mut ring, &mut ht, 7, 777);
+    let popped = spsc_ring_pop(&ring, &mut ht, 7);
+
+    println!("{} {} {} {} {} {} {} {} {} {} {}", dot, energy, fw0, qr, cts, hdist, y0, oct_idx, hit_t, pushed, popped);
+}

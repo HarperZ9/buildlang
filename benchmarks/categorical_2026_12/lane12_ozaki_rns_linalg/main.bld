@@ -1,0 +1,67 @@
+// Lane 12: Ozaki-II RNS-CRT Exact Linear Algebra (BuildLang 2.0.0)
+// 12 rounds x 48x48 exact 3-modulus RNS-CRT matrix multiplication (m0=251, m1=257, m2=263).
+
+fn mod_pos(x: i64, m: i64) -> i64 {
+    let r = x % m;
+    if r < 0 { r + m } else { r }
+}
+
+fn crt3_signed(r0: i64, r1: i64, r2: i64) -> i64 {
+    // inv(251, 257)=43, inv(251, 263)=22, inv(257, 263)=44, M=16965341
+    let x0 = r0;
+    let x1 = mod_pos((r1 - x0) * 43, 257);
+    let t2 = mod_pos((r2 - x0) * 22, 263);
+    let x2 = mod_pos((t2 - x1) * 44, 263);
+    let u = x0 + 251 * (x1 + 257 * x2);
+    if u >= 8482670 { u - 16965341 } else { u }
+}
+
+fn run_ozaki() -> i64 ~ Console {
+    let n: i64 = 48;
+    let rounds: i64 = 12;
+    let mut a: Vec<i64> = Vec::new();
+    let mut b: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < n * n {
+        a.push(((i * 37 + 13) % 101) - 50);
+        b.push(((i * 53 + 7) % 101) - 50);
+        i = i + 1;
+    }
+
+    let mod_mask: i64 = 2147483647;
+    let mut hash: i64 = 2166136261;
+    let mut trace: i64 = 0;
+    let mut r: i64 = 0;
+    while r < rounds {
+        let mut row: i64 = 0;
+        while row < n {
+            let mut col: i64 = 0;
+            while col < n {
+                let mut s0: i64 = 0;
+                let mut s1: i64 = 0;
+                let mut s2: i64 = 0;
+                let mut k: i64 = 0;
+                while k < n {
+                    let av = a[row * n + k] + (r & 3);
+                    let bv = b[k * n + col];
+                    s0 = (s0 + mod_pos(av, 251) * mod_pos(bv, 251)) % 251;
+                    s1 = (s1 + mod_pos(av, 257) * mod_pos(bv, 257)) % 257;
+                    s2 = (s2 + mod_pos(av, 263) * mod_pos(bv, 263)) % 263;
+                    k = k + 1;
+                }
+                let val = crt3_signed(s0, s1, s2);
+                if row == col { trace = trace + val; }
+                hash = ((hash ^ (val & 65535)) * 16777619) & mod_mask;
+                col = col + 1;
+            }
+            row = row + 1;
+        }
+        r = r + 1;
+    }
+    println!("{} {}", trace, hash);
+    hash
+}
+
+fn main() ~ Console {
+    let _ = run_ozaki();
+}

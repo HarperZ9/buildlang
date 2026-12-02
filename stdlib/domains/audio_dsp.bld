@@ -1,0 +1,69 @@
+// BuildLang Unified Domain Standard Library: Real-Time Audio DSP (Q16.16 Zero-Jitter)
+// Deterministic Direct-Form-II Transposed Biquad filter, Karplus-Strong 1D digital
+// waveguide resonator, and modal Navier-plate bank synthesis in Q16.16 fixed point.
+
+fn dsp_q16_mul(a: i64, b: i64) -> i64 {
+    (a * b) / 65536
+}
+
+fn dsp_clamp_q16(x: i64) -> i64 {
+    // Clamp to [-2.0, +2.0] in Q16.16 to prevent fixed-point overflow
+    let lim: i64 = 131072;
+    if x > lim { lim } else if x < -lim { -lim } else { x }
+}
+
+// Direct-Form-II Transposed Biquad filter step on sample x_in.
+// State array st holds [z1, z2] at offset st_off.
+fn biquad_step_q16(
+    x_in: i64,
+    b0: i64, b1: i64, b2: i64,
+    a1: i64, a2: i64,
+    st: &mut Vec<i64>,
+    st_off: i64
+) -> i64 {
+    let z1 = st[st_off];
+    let z2 = st[st_off + 1];
+    let y = dsp_q16_mul(b0, x_in) + z1;
+    let nz1 = dsp_q16_mul(b1, x_in) - dsp_q16_mul(a1, y) + z2;
+    let nz2 = dsp_q16_mul(b2, x_in) - dsp_q16_mul(a2, y);
+    st[st_off] = nz1;
+    st[st_off + 1] = nz2;
+    dsp_clamp_q16(y)
+}
+
+// 1D Karplus-Strong waveguide delay-line tick with 2-point lowpass damping.
+fn waveguide_tick_q16(
+    delay: &mut Vec<i64>,
+    len: i64,
+    head: i64,
+    damp_q16: i64,
+    excite: i64
+) -> i64 {
+    let next = (head + 1) % len;
+    let s0 = delay[head];
+    let s1 = delay[next];
+    let avg = (s0 + s1) / 2;
+    let out = dsp_clamp_q16(dsp_q16_mul(avg, damp_q16) + excite);
+    delay[head] = out;
+    out
+}
+
+// Coupled 2nd-order modal resonator step (Navier-plate eigenmode).
+// y[n] = c1 * y[n-1] - c2 * y[n-2] + gain * excite
+fn modal_resonator_step_q16(
+    st: &mut Vec<i64>,
+    off: i64,
+    c1_q16: i64,
+    c2_q16: i64,
+    gain_q16: i64,
+    excite: i64
+) -> i64 {
+    let y1 = st[off];
+    let y2 = st[off + 1];
+    let y0 = dsp_clamp_q16(
+        dsp_q16_mul(c1_q16, y1) - dsp_q16_mul(c2_q16, y2) + dsp_q16_mul(gain_q16, excite)
+    );
+    st[off + 1] = y1;
+    st[off] = y0;
+    y0
+}

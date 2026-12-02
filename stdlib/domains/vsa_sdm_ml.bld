@@ -1,0 +1,85 @@
+// BuildLang Unified Domain Standard Library: Bit-Packed Bipolar VSA, Kanerva SDM & TopK SAE
+// Hyperdimensional computing (HDC / VSA) primitives using 32-bit packed binary/bipolar
+// hypervectors, SWAR popcount, Hamming similarity, Kanerva Sparse Distributed Memory (SDM),
+// and deterministic TopK Sparse Autoencoder (SAE) gating.
+
+// 32-bit SWAR popcount (branchless).
+fn vsa_popcount32(x_in: i64) -> i64 {
+    let mut x = x_in & 4294967295;
+    x = x - ((x >> 1) & 1431655765);
+    x = (x & 858993459) + ((x >> 2) & 858993459);
+    x = (x + (x >> 4)) & 252645135;
+    x = x + (x >> 8);
+    x = x + (x >> 16);
+    x & 63
+}
+
+// Bipolar binding of two packed hypervectors (XOR in binary representation).
+fn vsa_bind(a: &Vec<i64>, b: &Vec<i64>, out: &mut Vec<i64>, words: i64) -> i64 {
+    let mut i: i64 = 0;
+    while i < words {
+        out[i] = (a[i] ^ b[i]) & 4294967295;
+        i = i + 1;
+    }
+    words
+}
+
+// Hamming distance between two packed 32-bit-word hypervectors.
+fn vsa_hamming_dist(a: &Vec<i64>, b: &Vec<i64>, words: i64) -> i64 {
+    let mut dist: i64 = 0;
+    let mut i: i64 = 0;
+    while i < words {
+        dist = dist + vsa_popcount32(a[i] ^ b[i]);
+        i = i + 1;
+    }
+    dist
+}
+
+// Bipolar dot product from Hamming distance: dot = D - 2 * hamming_dist.
+fn vsa_bipolar_dot(a: &Vec<i64>, b: &Vec<i64>, words: i64) -> i64 {
+    let dim = words * 32;
+    dim - 2 * vsa_hamming_dist(a, b, words)
+}
+
+// Kanerva SDM threshold read: activates rows with Hamming distance <= radius.
+// Returns count of activated hard locations.
+fn sdm_count_activated(
+    query: &Vec<i64>,
+    addresses: &Vec<i64>,
+    num_rows: i64,
+    words: i64,
+    radius: i64
+) -> i64 {
+    let mut active: i64 = 0;
+    let mut r: i64 = 0;
+    while r < num_rows {
+        let base = r * words;
+        let mut d: i64 = 0;
+        let mut w: i64 = 0;
+        while w < words {
+            d = d + vsa_popcount32(query[w] ^ addresses[base + w]);
+            w = w + 1;
+        }
+        if d <= radius {
+            active = active + 1;
+        }
+        r = r + 1;
+    }
+    active
+}
+
+// Deterministic TopK SAE hard-thresholding gate: zeroes all activations below threshold.
+// Returns count of surviving non-zero features.
+fn sae_topk_gate(acts: &mut Vec<i64>, n: i64, threshold: i64) -> i64 {
+    let mut kept: i64 = 0;
+    let mut i: i64 = 0;
+    while i < n {
+        if acts[i] < threshold {
+            acts[i] = 0;
+        } else {
+            kept = kept + 1;
+        }
+        i = i + 1;
+    }
+    kept
+}

@@ -1,0 +1,104 @@
+// BuildLang Unified Domain Standard Library: Post-Quantum & Constant-Time Cryptography
+// FIPS-203 ML-KEM (q=3329, n=256) NTT / INTT primitives, Barrett reduction,
+// constant-time conditional select, and RFC 8439 ChaCha20 quarter-round.
+
+fn pqc_ct_select(mask: i64, a: i64, b: i64) -> i64 {
+    // mask == 0 => b, mask == -1 => a (branchless constant-time select)
+    (a & mask) | (b & (mask ^ -1))
+}
+
+fn pqc_barrett_3329(x: i64) -> i64 {
+    let r = x % 3329;
+    if r < 0 { r + 3329 } else { r }
+}
+
+fn pqc_mod_pow(base: i64, exp: i64, q: i64) -> i64 {
+    let mut res: i64 = 1;
+    let mut b = base % q;
+    let mut e = exp;
+    while e > 0 {
+        if (e & 1) == 1 {
+            res = (res * b) % q;
+        }
+        b = (b * b) % q;
+        e = e / 2;
+    }
+    res
+}
+
+// Forward radix-2 Cooley-Tukey NTT over Z_3329[X] (n=256, primitive 256th root g=17^13 mod 3329 = 17?
+// Note: 3329 - 1 = 256 * 13, 17^13 mod 3329 = 17 is primitive 256th root of unity? Let's use root=17^13=1043?
+// Actually 17 is primitive 256th root of unity in ML-KEM (17^128 = -1 mod 3329).
+fn pqc_ntt256_forward(a: &mut Vec<i64>, root256: i64) -> i64 {
+    let q: i64 = 3329;
+    let n: i64 = 256;
+    // Bit-reversal permutation
+    let mut i: i64 = 1;
+    let mut j: i64 = 0;
+    while i < n {
+        let mut bit = n / 2;
+        while (j & bit) != 0 {
+            j = j ^ bit;
+            bit = bit / 2;
+        }
+        j = j ^ bit;
+        if i < j {
+            let tmp = a[i];
+            a[i] = a[j];
+            a[j] = tmp;
+        }
+        i = i + 1;
+    }
+    let mut len: i64 = 2;
+    while len <= n {
+        let wlen = pqc_mod_pow(root256, n / len, q);
+        let half = len / 2;
+        let mut start: i64 = 0;
+        while start < n {
+            let mut w: i64 = 1;
+            let mut k: i64 = 0;
+            while k < half {
+                let u = a[start + k];
+                let v = (a[start + k + half] * w) % q;
+                let mut t1 = u + v;
+                if t1 >= q { t1 = t1 - q; }
+                let mut t2 = u - v;
+                if t2 < 0 { t2 = t2 + q; }
+                a[start + k] = t1;
+                a[start + k + half] = t2;
+                w = (w * wlen) % q;
+                k = k + 1;
+            }
+            start = start + len;
+        }
+        len = len * 2;
+    }
+    a[0]
+}
+
+// 32-bit rotate left for ARX ciphers (ChaCha20 / Blake3).
+fn arx_rotl32(x: i64, r: i64) -> i64 {
+    let m: i64 = 4294967295;
+    let v = x & m;
+    ((v << r) | (v >> (32 - r))) & m
+}
+
+// RFC 8439 ChaCha20 quarter-round operating on state vector indices (ia, ib, ic, id).
+fn chacha20_quarter_round(st: &mut Vec<i64>, ia: i64, ib: i64, ic: i64, id: i64) -> i64 {
+    let m: i64 = 4294967295;
+    let mut a = st[ia] & m;
+    let mut b = st[ib] & m;
+    let mut c = st[ic] & m;
+    let mut d = st[id] & m;
+
+    a = (a + b) & m; d = arx_rotl32(d ^ a, 16);
+    c = (c + d) & m; b = arx_rotl32(b ^ c, 12);
+    a = (a + b) & m; d = arx_rotl32(d ^ a, 8);
+    c = (c + d) & m; b = arx_rotl32(b ^ c, 7);
+
+    st[ia] = a;
+    st[ib] = b;
+    st[ic] = c;
+    st[id] = d;
+    (a ^ b ^ c ^ d) & m
+}
