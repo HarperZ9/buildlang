@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/media/banner-buildlang.png" alt="BuildLang (buildc 2.0.0): Self-hosted deterministic systems, GPU, and RTL language with GAPS=0, Ozaki-II 8.29x FP64, HyperSym-SDM 1.799 BPB, 5-backend Shader IR, and Debuild 192K funcs/s." width="100%">
+  <img src="docs/media/banner-buildlang.png" alt="BuildLang (buildc v2.1.0): Self-hosted deterministic systems, GPU, and RTL language with 0 open gaps, 117 certified omniverse kernels, Ozaki-II 8.29x FP64, HyperSym-SDM 1.799 BPB, 5-backend Shader IR, and Debuild 192K funcs/s." width="100%">
 </p>
 
 # buildlang
 
 **Tools are philosophy:** software and silicon that govern public records, scientific discovery, physical machines, and creative expression should state every capability they touch, compute the exact same bit-level answer on every machine, and carry a mathematical proof anyone can check offline.
 
-**BuildLang (`buildc 2.0.0`)** is a self-hosted deterministic systems, GPU, WebAssembly, database, and Ring -1 hardware RTL language (`GAPS=0` across `selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB`/`BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the bootstrap compiler crate). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG + Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, and the V5 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
+**BuildLang (`v2.1.0`, `buildc`)** is a self-hosted deterministic systems, GPU, WebAssembly, database, and Ring -1 hardware RTL language (`0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas across `selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the bootstrap compiler crate). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, and the V5 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
 
 ```powershell
 # Windows (PowerShell): installs prebuilt buildc, qdb, and port with fail-closed SHA-256 verification
@@ -21,12 +21,12 @@ curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh 
 cargo install buildlang --locked
 ```
 
-[![version: 2.0.0](https://img.shields.io/badge/version-2.0.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
+[![version: 2.1.0](https://img.shields.io/badge/version-2.1.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
 [![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--only-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/blob/main/LICENSE)
-![self-hosted: BuildLang 2.0.0](https://img.shields.io/badge/self--hosted-BuildLang%202.0.0-e6e1d6?style=flat-square&labelColor=1a1712)
+![self-hosted: BuildLang v2.1.0](https://img.shields.io/badge/self--hosted-BuildLang%20v2.1.0-e6e1d6?style=flat-square&labelColor=1a1712)
 
-[**Getting Started Walkthrough**](docs/GETTING-STARTED.md) | [**12-Language Migration, `debuild` & Peer Benchmarks**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md) | [**Landing Page**](https://harperz9.github.io/buildlang.html) | [**Build Universe**](universe/) | [**Editor Support**](editors/)
+Explore: [**Getting Started Walkthrough**](docs/GETTING-STARTED.md), [**12-Language Migration, `debuild` and Peer Benchmarks**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md), [**Landing Page**](https://harperz9.github.io/buildlang.html), [**Build Universe**](universe/), [**Editor Support**](editors/).
 
 ---
 
@@ -54,7 +54,7 @@ Create `hello.bld`:
 
 ```build
 fn main() ~ Console {
-    println!("Hello from BuildLang 2.0.0!");
+    println!("Hello from BuildLang v2.1.0!");
 }
 ```
 
@@ -118,15 +118,15 @@ Full recipes, flags, and fail-closed diagnostics live in [**docs/MIGRATION-AND-T
 
 ---
 
-## Verified Peer-Comparison Benchmarks (`N97`..`N107` & 15-Category Suite)
+## Verified Peer-Comparison Benchmarks (`N97`..`N117` and 15-Category Suite)
 
-Reproduce all 15 cross-language categories locally (`Intel Core i7-13700KF`, 2 warmups + 11 timed runs, `100%` bit-identical `stdout` SHA-256 parity across `buildc 2.0.0`, `gcc 13.2 -O3`, `rustc 1.92 -O`, `Node.js v25.2`, `Python 3.12`, and `SQLite 3.49.1`):
+Reproduce all 15 cross-language categories locally (`Intel Core i7-13700KF`, 2 warmups + 11 timed runs, `100%` bit-identical `stdout` SHA-256 parity across `BuildLang v2.1.0`, `gcc 13.2 -O3`, `rustc 1.92 -O`, `Node.js v25.2`, `Python 3.12`, and `SQLite 3.49.1`):
 
 ```bash
 python benchmarks/categorical_2026_12/run_benchmarks.py
 ```
 
-| Domain / Category | BuildLang 2.0.0 Result | Peer / Industry Baseline | Verified Speedup / Separation |
+| Domain and Category | BuildLang v2.1.0 Result | Peer Baseline | Verified Speedup |
 |---|---|---|---|
 | **Data / Top-K Retrieval (Lane 3)** | `BuildDB` WAND: **`30.95 ms`** (`71.0 KB` bin) | `SQLite 3.49.1`: `477.79 ms` (`Python`: `558.86 ms`) | **`15.44x` faster than SQLite3**, `18.06x` vs Python |
 | **Lock-Free Systems Ring (Lane 8)** | `systems_lockfree.bld`: **`10.34 ms`** | `gcc -O3`: `10.53 ms` / `Python`: `1,608.82 ms` | **Beats `gcc -O3` (`1.02x`)**, **`155.63x` faster than Python** |
@@ -177,37 +177,38 @@ Agents: start with [skills/buildlang/SKILL.md](skills/buildlang/SKILL.md) or [ll
 
 ---
 
-## One Unified 5-Flagship Sovereign Epistemics Stack
+## Full-Ecosystem Constellation
 
-BuildLang is the deterministic compiler, theorem/certificate verifier, and storage backbone of one connected 5-flagship ecosystem anchored at [harperz9.github.io](https://harperz9.github.io/):
+BuildLang (`v2.1.0`) is the deterministic compiler, theorem and certificate verifier, and storage backbone of the full Sovereign Epistemics ecosystem anchored at [harperz9.github.io](https://harperz9.github.io/) and mapped in [HarperZ9/workspace](https://github.com/HarperZ9/workspace):
 
 <p align="center">
   <a href="https://harperz9.github.io/">
-    <img src="docs/media/ecosystem-showcase.png" alt="Engine-rendered 5-Flagship Exhibit: BuildLang 2.0.0, The Playground (Superframe), The Flywheel, The Commons (CMMNS), and harperz9.github.io" width="100%">
+    <img src="docs/media/ecosystem-showcase.png" alt="Native DirectX 12 and DXR ecosystem exhibit across BuildLang v2.1.0, Superframe v2.1.0, RAW DX12 v7.1.0, The Flywheel v2.2.0, and The Commons v3.12.0" width="100%">
   </a>
 </p>
 
-- **Compiles [The Playground (`HarperZ9/superframe`)](https://github.com/HarperZ9/superframe) & [RAW (`HarperZ9/raw`)](https://github.com/HarperZ9/raw):** `40/40` bit-exact `0`-ULP `native/bld/` rendering and simulation modules verified against C++23, `600/600` 5-backend GPU shaders, `N102` Hybrid Voxel+Polygon watertight core (`2.04M` rays/s), `N99` Octahedral Impostors (`70.17%` overdraw cut), `RAW DX12 v7.0+` (`96/96` moving-camera pass, `583/583` runtime checks), Wave 2 Physical-Model DAW (`254/254` tests), and `Low Water` (`N67`).
-- **Verified by [The Flywheel (`HarperZ9/flywheel`)](https://github.com/HarperZ9/flywheel):** `31` consolidated packages, `115/115` Three-Plate Oracle recall, `Data Forge` (`283.7k` rows/s Merkle-sealed), `durable_log_rag` (`100%` Recall-at-1), `pqc_security_oracle` (`N86`), and `engine-receipt/1` cryptographic trails.
-- **Powers [The Commons (`HarperZ9/cmmns`)](https://github.com/HarperZ9/cmmns):** `BuildDB`/`BuildQL` (`qdb`), `40` MIT BuildLang verification kernels, `32` Browser/V8 WASM Bridge V8 modules, RFC 6962 `cib-verify`, and the `465,147`-record multimodal corpus (`N101`).
-- **Front door & architecture map:** [harperz9.github.io](https://harperz9.github.io/) and [HarperZ9/workspace](https://github.com/HarperZ9/workspace).
+- **Systems, OS, Compilers, and Binary Tools:** `BuildLang v2.1.0` (`buildc`, `0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas), `BuildOS` (Ring -1 UEFI bare-metal OS and kernel), `BuildSDK` (`N109`), `Debuild` (`N93` and `N95` PE64 and ELF64 lifter and deobfuscator), `BuildDB` and `BuildQL` (`qdb.exe`), `BuildUI 2.0`, `BuildTex`, and the `N112` Universal Content-Addressed AST and Merkle Build Bus.
+- **Rendering, Physics, Audio, Color, and Games:** [Superframe (The Playground) v2.1.0 (`HarperZ9/superframe`)](https://github.com/HarperZ9/superframe) (`40/40` `0`-ULP `native/bld/` modules, `600/600` 5-backend GPU shaders, `N102` Hybrid Voxel and Polygon core, `N99` Octahedral Impostors), [RAW DX12 v7.1.0 (`HarperZ9/raw`)](https://github.com/HarperZ9/raw) (`583/583` runtime checks, DX12 and DXR 1.2 plus XeSS, DLSS, and custom temporal upscaler replacement), *Low Water* (`N67`), Wave 2 Physical-Model DAW and 8-Engine and 34-Engine Studio (`superframe.clap`, `254/254` tests), `N116` Multiphysics Liquid-Sand-Cloth-Layer Engine, TypeEngine and Dynamic 3D Accession, Distill, BuildColor, Calibrate Pro, Engine Revival, BRender Archival, and Elder ENB.
+- **Frontier Native Models, Science, Finance, and Hardware:** `HyperSym-SDM` (`N98` and `N104`, `1.799` BPB CPU-only), `Rosetta-Iso` (`N110`), Quantum 1,024-Qubit Stabilizer and 6D MPS (`N113`), Bio-Cybernetics and Robotics MPC (`N108`), Omnidomain Polymath (`N114`), Corpus Ceiling Harness (`N117`), BuildFinance, BuildOracle, Bio-Research, Crypto-Margins, Verilog RTL and Silicon Synthesis, and WoL-Pi.
+- **Verification, Writing, Research, and Knowledge Commons (`33+` Standalone Packages):** [The Flywheel v2.2.0 (`HarperZ9/flywheel`)](https://github.com/HarperZ9/flywheel) (`33` standalone packages, `115/115` Three-Plate Oracle, `durable_log_rag`, `Data Forge`), [Articulate v0.19.1 (`HarperZ9/articulate`)](https://github.com/HarperZ9/articulate) (`17` tools), [Gather v2.6.0 (`HarperZ9/gather`)](https://github.com/HarperZ9/gather), Crucible, Forum, Mneme, Canon, Plexus, Relay, Index, Learn, Library, Accountable-Surface, Coherence-Membrane, Proof-Surface, Model-Provenance-Validator, Repo-Proof-Index, [The Commons (CMMNS) v3.12.0 (`HarperZ9/cmmns`)](https://github.com/HarperZ9/cmmns) (`1,800/1,800` tests, `40` MIT kernels, `32` WASM Bridge V8 modules, RFC 6962 `cib-verify`), Daylight (`53,000+` captures), Bulletin, Workspace, and Workstation Native Studio (`23` MCP tools).
+- **Defensive Security, Anti-Cheat, and Assurance Suite:** Phantom, WARDEN (`59`-module C++ anti-cheat framework, `3,065` tests), Anti-Cheat Sentinel (`N100`), Isomorph, Sofer, Aleph, Array, Seed, and Orca.
 
 ---
 
 ## Documentation Index
 
-- [**Getting Started Walkthrough (`docs/GETTING-STARTED.md`)**](docs/GETTING-STARTED.md): Plain-spoken user quickstart + developer guide (contracts, linear ownership, superopt certificates, CPU, 5-GPU, WASM, and Ring -1 Verilog RTL)
-- [**Migration, Transpilers & Peer Benchmarks (`docs/MIGRATION-AND-TRANSPILER-GUIDE.md`)**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md): 12-language `port` recipes, `debuild` binary lifting, 6 domain migration playbooks, and the full 15-category benchmark matrix
-- [docs/INTRODUCTION.md](docs/INTRODUCTION.md) & [USAGE.md](USAGE.md): Tour and full CLI command reference
-- [docs/EFFECTS_GUIDE.md](docs/EFFECTS_GUIDE.md), [docs/PARALLEL.md](docs/PARALLEL.md), & [docs/LINEAR-TYPES.md](docs/LINEAR-TYPES.md): Capability effects, `par_for`/`par_map`, and linear ownership
-- [docs/FIVE-MODES-TOUR.md](docs/FIVE-MODES-TOUR.md), [docs/SCIENTIFIC-RECEIPT.md](docs/SCIENTIFIC-RECEIPT.md), & [docs/DIMENSIONAL-ANALYSIS.md](docs/DIMENSIONAL-ANALYSIS.md): Scientific output receipts and SI units
-- [stdlib/domains/](stdlib/domains/), [universe/](universe/), [suite/](suite/), [bdb/](bdb/), & [editors/](editors/): Domain standard library, Build Universe kernels, Build Suite, BuildDB, and VS Code / TextMate tooling
+- [**Getting Started Walkthrough (`docs/GETTING-STARTED.md`)**](docs/GETTING-STARTED.md): Plain-spoken user quickstart and developer guide (contracts, linear ownership, superopt certificates, CPU, 5-GPU, WASM, and Ring -1 Verilog RTL)
+- [**Migration, Transpilers and Peer Benchmarks (`docs/MIGRATION-AND-TRANSPILER-GUIDE.md`)**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md): 12-language `port` recipes, `debuild` binary lifting, 6 domain migration playbooks, and the full 15-category benchmark matrix
+- [docs/INTRODUCTION.md](docs/INTRODUCTION.md) and [USAGE.md](USAGE.md): Tour and full CLI command reference
+- [docs/EFFECTS_GUIDE.md](docs/EFFECTS_GUIDE.md), [docs/PARALLEL.md](docs/PARALLEL.md), and [docs/LINEAR-TYPES.md](docs/LINEAR-TYPES.md): Capability effects, `par_for` and `par_map`, and linear ownership
+- [docs/FIVE-MODES-TOUR.md](docs/FIVE-MODES-TOUR.md), [docs/SCIENTIFIC-RECEIPT.md](docs/SCIENTIFIC-RECEIPT.md), and [docs/DIMENSIONAL-ANALYSIS.md](docs/DIMENSIONAL-ANALYSIS.md): Scientific output receipts and SI units
+- [stdlib/domains/](stdlib/domains/), [universe/](universe/), [suite/](suite/), [bdb/](bdb/), and [editors/](editors/): Domain standard library, Build Universe kernels, Build Suite, BuildDB, and VS Code and TextMate tooling
 
 ---
 
-## Verified Scope & Determinism Guarantees
+## Verified Scope and Determinism Guarantees
 
-- **12/01/2026 Ground-Truth Anchor:** Self-hosted `buildc 2.0.0` (`GAPS=0`), `7`-domain `stdlib/domains/` (`N105`, `#440`), Pillar 5 MIR integer UB soundness (`#420`), Pillar 6 CFG linear ownership (`#435`), inter-procedural `int_range` & `--native-cpu` (`#436`), `N93`/`N95` `Debuild` (`#428`, `#430`), `N97` GPU Ozaki-II (`#432`), `N99` Octahedral Impostors (`#434`), `N100` Anti-Cheat (`#437`), `N101` Multimodal Ontology (`#439`), `N104` `HyperSym-SDM Pass 4` (`#441`), `N106` Unified Shader IR & VM (`#442`), and `11/11` OSS Gold Standard governance (`CITATION.cff`, `SECURITY.md`, `CODE_OF_CONDUCT.md`).
+- **2026-12-02 Ground-Truth Anchor:** Self-hosted `BuildLang v2.1.0` (`0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas), `7`-domain `stdlib/domains/` (`N105`, `#440`), Pillar 5 MIR integer UB soundness (`#420`), Pillar 6 CFG linear ownership (`#435`), inter-procedural `int_range` and `--native-cpu` (`#436`), `N93` and `N95` `Debuild` (`#428`, `#430`), `N97` GPU Ozaki-II (`#432`), `N99` Octahedral Impostors (`#434`), `N100` Anti-Cheat (`#437`), `N101` Multimodal Ontology (`#439`), `N104` `HyperSym-SDM Pass 4` (`#441`), `N106` Unified Shader IR and VM (`#442`), `N108` Bio-Cybernetics MPC, `N109` BuildSDK, `N110` Rosetta-Iso, `N112` Universal Content-Addressed AST and Merkle Bus (`#454`), `N113` Quantum 1,024-Qubit Stabilizer and 6D MPS (`#452`), `N114` Omnidomain Polymath, `N116` Multiphysics, `N117` Corpus Ceiling Harness, and `11/11` OSS Gold Standard governance (`CITATION.cff`, `SECURITY.md`, `CODE_OF_CONDUCT.md`).
 - **Silicon Budget & Fail-Closed Controls:** MIR rewrite certificates (`buildlang.superopt-cert/v1`), GPU translation-validation proofs (`buildlang.gpu-tv-cert/v1`), `3`-run `build-hash` determinism checks, and `SHA-256` `engine-receipt/1` envelopes verify locally in `O(N)` pass time on a single CPU (`< 2 GB` RAM, `< 60 s` wall clock, zero cloud calls). Legacy historical modules in `universe/CHECK-FAILS.txt` run as explicit counted expected failures with zero skipped tests.
 
 ---

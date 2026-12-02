@@ -1,6 +1,6 @@
-# BuildLang 2.0.0 Migration, Transpiler, Binary Lifter, and Peer-Comparison Guide
+# BuildLang v2.1.0 Migration, Transpiler, Binary Lifter, and Peer-Comparison Guide
 
-Migration into a safer, faster language only succeeds when adoption is deterministic, verifiable, and free of silent semantic drift. BuildLang 2.0.0 provides **two deterministic translation engines** (both written in native BuildLang with zero LLM guesswork in the translation loop) alongside **six domain migration playbooks** and a **reproducible 15-category + frontier peer-comparison benchmark suite**:
+Migration into a safer, faster language only succeeds when adoption is deterministic, verifiable, and free of silent semantic drift. BuildLang v2.1.0 provides **two deterministic translation engines** (both written in native BuildLang with zero LLM guesswork in the translation loop) alongside **six domain migration playbooks** and a **reproducible 15-category plus frontier peer-comparison benchmark suite**:
 
 1. **Source-to-BuildLang Transpilation (`port/` & `port/universal/`):** One-command deterministic source migration across **12 languages and hardware/shader dialects** (`C`, `C++`, `Rust`, `Python`, `TypeScript`, `JavaScript`, `Go`, `Zig`, `Lua`, `SQL / BuildQL`, `HLSL / GLSL / WGSL`, and `Verilog` / `WAT` / `RISC-V` / `Ruby`), paired with exact line-numbered fail-closed refusals (`exit 2`, nothing written) whenever an unmodeled unsafe escape appears.
 2. **Binary-to-BuildLang Lifting (`debuild` / `N93` / `N94` / `N95`):** Deterministic machine-binary analysis, VM devirtualization (`0.556 ms`), cryptographic envelope inspection, and SSA lifting for `PE64`, `ELF64`, `Mach-O`, and `WASM` executables at **`192,797` functions/second**, producing superoptimized `.bld` code that runs **`1.43x` faster than original x86-64 machine code** on real production game binaries (*Zero Parades*).
@@ -128,13 +128,13 @@ buildc fact_iter.bld --target verilog -O 3 -o fact_iter.v
 
 ## Part 2: Binary-to-BuildLang Lifting Walkthrough (`debuild` `N93` / `N94` / `N95`)
 
-When source code is lost, obfuscated, or locked inside legacy `PE64`, `ELF64`, `Mach-O`, `WASM`, `.spv`, or `.dxbc` binaries, **Debuild** lifts machine binaries into deterministic, auditable BuildLang 2.0.0 with zero LLM calls and zero network access.
+When source code is lost, obfuscated, or locked inside legacy `PE64`, `ELF64`, `Mach-O`, `WASM`, `.spv`, or `.dxbc` binaries, **Debuild** lifts machine binaries into deterministic, auditable BuildLang v2.1.0 with zero LLM calls and zero network access.
 
-### Architecture & Verified Throughput
-- **Stage 1 (`N95` Universal Point-and-Run Sniffer, `universe/omniverse/debuild_universal_cli_n95.bld`):** Zero-dependency magic-byte detector, structural section/import/export extractor, Q16 fixed-point Shannon entropy analyzer, and NIST FIPS 180-4 SHA-256 receipt emitter across `PE64`, `ELF64`, `Mach-O`, `WASM`, `ZIP`/`ZSTD`/`GZIP` (with `-953` zip-slip guard), `SQLite3`/`BuildDB`, and 10 source languages.
-- **Stage 2 (`debuild_pe64_hourglass_lifter.bld` + `w209_k68_debuild_pdata_dominator_vtable_lifter.bld`):** Exception-directory (`.pdata`) function boundary recovery, Lengauer-Tarjan dominator structuring, vtable reconstruction, and SSA Hourglass lifting at **`192,797` functions/second** (`123 us` on a `64.9 KB` 18-section x86-64 PE64 executable).
-- **Stage 3 (`N93` Superopt Deobfuscator & VM Devirtualizer, `debuild_superopt_deobfuscator_n93.bld`):** Collapses MBA (mixed Boolean-arithmetic) obfuscation and bytecode-VM dispatchers in **`0.556 ms`** via certified e-graph rewrite rules (`buildlang.superopt-cert/v1`), paired with `N94` (`debuild_crypto_cryptanalysis_n94.bld`) for lawful envelope auditing.
-- **Measured Real-World Result (*Zero Parades* Benchmark):** Lifted PE64 x86-64 production binary slices recompiled through `buildc 2.0.0 -O 3 --native-cpu --superopt` execute **`1.43x` faster than the original native x86-64 binary**, because dead flag materializations, redundant stack spills, and opaque indirect jumps collapse during MIR e-graph saturation.
+### Architecture and Verified Throughput
+- **Stage 1 (`N95` Universal Point-and-Run Sniffer, `universe/omniverse/debuild_universal_cli_n95.bld`):** Zero-dependency magic-byte detector, structural section/import/export extractor, Q16 fixed-point Shannon entropy analyzer, and NIST FIPS 180-4 SHA-256 receipt emitter across `PE64`, `ELF64`, `Mach-O`, `WASM`, `ZIP`, `ZSTD`, `GZIP` (with `-953` zip-slip guard), `SQLite3`, `BuildDB`, and 10 source languages.
+- **Stage 2 (`debuild_pe64_hourglass_lifter.bld` and `w209_k68_debuild_pdata_dominator_vtable_lifter.bld`):** Exception-directory (`.pdata`) function boundary recovery, Lengauer-Tarjan dominator structuring, vtable reconstruction, and SSA Hourglass lifting at **`192,797` functions/second** (`123 us` on a `64.9 KB` 18-section x86-64 PE64 executable).
+- **Stage 3 (`N93` Superopt Deobfuscator and VM Devirtualizer, `debuild_superopt_deobfuscator_n93.bld`):** Collapses MBA (mixed Boolean-arithmetic) obfuscation and bytecode-VM dispatchers in **`0.556 ms`** via certified e-graph rewrite rules (`buildlang.superopt-cert/v1`), paired with `N94` (`debuild_crypto_cryptanalysis_n94.bld`) for lawful envelope auditing.
+- **Measured Real-World Result (*Zero Parades* Benchmark):** Lifted PE64 x86-64 production binary slices recompiled through `buildc v2.1.0 -O 3 --native-cpu --superopt` execute **`1.43x` faster than the original native x86-64 binary**, because dead flag materializations, redundant stack spills, and opaque indirect jumps collapse during MIR e-graph saturation.
 
 ### Step-by-Step Binary Lifting Commands
 
@@ -189,7 +189,7 @@ buildc universe/omniverse/debuild_superopt_deobfuscator_n93.bld -O 3 --native-cp
 
 ### Playbook 6: Multimodal & Procedural Art -> `N101` (`465,147` Records) + `N107` (`Art-into-Code`)
 - **Why migrate:** Diffusion checkpoints and opaque media blobs discard physical provenance, cannot be edited symbolically line-by-line, and blur structural boundaries between clean-room synthesis and verbatim copying.
-- **How to migrate:** Digest image, video, audio, and text references through `universe/omniverse/multimodal_corpus_descriptors_n101.bld` (`#439`, indexing `465,147` multimodal records across `168,862` photos, `5,301` videos, `3,135` audio tracks, and `287,849` documents into typed `BuildLang 2.0.0` `bld_code` descriptors) and synthesize executable `.bld` procedural art via `universe/omniverse/art_into_code_n107.bld` (`#443`).
+- **How to migrate:** Digest image, video, audio, and text references through `universe/omniverse/multimodal_corpus_descriptors_n101.bld` (`#439`, indexing `465,147` multimodal records across `168,862` photos, `5,301` videos, `3,135` audio tracks, and `287,849` documents into typed `BuildLang v2.1.0` `bld_code` descriptors) and synthesize executable `.bld` procedural art via `universe/omniverse/art_into_code_n107.bld` (`#443`).
 - **Verified win:**
   - **Mode A (1:1 Procedural Reconstruction):** Decomposes visual fields into OKLab/BT.2020 palettes, 2D DCT-II harmonics, SDF shapes, and Fresnel shafts, emitting standalone `.bld` code at **`28.80 dB` PSNR**, **`27.42x` compression** (`12,288 B -> 448 B`), and `687k` px/s (`5.96 ms` median, bit-exact FNV-1a `12953260981096027790`).
   - **Mode B (Multi-Source Clean-Room Estuary Marbling):** Combines `K >= 3` heterogeneous sources (`blend_strata`, `transfer_palette_oklab`, `modulate_field_by_spectrum`, `weave_symmetry_group`) at **`1.06M` px/s** (`3.86 ms` median) with a fail-closed anti-plagiarism minimum-distance guard (`-1074`, `min_l1_dist = 30.59`).
@@ -225,7 +225,7 @@ buildc universe/omniverse/buildlang_unified_shader_vm_n106.bld -O 3 --native-cpu
 
 ### Table A: 15-Category Cross-Language CPU & Data Matrix (`N105`, `p50` Median)
 
-| Category / Lane | Workload | BuildLang 2.0.0 (`p50`) | `gcc -O3` (`p50`) | `rustc -O` (`p50`) | `Node.js v25` (`p50`) | `Python 3.12` (`p50`) | Key BuildLang Advantage |
+| Category and Lane | Workload | BuildLang v2.1.0 (`p50`) | `gcc -O3` (`p50`) | `rustc -O` (`p50`) | `Node.js v25` (`p50`) | `Python 3.12` (`p50`) | Key BuildLang Advantage |
 |---|---|---:|---:|---:|---:|---:|---|
 | **1. Systems / FSM Audit** | `4.0M` 8-state protocol + contract events | `16.92 ms` (`65.8 KB`) | `14.13 ms` | `15.42 ms` (`133.1 KB`) | `59.87 ms` (`3.54x`) | `1,454.06 ms` (`85.92x`) | `236.4M` events/s + static capability effects |
 | **2. Numeric / 0-ULP Q16.16** | `2.0M` `exp2`/`sin`/`atan2`/`rsqrt` ops | `15.37 ms` (`66.3 KB`) | `14.23 ms` | `15.23 ms` (`133.6 KB`) | `87.05 ms` (`5.66x`) | `957.72 ms` (`62.31x`) | Cross-ISA `0`-ULP deterministic math |
@@ -245,7 +245,7 @@ buildc universe/omniverse/buildlang_unified_shader_vm_n106.bld -O 3 --native-cpu
 
 ### Table B: Frontier Systems, GPU, AI, Security & Creative Peer Comparisons
 
-| Domain | BuildLang 2.0.0 Engine | Industry Peer / Baseline | Measured Result & Structural Separation |
+| Domain | BuildLang v2.1.0 Engine | Industry Peer Baseline | Measured Result and Structural Separation |
 |---|---|---|---|
 | **GPU Exact Scientific Compute** | `N97` Fused GPU Ozaki-II RNS-CRT (`#432`) | Native RTX 4090 Hardware `FP64` (CUDA) | **`8.29x` faster** and **`120x` more accurate** via fused RNS encode + Garner CRT decode |
 | **Sequence Modeling (Zero-VRAM)** | `N104` `HyperSym-SDM Pass 4` (`#441`, `10.6 MB` multi-domain) | `3.28M`-param Causal Transformer on RTX 4090 | **`1.799` BPB** (`67.94%` top-1, `88.75%` top-5) trained in **`45.2 s` on CPU (`0 MB` VRAM)** vs Transformer `3.014` BPB |

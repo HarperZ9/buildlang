@@ -1,8 +1,8 @@
-# Getting Started with BuildLang 2.0.0
+# Getting Started with BuildLang v2.1.0
 
 > Canonical guide: see [docs/GETTING-STARTED.md](GETTING-STARTED.md) for the complete user and developer walkthrough, and [docs/MIGRATION-AND-TRANSPILER-GUIDE.md](MIGRATION-AND-TRANSPILER-GUIDE.md) for 12-language source porting (`port`), `debuild` binary lifting, domain playbooks, and the 15-category peer benchmark suite.
 
-BuildLang (`buildc 2.0.0`, self-hosted with `GAPS=0`) unifies capability-typed systems programming, `0`-ULP deterministic math, 5-backend GPU shaders (`SPIR-V`, `WGSL`, `HLSL`, `GLSL`, `MSL`), WebAssembly, BuildDB (`qdb`), and synthesizable Ring -1 Verilog RTL in a single toolchain.
+BuildLang (`v2.1.0`, `buildc`, self-hosted with `0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas) unifies capability-typed systems programming, `0`-ULP deterministic math, 5-backend GPU shaders (`SPIR-V`, `WGSL`, `HLSL`, `GLSL`, `MSL`), WebAssembly, BuildDB (`qdb`), and synthesizable Ring -1 Verilog RTL in a single toolchain.
 
 ## 1. Install
 
@@ -32,7 +32,7 @@ Every side effect is declared in the function signature (`~ Console`, `~ FileSys
 
 ```build
 fn main() ~ Console {
-    println!("Hello from BuildLang 2.0.0!");
+    println!("Hello from BuildLang v2.1.0!");
 }
 ```
 
