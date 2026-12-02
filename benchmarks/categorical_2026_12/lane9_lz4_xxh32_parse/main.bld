@@ -1,0 +1,96 @@
+// Lane 9: LZ4 Match-Scan, Checksum & Magic-Byte Parsing (BuildLang 2.0.0)
+// 32 rounds x 16,384 bytes (524,288 bytes) of LZ4 hash-table match scan + rolling hash + magic sniff.
+
+fn run_lz4(rounds: i64, blen: i64) -> i64 ~ Console {
+    let mut buf: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < blen {
+        buf.push(0);
+        i = i + 1;
+    }
+    let mut ht: Vec<i64> = Vec::new();
+    i = 0;
+    while i < 4096 {
+        ht.push(-1);
+        i = i + 1;
+    }
+
+    let mod_mask: i64 = 2147483647;
+    let mut total_matched: i64 = 0;
+    let mut total_hash: i64 = 2166136261;
+    let mut magic_hits: i64 = 0;
+    let mut r: i64 = 0;
+    while r < rounds {
+        // Fill structured payload with repeating 64-byte patterns + perturbation
+        let mut seed: i64 = 13579 + r * 97;
+        i = 0;
+        while i < blen {
+            if (i & 63) < 48 {
+                buf[i] = ((i & 15) + r) & 255;
+            } else {
+                seed = (seed * 1103515245 + 12345) & mod_mask;
+                buf[i] = (seed / 65536) & 255;
+            }
+            i = i + 1;
+        }
+        // Inject magic header every even round ('{') or odd round ('MZ')
+        if (r & 1) == 0 {
+            buf[0] = 123;
+            buf[1] = 34;
+        } else {
+            buf[0] = 77;
+            buf[1] = 90;
+        }
+        if (buf[0] == 77 && buf[1] == 90) || buf[0] == 123 {
+            magic_hits = magic_hits + 1;
+        }
+
+        // Reset hash table
+        i = 0;
+        while i < 4096 {
+            ht[i] = -1;
+            i = i + 1;
+        }
+        // LZ4 hash-table match scan
+        let mut pos: i64 = 0;
+        while pos + 4 <= blen {
+            let seq = buf[pos] + buf[pos + 1] * 256 + buf[pos + 2] * 65536 + (buf[pos + 3] & 127) * 16777216;
+            let h = (((seq * 22468225) & mod_mask) / 524288) & 4095;
+            let prev = ht[h];
+            ht[h] = pos;
+            if prev >= 0 && (pos - prev) < 65535 {
+                if buf[prev] == buf[pos]
+                    && buf[prev + 1] == buf[pos + 1]
+                    && buf[prev + 2] == buf[pos + 2]
+                    && buf[prev + 3] == buf[pos + 3]
+                {
+                    let mut mlen: i64 = 4;
+                    while pos + mlen < blen && buf[prev + mlen] == buf[pos + mlen] && mlen < 64 {
+                        mlen = mlen + 1;
+                    }
+                    total_matched = total_matched + mlen;
+                    pos = pos + mlen;
+                } else {
+                    pos = pos + 1;
+                }
+            } else {
+                pos = pos + 1;
+            }
+        }
+        // Fast byte-block checksum
+        let mut hsum: i64 = 2166136261;
+        i = 0;
+        while i < blen {
+            hsum = ((hsum ^ buf[i]) * 16777619) & mod_mask;
+            i = i + 1;
+        }
+        total_hash = ((total_hash ^ hsum) * 16777619) & mod_mask;
+        r = r + 1;
+    }
+    println!("{} {} {}", total_matched, magic_hits, total_hash);
+    total_hash
+}
+
+fn main() ~ Console {
+    let _ = run_lz4(32, 16384);
+}

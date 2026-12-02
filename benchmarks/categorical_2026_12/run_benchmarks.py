@@ -1,13 +1,21 @@
-"""Reproducible Cross-Language Categorical Benchmark Suite for BuildLang 2.0.0.
+"""Reproducible Cross-Language 15-Category Benchmark Suite for BuildLang 2.0.0.
 
-Executes 7 functional lanes:
+Executes 15 programming-domain categories (14 timed functional lanes + Lane 7 Determinism/Footprint):
   1. Systems / FSM & Contract Audit (BuildLang, C, Rust, Node.js, Python)
   2. Numeric / 0-ULP Q16.16 Math (BuildLang, C, Rust, Node.js, Python)
   3. Data / BuildDB / WAND Top-K Retrieval (BuildLang, SQLite3, Node.js, Python)
   4. Cryptography / PQC ML-KEM q=3329 n=256 NTT/INTT (BuildLang, C, Rust, Node.js, Python)
   5. Rendering / 8-Quad Octa-Hull Culling + SDF CSG (BuildLang, C, Rust, Node.js, Python)
   6. AI / Zero-FP-Multiply Ternary Shift-Add MatVec (BuildLang, C, Rust, Node.js, Python)
-  7. Determinism, Superopt & Binary Footprint (all 6 BuildLang kernels vs Rust & C)
+  7. Determinism, Superopt & Binary Footprint (all 14 BuildLang kernels vs Rust & C)
+  8. Lock-Free Systems / SPSC DMA Ring-Buffer (BuildLang, C, Rust, Node.js, Python)
+  9. LZ4/XXH32 Compression & Magic-Byte Parsing (BuildLang, C, Rust, Node.js, Python)
+ 10. Real-Time Audio DSP Biquad / Modal Bank (BuildLang, C, Rust, Node.js, Python)
+ 11. Symplectic / Multigrid Physics + FWHT (BuildLang, C, Rust, Node.js, Python)
+ 12. Ozaki-II RNS-CRT Exact Linear Algebra (BuildLang, C, Rust, Node.js, Python)
+ 13. Tropical Graph / All-Pairs Shortest-Path (BuildLang, C, Rust, Node.js, Python)
+ 14. Hybrid Voxel + Polygon Ray-March & Octa-Impostor (BuildLang, C, Rust, Node.js, Python)
+ 15. Bit-Packed VSA / Kanerva SDM ML (BuildLang, C, Rust, Node.js, Python)
 
 Usage:
   python run_benchmarks.py [--warmup 2] [--runs 11]
@@ -80,6 +88,70 @@ LANES = [
         "workload_desc": "400 recurrent steps x 256x256 2-bit packed ternary shift-add matvec (26.2M MACs)",
         "ops": 400 * 256 * 256,
         "unit": "ternary-ops/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane8_lockfree_ring",
+        "title": "Lane 8: Lock-Free Systems / SPSC Ring-Buffer",
+        "workload_desc": "1,000,000 bursty push/pop cycles (~4.5M ops) over 4096-slot lock-free SPSC DMA ring",
+        "ops": 4_500_000,
+        "unit": "ring-ops/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane9_lz4_xxh32_parse",
+        "title": "Lane 9: Compression & Parsing / LZ4 + Checksum + Magic Sniff",
+        "workload_desc": "32 x 16,384-byte blocks (524,288 bytes) LZ4 hash-table match scan + rolling hash + magic sniff",
+        "ops": 524_288,
+        "unit": "bytes/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane10_audio_dsp_bank",
+        "title": "Lane 10: Real-Time Audio DSP / Biquad + Modal Bank",
+        "workload_desc": "48,000 samples (1s @ 48kHz) x 8-channel Q16.16 DF-II biquad + Navier-plate modal bank (384k ticks)",
+        "ops": 48_000 * 8,
+        "unit": "filter-ticks/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane11_symplectic_multigrid",
+        "title": "Lane 11: Physics / Symplectic Verlet + RG Multigrid + FWHT",
+        "workload_desc": "2,000 Stormer-Verlet steps x 256 oscillators (512k particle-steps) + 64 RG Multigrid sweeps + FWHT",
+        "ops": 512_000,
+        "unit": "particle-steps/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane12_ozaki_rns_linalg",
+        "title": "Lane 12: Exact Linear Algebra / Ozaki-II RNS-CRT MatMul",
+        "workload_desc": "12 rounds x 48x48 exact 3-modulus RNS-CRT matrix multiply (1,327,104 RNS MACs + Garner CRT)",
+        "ops": 12 * 48 * 48 * 48,
+        "unit": "rns-macs/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane13_tropical_graph",
+        "title": "Lane 13: Graph / Tropical Min-Plus Shortest-Path",
+        "workload_desc": "128-node dense directed graph tropical (min, +) Floyd-Warshall closure (2,097,152 relaxations)",
+        "ops": 128 * 128 * 128,
+        "unit": "relaxations/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane14_hybrid_voxel_ray",
+        "title": "Lane 14: Hybrid Rendering / Voxel+Polygon Ray-March + Octa-Impostor",
+        "workload_desc": "200,000 Q16.16 rays against SVO voxel + BVH polygon slabs + 8-strip octahedral encoding",
+        "ops": 200_000,
+        "unit": "rays/s",
+        "langs": ["buildlang", "c", "rust", "nodejs", "python"],
+    },
+    {
+        "id": "lane15_vsa_sdm_ml",
+        "title": "Lane 15: Hyperdimensional ML / Bit-Packed VSA & Kanerva SDM",
+        "workload_desc": "256 queries x 256 hard locations x 512-bit SWAR popcount Hamming search (1,048,576 popcounts)",
+        "ops": 256 * 256 * 16,
+        "unit": "swar-popcnts/s",
         "langs": ["buildlang", "c", "rust", "nodejs", "python"],
     },
 ]
@@ -229,13 +301,13 @@ def render_readme(results: dict[str, Any]) -> str:
     tc = results["toolchains"]
     cfg = results["config"]
     lines: list[str] = []
-    lines.append("# BuildLang 2.0.0 Cross-Language Categorical Benchmark Suite (2026-12)")
+    lines.append("# BuildLang 2.0.0 Cross-Language 15-Category Benchmark Suite (2026-12)")
     lines.append("")
     lines.append(
         "Reproducible, apples-to-apples cross-language benchmark suite comparing "
         "`BuildLang 2.0.0 (-O 3 --superopt --emit-cert)` against local toolchains "
         "(`C` via `gcc -O3`, `Rust` via `rustc -C opt-level=3`, `Node.js`, `Python`, and `SQLite3`) "
-        "across 7 core functional lanes."
+        "across 15 programming-domain categories (14 timed execution lanes + Lane 7 Determinism/Superopt/Footprint)."
     )
     lines.append("")
     lines.append("## Methodology & Scientific Rigor")
@@ -277,7 +349,7 @@ def render_readme(results: dict[str, Any]) -> str:
     lines.append(f"| Python | `{tc['python']}` |")
     lines.append(f"| SQLite3 | `sqlite3 {tc['sqlite3']}` (via Python C extension, pre-indexed B-tree) |")
     lines.append("")
-    lines.append("## Summary: Lanes 1-6 (Measured p50 Wall Time, Speedup vs BuildLang)")
+    lines.append("## Summary: 15-Category Matrix (Measured p50 Wall Time, Speedup vs BuildLang)")
     lines.append("")
     lines.append(
         "Ratio is `other_p50 / buildlang_p50` (`>1.00x` means BuildLang finished faster; "
@@ -365,7 +437,7 @@ def render_readme(results: dict[str, Any]) -> str:
         "achieved 3/3 byte-identical emitted C (`buildc build-hash --runs 3`)."
     )
     lines.append(
-        f"- **Aggregate Binary Footprint (5 shared compiled lanes):** BuildLang mean "
+        f"- **Aggregate Binary Footprint ({agg['shared_compiled_lanes']} shared compiled lanes):** BuildLang mean "
         f"`{agg['mean_buildlang_bytes']:,.0f}` bytes vs Rust mean `{agg['mean_rust_bytes']:,.0f}` bytes "
         f"(`{agg['mean_rust_over_buildlang_size']:.2f}x` smaller binaries for BuildLang vs `rustc -C opt-level=3`; "
         f"C `gcc -O3` mean `{agg['mean_c_bytes']:,.0f}` bytes)."

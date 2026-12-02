@@ -1,0 +1,61 @@
+// Lane 8: Lock-Free Systems / SPSC DMA Ring-Buffer (BuildLang 2.0.0)
+// 4,000,000 lock-free SPSC ring push/pop transactions over a 4096-slot ring.
+
+fn run_ring(n: i64) -> i64 ~ Console {
+    let cap: i64 = 4096;
+    let mask: i64 = 4095;
+    let mut ring: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < cap {
+        ring.push(0);
+        i = i + 1;
+    }
+    let mut head: i64 = 0;
+    let mut tail: i64 = 0;
+    let mut seed: i64 = 987654321;
+    let mod_mask: i64 = 2147483647;
+    let mut pushed: i64 = 0;
+    let mut popped: i64 = 0;
+    let mut hash: i64 = 2166136261;
+
+    i = 0;
+    while i < n {
+        seed = (seed * 1103515245 + 12345) & mod_mask;
+        let burst = (seed & 7) + 1;
+        let mut b: i64 = 0;
+        while b < burst {
+            let next_head = (head + 1) & mask;
+            if next_head != tail {
+                let payload = (seed + b * 131 + i) & mod_mask;
+                ring[head] = payload;
+                head = next_head;
+                pushed = pushed + 1;
+            }
+            b = b + 1;
+        }
+        let drain = ((seed / 16) & 7) + 1;
+        b = 0;
+        while b < drain {
+            if head != tail {
+                let v = ring[tail];
+                tail = (tail + 1) & mask;
+                popped = popped + 1;
+                hash = ((hash ^ (v & 65535)) * 16777619) & mod_mask;
+            }
+            b = b + 1;
+        }
+        i = i + 1;
+    }
+    while head != tail {
+        let v = ring[tail];
+        tail = (tail + 1) & mask;
+        popped = popped + 1;
+        hash = ((hash ^ (v & 65535)) * 16777619) & mod_mask;
+    }
+    println!("{} {} {}", pushed, popped, hash);
+    hash
+}
+
+fn main() ~ Console {
+    let _ = run_ring(1000000);
+}

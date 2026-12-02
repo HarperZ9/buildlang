@@ -13,6 +13,7 @@ pub(crate) mod flags;
 pub(crate) mod int_overflow;
 pub(crate) mod linear;
 pub(crate) mod liveness;
+pub mod ownership_safety_audit;
 pub mod sovereign_audit;
 pub(crate) mod structured_cfg;
 pub mod wcet_stack_audit;
