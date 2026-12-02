@@ -145,19 +145,19 @@ Full lane-by-lane latencies (`Lanes 1..15`) and migration playbooks: [**docs/MIG
 
 ---
 
-## Code Generation Backends & CLI Surface
+## Backends
 
-<p align="center"><img src="docs/art/backend-maturity.svg" alt="BuildLang code generation targets spanning native C, 5 GPU shader targets, WebAssembly, Verilog RTL, LLVM IR, Rust, x86-64, ARM64, and RISC-V." width="100%"></p>
+<p align="center"><img src="docs/art/backend-maturity.svg" alt="A record card titled Every backend you can select, and how far each one goes, listing the nine buildc --target flags with the rank buildc doctor gives each one. The c row is accented as the only primary backend, the one the substrate receipt records as the production anchor. hlsl and glsl are supported shader source output, and the remaining six are experimental." width="100%"></p>
 
 | Target | Flag | Output | Capability & Verification |
 |---|---|---|---|
 | **C (Native Host)** | `--target c` (default) | `.c` / native executable, `.h`, `.a`/`.lib` | Primary `0`-ULP `DETMATH` backend (`-O 3 --native-cpu`, `tv`, `superopt-cert/v1`, two-way C FFI) |
-| **SPIR-V / WGSL / HLSL / GLSL / MSL** | `--target spirv\|wgsl\|hlsl\|glsl\|msl` | `.spv`, `.wgsl`, `.hlsl`, `.glsl`, `.metal` | Certified 5-backend GPU compute & fragment emission (`--emit-gpu-cert`, `spirv-val` Vulkan 1.0 PASS, Metal 3.1) |
+| **SPIR-V / WGSL / HLSL / GLSL / MSL** | `--target spirv`, `--target wgsl`, `--target hlsl`, `--target glsl`, `--target msl` | `.spv`, `.wgsl`, `.hlsl`, `.glsl`, `.metal` | Certified 5-backend GPU compute & fragment emission (`--emit-gpu-cert`, `spirv-val` Vulkan 1.0 PASS, Metal 3.1) |
 | **WebAssembly** | `--target wasm` | `.wasm` / `.wat` | Zero-dependency browser & V8 modules (powers CMMNS `32`-module WASM Bridge V8 and live `/playground/`) |
 | **Verilog RTL** | `--target verilog` | `.v` | Synthesizable synchronous Ring -1 hardware RTL (`N90`) from verified deterministic `.bld` functions |
-| **Direct ISAs & IR** | `--target x86_64-native\|arm64\|riscv64\|llvm\|rust` | PE64 / ELF64 / `.o` / `.ll` / `.rs` | Zero-C direct PE/ELF emitters (`BuildOS` Slices `1..23`), `arm64`/`riscv64` object emission, LLVM IR, and `rustc`-verified Rust |
+| **Direct ISAs & IR** | `--target x86-64`, `--target x86_64-native`, `--target arm64`, `--target riscv64`, `--target llvm`, `--target rust` | PE64 / ELF64 / `.o` / `.ll` / `.rs` | Zero-C direct PE/ELF emitters (`BuildOS` Slices `1..23`), `arm64`/`riscv64` object emission, LLVM IR, and `rustc`-verified Rust |
 
-### Key `buildc` Commands
+## CLI Surface (`buildc`)
 
 | Command | Purpose |
 |---|---|
