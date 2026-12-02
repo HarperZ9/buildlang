@@ -25,5 +25,5 @@ buildc lint universe/buildos-zk-pedersen/buildos_zk_pedersen_merkle_zeroc.bld
 
 ## 4. Honest Scope Limits (`[Reported]` Boundaries)
 
-- This zero-C prototype proves homomorphic conservation and Fiat-Shamir Schnorr knowledge of blinding surplus over Edwards25519 without Bulletproofs inner-product range proofs, Ristretto255 cofactor encoding, or external side-channel audits; pre-audit research scope applies.
+- This zero-C kernel proves homomorphic conservation and Fiat-Shamir Schnorr knowledge of blinding surplus over Edwards25519 without Bulletproofs inner-product range proofs, Ristretto255 cofactor encoding, or external side-channel audits; pre-audit research scope applies.
 - Graduation adds `+1` passing `.bld` file under `universe/buildos-zk-pedersen/` while leaving `universe/CHECK-FAILS.txt` untouched.

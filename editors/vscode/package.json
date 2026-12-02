@@ -2,7 +2,7 @@
   "name": "buildlang",
   "displayName": "BuildLang",
   "description": "BuildLang language support: syntax highlighting, snippets, bracket matching, and buildc LSP client for .bld files.",
-  "version": "1.15.0",
+  "version": "2.1.0",
   "publisher": "HarperZ9",
   "icon": "icons/icon.png",
   "homepage": "https://harperz9.github.io/buildlang.html",

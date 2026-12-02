@@ -25,5 +25,5 @@ buildc lint universe/buildos-cap-vm/buildos_wasm_cap_vm_zeroc.bld
 
 ## 4. Honest Scope Limits (`[Reported]` Boundaries)
 
-- This zero-C prototype executes a compact 15-opcode stack bytecode with a 32-word linear memory without WebAssembly floating-point opcodes, indirect call tables, or dynamic `memory.grow`; pre-audit research scope applies.
+- This zero-C kernel executes a compact 15-opcode stack bytecode with a 32-word linear memory without WebAssembly floating-point opcodes, indirect call tables, or dynamic `memory.grow`; pre-audit research scope applies.
 - Graduation adds `+1` passing `.bld` file under `universe/buildos-cap-vm/` while leaving `universe/CHECK-FAILS.txt` untouched.

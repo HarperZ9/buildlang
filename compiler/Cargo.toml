@@ -8,11 +8,11 @@
 
 [package]
 name = "buildlang"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.85"
 authors = ["Zain Dana Harper"]
-description = "BuildLang (buildc): an effects-oriented compiler with a verified C path, shader output, experimental backends, opt-in linear types, and re-checkable accountability + scientific-runtime receipts"
+description = "BuildLang (buildc): self-hosting deterministic effect-typed systems and GPU compiler across 15 CPU, GPU, WASM, and Verilog RTL targets, with Polonius and Austral linear ownership, certified e-graph superoptimization, and offline-verifiable receipts"
 license = "AGPL-3.0-only"
 repository = "https://github.com/HarperZ9/buildlang"
 homepage = "https://harperz9.github.io/buildlang.html"

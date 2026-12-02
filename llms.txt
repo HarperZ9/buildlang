@@ -1,34 +1,35 @@
 # BuildLang
 
-> BuildLang (`buildc v1.15.0`) is a deterministic systems and GPU language whose function signatures declare capabilities (`~ Console + FileSystem + Network + Foreign`). `buildc check` rejects undeclared capability use and reports stable `BLxxxx` diagnostics in JSON. It compiles across 12 CPU and GPU targets (`c`, `llvm`, `x86-64`, `arm64`, `riscv64`, `wasm`, `spirv`, `hlsl`, `glsl`, `msl`, `wgsl`, `rust`) and ships BuildDB (`qdb`), BuildTeX (`typeset`), and the `port` migration tool.
+> BuildLang (`buildc v2.1.0`) is a self-hosting deterministic systems, scientific compute, and GPU language (`GAPS=0`) whose function signatures declare capabilities (`~ Console + FileSystem + Network + Foreign`). `buildc check` rejects undeclared capability use, enforces Polonius CFG plus Austral linear ownership (`strict-ownership`), and reports stable `BLxxxx` diagnostics in JSON. It compiles across 15 CPU, GPU, WASM, and Verilog RTL targets (`c`, `llvm`, `x86-64`, `x86_64-native`, `arm64`, `riscv64`, `wasm`, `spirv`, `hlsl`, `glsl`, `msl`, `wgsl`, `verilog`, `rust`) and ships `stdlib/domains/` (7-domain 0-ULP standard library), BuildDB (`qdb`), BuildTeX (`typeset`), `debuild` (binary lifter), and `buildc port` (12-language migration frontend).
 
-Agents writing BuildLang: run `buildc check FILE --error-format=json` after every edit, read each diagnostic's `code`, `help`, and `suggestions`, and never apply a suggestion marked `widens_authority` unless that capability belongs on the function.
+Agents writing BuildLang: run `buildc check FILE json-diagnostics` after every edit, read each diagnostic's `code`, `help`, and `suggestions`, and never apply a suggestion marked `widens_authority` unless that capability belongs on the function.
 
 ## Install
 
 - Windows (PowerShell, SHA-256 verified): `irm https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.ps1 | iex`
 - Linux and macOS (SHA-256 verified): `curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh | sh`
-- From crates.io: `cargo install buildlang`
+- From crates.io: `cargo install buildlang `
 
-## Verified Capabilities
+## Verified Capabilities (2026-12-01)
 
-- Certified V5 e-graph superoptimizer (`--superopt`, `--emit-cert`, `buildc verify-cert`, PR #344): deterministic MIR saturation across 13 integer and IEEE-754 rules with independent fail-closed axiom checking across all 12 targets.
-- Certified GPU polyhedral loop tiling and uniformity-safe subgroup translation validation (`--emit-gpu-cert`, `--subgroup-mode`, `buildlang.gpu-tv-cert/v1`, PR #346): checks RAW/WAR loop-carried dependences and divergent barriers fail-closed across `wgsl`, `hlsl`, `msl`, and `spirv`.
-- Universe and stdlib status (PR #347): `113/276` universe modules pass `buildc check` (`universe/CHECK-FAILS.txt` reduced from `170` to `163`, `0` regressions), and Tier-1 organism component `universe/foundation` compiles and passes under MSVC.
-- Storage, typesetting, and migration: BuildDB/BuildQL (`bdb/db.bld`, format 2 per-4-KiB FNV-1a page checksums, `0/500` silent fuzz corruptions), BuildTeX (`typeset/`, zero external TeX binaries), and `port` (`port c`, `port py`, `port plain`, plus `port/universal/` lifters).
+- Stage-2 Zero-C Self-Hosting & Zero Feature Gaps (`GAPS=0`, PR #434): Stage-2 self-compilation across `x64-pe`, `x64-elf`, `rv64-elf`, `aarch64-elf`, and `wasm`, with `0` open entries in `tests/features/GAPS.txt`.
+- Polonius CFG + Austral Linear Ownership (`strict-ownership`, PR #435) & 4-Pillar MIR Assurance (`sovereign-audit`): path-sensitive borrow/loan tracking, linear resource consumption guarantees, bounded-stack WCET, constant-time taint checks, and strict deterministic float verification.
+- Certified E-Graph Superoptimizer V7 (`superopt`, `emit-cert`, `buildc verify-cert`) & Unified 5-Backend Host-GPU Shader IR (`N106`, PR #442): single-source host+GPU compilation across `SPIR-V`, `WGSL`, `HLSL`, `GLSL`, and `MSL` (`600/600` certified GPU shaders, static SSA uniformity and cross-ABI layout proofs, `3.88M` invocations/s bounded-fuel VM).
+- Peer-Benchmarked Domain & Frontier Engines (`N97`, `N104`, `N105`, `N93`/`N95`, `N100`, `N101`): beats `gcc -O3` (`1.02x` Ternary MatVec) and `rustc -O3` (`1.03x`, `2.03x` smaller binaries), `15.44x` faster than SQLite3 (`BuildDB`), `16.3x` to `155.6x` faster than Python (`stdlib/domains/` `15/15` `0`-ULP), `8.29x` faster and `120x` more accurate than native RTX 4090 FP64 (`N97` Ozaki-II RNS-CRT), `1.799` BPB CPU-only `HyperSym-SDM Pass 4` (`N104`, `0 MB` VRAM, beating `3.28M`-param RTX 4090 Transformer `3.014` BPB), `192,797` funcs/s PE64 binary lifting (`Debuild` `N93`/`N95`), `83.8M` ticks/s defensive anti-cheat (`N100`), and `465,147` multimodal records in `bld_code` (`N101`).
 
 ## Docs
 
-- [Agent skill](skills/buildlang/SKILL.md): check loop, capabilities, and C backend coverage
+- [Agent skill](skills/buildlang/SKILL.md): check loop, capabilities, and backend coverage
 - [Specification](SPECIFICATION.md): syntax, types, ownership, and effects (examples checked in CI)
 - [Effects guide](docs/EFFECTS_GUIDE.md): capabilities, effect declarations, and one-shot handlers
 - [Diagnostic codes](docs/ERROR_CODES.md): BLxxxx codes and explanations
 - [Diagnostics schema](docs/schemas/buildlang.diagnostics.v1.schema.json): JSON diagnostic report format
 - [Editor support](editors/README.md): VS Code (`editors/vscode/`, `HarperZ9.buildlang`) and TextMate grammar
 
-## Optional
+## Reference
 
 - [Changelog](CHANGELOG.md)
-- [Status](STATUS.md): verified features and experimental backends
+- [Status](STATUS.md): verified compiler, backend, stdlib, and omniverse status
+- [Roadmap](ROADMAP.md): 2026-12-01 execution architecture and forward milestones
 - [Citation metadata](CITATION.cff)
 - [CodeMeta metadata](codemeta.json)

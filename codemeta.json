@@ -2,16 +2,16 @@
   "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
   "@type": "SoftwareSourceCode",
   "name": "BuildLang",
-  "version": "1.15.0",
-  "description": "Deterministic effect-typed systems and GPU language compiling across 12 CPU and GPU targets (C, LLVM IR, x86-64, ARM64, RISC-V 64, WASM, SPIR-V, HLSL, GLSL, WGSL, Metal MSL, Rust), with BuildDB (qdb), BuildTeX verified PDFs, certified V5 e-graph superoptimization, and GPU polyhedral translation validation.",
+  "version": "2.1.0",
+  "description": "Self-hosting deterministic effect-typed systems, scientific compute, and GPU language (GAPS=0) compiling across 15 CPU, GPU, WASM, and Verilog RTL targets (C, LLVM IR, x86-64, x86_64-native, ARM64, RISC-V 64, WASM, SPIR-V, HLSL, GLSL, WGSL, Metal MSL, Verilog RTL, Rust), with Polonius and Austral linear ownership, N106 unified 5-backend Shader IR and VM, N97 Ozaki-II GPU RNS-CRT, N104 HyperSym-SDM, N105 7-domain 0-ULP stdlib, BuildDB (qdb), BuildTeX verified PDFs, Debuild PE64/ELF/Mach-O/WASM lifter, and Superopt V7 certified e-graph superoptimization.",
   "license": "https://spdx.org/licenses/AGPL-3.0-only.html",
   "codeRepository": "https://github.com/HarperZ9/buildlang",
   "issueTracker": "https://github.com/HarperZ9/buildlang/issues",
   "url": "https://harperz9.github.io/buildlang.html",
   "downloadUrl": "https://crates.io/crates/buildlang",
   "programmingLanguage": [
-    "Rust",
     "BuildLang",
+    "Rust",
     "C"
   ],
   "operatingSystem": [
@@ -30,17 +30,20 @@
     }
   ],
   "datePublished": "2026-11-14",
-  "dateModified": "2026-11-26",
+  "dateModified": "2026-12-01",
   "keywords": [
     "compiler",
     "algebraic-effects",
     "capability-security",
+    "linear-ownership",
     "e-graph",
     "superoptimizer",
     "hlsl",
     "glsl",
     "wgsl",
     "metal",
+    "spirv",
+    "verilog",
     "riscv64",
     "wasm",
     "agpl-3.0-only"

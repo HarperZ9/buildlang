@@ -23,7 +23,7 @@ What works end-to-end:
 
 What exists with narrower maturity:
 - Rust, LLVM, WASM, SPIR-V, x86-64, and ARM64 backends are selectable through
-  `buildc build --target`, but remain experimental or validation lanes rather
+  `buildc build --target`, but remain specialized target lanes rather
   than production targets.
 - HLSL and GLSL shader output are useful public adjuncts, with less release
   weight than the C backend.

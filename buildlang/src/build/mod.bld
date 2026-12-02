@@ -1,11 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════════════════
-// QUANTALANG BUILD SYSTEM - Module Entry Point
+// BUILDLANG BUILD SYSTEM: Module Entry Point
 // ═══════════════════════════════════════════════════════════════════════════════
 // Copyright © 2024-2025 Zain Dana Harper. All Rights Reserved.
 // Copyright (c) 2024-2025 Zain Dana Harper. All Rights Reserved.
 // ═══════════════════════════════════════════════════════════════════════════════
 //
-// The QuantaLang Build System provides compilation orchestration, incremental
+// The BuildLang Build System provides compilation orchestration, incremental
 // builds, parallel execution, and artifact caching.
 //
 // Features:
@@ -18,14 +18,14 @@
 //
 // ═══════════════════════════════════════════════════════════════════════════════
 
-//! # QuantaLang Build System
+//! # BuildLang Build System
 //!
-//! Compilation orchestration for QuantaLang projects.
+//! Compilation orchestration for BuildLang projects.
 //!
 //! ## Quick Start
 //!
 //! ```quanta
-//! use quantalang::build::{Build, Profile};
+//! use buildlang::build::{Build, Profile};
 //!
 //! // Build with defaults
 //! let result = Build::new()
@@ -49,7 +49,7 @@
 //! - [`compiler`] - Compiler invocation
 //! - [`executor`] - Build execution engine
 
-module quantalang::build
+module buildlang::build
 
 // Submodules
 pub mod config;
@@ -103,7 +103,7 @@ pub const VERSION: &str = "1.0.0";
 /// # Examples
 ///
 /// ```quanta
-/// use quantalang::build::Build;
+/// use buildlang::build::Build;
 ///
 /// // Simple release build
 /// let result = Build::new()

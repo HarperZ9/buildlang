@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════════
-// QUANTALANG BUILD SYSTEM - Fingerprinting & Cache
+// BUILDLANG BUILD SYSTEM: Fingerprinting & Cache
 // ═══════════════════════════════════════════════════════════════════════════════
 // Copyright © 2024-2025 Zain Dana Harper. All Rights Reserved.
 // Copyright (c) 2024-2025 Zain Dana Harper. All Rights Reserved.
@@ -10,7 +10,7 @@
 //
 // ═══════════════════════════════════════════════════════════════════════════════
 
-module quantalang::build::cache
+module buildlang::build::cache
 
 use alloc::string::String;
 use alloc::vec::Vec;

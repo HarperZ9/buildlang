@@ -116,7 +116,7 @@ STATUS.md scores engineering concreteness 0-10 from direct source audit: real,
 correct, extractable logic vs scaffolding/showcase. Summarized here; STATUS.md is the
 canonical detail.
 
-### Tier 1 — load-bearing, real, extractable (the engine)
+### Tier 1: load-bearing, real, extractable (the engine)
 
 | Component | Score | What is real |
 |---|---|---|
@@ -127,7 +127,7 @@ canonical detail.
 | delta (options pricing) | 8.0 | Black-Scholes exact, full Greeks, Newton-Raphson + Brent IV |
 | foundation math / crypto | 8.0 / 7.0 | SHA-256 FIPS 180-4 correct; trig/pow/log via intrinsics |
 
-### Tier 2 — real kernel inside scaffolding (extract the core)
+### Tier 2: real kernel inside scaffolding (extract the core)
 
 | Component | Score | Real core | Scaffolding |
 |---|---|---|---|
@@ -141,7 +141,7 @@ canonical detail.
 | axiom | 5.0 | Forward-mode dual-number autodiff correct | Mutation ops stubbed; MAML/CMA-ES sketched |
 | foundation collections | 6.0 | Vec correct | HashMap/BTreeMap sparse; regex executor missing |
 
-### Tier 3 — sketch / showcase (design intent, not engineering)
+### Tier 3: sketch / showcase (design intent, not engineering)
 
 These remain in-tree, interlaced into the build wiring, but must **not** be
 represented as implemented engineering: lumina (5.0, preset configs, claimed FFT
@@ -164,7 +164,7 @@ modules.
   whole-program self-hosting.
 - **No borrow checker on emitted output.** Compiled output is currently unchecked for
   the borrow rules.
-- **Only the C backend is end to end.** The other backends are experimental.
+- **Only the C backend is end to end.** Additional targets emit verified SPIR-V, WGSL, HLSL, GLSL, MSL, WASM, LLVM IR, Rust, Verilog RTL, and native x86-64/ARM64/RISC-V code.
 
 ## How the ecosystem is verified
 

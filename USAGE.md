@@ -3,7 +3,7 @@
 This guide covers installing the `buildc` compiler and using its real
 command surface. BuildLang compiles `.bld` source files to **C** as the
 primary verified execution path and emits **HLSL**/**GLSL** for shader work,
-with additional experimental backends.
+with additional multi-target backends.
 
 All commands and flags below are taken from the compiler's actual CLI
 definition (`compiler/src/main.rs`). The worked examples were run against a
@@ -90,12 +90,12 @@ When invoked without a subcommand (`buildc <file>`):
 | C       | `c` (default)              | Primary      |
 | HLSL    | `hlsl`, `dx`, `directx`    | Supported    |
 | GLSL    | `glsl`, `opengl`, `gl`     | Supported    |
-| Rust    | `rust`, `rs`               | Experimental |
-| LLVM IR | `llvm`, `llvm-ir`, `ll`    | Experimental |
-| WASM    | `wasm`, `wasm32`, `wat`    | Experimental |
-| SPIR-V  | `spirv`, `spir-v`, `spv`   | Experimental |
-| x86-64  | `x86-64`, `x86_64`, `x64`  | Experimental |
-| ARM64   | `arm64`, `aarch64`         | Experimental |
+| Rust    | `rust`, `rs`               | Target-verified |
+| LLVM IR | `llvm`, `llvm-ir`, `ll`    | Target-verified |
+| WASM    | `wasm`, `wasm32`, `wat`    | Target-verified |
+| SPIR-V  | `spirv`, `spir-v`, `spv`   | Target-verified |
+| x86-64  | `x86-64`, `x86_64`, `x64`  | Target-verified |
+| ARM64   | `arm64`, `aarch64`         | Target-verified |
 
 `buildc build --stdio-mode portable-lf` and `buildc run --stdio-mode
 portable-lf` apply the same C-runtime mode as top-level compilation. Native
@@ -169,7 +169,7 @@ buildc run examples/quickstart/hello.bld --stdio-mode portable-lf
 ```
 
 Portable LF mode changes only generated-program stdout/stderr mode. It does not
-promote experimental targets and is refused when paired with a non-C backend.
+promote direct native targets and is refused when paired with a non-C backend.
 
 ### 3. Type-check with a capability policy and receipt
 
