@@ -53,11 +53,14 @@ if command -v spirv-val >/dev/null 2>&1; then
   spirv-val --version | head -n 1
 fi
 
-HARNESS_BIN="$WORK/verify_independent_claims${EXE}"
+HARNESS_BIN="$WORK/verify_independent_claims.exe"
 echo "[reproduce] Checking and compiling pure BuildLang harness (reproduce/verify_independent_claims.bld)..."
 "$BUILDC" check --strict-ownership reproduce/verify_independent_claims.bld
 "$BUILDC" lint reproduce/verify_independent_claims.bld
 "$BUILDC" reproduce/verify_independent_claims.bld -O 2 -o "$HARNESS_BIN"
+if [ "$OS_TAG" != "windows" ]; then
+  chmod +x "$HARNESS_BIN"
+fi
 
 echo "[reproduce] Running independent verification suite (os=$OS_TAG, rounds=$ROUNDS)..."
 "$HARNESS_BIN" "$BUILDC" "$WORK" "$ROUNDS" "$OS_TAG"

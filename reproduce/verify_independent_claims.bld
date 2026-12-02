@@ -360,7 +360,7 @@ fn run_one_benchmark(
     let c_src = "reproduce/".to_string() + dup(name) + "/main.c";
     let rs_src = "reproduce/".to_string() + dup(name) + "/main.rs";
 
-    let bld_bin = dup(work) + "/" + dup(name) + "_bld" + dup(&ext);
+    let bld_bin = dup(work) + "/" + dup(name) + "_bld.exe";
     let c_bin = dup(work) + "/" + dup(name) + "_c" + dup(&ext);
     let rs_bin = dup(work) + "/" + dup(name) + "_rs" + dup(&ext);
 
@@ -551,7 +551,7 @@ fn verify_tpch_sql(
     if exec_cmd(&g_qdb, is_win) != 0 { println("FAIL: gcc bdb/db.bld"); exit(1); }
 
     let tpch_bld_src = "reproduce/tpch_sql/main.bld".to_string();
-    let tpch_bld_bin = dup(work) + "/tpch_bld" + dup(&ext);
+    let tpch_bld_bin = dup(work) + "/tpch_bld.exe";
     let tpch_bld_q = quote_path(&tpch_bld_bin, is_win);
     let c_tb = dup(bc_q) + " " + quote_path(&tpch_bld_src, is_win)
         + " -O 3 --native-cpu -o " + dup(&tpch_bld_q) + " > " + dup(&nul) + " 2>&1";
@@ -846,7 +846,7 @@ fn verify_shaders_and_certs(
 
     let dm_src = "reproduce/detmath_0ulp/main.bld".to_string();
     let scert_p = dup(work) + "/detmath.superopt.cert.json";
-    let dm_bin = dup(work) + "/detmath_cert" + dup(&ext);
+    let dm_bin = dup(work) + "/detmath_cert.exe";
     let c_so = dup(bc_q) + " " + quote_path(&dm_src, is_win) + " -O 3 --emit-cert "
         + quote_path(&scert_p, is_win) + " -o " + quote_path(&dm_bin, is_win)
         + " > " + dup(&nul) + " 2>&1";
