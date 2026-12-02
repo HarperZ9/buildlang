@@ -1,0 +1,88 @@
+// BuildLang Unified Domain Standard Library: Hybrid Voxel + Polygon Rendering
+// 8-strip octahedral impostor encoding, AABB slab ray-box intersection (Q16.16),
+// SVO sparse-voxel DDA traversal primitive, and conservative depth-seam resolution.
+
+fn rend_abs(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+fn rend_min(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+fn rend_max(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+// Octahedral unit-direction projection to 8-strip quantized UV index in [0, 63].
+// Inputs (nx, ny, nz) are Q16.16 direction components.
+fn octa_encode_8strip(nx: i64, ny: i64, nz: i64) -> i64 {
+    let l1 = rend_abs(nx) + rend_abs(ny) + rend_abs(nz);
+    if l1 == 0 {
+        return 0;
+    }
+    let mut ox = (nx * 65536) / l1;
+    let mut oy = (ny * 65536) / l1;
+    if nz < 0 {
+        let sx = if ox >= 0 { 65536 - rend_abs(oy) } else { -(65536 - rend_abs(oy)) };
+        let sy = if oy >= 0 { 65536 - rend_abs(ox) } else { -(65536 - rend_abs(ox)) };
+        ox = sx;
+        oy = sy;
+    }
+    // Map [-65536, 65536] -> [0, 7]
+    let mut u = ((ox + 65536) * 8) / 131073;
+    let mut v = ((oy + 65536) * 8) / 131073;
+    if u < 0 { u = 0; } else if u > 7 { u = 7; }
+    if v < 0 { v = 0; } else if v > 7 { v = 7; }
+    v * 8 + u
+}
+
+// Q16.16 Ray-AABB slab intersection test (inv_dx/dy/dz precomputed in Q16.16).
+// Returns entry t_near >= 0 on hit, or -1 on miss.
+fn bvh_ray_aabb_q16(
+    ox: i64, oy: i64, oz: i64,
+    inv_dx: i64, inv_dy: i64, inv_dz: i64,
+    bmin_x: i64, bmin_y: i64, bmin_z: i64,
+    bmax_x: i64, bmax_y: i64, bmax_z: i64
+) -> i64 {
+    let tx1 = ((bmin_x - ox) * inv_dx) / 65536;
+    let tx2 = ((bmax_x - ox) * inv_dx) / 65536;
+    let tmin_x = rend_min(tx1, tx2);
+    let tmax_x = rend_max(tx1, tx2);
+
+    let ty1 = ((bmin_y - oy) * inv_dy) / 65536;
+    let ty2 = ((bmax_y - oy) * inv_dy) / 65536;
+    let tmin_y = rend_min(ty1, ty2);
+    let tmax_y = rend_max(ty1, ty2);
+
+    let tz1 = ((bmin_z - oz) * inv_dz) / 65536;
+    let tz2 = ((bmax_z - oz) * inv_dz) / 65536;
+    let tmin_z = rend_min(tz1, tz2);
+    let tmax_z = rend_max(tz1, tz2);
+
+    let t_enter = rend_max(tmin_x, rend_max(tmin_y, tmin_z));
+    let t_exit = rend_min(tmax_x, rend_min(tmax_y, tmax_z));
+    if t_exit >= rend_max(t_enter, 0) {
+        if t_enter < 0 { 0 } else { t_enter }
+    } else {
+        -1
+    }
+}
+
+// Conservative hybrid voxel+polygon depth seam resolver.
+// Returns winning depth (0 = miss, >0 = nearest surface with weld bias).
+fn hybrid_depth_resolve(voxel_t: i64, poly_t: i64, seam_eps: i64) -> i64 {
+    if voxel_t < 0 && poly_t < 0 {
+        return -1;
+    }
+    if voxel_t < 0 {
+        return poly_t;
+    }
+    if poly_t < 0 {
+        return voxel_t;
+    }
+    if rend_abs(voxel_t - poly_t) <= seam_eps {
+        return rend_min(voxel_t, poly_t);
+    }
+    rend_min(voxel_t, poly_t)
+}

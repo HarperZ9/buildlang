@@ -1,0 +1,118 @@
+// BuildLang Unified Domain Standard Library: Ring-0 Lock-Free Systems, Compression & Parsing
+// Single-producer/single-consumer (SPSC) lock-free DMA ring buffer, XXH32-style fast
+// block checksum, LZ4-style RLE/token block compressor, and zero-alloc magic-byte sniffer.
+
+// Lock-free SPSC ring buffer push (power-of-2 capacity mask).
+// head_tail holds [head, tail]; returns 1 on push, 0 if ring is full.
+fn spsc_ring_push(ring: &mut Vec<i64>, head_tail: &mut Vec<i64>, mask: i64, val: i64) -> i64 {
+    let head = head_tail[0];
+    let tail = head_tail[1];
+    let next_head = (head + 1) & mask;
+    if next_head == tail {
+        return 0;
+    }
+    ring[head] = val;
+    head_tail[0] = next_head;
+    1
+}
+
+// Lock-free SPSC ring buffer pop. Returns popped value or -1 if empty.
+fn spsc_ring_pop(ring: &Vec<i64>, head_tail: &mut Vec<i64>, mask: i64) -> i64 {
+    let head = head_tail[0];
+    let tail = head_tail[1];
+    if head == tail {
+        return -1;
+    }
+    let val = ring[tail];
+    head_tail[1] = (tail + 1) & mask;
+    val
+}
+
+// 32-bit rotate left helper for XXH32 mixing.
+fn sys_rotl32(x: i64, r: i64) -> i64 {
+    let m: i64 = 4294967295;
+    let v = x & m;
+    ((v << r) | (v >> (32 - r))) & m
+}
+
+// XXH32-style deterministic 32-bit hash over byte array.
+fn xxh32_bytes(data: &Vec<i64>, len: i64, seed: i64) -> i64 {
+    let m: i64 = 4294967295;
+    let p1: i64 = 2654435761;
+    let p2: i64 = 2246822519;
+    let p3: i64 = 3266489917;
+    let p4: i64 = 668265263;
+    let p5: i64 = 374761393;
+    let mut h = (seed + p5 + len) & m;
+    let mut i: i64 = 0;
+    while i < len {
+        h = (h + ((data[i] & 255) * p5)) & m;
+        h = (sys_rotl32(h, 11) * p1) & m;
+        i = i + 1;
+    }
+    h = ((h ^ (h >> 15)) * p2) & m;
+    h = ((h ^ (h >> 13)) * p3) & m;
+    (h ^ (h >> 16)) & m
+}
+
+// LZ4-style hash-table match finder over byte stream: returns count of matched bytes.
+fn lz4_match_scan(src: &Vec<i64>, len: i64, ht: &mut Vec<i64>) -> i64 {
+    let mut i: i64 = 0;
+    while i < 4096 {
+        ht[i] = -1;
+        i = i + 1;
+    }
+    let mut matched: i64 = 0;
+    let mut pos: i64 = 0;
+    while pos + 4 <= len {
+        let seq = (src[pos] & 255)
+            | ((src[pos + 1] & 255) << 8)
+            | ((src[pos + 2] & 255) << 16)
+            | ((src[pos + 3] & 255) << 24);
+        let h = ((seq * 2654435761) >> 20) & 4095;
+        let prev = ht[h];
+        ht[h] = pos;
+        if prev >= 0 && (pos - prev) < 65535 {
+            if src[prev] == src[pos]
+                && src[prev + 1] == src[pos + 1]
+                && src[prev + 2] == src[pos + 2]
+                && src[prev + 3] == src[pos + 3]
+            {
+                let mut mlen: i64 = 4;
+                while pos + mlen < len && src[prev + mlen] == src[pos + mlen] && mlen < 64 {
+                    mlen = mlen + 1;
+                }
+                matched = matched + mlen;
+                pos = pos + mlen;
+            } else {
+                pos = pos + 1;
+            }
+        } else {
+            pos = pos + 1;
+        }
+    }
+    matched
+}
+
+// Zero-alloc magic-byte file/format sniffer:
+// 1 = PE/MZ, 2 = ELF, 3 = PNG, 4 = JSON object/array, 0 = unknown.
+fn magic_byte_sniff(buf: &Vec<i64>, len: i64) -> i64 {
+    if len < 2 {
+        return 0;
+    }
+    let b0 = buf[0] & 255;
+    let b1 = buf[1] & 255;
+    if b0 == 77 && b1 == 90 {
+        return 1; // MZ (PE)
+    }
+    if len >= 4 && b0 == 127 && b1 == 69 && (buf[2] & 255) == 76 && (buf[3] & 255) == 70 {
+        return 2; // \x7fELF
+    }
+    if len >= 4 && b0 == 137 && b1 == 80 && (buf[2] & 255) == 78 && (buf[3] & 255) == 71 {
+        return 3; // PNG
+    }
+    if b0 == 123 || b0 == 91 {
+        return 4; // '{' or '[' (JSON)
+    }
+    0
+}

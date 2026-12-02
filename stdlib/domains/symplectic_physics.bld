@@ -1,0 +1,112 @@
+// BuildLang Unified Domain Standard Library: Symplectic Physics & Tropical Algebra
+// Q16.16 deterministic Stormer-Verlet symplectic integrator, in-place Fast Walsh-Hadamard
+// Transform (FWHT), 1D Renormalization-Group Multigrid relaxation, and Tropical (min-plus /
+// max-plus) shortest-path primitives.
+
+fn q16_mul_phys(a: i64, b: i64) -> i64 {
+    (a * b) / 65536
+}
+
+// One Stormer-Verlet symplectic leapfrog step for a harmonic oscillator (k_q16, dt_q16).
+// Updates q_arr[idx] and p_arr[idx] in place; preserves symplectic 2-form dp ^ dq.
+fn verlet_step_harmonic(q_arr: &mut Vec<i64>, p_arr: &mut Vec<i64>, idx: i64, k_q16: i64, dt_q16: i64) -> i64 {
+    let q0 = q_arr[idx];
+    let p0 = p_arr[idx];
+    let half_dt = dt_q16 / 2;
+    let f0 = -q16_mul_phys(k_q16, q0);
+    let p_half = p0 + q16_mul_phys(f0, half_dt);
+    let q1 = q0 + q16_mul_phys(p_half, dt_q16);
+    let f1 = -q16_mul_phys(k_q16, q1);
+    let p1 = p_half + q16_mul_phys(f1, half_dt);
+    q_arr[idx] = q1;
+    p_arr[idx] = p1;
+    // Return discrete Hamiltonian H = 0.5*(p^2 + k*q^2) in Q16.16
+    (q16_mul_phys(p1, p1) + q16_mul_phys(k_q16, q16_mul_phys(q1, q1))) / 2
+}
+
+// In-place Fast Walsh-Hadamard Transform (FWHT) over power-of-2 length n.
+fn fwht_inplace(buf: &mut Vec<i64>, n: i64) -> i64 {
+    let mut len: i64 = 1;
+    while len < n {
+        let step = len * 2;
+        let mut i: i64 = 0;
+        while i < n {
+            let mut j: i64 = 0;
+            while j < len {
+                let u = buf[i + j];
+                let v = buf[i + j + len];
+                buf[i + j] = u + v;
+                buf[i + j + len] = u - v;
+                j = j + 1;
+            }
+            i = i + step;
+        }
+        len = step;
+    }
+    buf[0]
+}
+
+// 1D Red-Black Gauss-Seidel / RG Multigrid Poisson smoother: -u_{i-1} + 2*u_i - u_{i+1} = rhs_i
+fn mg_smooth_1d(u: &mut Vec<i64>, rhs: &Vec<i64>, n: i64, sweeps: i64) -> i64 {
+    let mut s: i64 = 0;
+    while s < sweeps {
+        let mut color: i64 = 0;
+        while color < 2 {
+            let mut i: i64 = 1 + color;
+            while i < n - 1 {
+                u[i] = (u[i - 1] + u[i + 1] + rhs[i]) / 2;
+                i = i + 2;
+            }
+            color = color + 1;
+        }
+        s = s + 1;
+    }
+    // Compute L1 residual sum
+    let mut res: i64 = 0;
+    let mut i: i64 = 1;
+    while i < n - 1 {
+        let r = rhs[i] - (2 * u[i] - u[i - 1] - u[i + 1]);
+        res = res + (if r < 0 { -r } else { r });
+        i = i + 1;
+    }
+    res
+}
+
+// Tropical (min-plus) semiring add = min, mul = +.
+fn tropical_min_add(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+// Tropical (max-plus) semiring add = max, mul = +.
+fn tropical_max_add(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+// Tropical min-plus all-pairs shortest path (Floyd-Warshall over n x n distance matrix).
+fn tropical_apsp_minplus(dist: &mut Vec<i64>, n: i64) -> i64 {
+    let mut k: i64 = 0;
+    while k < n {
+        let mut i: i64 = 0;
+        while i < n {
+            let dik = dist[i * n + k];
+            let mut j: i64 = 0;
+            while j < n {
+                let cand = dik + dist[k * n + j];
+                if cand < dist[i * n + j] {
+                    dist[i * n + j] = cand;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    let mut checksum: i64 = 0;
+    let mut idx: i64 = 0;
+    let total = n * n;
+    while idx < total {
+        checksum = (checksum + dist[idx]) & 2147483647;
+        idx = idx + 1;
+    }
+    checksum
+}
