@@ -1,0 +1,5351 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "c70acd7d55cb235c3123d105c2fd496b8d471c3598ec7173a33a58b847fec8dc",
+  "mir_after_sha256": "626a1d6ef1962acdb7133d56c7be554ce33fa05c4c991976a297abffbe9f7983",
+  "functions_visited": 73,
+  "rewrites_applied": 99,
+  "total_cost_before": 365,
+  "total_cost_after": 154,
+  "verified": true,
+  "steps": [
+    {
+      "function": "fnv1a_u64",
+      "block_id": 0,
+      "stmt_index": 37,
+      "dest_local": 33,
+      "rule": "R39_UINT_SHIFT_MASK_SIMPLIFY",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "BinOp": {
+              "op": "Shr",
+              "left": {
+                "Local": 1
+              },
+              "right": {
+                "Uint": [
+                  56,
+                  {
+                    "Int": [
+                      "I64",
+                      false
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Uint": [
+              255,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shr",
+          "left": {
+            "Local": 1
+          },
+          "right": {
+            "Uint": [
+              56,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_desktop_host_headers",
+      "block_id": 10,
+      "stmt_index": 0,
+      "dest_local": 15,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 11,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_desktop_host_headers",
+      "block_id": 23,
+      "stmt_index": 0,
+      "dest_local": 31,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 27,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_desktop_host_headers",
+      "block_id": 30,
+      "stmt_index": 0,
+      "dest_local": 39,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 1
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 35,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 1
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_desktop_host_headers",
+      "block_id": 43,
+      "stmt_index": 0,
+      "dest_local": 55,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 1
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 51,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 1
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_spirv_module",
+      "block_id": 10,
+      "stmt_index": 0,
+      "dest_local": 14,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 10,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_spirv_module",
+      "block_id": 25,
+      "stmt_index": 1,
+      "dest_local": 42,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 31,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_wasm_module",
+      "block_id": 6,
+      "stmt_index": 0,
+      "dest_local": 10,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 6,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_wasm_module",
+      "block_id": 19,
+      "stmt_index": 0,
+      "dest_local": 26,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 22,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_wasm_module",
+      "block_id": 39,
+      "stmt_index": 4,
+      "dest_local": 54,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 50,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_wasm_module",
+      "block_id": 39,
+      "stmt_index": 10,
+      "dest_local": 60,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "DerefLoad": {
+          "ptr": {
+            "Local": 0
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 50,
+          "equivalent": {
+            "DerefLoad": {
+              "ptr": {
+                "Local": 0
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "synthesize_auto_padded_layout",
+      "block_id": 28,
+      "stmt_index": 0,
+      "dest_local": 48,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 12
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 45,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 12
+              },
+              "right": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I32",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine2_layout_equivalence",
+      "block_id": 34,
+      "stmt_index": 6,
+      "dest_local": 63,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 44
+          },
+          "index": {
+            "Local": 59
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 61,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 44
+              },
+              "index": {
+                "Local": 59
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine2_layout_equivalence",
+      "block_id": 34,
+      "stmt_index": 8,
+      "dest_local": 65,
+      "rule": "R35_INT_SELF_COMPARE",
+      "before": {
+        "BinOp": {
+          "op": "Ne",
+          "left": {
+            "Local": 61
+          },
+          "right": {
+            "Local": 61
+          }
+        }
+      },
+      "after": {
+        "Bool": false
+      },
+      "cost_before": 4,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine2_layout_equivalence",
+      "block_id": 39,
+      "stmt_index": 4,
+      "dest_local": 74,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 4
+          },
+          "index": {
+            "Local": 54
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 72,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 4
+              },
+              "index": {
+                "Local": 54
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine2_layout_equivalence",
+      "block_id": 39,
+      "stmt_index": 6,
+      "dest_local": 76,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 3
+          },
+          "index": {
+            "Local": 54
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 70,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 3
+              },
+              "index": {
+                "Local": 54
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_ssbo_texelfetch_bijection",
+      "block_id": 5,
+      "stmt_index": 0,
+      "dest_local": 9,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 0
+          },
+          "right": {
+            "Int": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 0
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_ssbo_texelfetch_bijection",
+      "block_id": 6,
+      "stmt_index": 0,
+      "dest_local": 12,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 0
+          },
+          "right": {
+            "Int": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 0
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_ssbo_texelfetch_bijection",
+      "block_id": 16,
+      "stmt_index": 10,
+      "dest_local": 34,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 33
+          },
+          "right": {
+            "Int": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 33
+          },
+          "right": {
+            "Int": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "aces_tonemap_srgb8",
+      "block_id": 1,
+      "stmt_index": 2,
+      "dest_local": 5,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4612834436332367380,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 2
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4584304132692975288,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4612834436332367380,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 2
+            },
+            {
+              "FloatBits": [
+                4584304132692975288,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "aces_tonemap_srgb8",
+      "block_id": 3,
+      "stmt_index": 2,
+      "dest_local": 19,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 16
+              },
+              "right": {
+                "FloatBits": [
+                  4643176031446892544,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4602678819172646912,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 16
+            },
+            {
+              "FloatBits": [
+                4643176031446892544,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4602678819172646912,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "aces_tonemap_srgb8",
+      "block_id": 10,
+      "stmt_index": 3,
+      "dest_local": 9,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4612654292347272561,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 2
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4603489467105573601,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4612654292347272561,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 2
+            },
+            {
+              "FloatBits": [
+                4603489467105573601,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "aces_tonemap_srgb8",
+      "block_id": 12,
+      "stmt_index": 1,
+      "dest_local": 11,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 2
+              },
+              "right": {
+                "Local": 9
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4594212051873190380,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 2
+            },
+            {
+              "Local": 9
+            },
+            {
+              "FloatBits": [
+                4594212051873190380,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 1,
+      "dest_local": 6,
+      "rule": "R12_FLOAT_MUL_TWO_ADD",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 5
+          },
+          "right": {
+            "FloatBits": [
+              4611686018427387904,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 5
+          },
+          "right": {
+            "Local": 5
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 4,
+      "dest_local": 9,
+      "rule": "R12_FLOAT_MUL_TWO_ADD",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 8
+          },
+          "right": {
+            "FloatBits": [
+              4611686018427387904,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 8
+          },
+          "right": {
+            "Local": 8
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 7,
+      "dest_local": 12,
+      "rule": "R19_BLOCK_SCALE_HOIST",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 5
+              },
+              "right": {
+                "FloatBits": [
+                  4611686018427387904,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 5
+              },
+              "right": {
+                "FloatBits": [
+                  4611686018427387904,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 5
+              },
+              "right": {
+                "Local": 5
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4616189618054758400,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 9,
+      "cost_after": 6,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 9,
+      "dest_local": 13,
+      "rule": "R19_BLOCK_SCALE_HOIST",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 8
+              },
+              "right": {
+                "FloatBits": [
+                  4611686018427387904,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 8
+              },
+              "right": {
+                "FloatBits": [
+                  4611686018427387904,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 8
+              },
+              "right": {
+                "Local": 8
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4616189618054758400,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 9,
+      "cost_after": 6,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 11,
+      "dest_local": 14,
+      "rule": "R19_BLOCK_SCALE_HOIST",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 252
+              },
+              "right": {
+                "FloatBits": [
+                  4616189618054758400,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 253
+              },
+              "right": {
+                "FloatBits": [
+                  4616189618054758400,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "FloatBits": [
+              4616189618054758400,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 252
+              },
+              "right": {
+                "Local": 253
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 7,
+      "cost_after": 4,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 13,
+      "dest_local": 15,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "FloatBits": [
+              13833256615431215514,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              13833256615431215514,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4612947026323051644,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 0,
+      "stmt_index": 14,
+      "dest_local": 16,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4616189618054758400,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 254
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4612947026323051644,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4616189618054758400,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 254
+            },
+            {
+              "FloatBits": [
+                4612947026323051644,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 1,
+      "stmt_index": 15,
+      "dest_local": 33,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "FloatBits": [
+              4601237667291888353,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4595653203753948938,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4597814931575086776,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 1,
+      "stmt_index": 17,
+      "dest_local": 35,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4614162998222441677,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4614162998222441677,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 1,
+      "stmt_index": 21,
+      "dest_local": 39,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  0,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 20
+              }
+            }
+          },
+          "right": {
+            "Local": 38
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                0,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 20
+            },
+            {
+              "Local": 38
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 5,
+      "stmt_index": 3,
+      "dest_local": 62,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 21
+              },
+              "right": {
+                "Local": 59
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 21
+            },
+            {
+              "Local": 59
+            },
+            {
+              "FloatBits": [
+                0,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 6,
+      "stmt_index": 3,
+      "dest_local": 90,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 26
+              },
+              "right": {
+                "Local": 71
+              }
+            }
+          },
+          "right": {
+            "Local": 89
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 26
+            },
+            {
+              "Local": 71
+            },
+            {
+              "Local": 89
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 7,
+      "stmt_index": 8,
+      "dest_local": 102,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4586300128047825892,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 100
+              },
+              "right": {
+                "Local": 95
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 100
+            },
+            {
+              "Local": 95
+            },
+            {
+              "FloatBits": [
+                4586300128047825892,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 8,
+      "stmt_index": 4,
+      "dest_local": 120,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 105
+              },
+              "right": {
+                "Local": 71
+              }
+            }
+          },
+          "right": {
+            "Local": 119
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 105
+            },
+            {
+              "Local": 71
+            },
+            {
+              "Local": 119
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 9,
+      "stmt_index": 12,
+      "dest_local": 137,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 63
+              },
+              "right": {
+                "FloatBits": [
+                  4621256167635550208,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Local": 136
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 63
+            },
+            {
+              "FloatBits": [
+                4621256167635550208,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 136
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 10,
+      "stmt_index": 1,
+      "dest_local": 141,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4601778099247172813,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4603129179135383962,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 139
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4603129179135383962,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 139
+            },
+            {
+              "FloatBits": [
+                4601778099247172813,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 11,
+      "stmt_index": 4,
+      "dest_local": 174,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 21
+              },
+              "right": {
+                "Local": 171
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 21
+            },
+            {
+              "Local": 171
+            },
+            {
+              "FloatBits": [
+                0,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 14,
+      "stmt_index": 2,
+      "dest_local": 185,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 178
+              },
+              "right": {
+                "FloatBits": [
+                  4613262278296967578,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Local": 184
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 178
+            },
+            {
+              "FloatBits": [
+                4613262278296967578,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "UnaryOp": {
+                "op": "Neg",
+                "operand": {
+                  "Local": 184
+                }
+              }
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 15,
+      "stmt_index": 5,
+      "dest_local": 192,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 189
+              },
+              "right": {
+                "FloatBits": [
+                  4616977747989548237,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Local": 191
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 189
+            },
+            {
+              "FloatBits": [
+                4616977747989548237,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "UnaryOp": {
+                "op": "Neg",
+                "operand": {
+                  "Local": 191
+                }
+              }
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 16,
+      "stmt_index": 1,
+      "dest_local": 195,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 182
+              },
+              "right": {
+                "Local": 186
+              }
+            }
+          },
+          "right": {
+            "Local": 193
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 182
+            },
+            {
+              "Local": 186
+            },
+            {
+              "Local": 193
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 17,
+      "stmt_index": 6,
+      "dest_local": 204,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4607182418800017408,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 172
+              },
+              "right": {
+                "FloatBits": [
+                  4594212051873190380,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 172
+            },
+            {
+              "FloatBits": [
+                4594212051873190380,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4607182418800017408,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 18,
+      "stmt_index": 1,
+      "dest_local": 219,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "FloatBits": [
+              4607182418800017408,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 217
+              },
+              "right": {
+                "FloatBits": [
+                  4612136378390124954,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 217
+            },
+            {
+              "FloatBits": [
+                13835508415244900762,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4607182418800017408,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 19,
+      "stmt_index": 3,
+      "dest_local": 224,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 21
+              },
+              "right": {
+                "Local": 26
+              }
+            }
+          },
+          "right": {
+            "Local": 223
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 21
+            },
+            {
+              "Local": 26
+            },
+            {
+              "Local": 223
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 20,
+      "stmt_index": 9,
+      "dest_local": 237,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4588807732320345784,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 221
+              },
+              "right": {
+                "FloatBits": [
+                  4602318531202457272,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 221
+            },
+            {
+              "FloatBits": [
+                4602318531202457272,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4588807732320345784,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 25,
+      "stmt_index": 1,
+      "dest_local": 41,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 39
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4614162998222441677,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 24
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4614162998222441677,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 24
+            },
+            {
+              "Local": 39
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 26,
+      "stmt_index": 2,
+      "dest_local": 65,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4601237667291888353,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 23
+              },
+              "right": {
+                "Local": 59
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 23
+            },
+            {
+              "Local": 59
+            },
+            {
+              "FloatBits": [
+                4601237667291888353,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 27,
+      "stmt_index": 1,
+      "dest_local": 92,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 90
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 28
+              },
+              "right": {
+                "Local": 77
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 28
+            },
+            {
+              "Local": 77
+            },
+            {
+              "Local": 90
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 28,
+      "stmt_index": 9,
+      "dest_local": 112,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 104
+              },
+              "right": {
+                "Local": 104
+              }
+            }
+          },
+          "right": {
+            "Local": 111
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 104
+            },
+            {
+              "Local": 104
+            },
+            {
+              "Local": 111
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 29,
+      "stmt_index": 1,
+      "dest_local": 122,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 120
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 109
+              },
+              "right": {
+                "Local": 77
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 109
+            },
+            {
+              "Local": 77
+            },
+            {
+              "Local": 120
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 31,
+      "stmt_index": 3,
+      "dest_local": 145,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4594212051873190380,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 103
+              },
+              "right": {
+                "FloatBits": [
+                  4605831338911806259,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 103
+            },
+            {
+              "FloatBits": [
+                4605831338911806259,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4594212051873190380,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 32,
+      "stmt_index": 2,
+      "dest_local": 177,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 25
+              },
+              "right": {
+                "Local": 171
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 25
+            },
+            {
+              "Local": 171
+            },
+            {
+              "FloatBits": [
+                0,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 36,
+      "stmt_index": 3,
+      "dest_local": 208,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4585925428558828667,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 201
+              },
+              "right": {
+                "FloatBits": [
+                  4606732058837280358,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 201
+            },
+            {
+              "FloatBits": [
+                4606732058837280358,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4585925428558828667,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 38,
+      "stmt_index": 1,
+      "dest_local": 226,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 224
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 25
+              },
+              "right": {
+                "Local": 28
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 25
+            },
+            {
+              "Local": 28
+            },
+            {
+              "Local": 224
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 39,
+      "stmt_index": 1,
+      "dest_local": 239,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 237
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 234
+              },
+              "right": {
+                "FloatBits": [
+                  4608308318706860032,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 234
+            },
+            {
+              "FloatBits": [
+                4608308318706860032,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 237
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 1,
+      "dest_local": 43,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          0,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 2,
+      "dest_local": 44,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "FloatBits": [
+              4597814931575086776,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4597814931575086776,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4588461855868963730,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 3,
+      "dest_local": 45,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4588461855868963730,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4588461855868963730,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 4,
+      "dest_local": 46,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "FloatBits": [
+              4614162998222441677,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4614162998222441677,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4621599567107137209,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 5,
+      "dest_local": 47,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4588461855868963730,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4621599567107137209,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4621631993024454277,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 6,
+      "dest_local": 48,
+      "rule": "R2_CONST_FOLD_FLOAT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "FloatBits": [
+              4621631993024454277,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "FloatBits": [
+              4602844551638934146,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "FloatBits": [
+          4621340159768600669,
+          {
+            "Float": "F64"
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 40,
+      "stmt_index": 9,
+      "dest_local": 51,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 41
+              },
+              "right": {
+                "Local": 41
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4621340159768600669,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 41
+            },
+            {
+              "Local": 41
+            },
+            {
+              "FloatBits": [
+                13844712196623376477,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 41,
+      "stmt_index": 2,
+      "dest_local": 68,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              0,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 25
+              },
+              "right": {
+                "Local": 59
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 25
+            },
+            {
+              "Local": 59
+            },
+            {
+              "FloatBits": [
+                0,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 43,
+      "stmt_index": 1,
+      "dest_local": 114,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 112
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 108
+              },
+              "right": {
+                "Local": 108
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 108
+            },
+            {
+              "Local": 108
+            },
+            {
+              "Local": 112
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 45,
+      "stmt_index": 1,
+      "dest_local": 147,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 145
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 94
+              },
+              "right": {
+                "FloatBits": [
+                  4601237667291888353,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 94
+            },
+            {
+              "FloatBits": [
+                4601237667291888353,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 145
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 46,
+      "stmt_index": 3,
+      "dest_local": 181,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 174
+              },
+              "right": {
+                "FloatBits": [
+                  4614162998222441677,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Local": 180
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 174
+            },
+            {
+              "FloatBits": [
+                4614162998222441677,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 180
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 47,
+      "stmt_index": 3,
+      "dest_local": 211,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4592590756007337001,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 201
+              },
+              "right": {
+                "FloatBits": [
+                  4607722850755301868,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 201
+            },
+            {
+              "FloatBits": [
+                4607722850755301868,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4592590756007337001,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 49,
+      "stmt_index": 2,
+      "dest_local": 241,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4594212051873190380,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 221
+              },
+              "right": {
+                "FloatBits": [
+                  4601958243232267633,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 221
+            },
+            {
+              "FloatBits": [
+                4601958243232267633,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4594212051873190380,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 51,
+      "stmt_index": 13,
+      "dest_local": 82,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 78
+              },
+              "right": {
+                "Local": 70
+              }
+            }
+          },
+          "right": {
+            "Local": 81
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 78
+            },
+            {
+              "Local": 70
+            },
+            {
+              "Local": 81
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 53,
+      "stmt_index": 1,
+      "dest_local": 149,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 147
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 134
+              },
+              "right": {
+                "FloatBits": [
+                  4607857958744122982,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 134
+            },
+            {
+              "FloatBits": [
+                4607857958744122982,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 147
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 55,
+      "stmt_index": 3,
+      "dest_local": 214,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4595653203753948938,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 201
+              },
+              "right": {
+                "FloatBits": [
+                  4608263282710586327,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 201
+            },
+            {
+              "FloatBits": [
+                4608263282710586327,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4595653203753948938,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 56,
+      "stmt_index": 1,
+      "dest_local": 243,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 241
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 234
+              },
+              "right": {
+                "FloatBits": [
+                  4607272490792564818,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 234
+            },
+            {
+              "FloatBits": [
+                4607272490792564818,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 241
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 57,
+      "stmt_index": 2,
+      "dest_local": 85,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 82
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 83
+              },
+              "right": {
+                "Local": 76
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 83
+            },
+            {
+              "Local": 76
+            },
+            {
+              "Local": 82
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 58,
+      "stmt_index": 1,
+      "dest_local": 151,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 149
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 142
+              },
+              "right": {
+                "FloatBits": [
+                  4595653203753948938,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 142
+            },
+            {
+              "FloatBits": [
+                4595653203753948938,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 149
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 60,
+      "stmt_index": 2,
+      "dest_local": 245,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4598715651500560876,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 221
+              },
+              "right": {
+                "FloatBits": [
+                  4600517091351509074,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 221
+            },
+            {
+              "FloatBits": [
+                4600517091351509074,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4598715651500560876,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 62,
+      "stmt_index": 2,
+      "dest_local": 153,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4597814931575086776,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 103
+              },
+              "right": {
+                "FloatBits": [
+                  4606281698874543309,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 103
+            },
+            {
+              "FloatBits": [
+                4606281698874543309,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4597814931575086776,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 63,
+      "stmt_index": 1,
+      "dest_local": 247,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 245
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 234
+              },
+              "right": {
+                "FloatBits": [
+                  4605200834963974390,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 234
+            },
+            {
+              "FloatBits": [
+                4605200834963974390,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 245
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 64,
+      "stmt_index": 1,
+      "dest_local": 155,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 153
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 94
+              },
+              "right": {
+                "FloatBits": [
+                  4602318531202457272,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 94
+            },
+            {
+              "FloatBits": [
+                4602318531202457272,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 153
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 66,
+      "stmt_index": 1,
+      "dest_local": 157,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 155
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 134
+              },
+              "right": {
+                "FloatBits": [
+                  4607542706770207048,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 134
+            },
+            {
+              "FloatBits": [
+                4607542706770207048,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 155
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 67,
+      "stmt_index": 1,
+      "dest_local": 159,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 157
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 142
+              },
+              "right": {
+                "FloatBits": [
+                  4598715651500560876,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 142
+            },
+            {
+              "FloatBits": [
+                4598715651500560876,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 157
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 68,
+      "stmt_index": 2,
+      "dest_local": 161,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4599796515411129795,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 103
+              },
+              "right": {
+                "FloatBits": [
+                  4607002274814922588,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 103
+            },
+            {
+              "FloatBits": [
+                4607002274814922588,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4599796515411129795,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 69,
+      "stmt_index": 1,
+      "dest_local": 163,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 161
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 94
+              },
+              "right": {
+                "FloatBits": [
+                  4603129179135383962,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 94
+            },
+            {
+              "FloatBits": [
+                4603129179135383962,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 161
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 70,
+      "stmt_index": 1,
+      "dest_local": 165,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 163
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 134
+              },
+              "right": {
+                "FloatBits": [
+                  4606822130829827768,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 134
+            },
+            {
+              "FloatBits": [
+                4606822130829827768,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 163
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "shade_pbr_caustic_pixel",
+      "block_id": 71,
+      "stmt_index": 1,
+      "dest_local": 167,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 165
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 142
+              },
+              "right": {
+                "FloatBits": [
+                  4599796515411129795,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 142
+            },
+            {
+              "FloatBits": [
+                4599796515411129795,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 165
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 3,
+      "stmt_index": 5,
+      "dest_local": 14,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "FloatBits": [
+              4587366580439587226,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 10
+              },
+              "right": {
+                "Local": 12
+              }
+            }
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 10
+            },
+            {
+              "Local": 12
+            },
+            {
+              "FloatBits": [
+                4587366580439587226,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 6,
+      "stmt_index": 0,
+      "dest_local": 26,
+      "rule": "R12_FLOAT_MUL_TWO_ADD",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "FloatBits": [
+              4611686018427387904,
+              {
+                "Float": "F64"
+              }
+            ]
+          },
+          "right": {
+            "Local": 21
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 21
+          },
+          "right": {
+            "Local": 21
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 6,
+      "stmt_index": 1,
+      "dest_local": 27,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4611686018427387904,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 21
+              }
+            }
+          },
+          "right": {
+            "Local": 16
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4611686018427387904,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 21
+            },
+            {
+              "UnaryOp": {
+                "op": "Neg",
+                "operand": {
+                  "Local": 16
+                }
+              }
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 7,
+      "stmt_index": 3,
+      "dest_local": 31,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "FloatBits": [
+                  4602678819172646912,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              },
+              "right": {
+                "Local": 29
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4602678819172646912,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "FloatBits": [
+                4602678819172646912,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "Local": 29
+            },
+            {
+              "FloatBits": [
+                4602678819172646912,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 16,
+      "stmt_index": 4,
+      "dest_local": 19,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Local": 3
+          },
+          "right": {
+            "Local": 2
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 12,
+          "equivalent": {
+            "BinOp": {
+              "op": "Sub",
+              "left": {
+                "Local": 3
+              },
+              "right": {
+                "Local": 2
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 18,
+      "stmt_index": 2,
+      "dest_local": 34,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 23
+              },
+              "right": {
+                "FloatBits": [
+                  4715268809320038400,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4602678819172646912,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 23
+            },
+            {
+              "FloatBits": [
+                4715268809320038400,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4602678819172646912,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "verify_ndc_depth_remap",
+      "block_id": 19,
+      "stmt_index": 3,
+      "dest_local": 38,
+      "rule": "R18_FMA_CONTRACT",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 31
+              },
+              "right": {
+                "FloatBits": [
+                  4715268809320038400,
+                  {
+                    "Float": "F64"
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "FloatBits": [
+              4602678819172646912,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Call": {
+          "func": "fma",
+          "args": [
+            {
+              "Local": 31
+            },
+            {
+              "FloatBits": [
+                4715268809320038400,
+                {
+                  "Float": "F64"
+                }
+              ]
+            },
+            {
+              "FloatBits": [
+                4602678819172646912,
+                {
+                  "Float": "F64"
+                }
+              ]
+            }
+          ],
+          "ret_ty": {
+            "Float": "F64"
+          }
+        }
+      },
+      "cost_before": 4,
+      "cost_after": 2,
+      "error_witness": {
+        "kind": "bounded_ulp",
+        "max_ulps": 1
+      }
+    },
+    {
+      "function": "run_engine4_ndc_y_parity",
+      "block_id": 10,
+      "stmt_index": 2,
+      "dest_local": 19,
+      "rule": "R13_FLOAT_DIV_POW2_MUL",
+      "before": {
+        "BinOp": {
+          "op": "Div",
+          "left": {
+            "Local": 18
+          },
+          "right": {
+            "FloatBits": [
+              4634204016564240384,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 18
+          },
+          "right": {
+            "FloatBits": [
+              4580160821035794432,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 8,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine4_ndc_y_parity",
+      "block_id": 10,
+      "stmt_index": 6,
+      "dest_local": 23,
+      "rule": "R13_FLOAT_DIV_POW2_MUL",
+      "before": {
+        "BinOp": {
+          "op": "Div",
+          "left": {
+            "Local": 22
+          },
+          "right": {
+            "FloatBits": [
+              4634204016564240384,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 22
+          },
+          "right": {
+            "FloatBits": [
+              4580160821035794432,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 8,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine4_ndc_y_parity",
+      "block_id": 12,
+      "stmt_index": 0,
+      "dest_local": 30,
+      "rule": "R13_FLOAT_DIV_POW2_MUL",
+      "before": {
+        "BinOp": {
+          "op": "Div",
+          "left": {
+            "Local": 27
+          },
+          "right": {
+            "FloatBits": [
+              4634204016564240384,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 27
+          },
+          "right": {
+            "FloatBits": [
+              4580160821035794432,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 8,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_engine4_ndc_y_parity",
+      "block_id": 13,
+      "stmt_index": 1,
+      "dest_local": 33,
+      "rule": "R13_FLOAT_DIV_POW2_MUL",
+      "before": {
+        "BinOp": {
+          "op": "Div",
+          "left": {
+            "Local": 32
+          },
+          "right": {
+            "FloatBits": [
+              4634204016564240384,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 32
+          },
+          "right": {
+            "FloatBits": [
+              4580160821035794432,
+              {
+                "Float": "F64"
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 8,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "main",
+      "block_id": 52,
+      "stmt_index": 3,
+      "dest_local": 101,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 10
+          },
+          "field_name": "psnr_db_x100"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 99,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 10
+              },
+              "field_name": "psnr_db_x100"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "main",
+      "block_id": 63,
+      "stmt_index": 5,
+      "dest_local": 135,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 10
+          },
+          "field_name": "psnr_db_x100"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 133,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 10
+              },
+              "field_name": "psnr_db_x100"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "b457244585b5355f6daf2fd7818f1975cb1cbdcd6b445acd7ca13bdcd0b98204"
+}
