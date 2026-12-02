@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════════════════════
-// QUANTALANG BUILD SYSTEM - Compiler Driver
+// BUILDLANG BUILD SYSTEM: Compiler Driver
 // ═══════════════════════════════════════════════════════════════════════════════
 // Copyright © 2024-2025 Zain Dana Harper. All Rights Reserved.
 // Copyright (c) 2024-2025 Zain Dana Harper. All Rights Reserved.
@@ -9,7 +9,7 @@
 //
 // ═══════════════════════════════════════════════════════════════════════════════
 
-module quantalang::build::compiler
+module buildlang::build::compiler
 
 use alloc::string::String;
 use alloc::vec::Vec;
