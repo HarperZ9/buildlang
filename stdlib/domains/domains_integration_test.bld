@@ -1,5 +1,5 @@
 // BuildLang Unified Domain Standard Library Integration Test
-// Imports all 7 domain modules together and verifies zero symbol clashes + exact results.
+// Imports all 8 domain modules together and verifies zero symbol clashes + exact results.
 
 mod rns_crt_linalg;
 mod symplectic_physics;
@@ -8,6 +8,7 @@ mod vsa_sdm_ml;
 mod audio_dsp;
 mod hybrid_render;
 mod systems_lockfree;
+mod bldm_universal_media;
 
 fn main() ~ Console {
     // 1. RNS-CRT Exact Linear Algebra
@@ -56,5 +57,10 @@ fn main() ~ Console {
     let pushed = spsc_ring_push(&mut ring, &mut ht, 7, 777);
     let popped = spsc_ring_pop(&ring, &mut ht, 7);
 
-    println!("{} {} {} {} {} {} {} {} {} {} {}", dot, energy, fw0, qr, cts, hdist, y0, oct_idx, hit_t, pushed, popped);
+    // 8. BuildMedia 1.0 (BLDM/1.0) Reversible YCoCg-R + LeGall 5/3
+    let ycc = bldm_rgb_to_ycocgr(PixelRgb { r: 214, g: 72, b: 38 });
+    let rgb_rt = bldm_ycocgr_to_rgb(ycc);
+    let rt_err = bldm_abs64(rgb_rt.r - 214) + bldm_abs64(rgb_rt.g - 72) + bldm_abs64(rgb_rt.b - 38);
+
+    println!("{} {} {} {} {} {} {} {} {} {} {} {}", dot, energy, fw0, qr, cts, hdist, y0, oct_idx, hit_t, pushed, popped, rt_err);
 }
