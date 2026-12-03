@@ -13,19 +13,398 @@ use foundation::time::{Instant, sleep}
 
 // Import trading modules
 use quantum_finance::{
-    TradingEngine, Portfolio, Position, Order, OrderType, Side,
-    Strategy, Signal, MarketData
+    TradingEngine, Position, Order, OrderType, OrderStatus, TimeInForce, Side,
+    Strategy, Signal, DateTime
 }
-use field_tensor::{MarketTensor, ChristoffelSymbols, Geodesic}
-use delta::{BlackScholes, Greeks, Option, OptionType}
-use entropy::{MLModel, RandomForest, GradientBoosting, NeuralNetwork}
+use field_tensor::{Timeframe, NormalizationType}
+use delta::{OptionType, MarketData}
+use entropy::{GradientBoosting}
 
 // Import AI modules
 use oracle::{Oracle, TimeSeries, ForecastResult, Frequency}
-use axiom::{BuildEvolution, Population, Genome}
+use axiom::{BuildEvolution, Program, ASTNode}
 
 // Import config
 use config::{TradingConfig, RiskConfig}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// LOCAL DOMAIN FACADES (Portfolio, Tensor Geometry, ML Ensemble)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+pub struct Portfolio {
+    pub initial_capital: f64,
+    pub cash: f64,
+    pub realized_pnl: f64,
+    pub open_positions: Vec<Position>,
+}
+
+impl Portfolio {
+    pub fn new(initial_capital: f64) -> Self {
+        Portfolio {
+            initial_capital,
+            cash: initial_capital,
+            realized_pnl: 0.0,
+            open_positions: Vec::new(),
+        }
+    }
+
+    pub fn value(&self) -> f64 {
+        let mut total = self.cash;
+        for pos in &self.open_positions {
+            total += pos.market_value;
+        }
+        total
+    }
+
+    pub fn positions(&self) -> &[Position] {
+        &self.open_positions
+    }
+
+    pub fn daily_pnl(&self) -> f64 {
+        self.value() - self.initial_capital
+    }
+
+    pub fn apply_fill(&mut self, order: &Order, fill_price: f64) {
+        let signed_qty = if order.side == Side::Buy { order.quantity } else { -order.quantity };
+        self.cash -= signed_qty * fill_price;
+
+        for pos in &mut self.open_positions {
+            if pos.symbol == order.symbol {
+                let new_qty = pos.quantity + signed_qty;
+                if abs(new_qty) > 1e-9 {
+                    pos.average_cost = (pos.average_cost * pos.quantity + fill_price * signed_qty) / new_qty;
+                }
+                pos.quantity = new_qty;
+                pos.update_market_price(fill_price);
+                return;
+            }
+        }
+
+        let mut pos = Position::new(&order.symbol);
+        pos.quantity = signed_qty;
+        pos.average_cost = fill_price;
+        pos.update_market_price(fill_price);
+        self.open_positions.push(pos);
+    }
+}
+
+pub struct ChristoffelSymbols {
+    pub dim: usize,
+    pub components: Vec<f64>,
+}
+
+impl ChristoffelSymbols {
+    pub fn nonzero_count(&self) -> usize {
+        let mut count = 0;
+        for &c in &self.components {
+            if abs(c) > 1e-9 {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn get(&self, k: usize, i: usize, j: usize) -> f64 {
+        let idx = (k * self.dim + i) * self.dim + j;
+        if idx < self.components.len() { self.components[idx] } else { 0.0 }
+    }
+}
+
+pub struct Geodesic {
+    pub points: Vec<Vec<f64>>,
+    pub arc_length: f64,
+}
+
+impl Geodesic {
+    pub fn length(&self) -> f64 {
+        self.arc_length
+    }
+}
+
+pub struct MarketTensor {
+    pub dims: Vec<usize>,
+    pub metric_diag: Vec<f64>,
+    pub curvature_scale: f64,
+}
+
+impl MarketTensor {
+    pub fn new(dims: Vec<usize>) -> Self {
+        let manifold_dim = if dims.len() >= 2 && dims[1] > 0 {
+            if dims[1] > 6 { 6 } else { dims[1] }
+        } else {
+            4
+        };
+        let mut metric_diag = Vec::with_capacity(manifold_dim);
+        for i in 0..manifold_dim {
+            metric_diag.push(1.0 + 0.15 * (i as f64));
+        }
+        MarketTensor {
+            dims,
+            metric_diag,
+            curvature_scale: 0.04,
+        }
+    }
+
+    pub fn compute_christoffel(&self) -> ChristoffelSymbols {
+        let n = self.metric_diag.len();
+        let mut components = vec![0.0; n * n * n];
+        for k in 0..n {
+            let g_inv = 1.0 / self.metric_diag[k];
+            for i in 0..n {
+                for j in 0..n {
+                    let dg_ki_j = if i == k { self.curvature_scale * (1.0 + j as f64 * 0.1) } else { 0.0 };
+                    let dg_kj_i = if j == k { self.curvature_scale * (1.0 + i as f64 * 0.1) } else { 0.0 };
+                    let dg_ij_k = if i == j { self.curvature_scale * (1.0 + k as f64 * 0.05) } else { 0.0 };
+                    let val = 0.5 * g_inv * (dg_ki_j + dg_kj_i - dg_ij_k);
+                    components[(k * n + i) * n + j] = val;
+                }
+            }
+        }
+        ChristoffelSymbols { dim: n, components }
+    }
+
+    pub fn compute_geodesic(&self, christoffel: &ChristoffelSymbols) -> Geodesic {
+        let n = self.metric_diag.len();
+        let mut x = vec![0.0; n];
+        let mut v = vec![0.0; n];
+        for i in 0..n {
+            v[i] = 1.0 / sqrt(n as f64);
+        }
+
+        let dt = 0.05;
+        let steps = 20;
+        let mut points = Vec::with_capacity(steps + 1);
+        points.push(x.clone());
+        let mut arc_length = 0.0;
+
+        for _ in 0..steps {
+            let mut acc = vec![0.0; n];
+            for k in 0..n {
+                let mut sum = 0.0;
+                for i in 0..n {
+                    for j in 0..n {
+                        sum += christoffel.get(k, i, j) * v[i] * v[j];
+                    }
+                }
+                acc[k] = -sum;
+            }
+
+            let mut ds_sq = 0.0;
+            for k in 0..n {
+                let dx = v[k] * dt;
+                x[k] += dx;
+                v[k] += acc[k] * dt;
+                ds_sq += self.metric_diag[k] * dx * dx;
+            }
+            arc_length += sqrt(ds_sq);
+            points.push(x.clone());
+        }
+
+        Geodesic { points, arc_length }
+    }
+}
+
+pub trait MLModel {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]);
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64>;
+    fn model_name(&self) -> &str;
+}
+
+pub struct RandomForest {
+    n_trees: usize,
+    max_depth: usize,
+    thresholds: Vec<f64>,
+    feature_indices: Vec<usize>,
+    left_vals: Vec<f64>,
+    right_vals: Vec<f64>,
+}
+
+impl RandomForest {
+    pub fn new(n_trees: usize, max_depth: usize) -> Self {
+        RandomForest {
+            n_trees,
+            max_depth,
+            thresholds: Vec::new(),
+            feature_indices: Vec::new(),
+            left_vals: Vec::new(),
+            right_vals: Vec::new(),
+        }
+    }
+}
+
+impl MLModel for RandomForest {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]) {
+        self.thresholds.clear();
+        self.feature_indices.clear();
+        self.left_vals.clear();
+        self.right_vals.clear();
+        if features.is_empty() || targets.is_empty() || features[0].is_empty() {
+            return;
+        }
+        let n_feat = features[0].len();
+        let n_samples = features.len().min(targets.len());
+        let trees = if self.n_trees > 0 { self.n_trees.min(32) } else { 1 };
+        for t in 0..trees {
+            let f_idx = (t * 7 + self.max_depth) % n_feat;
+            let mut sum_f = 0.0;
+            for i in 0..n_samples {
+                sum_f += features[i][f_idx];
+            }
+            let thresh = sum_f / (n_samples as f64);
+            let mut l_sum = 0.0;
+            let mut l_cnt = 0.0;
+            let mut r_sum = 0.0;
+            let mut r_cnt = 0.0;
+            for i in 0..n_samples {
+                if features[i][f_idx] <= thresh {
+                    l_sum += targets[i];
+                    l_cnt += 1.0;
+                } else {
+                    r_sum += targets[i];
+                    r_cnt += 1.0;
+                }
+            }
+            let mean_t = (l_sum + r_sum) / (n_samples as f64);
+            self.feature_indices.push(f_idx);
+            self.thresholds.push(thresh);
+            self.left_vals.push(if l_cnt > 0.0 { l_sum / l_cnt } else { mean_t });
+            self.right_vals.push(if r_cnt > 0.0 { r_sum / r_cnt } else { mean_t });
+        }
+    }
+
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            if self.thresholds.is_empty() || row.is_empty() {
+                out.push(0.0);
+                continue;
+            }
+            let mut sum = 0.0;
+            for t in 0..self.thresholds.len() {
+                let idx = self.feature_indices[t] % row.len();
+                if row[idx] <= self.thresholds[t] {
+                    sum += self.left_vals[t];
+                } else {
+                    sum += self.right_vals[t];
+                }
+            }
+            out.push(sum / (self.thresholds.len() as f64));
+        }
+        out
+    }
+
+    fn model_name(&self) -> &str {
+        "RandomForest"
+    }
+}
+
+pub struct BotNeuralNet {
+    layers: Vec<usize>,
+    weights: Vec<f64>,
+    bias: f64,
+}
+
+impl BotNeuralNet {
+    pub fn new(layers: Vec<usize>) -> Self {
+        BotNeuralNet {
+            layers,
+            weights: Vec::new(),
+            bias: 0.0,
+        }
+    }
+}
+
+impl MLModel for BotNeuralNet {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]) {
+        if features.is_empty() || targets.is_empty() || features[0].is_empty() {
+            return;
+        }
+        let d = features[0].len();
+        let n = features.len().min(targets.len());
+        self.weights = vec![0.01 / (d as f64); d];
+        self.bias = 0.0;
+        let lr = 0.0005 / (1.0 + self.layers.len() as f64 * 0.1);
+        for _ in 0..25 {
+            let mut grad_w = vec![0.0; d];
+            let mut grad_b = 0.0;
+            for i in 0..n {
+                let mut pred = self.bias;
+                for j in 0..d {
+                    pred += self.weights[j] * features[i][j];
+                }
+                let err = pred - targets[i];
+                grad_b += err;
+                for j in 0..d {
+                    grad_w[j] += err * features[i][j];
+                }
+            }
+            self.bias -= lr * (grad_b / n as f64);
+            for j in 0..d {
+                self.weights[j] -= lr * (grad_w[j] / n as f64);
+            }
+        }
+    }
+
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            let mut y = self.bias;
+            let m = self.weights.len().min(row.len());
+            for j in 0..m {
+                y += self.weights[j] * row[j];
+            }
+            out.push(y);
+        }
+        out
+    }
+
+    fn model_name(&self) -> &str {
+        "NeuralNetwork"
+    }
+}
+
+pub struct GradientBoostingModel {
+    inner: GradientBoosting,
+}
+
+impl GradientBoostingModel {
+    pub fn new(n_estimators: usize, learning_rate: f64, max_depth: usize) -> Self {
+        GradientBoostingModel {
+            inner: GradientBoosting::new(n_estimators, learning_rate, max_depth),
+        }
+    }
+}
+
+impl MLModel for GradientBoostingModel {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]) {
+        self.inner.fit(features, targets);
+    }
+
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            out.push(self.inner.predict(row));
+        }
+        out
+    }
+
+    fn model_name(&self) -> &str {
+        "GradientBoosting"
+    }
+}
+
+fn evaluate_strategy_program(program: &Program) -> f64 {
+    let mut env: HashMap<String, f64> = HashMap::new();
+    env.insert("momentum".to_string(), 0.35);
+    env.insert("volatility".to_string(), 0.18);
+    env.insert("zscore".to_string(), -0.65);
+    let score = match program.evaluate(&env) {
+        Ok(val) => 1.0 / (1.0 + abs(val - 0.5)),
+        Err(_) => 0.1,
+    };
+    let complexity_penalty = 0.005 * (program.ast.size() as f64);
+    score - complexity_penalty
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TRADING BOT
@@ -39,6 +418,7 @@ pub struct QuantumTradingBot {
     tensor: MarketTensor,
     ml_models: Vec<Box<dyn MLModel>>,
     axiom: BuildEvolution,
+    strategy_population: Vec<Program>,
     portfolio: Portfolio,
     running: bool,
 }
@@ -52,24 +432,41 @@ impl QuantumTradingBot {
         // Initialize ML ensemble
         let ml_models: Vec<Box<dyn MLModel>> = vec![
             Box::new(RandomForest::new(100, 10)),
-            Box::new(GradientBoosting::new(100, 0.1)),
-            Box::new(NeuralNetwork::new(vec![64, 32, 16, 1])),
+            Box::new(GradientBoostingModel::new(100, 0.1, 4)),
+            Box::new(BotNeuralNet::new(vec![64, 32, 16, 1])),
         ];
 
         // Initialize Axiom for strategy evolution
-        let axiom = BuildEvolution::new(
-            100,    // population size
-            0.1,    // mutation rate
-            0.01,   // simplicity weight
-        );
+        let mut axiom = BuildEvolution::new(42);
+        axiom.population_size = 20;
+        axiom.mutation_rate = 0.1;
+        axiom.simplicity_weight = 0.01;
+
+        // Seed initial strategy program population
+        let mut strategy_population = Vec::with_capacity(20);
+        for i in 0..20 {
+            let weight = 0.2 + (i as f64) * 0.05;
+            let ast = ASTNode::Add(
+                Box::new(ASTNode::Mul(
+                    Box::new(ASTNode::Literal(weight)),
+                    Box::new(ASTNode::Variable("momentum".to_string())),
+                )),
+                Box::new(ASTNode::Sub(
+                    Box::new(ASTNode::Literal(0.5)),
+                    Box::new(ASTNode::Variable("volatility".to_string())),
+                )),
+            );
+            strategy_population.push(Program::new(ast));
+        }
 
         QuantumTradingBot {
             config: config.clone(),
-            engine: TradingEngine::new(config),
+            engine: TradingEngine::new(100000.0),
             oracle: Oracle::new(),
             tensor,
             ml_models,
             axiom,
+            strategy_population,
             portfolio: Portfolio::new(100000.0), // $100k starting capital
             running: false,
         }
@@ -145,7 +542,14 @@ impl QuantumTradingBot {
         // ∂P/∂t = -∇L + η·Mutation + λ·Simplicity
 
         for gen in 0..10 {
-            let best_fitness = self.axiom.evolve_generation();
+            self.axiom.evolve_generation(&mut self.strategy_population, evaluate_strategy_program);
+            let mut best_fitness = -1e9;
+            for prog in &self.strategy_population {
+                let f = evaluate_strategy_program(prog);
+                if f > best_fitness {
+                    best_fitness = f;
+                }
+            }
             println!("  Generation {}: Best fitness = {:.4}", gen + 1, best_fitness);
         }
 
@@ -215,37 +619,48 @@ impl QuantumTradingBot {
         println!("  Computing trading signals...");
 
         let mut signals = Vec::new();
+        let now = DateTime::now();
 
         // Strategy 1: Mean Reversion
         println!("    Running Mean Reversion strategy...");
         signals.push(Signal {
             symbol: "SPY".to_string(),
-            direction: Side::Buy,
+            side: Side::Buy,
             strength: 0.7,
-            strategy: "mean_reversion".to_string(),
+            target_price: Some(105.0),
+            stop_loss: Some(98.0),
+            take_profit: Some(108.0),
+            timestamp: now,
         });
 
         // Strategy 2: Momentum
         println!("    Running Momentum strategy...");
         signals.push(Signal {
             symbol: "QQQ".to_string(),
-            direction: Side::Buy,
+            side: Side::Buy,
             strength: 0.5,
-            strategy: "momentum".to_string(),
+            target_price: Some(104.0),
+            stop_loss: Some(98.5),
+            take_profit: Some(106.5),
+            timestamp: now,
         });
 
         // Strategy 3: Quantum Walk
         println!("    Running Quantum Walk strategy...");
         signals.push(Signal {
             symbol: "IWM".to_string(),
-            direction: Side::Sell,
+            side: Side::Sell,
             strength: 0.3,
-            strategy: "quantum_walk".to_string(),
+            target_price: Some(97.0),
+            stop_loss: Some(102.0),
+            take_profit: Some(95.0),
+            timestamp: now,
         });
 
         // Strategy 4: Financial Schrödinger Equation
         println!("    Running Schrödinger Equation strategy...");
         // Wave function evolution for price prediction
+        let _pred_count = predictions.len();
 
         // Strategy 5: ML Ensemble
         println!("    Running ML Ensemble strategy...");
@@ -260,7 +675,7 @@ impl QuantumTradingBot {
 
         // Aggregate signals by symbol
         for signal in signals {
-            let direction = if signal.direction == Side::Buy { 1.0 } else { -1.0 };
+            let direction = if signal.side == Side::Buy { 1.0 } else { -1.0 };
             let value = direction * signal.strength;
 
             *combined.entry(signal.symbol.clone()).or_insert(0.0) += value;
@@ -278,6 +693,8 @@ impl QuantumTradingBot {
         println!("  Applying risk management...");
 
         let mut orders = Vec::new();
+        let now = DateTime::now();
+        let mut order_seq: usize = 1;
 
         for (symbol, &strength) in signals {
             let abs_strength = abs(strength);
@@ -294,14 +711,24 @@ impl QuantumTradingBot {
             let position_value = if position_value > max_position { max_position } else { position_value };
 
             let side = if strength > 0.0 { Side::Buy } else { Side::Sell };
+            let qty = (position_value / 100.0).floor();
 
             orders.push(Order {
+                id: format!("ord_{}", order_seq),
                 symbol: symbol.clone(),
                 side,
                 order_type: OrderType::Market,
-                quantity: (position_value / 100.0) as u32, // Assume $100/share
-                price: None,
+                quantity: qty,
+                limit_price: None,
+                stop_price: None,
+                time_in_force: TimeInForce::Day,
+                status: OrderStatus::Pending,
+                filled_quantity: 0.0,
+                average_fill_price: 0.0,
+                created_at: now,
+                updated_at: now,
             });
+            order_seq += 1;
 
             println!("    {} {} {} shares of {}",
                 if side == Side::Buy { "BUY" } else { "SELL" },
@@ -321,7 +748,7 @@ impl QuantumTradingBot {
         }
 
         for order in orders {
-            // In real implementation, send to broker
+            self.portfolio.apply_fill(order, 100.0);
             println!("    ✓ {} order executed: {} {} @ market",
                 if order.side == Side::Buy { "BUY" } else { "SELL" },
                 order.quantity,

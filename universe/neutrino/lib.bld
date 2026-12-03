@@ -451,7 +451,9 @@ impl Shape {
     pub fn transpose(&self, dim0: usize, dim1: usize) -> Shape {
         assert!(dim0 < self.ndim && dim1 < self.ndim, "Invalid dimensions");
         let mut result = *self;
-        result.dims.swap(dim0, dim1);
+        let tmp = result.dims[dim0];
+        result.dims[dim0] = result.dims[dim1];
+        result.dims[dim1] = tmp;
         result
     }
 
@@ -635,13 +637,26 @@ impl Tensor {
     /// Get number of dimensions
     pub fn ndim(&self) -> usize { self.shape.ndim() }
 
-    /// Get a single f32 value by flat index
-    pub fn get_f32(&self, index: usize) -> f32 {
+    /// Compute flat index from multi-dimensional indices
+    pub fn flat_index(&self, indices: &[usize]) -> usize {
+        let strides = self.shape.contiguous_strides();
+        let mut flat: usize = 0;
+        let n = indices.len().min(self.shape.ndim());
+        for i in 0..n {
+            flat += indices[i] * strides[i];
+        }
+        flat
+    }
+
+    /// Get a single f32 value by multi-dimensional indices
+    pub fn get_f32(&self, indices: &[usize]) -> f32 {
+        let index = self.flat_index(indices);
         self.data.get(index).copied().unwrap_or(0.0)
     }
 
-    /// Set a single f32 value by flat index
-    pub fn set_f32(&mut self, index: usize, value: f32) {
+    /// Set a single f32 value by multi-dimensional indices
+    pub fn set_f32(&mut self, indices: &[usize], value: f32) {
+        let index = self.flat_index(indices);
         if index < self.data.len() { self.data[index] = value; }
     }
 
@@ -726,7 +741,12 @@ impl Tensor {
     /// Standard deviation along dimensions
     pub fn std_dim(&self, _dims: &[usize], _keepdim: bool) -> Tensor {
         let mean = self.mean();
-        let var: f32 = self.data.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / self.data.len() as f32;
+        let mut sum_sq: f32 = 0.0;
+        for v in &self.data {
+            let d = *v - mean;
+            sum_sq += d * d;
+        }
+        let var: f32 = sum_sq / self.data.len() as f32;
         Tensor { data: vec![var.sqrt()], shape: Shape::d1(1), dtype: self.dtype, device: self.device, requires_grad: false, grad: None }
     }
 
@@ -738,6 +758,44 @@ impl Tensor {
 
     /// Gather elements
     pub fn gather(&self, _dim: usize, _index: &Tensor) -> Tensor { self.clone() }
+
+    /// Slice tensor along a single dimension [start..end)
+    pub fn slice(&self, dim: usize, start: usize, end: usize) -> Tensor {
+        let ndim = self.shape.ndim();
+        if dim >= ndim {
+            return self.clone();
+        }
+        let dim_size = self.shape.dim(dim);
+        let s = start.min(dim_size);
+        let e = end.min(dim_size);
+        let slice_len = if e > s { e - s } else { 0 };
+        let mut new_dims: Vec<usize> = self.shape.as_slice().to_vec();
+        new_dims[dim] = slice_len;
+        let new_shape = Shape::from_slice(&new_dims);
+
+        let mut outer_size: usize = 1;
+        for i in 0..dim {
+            outer_size *= self.shape.dim(i);
+        }
+        let mut inner_size: usize = 1;
+        for i in (dim + 1)..ndim {
+            inner_size *= self.shape.dim(i);
+        }
+
+        let mut data = vec![0.0f32; outer_size * slice_len * inner_size];
+        for o in 0..outer_size {
+            for d in 0..slice_len {
+                let src_base = (o * dim_size + (s + d)) * inner_size;
+                let dst_base = (o * slice_len + d) * inner_size;
+                for i in 0..inner_size {
+                    if src_base + i < self.data.len() && dst_base + i < data.len() {
+                        data[dst_base + i] = self.data[src_base + i];
+                    }
+                }
+            }
+        }
+        Tensor { data, shape: new_shape, dtype: self.dtype, device: self.device, requires_grad: self.requires_grad, grad: None }
+    }
 
     /// Floor elements
     pub fn floor(&self) -> Tensor {
@@ -832,7 +890,13 @@ impl Tensor {
     }
 
     /// Sum all elements
-    pub fn sum(&self) -> f32 { self.data.iter().sum() }
+    pub fn sum(&self) -> f32 {
+        let mut total: f32 = 0.0;
+        for v in &self.data {
+            total += *v;
+        }
+        total
+    }
 
     /// Sum along dimension
     pub fn sum_dim(&self, dim: usize, keepdim: bool) -> Tensor {
@@ -945,7 +1009,7 @@ impl Tensor {
 
     /// Concatenate tensors along dimension
     pub fn cat(tensors: &[Tensor], dim: usize) -> Tensor {
-        if tensors.is_empty() { return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu); }
+        if tensors.len() == 0 { return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu); }
         let first = &tensors[0];
         let mut new_dims: Vec<usize> = first.shape.as_slice().to_vec();
         let mut total_dim = 0;
@@ -1130,6 +1194,125 @@ pub fn hardsigmoid(x: &Tensor) -> Tensor {
     Tensor { data, shape: x.shape, dtype: x.dtype, device: x.device, requires_grad: false, grad: None }
 }
 
+/// ReLU layer
+#[derive(Clone, Copy, Debug)]
+pub struct ReLU {
+    pub inplace: bool,
+}
+
+impl ReLU {
+    pub fn new() -> Self { ReLU { inplace: false } }
+}
+
+impl Layer for ReLU {
+    fn forward(&self, input: &Tensor) -> Tensor { relu(input) }
+    fn name(&self) -> &str { "ReLU" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
+/// LeakyReLU layer
+#[derive(Clone, Copy, Debug)]
+pub struct LeakyReLU {
+    pub negative_slope: f32,
+}
+
+impl LeakyReLU {
+    pub fn new(negative_slope: f32) -> Self { LeakyReLU { negative_slope } }
+}
+
+impl Layer for LeakyReLU {
+    fn forward(&self, input: &Tensor) -> Tensor { leaky_relu(input, self.negative_slope) }
+    fn name(&self) -> &str { "LeakyReLU" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
+/// Parametric ReLU layer
+#[derive(Clone, Copy, Debug)]
+pub struct PReLU {
+    pub alpha: f32,
+}
+
+impl PReLU {
+    pub fn new(alpha: f32) -> Self { PReLU { alpha } }
+}
+
+impl Layer for PReLU {
+    fn forward(&self, input: &Tensor) -> Tensor { prelu(input, self.alpha) }
+    fn name(&self) -> &str { "PReLU" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
+/// GELU layer
+#[derive(Clone, Copy, Debug)]
+pub struct GELU {
+    pub approximate: bool,
+}
+
+impl GELU {
+    pub fn new() -> Self { GELU { approximate: true } }
+}
+
+impl Layer for GELU {
+    fn forward(&self, input: &Tensor) -> Tensor { gelu(input) }
+    fn name(&self) -> &str { "GELU" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
+/// SiLU / Swish layer
+#[derive(Clone, Copy, Debug)]
+pub struct SiLU {
+    pub inplace: bool,
+}
+
+impl SiLU {
+    pub fn new() -> Self { SiLU { inplace: false } }
+}
+
+impl Layer for SiLU {
+    fn forward(&self, input: &Tensor) -> Tensor { silu(input) }
+    fn name(&self) -> &str { "SiLU" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
+/// Sigmoid layer
+#[derive(Clone, Copy, Debug)]
+pub struct Sigmoid {
+    pub inplace: bool,
+}
+
+impl Sigmoid {
+    pub fn new() -> Self { Sigmoid { inplace: false } }
+}
+
+impl Layer for Sigmoid {
+    fn forward(&self, input: &Tensor) -> Tensor { sigmoid_act(input) }
+    fn name(&self) -> &str { "Sigmoid" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
+/// Tanh layer
+#[derive(Clone, Copy, Debug)]
+pub struct Tanh {
+    pub inplace: bool,
+}
+
+impl Tanh {
+    pub fn new() -> Self { Tanh { inplace: false } }
+}
+
+impl Layer for Tanh {
+    fn forward(&self, input: &Tensor) -> Tensor { tanh_act(input) }
+    fn name(&self) -> &str { "Tanh" }
+    fn parameters(&self) -> Vec<&Tensor> { Vec::new() }
+    fn parameters_mut(&mut self) -> Vec<&mut Tensor> { Vec::new() }
+}
+
 // ============================================================================
 // REGION: Neural Network Layers
 // ============================================================================
@@ -1199,6 +1382,17 @@ impl Linear {
     }
 }
 
+impl Clone for Linear {
+    fn clone(&self) -> Linear {
+        Linear {
+            weight: self.weight.clone(),
+            bias: self.bias.clone(),
+            in_features: self.in_features,
+            out_features: self.out_features,
+        }
+    }
+}
+
 impl Layer for Linear {
     fn forward(&self, input: &Tensor) -> Tensor {
         // input: (batch, in_features) or (batch, seq, in_features)
@@ -1221,7 +1415,7 @@ impl Layer for Linear {
         if let Some(ref bias) = self.bias {
             // Add bias (broadcast)
             let bias_data = bias.data.as_slice();
-            let out_data = output.data.as_mut_slice();
+            let out_data = &mut output.data;
             let batch = output.shape.dim(0);
             for i in 0..batch {
                 for j in 0..self.out_features {
@@ -1352,7 +1546,7 @@ impl Layer for Conv2d {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
                 let weight_data = self.weight.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 // Direct convolution (not optimized)
                 for n in 0..batch {
@@ -1603,7 +1797,7 @@ impl Layer for BatchNorm2d {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
                 let gamma = self.weight.data.as_slice();
                 let beta = self.bias.data.as_slice();
                 let mean = self.running_mean.data.as_slice();
@@ -1680,7 +1874,7 @@ impl Layer for LayerNorm {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
                 let gamma = self.weight.data.as_slice();
                 let beta = self.bias.data.as_slice();
 
@@ -1779,7 +1973,7 @@ impl Layer for InstanceNorm2d {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels {
@@ -1894,7 +2088,7 @@ impl Layer for GroupNorm {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
                 let gamma = self.weight.data.as_slice();
                 let beta = self.bias.data.as_slice();
 
@@ -2003,7 +2197,7 @@ impl Layer for MaxPool2d {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels {
@@ -2094,7 +2288,7 @@ impl Layer for AvgPool2d {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels {
@@ -2179,7 +2373,7 @@ impl Layer for AdaptiveAvgPool2d {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels {
@@ -2263,7 +2457,7 @@ impl Layer for Dropout {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
                 let mut rng = XorShift64::new(12345);
 
                 for i in 0..input_data.len() {
@@ -2325,7 +2519,7 @@ impl Layer for Dropout2d {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
                 let mut rng = XorShift64::new(12345);
 
                 for n in 0..batch {
@@ -2520,7 +2714,7 @@ impl Layer for Embedding {
 
         // Gather embeddings (assuming input is Int32 or similar)
         let weight_data = self.weight.data.as_slice();
-        let output_data = output.data.as_mut_slice();
+        let output_data = &mut output.data;
 
         // Simplified: treat input as indices
         for i in 0..numel {
@@ -2616,6 +2810,20 @@ pub enum UpsampleMode {
 }
 
 impl Upsample {
+    pub fn new(scale: f32, mode_name: &str) -> Self {
+        let mode = match mode_name {
+            "bilinear" => UpsampleMode::Bilinear,
+            "bicubic" => UpsampleMode::Bicubic,
+            _ => UpsampleMode::Nearest,
+        };
+        Upsample {
+            scale_factor: Some((scale, scale)),
+            size: None,
+            mode,
+            align_corners: false,
+        }
+    }
+
     pub fn new_scale(scale_factor: (f32, f32), mode: UpsampleMode, align_corners: bool) -> Self {
         Upsample {
             scale_factor: Some(scale_factor),
@@ -2656,7 +2864,7 @@ impl Layer for Upsample {
         match self.mode {
             UpsampleMode::Nearest => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels {
@@ -2675,7 +2883,7 @@ impl Layer for Upsample {
             }
             UpsampleMode::Bilinear => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels {
@@ -2769,7 +2977,7 @@ impl Layer for PixelShuffle {
         match input.dtype {
             DataType::Float32 => {
                 let input_data = input.data.as_slice();
-                let output_data = output.data.as_mut_slice();
+                let output_data = &mut output.data;
 
                 for n in 0..batch {
                     for c in 0..channels_out {
@@ -2934,6 +3142,48 @@ pub fn ssim_loss(prediction: &Tensor, target: &Tensor, window_size: usize) -> f3
     1.0 - (numerator / denominator)
 }
 
+/// Mean Squared Error loss module
+#[derive(Clone, Copy, Debug)]
+pub struct MSELoss {
+    pub reduction_mean: bool,
+}
+
+impl MSELoss {
+    pub fn new() -> Self { MSELoss { reduction_mean: true } }
+    pub fn forward(&self, prediction: &Tensor, target: &Tensor) -> f32 {
+        mse_loss(prediction, target)
+    }
+}
+
+/// Mean Absolute Error (L1) loss module
+#[derive(Clone, Copy, Debug)]
+pub struct L1Loss {
+    pub reduction_mean: bool,
+}
+
+impl L1Loss {
+    pub fn new() -> Self { L1Loss { reduction_mean: true } }
+    pub fn forward(&self, prediction: &Tensor, target: &Tensor) -> f32 {
+        mae_loss(prediction, target)
+    }
+}
+
+/// Structural Similarity (SSIM) loss module
+#[derive(Clone, Copy, Debug)]
+pub struct SSIMLoss {
+    pub window_size: usize,
+    pub sigma: f32,
+}
+
+impl SSIMLoss {
+    pub fn new(window_size: usize, sigma: f32) -> Self {
+        SSIMLoss { window_size, sigma }
+    }
+    pub fn forward(&self, prediction: &Tensor, target: &Tensor) -> f32 {
+        ssim_loss(prediction, target, self.window_size)
+    }
+}
+
 // ============================================================================
 // REGION: Optimizers
 // ============================================================================
@@ -3093,7 +3343,7 @@ impl Optimizer for Adam {
             let denom = if self.amsgrad {
                 // Use max of exp_avg_sq
                 let exp_avg_sq_data = self.exp_avg_sq[i].data.as_slice();
-                let max_data = self.max_exp_avg_sq[i].data.as_mut_slice();
+                let max_data = &mut self.max_exp_avg_sq[i].data;
                 for j in 0..exp_avg_sq_data.len() {
                     max_data[j] = max_data[j].max(exp_avg_sq_data[j]);
                 }
@@ -3326,7 +3576,7 @@ impl StateDict {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tensors.is_empty()
+        self.tensors.len() == 0
     }
 }
 
@@ -3845,8 +4095,13 @@ impl ModelQuantizer {
         let restored = self.dequantize(quantized);
         let orig_data = original.as_f32_slice().unwrap_or(&[]);
         let rest_data = restored.as_f32_slice().unwrap_or(&[]);
-
-        let mse: f32 = orig_data.iter().zip(rest_data.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f32>() / orig_data.len() as f32;
+        let n = orig_data.len().min(rest_data.len());
+        let mut sq_sum: f32 = 0.0;
+        for i in 0..n {
+            let d = orig_data[i] - rest_data[i];
+            sq_sum += d * d;
+        }
+        let mse: f32 = sq_sum / orig_data.len() as f32;
         mse.sqrt()
     }
 }
@@ -4041,7 +4296,7 @@ impl NasSearcher {
     }
 }
 
-fn rand_usize() -> usize { (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as usize) ^ 0x5DEECE66D }
+fn rand_usize() -> usize { let mut rng = XorShift64::new(0x5DEECE66D); rng.next_u64() as usize }
 fn rand_f32() -> f32 { (rand_usize() % 10000) as f32 / 10000.0 }
 
 // ============================================================================
@@ -4081,9 +4336,9 @@ impl PruningMask {
 
 pub enum QuantizationType { Int8, Int4, Binary, Ternary, Dynamic, PerChannel }
 
-pub struct QuantizationConfig { pub qtype: QuantizationType, pub symmetric: bool, pub per_channel: bool, pub calibration_samples: usize }
+pub struct CompressionQuantConfig { pub qtype: QuantizationType, pub symmetric: bool, pub per_channel: bool, pub calibration_samples: usize }
 
-pub struct QuantizedTensor {
+pub struct CompressedQuantTensor {
     pub data: Vec<i8>,
     pub scale: f32,
     pub zero_point: i32,
@@ -4091,8 +4346,8 @@ pub struct QuantizedTensor {
     pub qtype: QuantizationType,
 }
 
-impl QuantizedTensor {
-    pub fn quantize(tensor: &Tensor, config: &QuantizationConfig) -> Self {
+impl CompressedQuantTensor {
+    pub fn quantize(tensor: &Tensor, config: &CompressionQuantConfig) -> Self {
         let (min_val, max_val) = tensor.data.iter().fold((f32::MAX, f32::MIN), |(mn, mx), &v| (mn.min(v), mx.max(v)));
         let (scale, zero_point) = match config.qtype {
             QuantizationType::Int8 => {
@@ -4114,7 +4369,7 @@ impl QuantizedTensor {
 
 pub struct ModelCompressor {
     pub pruning_masks: HashMap<String, PruningMask>,
-    pub quantized_layers: HashMap<String, QuantizedTensor>,
+    pub quantized_layers: HashMap<String, CompressedQuantTensor>,
     pub compression_ratio: f32,
 }
 
@@ -4128,8 +4383,8 @@ impl ModelCompressor {
         self.update_compression_ratio();
     }
 
-    pub fn quantize_layer(&mut self, name: &str, tensor: &Tensor, config: &QuantizationConfig) {
-        let qt = QuantizedTensor::quantize(tensor, config);
+    pub fn quantize_layer(&mut self, name: &str, tensor: &Tensor, config: &CompressionQuantConfig) {
+        let qt = CompressedQuantTensor::quantize(tensor, config);
         self.quantized_layers.insert(name.to_string(), qt);
         self.update_compression_ratio();
     }
@@ -4358,7 +4613,13 @@ impl GramMatrix {
 
     pub fn distance(&self, other: &GramMatrix) -> f32 {
         if self.size != other.size { return f32::MAX; }
-        self.data.iter().zip(other.data.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt()
+        let n = self.data.len().min(other.data.len());
+        let mut sq_sum: f32 = 0.0;
+        for i in 0..n {
+            let d = self.data[i] - other.data[i];
+            sq_sum += d * d;
+        }
+        sq_sum.sqrt()
     }
 }
 
@@ -4389,7 +4650,13 @@ impl TextureSynthesizer {
     }
 
     pub fn content_loss(content: &Tensor, generated: &Tensor) -> f32 {
-        content.data.iter().zip(generated.data.iter()).map(|(c, g)| (c - g).powi(2)).sum::<f32>() / content.numel() as f32
+        let n = content.data.len().min(generated.data.len());
+        let mut sq_sum: f32 = 0.0;
+        for i in 0..n {
+            let d = content.data[i] - generated.data[i];
+            sq_sum += d * d;
+        }
+        sq_sum / content.numel() as f32
     }
 
     pub fn total_variation_loss(image: &Tensor) -> f32 {
@@ -4481,7 +4748,7 @@ pub mod serialization {
     use super::*;
 
     #[derive(Clone, Copy, PartialEq)]
-    pub enum ModelFormat { Build, ONNX, TorchScript, TensorFlow, SafeTensors }
+    pub enum ArchiveFormat { Build, ONNX, TorchScript, TensorFlow, SafeTensors }
 
     pub struct TensorInfo { pub name: String, pub shape: Vec<usize>, pub dtype: DataType, pub offset: usize, pub size: usize }
     pub struct LayerDef { pub name: String, pub op_type: String, pub inputs: Vec<String>, pub outputs: Vec<String>, pub attrs: HashMap<String, AttrValue> }
@@ -4490,7 +4757,7 @@ pub mod serialization {
 
     pub struct ModelArchive {
         pub version: u32,
-        pub format: ModelFormat,
+        pub format: ArchiveFormat,
         pub metadata: HashMap<String, String>,
         pub tensors: Vec<TensorInfo>,
         pub layers: Vec<LayerDef>,
@@ -4498,16 +4765,20 @@ pub mod serialization {
     }
 
     impl ModelArchive {
-        pub fn new(format: ModelFormat) -> Self {
+        pub fn new(format: ArchiveFormat) -> Self {
             Self { version: 1, format, metadata: HashMap::new(), tensors: Vec::new(), layers: Vec::new(), tensor_data: Vec::new() }
         }
 
         pub fn add_tensor(&mut self, name: &str, tensor: &Tensor) {
             let offset = self.tensor_data.len();
-            let bytes: Vec<u8> = tensor.data.iter().flat_map(|f| f.to_le_bytes()).collect();
+            let mut bytes: Vec<u8> = Vec::with_capacity(tensor.data.len() * 4);
+            for f in &tensor.data {
+                let b = f.to_le_bytes();
+                bytes.push(b[0]); bytes.push(b[1]); bytes.push(b[2]); bytes.push(b[3]);
+            }
             let size = bytes.len();
             self.tensor_data.extend(bytes);
-            self.tensors.push(TensorInfo { name: name.to_string(), shape: tensor.shape.dims.clone(), dtype: tensor.dtype, offset, size });
+            self.tensors.push(TensorInfo { name: name.to_string(), shape: tensor.shape.as_slice().to_vec(), dtype: tensor.dtype, offset, size });
         }
 
         pub fn add_layer(&mut self, name: &str, op_type: &str, inputs: Vec<&str>, outputs: Vec<&str>) {
@@ -4550,7 +4821,7 @@ pub mod serialization {
         pub fn deserialize(data: &[u8]) -> Option<Self> {
             if data.len() < 12 || &data[0..4] != b"QNTR" { return None; }
             let version = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
-            let format = match data[8] { 0 => ModelFormat::Build, 1 => ModelFormat::ONNX, 2 => ModelFormat::TorchScript, 3 => ModelFormat::TensorFlow, _ => ModelFormat::SafeTensors };
+            let format = match data[8] { 0 => ArchiveFormat::Build, 1 => ArchiveFormat::ONNX, 2 => ArchiveFormat::TorchScript, 3 => ArchiveFormat::TensorFlow, _ => ArchiveFormat::SafeTensors };
             Some(Self { version, format, metadata: HashMap::new(), tensors: Vec::new(), layers: Vec::new(), tensor_data: Vec::new() })
         }
     }
@@ -4574,11 +4845,25 @@ pub mod serialization {
         pub fn new() -> Self { Self { metadata: HashMap::new() } }
         pub fn export(&self, tensors: &HashMap<String, Tensor>) -> Vec<u8> {
             let mut buf = Vec::new();
-            let header: String = tensors.iter().map(|(k, v)| format!("\"{}\":{{\"dtype\":\"F32\",\"shape\":{:?}}}", k, v.shape.dims)).collect::<Vec<_>>().join(",");
+            let mut header_parts: Vec<String> = Vec::new();
+            for (k, v) in tensors {
+                let mut dim_parts: Vec<String> = Vec::new();
+                for i in 0..v.shape.ndim() {
+                    dim_parts.push(format!("{}", v.shape.dim(i)));
+                }
+                let shape_str = format!("[{}]", dim_parts.join(","));
+                header_parts.push(format!("\"{}\":{{\"dtype\":\"F32\",\"shape\":{}}}", k, shape_str));
+            }
+            let header = header_parts.join(",");
             let header_json = format!("{{{}}}", header);
             buf.extend(&(header_json.len() as u64).to_le_bytes());
             buf.extend(header_json.as_bytes());
-            for (_, t) in tensors { buf.extend(t.data.iter().flat_map(|f| f.to_le_bytes())); }
+            for (_, t) in tensors {
+                for f in &t.data {
+                    let b = f.to_le_bytes();
+                    buf.push(b[0]); buf.push(b[1]); buf.push(b[2]); buf.push(b[3]);
+                }
+            }
             buf
         }
     }
@@ -4687,7 +4972,7 @@ pub mod inference {
         }
 
         pub fn pad_sequence(tensors: &[Tensor], strategy: PaddingStrategy) -> Tensor {
-            if tensors.is_empty() { return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu); }
+            if tensors.len() == 0 { return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu); }
             let max_len = tensors.iter().map(|t| t.shape.dims.last().copied().unwrap_or(0)).max().unwrap_or(0);
             let padded_len = match strategy {
                 PaddingStrategy::NoPadding => max_len,
@@ -4802,8 +5087,6 @@ pub mod blocks {
     use super::*;
 
     pub struct ConvBlock { pub in_ch: usize, pub out_ch: usize, pub kernel: usize, pub stride: usize, pub padding: usize, pub use_bn: bool, pub activation: Activation, weight: Tensor, bias: Tensor, bn_gamma: Tensor, bn_beta: Tensor, bn_mean: Tensor, bn_var: Tensor }
-    #[derive(Clone, Copy)]
-    pub enum Activation { None, ReLU, LeakyReLU(f32), SiLU, GELU, Mish }
 
     impl ConvBlock {
         pub fn new(in_ch: usize, out_ch: usize, kernel: usize, stride: usize, use_bn: bool, act: Activation) -> Self {
@@ -4886,8 +5169,8 @@ pub mod blocks {
         }
     }
 
-    pub struct ResidualBlock { conv1: ConvBlock, conv2: ConvBlock, downsample: Option<ConvBlock> }
-    impl ResidualBlock {
+    pub struct ConvResidualBlock { conv1: ConvBlock, conv2: ConvBlock, downsample: Option<ConvBlock> }
+    impl ConvResidualBlock {
         pub fn new(in_ch: usize, out_ch: usize, stride: usize) -> Self {
             let downsample = if stride != 1 || in_ch != out_ch { Some(ConvBlock::new(in_ch, out_ch, 1, stride, true, Activation::None)) } else { None };
             Self { conv1: ConvBlock::new(in_ch, out_ch, 3, stride, true, Activation::ReLU), conv2: ConvBlock::new(out_ch, out_ch, 3, 1, true, Activation::None), downsample }
@@ -4937,7 +5220,7 @@ pub mod blocks {
             Self::concat_channels(&features)
         }
         fn concat_channels(tensors: &[Tensor]) -> Tensor {
-            if tensors.is_empty() { return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu); }
+            if tensors.len() == 0 { return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu); }
             let n = tensors[0].shape.dims[0]; let h = tensors[0].shape.dims[2]; let w = tensors[0].shape.dims[3];
             let total_c: usize = tensors.iter().map(|t| t.shape.dims[1]).sum();
             let mut out = Tensor::zeros(Shape::d4(n, total_c, h, w), DataType::Float32, Device::Cpu);
@@ -5080,39 +5363,39 @@ pub mod neural_rendering {
 
     // Ray tracing primitives
     #[derive(Clone, Debug)]
-    pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
-    impl Vec3 {
+    pub struct Vec3f { pub x: f32, pub y: f32, pub z: f32 }
+    impl Vec3f {
         pub fn new(x: f32, y: f32, z: f32) -> Self { Self { x, y, z } }
         pub fn zero() -> Self { Self { x: 0.0, y: 0.0, z: 0.0 } }
         pub fn ones() -> Self { Self { x: 1.0, y: 1.0, z: 1.0 } }
-        pub fn dot(&self, other: &Vec3) -> f32 { self.x * other.x + self.y * other.y + self.z * other.z }
-        pub fn cross(&self, other: &Vec3) -> Vec3 { Vec3 { x: self.y * other.z - self.z * other.y, y: self.z * other.x - self.x * other.z, z: self.x * other.y - self.y * other.x } }
+        pub fn dot(&self, other: &Vec3f) -> f32 { self.x * other.x + self.y * other.y + self.z * other.z }
+        pub fn cross(&self, other: &Vec3f) -> Vec3f { Vec3f { x: self.y * other.z - self.z * other.y, y: self.z * other.x - self.x * other.z, z: self.x * other.y - self.y * other.x } }
         pub fn length(&self) -> f32 { (self.x * self.x + self.y * self.y + self.z * self.z).sqrt() }
-        pub fn normalize(&self) -> Vec3 { let l = self.length(); if l > 1e-8 { Vec3 { x: self.x / l, y: self.y / l, z: self.z / l } } else { Vec3::zero() } }
-        pub fn add(&self, other: &Vec3) -> Vec3 { Vec3 { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z } }
-        pub fn sub(&self, other: &Vec3) -> Vec3 { Vec3 { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z } }
-        pub fn mul(&self, s: f32) -> Vec3 { Vec3 { x: self.x * s, y: self.y * s, z: self.z * s } }
-        pub fn hadamard(&self, other: &Vec3) -> Vec3 { Vec3 { x: self.x * other.x, y: self.y * other.y, z: self.z * other.z } }
-        pub fn reflect(&self, normal: &Vec3) -> Vec3 { self.sub(&normal.mul(2.0 * self.dot(normal))) }
-        pub fn refract(&self, normal: &Vec3, eta: f32) -> Option<Vec3> {
+        pub fn normalize(&self) -> Vec3f { let l = self.length(); if l > 1e-8 { Vec3f { x: self.x / l, y: self.y / l, z: self.z / l } } else { Vec3f::zero() } }
+        pub fn add(&self, other: &Vec3f) -> Vec3f { Vec3f { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z } }
+        pub fn sub(&self, other: &Vec3f) -> Vec3f { Vec3f { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z } }
+        pub fn mul(&self, s: f32) -> Vec3f { Vec3f { x: self.x * s, y: self.y * s, z: self.z * s } }
+        pub fn hadamard(&self, other: &Vec3f) -> Vec3f { Vec3f { x: self.x * other.x, y: self.y * other.y, z: self.z * other.z } }
+        pub fn reflect(&self, normal: &Vec3f) -> Vec3f { self.sub(&normal.mul(2.0 * self.dot(normal))) }
+        pub fn refract(&self, normal: &Vec3f, eta: f32) -> Option<Vec3f> {
             let cos_i = -self.dot(normal);
             let sin2_t = eta * eta * (1.0 - cos_i * cos_i);
             if sin2_t > 1.0 { None } else { Some(self.mul(eta).add(&normal.mul(eta * cos_i - (1.0 - sin2_t).sqrt()))) }
         }
-        pub fn lerp(&self, other: &Vec3, t: f32) -> Vec3 { self.mul(1.0 - t).add(&other.mul(t)) }
+        pub fn lerp(&self, other: &Vec3f, t: f32) -> Vec3f { self.mul(1.0 - t).add(&other.mul(t)) }
     }
 
     #[derive(Clone, Debug)]
-    pub struct Ray { pub origin: Vec3, pub direction: Vec3, pub t_min: f32, pub t_max: f32 }
+    pub struct Ray { pub origin: Vec3f, pub direction: Vec3f, pub t_min: f32, pub t_max: f32 }
     impl Ray {
-        pub fn new(origin: Vec3, direction: Vec3) -> Self { Self { origin, direction: direction.normalize(), t_min: 0.001, t_max: f32::MAX } }
-        pub fn at(&self, t: f32) -> Vec3 { self.origin.add(&self.direction.mul(t)) }
+        pub fn new(origin: Vec3f, direction: Vec3f) -> Self { Self { origin, direction: direction.normalize(), t_min: 0.001, t_max: f32::MAX } }
+        pub fn at(&self, t: f32) -> Vec3f { self.origin.add(&self.direction.mul(t)) }
     }
 
     #[derive(Clone, Debug)]
-    pub struct HitRecord { pub t: f32, pub point: Vec3, pub normal: Vec3, pub front_face: bool, pub material_id: usize, pub uv: (f32, f32) }
+    pub struct HitRecord { pub t: f32, pub point: Vec3f, pub normal: Vec3f, pub front_face: bool, pub material_id: usize, pub uv: (f32, f32) }
     impl HitRecord {
-        pub fn set_face_normal(&mut self, ray: &Ray, outward_normal: &Vec3) {
+        pub fn set_face_normal(&mut self, ray: &Ray, outward_normal: &Vec3f) {
             self.front_face = ray.direction.dot(outward_normal) < 0.0;
             self.normal = if self.front_face { outward_normal.clone() } else { outward_normal.mul(-1.0) };
         }
@@ -5121,9 +5404,9 @@ pub mod neural_rendering {
     pub trait Hittable: Send + Sync { fn hit(&self, ray: &Ray, t_min: f32, t_max: f32) -> Option<HitRecord>; fn bounding_box(&self) -> AABB; }
 
     #[derive(Clone, Debug)]
-    pub struct AABB { pub min: Vec3, pub max: Vec3 }
+    pub struct AABB { pub min: Vec3f, pub max: Vec3f }
     impl AABB {
-        pub fn new(min: Vec3, max: Vec3) -> Self { Self { min, max } }
+        pub fn new(min: Vec3f, max: Vec3f) -> Self { Self { min, max } }
         pub fn hit(&self, ray: &Ray, mut t_min: f32, mut t_max: f32) -> bool {
             for i in 0..3 {
                 let (min_v, max_v, orig, dir) = match i { 0 => (self.min.x, self.max.x, ray.origin.x, ray.direction.x), 1 => (self.min.y, self.max.y, ray.origin.y, ray.direction.y), _ => (self.min.z, self.max.z, ray.origin.z, ray.direction.z) };
@@ -5136,13 +5419,13 @@ pub mod neural_rendering {
             true
         }
         pub fn union(&self, other: &AABB) -> AABB {
-            AABB { min: Vec3::new(self.min.x.min(other.min.x), self.min.y.min(other.min.y), self.min.z.min(other.min.z)), max: Vec3::new(self.max.x.max(other.max.x), self.max.y.max(other.max.y), self.max.z.max(other.max.z)) }
+            AABB { min: Vec3f::new(self.min.x.min(other.min.x), self.min.y.min(other.min.y), self.min.z.min(other.min.z)), max: Vec3f::new(self.max.x.max(other.max.x), self.max.y.max(other.max.y), self.max.z.max(other.max.z)) }
         }
-        pub fn centroid(&self) -> Vec3 { Vec3::new((self.min.x + self.max.x) * 0.5, (self.min.y + self.max.y) * 0.5, (self.min.z + self.max.z) * 0.5) }
+        pub fn centroid(&self) -> Vec3f { Vec3f::new((self.min.x + self.max.x) * 0.5, (self.min.y + self.max.y) * 0.5, (self.min.z + self.max.z) * 0.5) }
         pub fn surface_area(&self) -> f32 { let d = self.max.sub(&self.min); 2.0 * (d.x * d.y + d.y * d.z + d.z * d.x) }
     }
 
-    pub struct Sphere { pub center: Vec3, pub radius: f32, pub material_id: usize }
+    pub struct Sphere { pub center: Vec3f, pub radius: f32, pub material_id: usize }
     impl Hittable for Sphere {
         fn hit(&self, ray: &Ray, t_min: f32, t_max: f32) -> Option<HitRecord> {
             let oc = ray.origin.sub(&self.center);
@@ -5158,16 +5441,16 @@ pub mod neural_rendering {
             let outward = point.sub(&self.center).mul(1.0 / self.radius);
             let theta = (-outward.y).acos();
             let phi = (-outward.z).atan2(outward.x) + std::f32::consts::PI;
-            let mut rec = HitRecord { t: root, point, normal: Vec3::zero(), front_face: true, material_id: self.material_id, uv: (phi / (2.0 * std::f32::consts::PI), theta / std::f32::consts::PI) };
+            let mut rec = HitRecord { t: root, point, normal: Vec3f::zero(), front_face: true, material_id: self.material_id, uv: (phi / (2.0 * std::f32::consts::PI), theta / std::f32::consts::PI) };
             rec.set_face_normal(ray, &outward);
             Some(rec)
         }
-        fn bounding_box(&self) -> AABB { AABB::new(self.center.sub(&Vec3::new(self.radius, self.radius, self.radius)), self.center.add(&Vec3::new(self.radius, self.radius, self.radius))) }
+        fn bounding_box(&self) -> AABB { AABB::new(self.center.sub(&Vec3f::new(self.radius, self.radius, self.radius)), self.center.add(&Vec3f::new(self.radius, self.radius, self.radius))) }
     }
 
-    pub struct Triangle { pub v0: Vec3, pub v1: Vec3, pub v2: Vec3, pub n0: Vec3, pub n1: Vec3, pub n2: Vec3, pub uv0: (f32, f32), pub uv1: (f32, f32), pub uv2: (f32, f32), pub material_id: usize }
+    pub struct Triangle { pub v0: Vec3f, pub v1: Vec3f, pub v2: Vec3f, pub n0: Vec3f, pub n1: Vec3f, pub n2: Vec3f, pub uv0: (f32, f32), pub uv1: (f32, f32), pub uv2: (f32, f32), pub material_id: usize }
     impl Triangle {
-        pub fn new(v0: Vec3, v1: Vec3, v2: Vec3, material_id: usize) -> Self {
+        pub fn new(v0: Vec3f, v1: Vec3f, v2: Vec3f, material_id: usize) -> Self {
             let n = v1.sub(&v0).cross(&v2.sub(&v0)).normalize();
             Self { v0, v1, v2, n0: n.clone(), n1: n.clone(), n2: n, uv0: (0.0, 0.0), uv1: (1.0, 0.0), uv2: (0.5, 1.0), material_id }
         }
@@ -5190,13 +5473,13 @@ pub mod neural_rendering {
             let w = 1.0 - u - v;
             let normal = self.n0.mul(w).add(&self.n1.mul(u)).add(&self.n2.mul(v)).normalize();
             let uv = (self.uv0.0 * w + self.uv1.0 * u + self.uv2.0 * v, self.uv0.1 * w + self.uv1.1 * u + self.uv2.1 * v);
-            let mut rec = HitRecord { t, point: ray.at(t), normal: Vec3::zero(), front_face: true, material_id: self.material_id, uv };
+            let mut rec = HitRecord { t, point: ray.at(t), normal: Vec3f::zero(), front_face: true, material_id: self.material_id, uv };
             rec.set_face_normal(ray, &normal);
             Some(rec)
         }
         fn bounding_box(&self) -> AABB {
-            let min = Vec3::new(self.v0.x.min(self.v1.x).min(self.v2.x) - 0.0001, self.v0.y.min(self.v1.y).min(self.v2.y) - 0.0001, self.v0.z.min(self.v1.z).min(self.v2.z) - 0.0001);
-            let max = Vec3::new(self.v0.x.max(self.v1.x).max(self.v2.x) + 0.0001, self.v0.y.max(self.v1.y).max(self.v2.y) + 0.0001, self.v0.z.max(self.v1.z).max(self.v2.z) + 0.0001);
+            let min = Vec3f::new(self.v0.x.min(self.v1.x).min(self.v2.x) - 0.0001, self.v0.y.min(self.v1.y).min(self.v2.y) - 0.0001, self.v0.z.min(self.v1.z).min(self.v2.z) - 0.0001);
+            let max = Vec3f::new(self.v0.x.max(self.v1.x).max(self.v2.x) + 0.0001, self.v0.y.max(self.v1.y).max(self.v2.y) + 0.0001, self.v0.z.max(self.v1.z).max(self.v2.z) + 0.0001);
             AABB::new(min, max)
         }
     }
@@ -5206,23 +5489,33 @@ pub mod neural_rendering {
     impl BVHNode {
         pub fn build(primitives: &[Box<dyn Hittable>], indices: &mut [usize], max_prims_per_leaf: usize) -> Self {
             if indices.len() <= max_prims_per_leaf {
-                let mut bounds = primitives[indices[0]].bounding_box();
-                for &idx in indices.iter().skip(1) { bounds = bounds.union(&primitives[idx].bounding_box()); }
+                let mut bounds: AABB = primitives[indices[0]].bounding_box();
+                for pos in 1..indices.len() { let idx = indices[pos]; let b: AABB = primitives[idx].bounding_box(); bounds = bounds.union(&b); }
                 return BVHNode::Leaf { bounds, primitives: indices.to_vec() };
             }
-            let mut bounds = primitives[indices[0]].bounding_box();
-            let mut centroid_bounds = AABB::new(bounds.centroid(), bounds.centroid());
-            for &idx in indices.iter().skip(1) {
-                let b = primitives[idx].bounding_box();
+            let mut bounds: AABB = primitives[indices[0]].bounding_box();
+            let init_c = bounds.centroid();
+            let mut centroid_bounds = AABB::new(init_c.clone(), init_c);
+            for pos in 1..indices.len() {
+                let idx = indices[pos];
+                let b: AABB = primitives[idx].bounding_box();
                 bounds = bounds.union(&b);
                 let c = b.centroid();
-                centroid_bounds = AABB::new(Vec3::new(centroid_bounds.min.x.min(c.x), centroid_bounds.min.y.min(c.y), centroid_bounds.min.z.min(c.z)), Vec3::new(centroid_bounds.max.x.max(c.x), centroid_bounds.max.y.max(c.y), centroid_bounds.max.z.max(c.z)));
+                centroid_bounds = AABB::new(Vec3f::new(centroid_bounds.min.x.min(c.x), centroid_bounds.min.y.min(c.y), centroid_bounds.min.z.min(c.z)), Vec3f::new(centroid_bounds.max.x.max(c.x), centroid_bounds.max.y.max(c.y), centroid_bounds.max.z.max(c.z)));
             }
             let extent = centroid_bounds.max.sub(&centroid_bounds.min);
             let axis = if extent.x >= extent.y && extent.x >= extent.z { 0 } else if extent.y >= extent.z { 1 } else { 2 };
             let mid = (centroid_bounds.min.x + centroid_bounds.max.x) * 0.5 * if axis == 0 { 1.0 } else { 0.0 } + (centroid_bounds.min.y + centroid_bounds.max.y) * 0.5 * if axis == 1 { 1.0 } else { 0.0 } + (centroid_bounds.min.z + centroid_bounds.max.z) * 0.5 * if axis == 2 { 1.0 } else { 0.0 };
-            let (mut left_indices, mut right_indices): (Vec<usize>, Vec<usize>) = indices.iter().partition(|&&idx| { let c = primitives[idx].bounding_box().centroid(); (match axis { 0 => c.x, 1 => c.y, _ => c.z }) < mid });
-            if left_indices.is_empty() || right_indices.is_empty() { let split = indices.len() / 2; left_indices = indices[..split].to_vec(); right_indices = indices[split..].to_vec(); }
+            let mut left_indices: Vec<usize> = Vec::new();
+            let mut right_indices: Vec<usize> = Vec::new();
+            for pos in 0..indices.len() {
+                let idx = indices[pos];
+                let b: AABB = primitives[idx].bounding_box();
+                let c = b.centroid();
+                let coord = match axis { 0 => c.x, 1 => c.y, _ => c.z };
+                if coord < mid { left_indices.push(idx); } else { right_indices.push(idx); }
+            }
+            if left_indices.len() == 0 || right_indices.len() == 0 { let split = indices.len() / 2; left_indices = indices[..split].to_vec(); right_indices = indices[split..].to_vec(); }
             let left = Box::new(Self::build(primitives, &mut left_indices, max_prims_per_leaf));
             let right = Box::new(Self::build(primitives, &mut right_indices, max_prims_per_leaf));
             BVHNode::Interior { bounds, left, right, axis }
@@ -5237,30 +5530,30 @@ pub mod neural_rendering {
 
     // Materials
     #[derive(Clone)]
-    pub enum Material { Lambertian { albedo: Vec3 }, Metal { albedo: Vec3, fuzz: f32 }, Dielectric { ior: f32 }, Emissive { emission: Vec3 }, PBR { albedo: Vec3, metallic: f32, roughness: f32, ao: f32 } }
+    pub enum Material { Lambertian { albedo: Vec3f }, Metal { albedo: Vec3f, fuzz: f32 }, Dielectric { ior: f32 }, Emissive { emission: Vec3f }, PBR { albedo: Vec3f, metallic: f32, roughness: f32, ao: f32 } }
     impl Material {
-        pub fn scatter(&self, ray: &Ray, hit: &HitRecord, rng: &mut impl FnMut() -> f32) -> Option<(Vec3, Ray)> {
+        pub fn scatter(&self, ray: &Ray, hit: &HitRecord, rng: fn() -> f32) -> Option<(Vec3f, Ray)> {
             match self {
                 Material::Lambertian { albedo } => { let target = hit.normal.add(&random_unit_vector(rng)); Some((albedo.clone(), Ray::new(hit.point.clone(), target))) }
                 Material::Metal { albedo, fuzz } => { let reflected = ray.direction.reflect(&hit.normal); let scattered = reflected.add(&random_unit_vector(rng).mul(*fuzz)); if scattered.dot(&hit.normal) > 0.0 { Some((albedo.clone(), Ray::new(hit.point.clone(), scattered))) } else { None } }
-                Material::Dielectric { ior } => { let refraction_ratio = if hit.front_face { 1.0 / ior } else { *ior }; let cos_theta = (-ray.direction.dot(&hit.normal)).min(1.0); let sin_theta = (1.0 - cos_theta * cos_theta).sqrt(); let cannot_refract = refraction_ratio * sin_theta > 1.0; let r0 = ((1.0 - refraction_ratio) / (1.0 + refraction_ratio)).powi(2); let reflectance = r0 + (1.0 - r0) * (1.0 - cos_theta).powi(5); let direction = if cannot_refract || reflectance > rng() { ray.direction.reflect(&hit.normal) } else { ray.direction.refract(&hit.normal, refraction_ratio).unwrap_or_else(|| ray.direction.reflect(&hit.normal)) }; Some((Vec3::ones(), Ray::new(hit.point.clone(), direction))) }
+                Material::Dielectric { ior } => { let refraction_ratio = if hit.front_face { 1.0 / ior } else { *ior }; let cos_theta = (-ray.direction.dot(&hit.normal)).min(1.0); let sin_theta = (1.0 - cos_theta * cos_theta).sqrt(); let cannot_refract = refraction_ratio * sin_theta > 1.0; let r0 = ((1.0 - refraction_ratio) / (1.0 + refraction_ratio)).powi(2); let reflectance = r0 + (1.0 - r0) * (1.0 - cos_theta).powi(5); let direction = if cannot_refract || reflectance > rng() { ray.direction.reflect(&hit.normal) } else { ray.direction.refract(&hit.normal, refraction_ratio).unwrap_or_else(|| ray.direction.reflect(&hit.normal)) }; Some((Vec3f::ones(), Ray::new(hit.point.clone(), direction))) }
                 Material::Emissive { .. } => None,
-                Material::PBR { albedo, metallic, roughness, .. } => { let f0 = Vec3::new(0.04, 0.04, 0.04).lerp(albedo, *metallic); let h = ray.direction.mul(-1.0).add(&hit.normal).normalize(); let ndf = distribution_ggx(&hit.normal, &h, *roughness); let g = geometry_smith(&hit.normal, &ray.direction.mul(-1.0), &hit.normal, *roughness); let f = fresnel_schlick(h.dot(&ray.direction.mul(-1.0)).max(0.0), &f0); let ks = f.clone(); let kd = Vec3::ones().sub(&ks).mul(1.0 - metallic); let diffuse = kd.hadamard(albedo).mul(1.0 / std::f32::consts::PI); let specular = ks.mul(ndf * g / (4.0 * hit.normal.dot(&ray.direction.mul(-1.0)).max(0.001) * hit.normal.dot(&hit.normal).max(0.001) + 0.0001)); let scatter_dir = hit.normal.add(&random_unit_vector(rng).mul(*roughness)); Some((diffuse.add(&specular), Ray::new(hit.point.clone(), scatter_dir))) }
+                Material::PBR { albedo, metallic, roughness, .. } => { let f0 = Vec3f::new(0.04, 0.04, 0.04).lerp(albedo, *metallic); let h = ray.direction.mul(-1.0).add(&hit.normal).normalize(); let ndf = distribution_ggx(&hit.normal, &h, *roughness); let g = geometry_smith(&hit.normal, &ray.direction.mul(-1.0), &hit.normal, *roughness); let f = fresnel_schlick(h.dot(&ray.direction.mul(-1.0)).max(0.0), &f0); let ks: Vec3f = f.clone(); let kd: Vec3f = Vec3f::ones().sub(&ks).mul(1.0 - *metallic); let diffuse = kd.hadamard(albedo).mul(1.0 / std::f32::consts::PI); let specular = ks.mul(ndf * g / (4.0 * hit.normal.dot(&ray.direction.mul(-1.0)).max(0.001) * hit.normal.dot(&hit.normal).max(0.001) + 0.0001)); let scatter_dir = hit.normal.add(&random_unit_vector(rng).mul(*roughness)); Some((diffuse.add(&specular), Ray::new(hit.point.clone(), scatter_dir))) }
             }
         }
-        pub fn emitted(&self) -> Vec3 { match self { Material::Emissive { emission } => emission.clone(), _ => Vec3::zero() } }
+        pub fn emitted(&self) -> Vec3f { match self { Material::Emissive { emission } => emission.clone(), _ => Vec3f::zero() } }
     }
 
-    fn random_unit_vector(rng: &mut impl FnMut() -> f32) -> Vec3 { let a = rng() * 2.0 * std::f32::consts::PI; let z = rng() * 2.0 - 1.0; let r = (1.0 - z * z).sqrt(); Vec3::new(r * a.cos(), r * a.sin(), z) }
-    fn distribution_ggx(n: &Vec3, h: &Vec3, roughness: f32) -> f32 { let a = roughness * roughness; let a2 = a * a; let ndh = n.dot(h).max(0.0); let denom = ndh * ndh * (a2 - 1.0) + 1.0; a2 / (std::f32::consts::PI * denom * denom + 0.0001) }
+    fn random_unit_vector(rng: fn() -> f32) -> Vec3f { let a = rng() * 2.0 * std::f32::consts::PI; let z = rng() * 2.0 - 1.0; let r = (1.0 - z * z).sqrt(); Vec3f::new(r * a.cos(), r * a.sin(), z) }
+    fn distribution_ggx(n: &Vec3f, h: &Vec3f, roughness: f32) -> f32 { let a = roughness * roughness; let a2 = a * a; let ndh = n.dot(h).max(0.0); let denom = ndh * ndh * (a2 - 1.0) + 1.0; a2 / (std::f32::consts::PI * denom * denom + 0.0001) }
     fn geometry_schlick_ggx(ndv: f32, roughness: f32) -> f32 { let r = roughness + 1.0; let k = (r * r) / 8.0; ndv / (ndv * (1.0 - k) + k) }
-    fn geometry_smith(n: &Vec3, v: &Vec3, l: &Vec3, roughness: f32) -> f32 { geometry_schlick_ggx(n.dot(v).max(0.0), roughness) * geometry_schlick_ggx(n.dot(l).max(0.0), roughness) }
-    fn fresnel_schlick(cos_theta: f32, f0: &Vec3) -> Vec3 { f0.add(&Vec3::ones().sub(f0).mul((1.0 - cos_theta).powi(5))) }
+    fn geometry_smith(n: &Vec3f, v: &Vec3f, l: &Vec3f, roughness: f32) -> f32 { geometry_schlick_ggx(n.dot(v).max(0.0), roughness) * geometry_schlick_ggx(n.dot(l).max(0.0), roughness) }
+    fn fresnel_schlick(cos_theta: f32, f0: &Vec3f) -> Vec3f { f0.add(&Vec3f::ones().sub(f0).mul((1.0 - cos_theta).powi(5))) }
 
     // Camera
-    pub struct Camera { pub origin: Vec3, lower_left: Vec3, horizontal: Vec3, vertical: Vec3, u: Vec3, v: Vec3, lens_radius: f32, time0: f32, time1: f32 }
+    pub struct Camera { pub origin: Vec3f, lower_left: Vec3f, horizontal: Vec3f, vertical: Vec3f, u: Vec3f, v: Vec3f, lens_radius: f32, time0: f32, time1: f32 }
     impl Camera {
-        pub fn new(lookfrom: Vec3, lookat: Vec3, vup: Vec3, vfov: f32, aspect: f32, aperture: f32, focus_dist: f32) -> Self {
+        pub fn new(lookfrom: Vec3f, lookat: Vec3f, vup: Vec3f, vfov: f32, aspect: f32, aperture: f32, focus_dist: f32) -> Self {
             let theta = vfov * std::f32::consts::PI / 180.0;
             let h = (theta / 2.0).tan();
             let viewport_height = 2.0 * h;
@@ -5273,30 +5566,31 @@ pub mod neural_rendering {
             let lower_left = lookfrom.sub(&horizontal.mul(0.5)).sub(&vertical.mul(0.5)).sub(&w.mul(focus_dist));
             Self { origin: lookfrom, lower_left, horizontal, vertical, u, v, lens_radius: aperture / 2.0, time0: 0.0, time1: 1.0 }
         }
-        pub fn get_ray(&self, s: f32, t: f32, rng: &mut impl FnMut() -> f32) -> Ray {
+        pub fn get_ray(&self, s: f32, t: f32, rng: fn() -> f32) -> Ray {
             let rd = random_in_unit_disk(rng).mul(self.lens_radius);
             let offset = self.u.mul(rd.x).add(&self.v.mul(rd.y));
             Ray::new(self.origin.add(&offset), self.lower_left.add(&self.horizontal.mul(s)).add(&self.vertical.mul(t)).sub(&self.origin).sub(&offset))
         }
     }
-    fn random_in_unit_disk(rng: &mut impl FnMut() -> f32) -> Vec3 { loop { let p = Vec3::new(rng() * 2.0 - 1.0, rng() * 2.0 - 1.0, 0.0); if p.dot(&p) < 1.0 { return p; } } }
+    fn random_in_unit_disk(rng: fn() -> f32) -> Vec3f { loop { let p = Vec3f::new(rng() * 2.0 - 1.0, rng() * 2.0 - 1.0, 0.0); if p.dot(&p) < 1.0 { return p; } } }
 
     // Path Tracer
     pub struct PathTracer { pub max_depth: usize, pub russian_roulette_depth: usize, pub clamp_value: f32 }
     impl PathTracer {
         pub fn new(max_depth: usize) -> Self { Self { max_depth, russian_roulette_depth: 5, clamp_value: 100.0 } }
-        pub fn trace(&self, ray: &Ray, primitives: &[Box<dyn Hittable>], bvh: &BVHNode, materials: &[Material], rng: &mut impl FnMut() -> f32, depth: usize) -> Vec3 {
-            if depth >= self.max_depth { return Vec3::zero(); }
-            if depth >= self.russian_roulette_depth { let survival = 0.8; if rng() > survival { return Vec3::zero(); } }
+        pub fn trace(&self, ray: &Ray, primitives: &[Box<dyn Hittable>], bvh: &BVHNode, materials: &[Material], rng: fn() -> f32, depth: usize) -> Vec3f {
+            if depth >= self.max_depth { return Vec3f::zero(); }
+            if depth >= self.russian_roulette_depth { let survival = 0.8; if rng() > survival { return Vec3f::zero(); } }
             if let Some(hit) = bvh.hit(ray, primitives, 0.001, f32::MAX) {
                 let mat = &materials[hit.material_id];
                 let emitted = mat.emitted();
                 if let Some((attenuation, scattered)) = mat.scatter(ray, &hit, rng) {
+                    let att: Vec3f = attenuation;
                     let incoming = self.trace(&scattered, primitives, bvh, materials, rng, depth + 1);
-                    let result = emitted.add(&attenuation.hadamard(&incoming));
-                    Vec3::new(result.x.min(self.clamp_value), result.y.min(self.clamp_value), result.z.min(self.clamp_value))
+                    let result = emitted.add(&att.hadamard(&incoming));
+                    Vec3f::new(result.x.min(self.clamp_value), result.y.min(self.clamp_value), result.z.min(self.clamp_value))
                 } else { emitted }
-            } else { let t = 0.5 * (ray.direction.y + 1.0); Vec3::new(1.0, 1.0, 1.0).mul(1.0 - t).add(&Vec3::new(0.5, 0.7, 1.0).mul(t)) }
+            } else { let t = 0.5 * (ray.direction.y + 1.0); Vec3f::new(1.0, 1.0, 1.0).mul(1.0 - t).add(&Vec3f::new(0.5, 0.7, 1.0).mul(t)) }
         }
     }
 
@@ -5339,7 +5633,7 @@ pub mod neural_rendering {
             biases.push(vec![0.0; 3]);
             Self { pos_encoding: pos_enc, dir_encoding: dir_enc, hidden_dim, num_layers, weights, biases }
         }
-        pub fn forward(&self, pos: &Vec3, dir: &Vec3) -> (Vec3, f32) {
+        pub fn forward(&self, pos: &Vec3f, dir: &Vec3f) -> (Vec3f, f32) {
             let pos_enc = self.pos_encoding.encode(&[pos.x, pos.y, pos.z]);
             let dir_enc = self.dir_encoding.encode(&[dir.x, dir.y, dir.z]);
             let mut h = pos_enc.clone();
@@ -5354,11 +5648,19 @@ pub mod neural_rendering {
             h2 = self.linear(&h2, self.num_layers);
             h2 = h2.iter().map(|&x| x.max(0.0)).collect();
             h2 = self.linear(&h2, self.num_layers + 1);
-            let rgb = Vec3::new(sigmoid(h2[0]), sigmoid(h2[1]), sigmoid(h2[2]));
+            let rgb = Vec3f::new(sigmoid(h2[0]), sigmoid(h2[1]), sigmoid(h2[2]));
             (rgb, sigma)
         }
         fn linear(&self, x: &[f32], layer: usize) -> Vec<f32> {
-            self.weights[layer].iter().zip(&self.biases[layer]).map(|(w, &b)| w.iter().zip(x).map(|(&wi, &xi)| wi * xi).sum::<f32>() + b).collect()
+            let mut out: Vec<f32> = Vec::with_capacity(self.weights[layer].len());
+            for o in 0..self.weights[layer].len() {
+                let w = &self.weights[layer][o];
+                let mut acc = self.biases[layer][o];
+                let n = w.len().min(x.len());
+                for j in 0..n { acc += w[j] * x[j]; }
+                out.push(acc);
+            }
+            out
         }
     }
 
@@ -5369,9 +5671,9 @@ pub mod neural_rendering {
         pub fn new(near: f32, far: f32, n_samples: usize) -> Self {
             Self { mlp: NeRFMLP::new(10, 4, 256, 8), near, far, n_samples, n_importance: 64, use_hierarchical: true }
         }
-        pub fn render_ray(&self, ray: &Ray, rng: &mut impl FnMut() -> f32) -> Vec3 {
+        pub fn render_ray(&self, ray: &Ray, rng: fn() -> f32) -> Vec3f {
             let t_vals: Vec<f32> = (0..self.n_samples).map(|i| self.near + (self.far - self.near) * (i as f32 + rng()) / self.n_samples as f32).collect();
-            let mut rgb_acc = Vec3::zero();
+            let mut rgb_acc = Vec3f::zero();
             let mut transmittance = 1.0;
             for i in 0..t_vals.len() - 1 {
                 let t = t_vals[i];
@@ -5401,11 +5703,11 @@ pub mod neural_rendering {
             let h = ((x as u32).wrapping_mul(primes[0])) ^ ((y as u32).wrapping_mul(primes[1])) ^ ((z as u32).wrapping_mul(primes[2]));
             (h as usize) & ((1 << self.log2_hashmap_size) - 1)
         }
-        pub fn encode(&self, pos: &Vec3) -> Vec<f32> {
+        pub fn encode(&self, pos: &Vec3f) -> Vec<f32> {
             let mut result = Vec::with_capacity(self.output_dim());
             for level in 0..self.n_levels {
                 let resolution = (self.base_resolution as f32 * self.per_level_scale.powi(level as i32)) as usize;
-                let scaled = Vec3::new(pos.x * resolution as f32, pos.y * resolution as f32, pos.z * resolution as f32);
+                let scaled = Vec3f::new(pos.x * resolution as f32, pos.y * resolution as f32, pos.z * resolution as f32);
                 let x0 = scaled.x.floor() as i32; let y0 = scaled.y.floor() as i32; let z0 = scaled.z.floor() as i32;
                 let fx = scaled.x - x0 as f32; let fy = scaled.y - y0 as f32; let fz = scaled.z - z0 as f32;
                 for f in 0..self.n_features_per_level {
@@ -5424,10 +5726,10 @@ pub mod neural_rendering {
 
     // 3D Gaussian Splatting
     #[derive(Clone)]
-    pub struct Gaussian3D { pub mean: Vec3, pub covariance: [[f32; 3]; 3], pub opacity: f32, pub sh_coeffs: Vec<Vec3>, pub scale: Vec3, pub rotation: [f32; 4] }
+    pub struct Gaussian3D { pub mean: Vec3f, pub covariance: [[f32; 3]; 3], pub opacity: f32, pub sh_coeffs: Vec<Vec3f>, pub scale: Vec3f, pub rotation: [f32; 4] }
     impl Gaussian3D {
-        pub fn new(mean: Vec3) -> Self {
-            Self { mean, covariance: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], opacity: 1.0, sh_coeffs: vec![Vec3::new(0.5, 0.5, 0.5)], scale: Vec3::ones(), rotation: [1.0, 0.0, 0.0, 0.0] }
+        pub fn new(mean: Vec3f) -> Self {
+            Self { mean, covariance: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], opacity: 1.0, sh_coeffs: vec![Vec3f::new(0.5, 0.5, 0.5)], scale: Vec3f::ones(), rotation: [1.0, 0.0, 0.0, 0.0] }
         }
         pub fn compute_covariance(&mut self) {
             let (qw, qx, qy, qz) = (self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]);
@@ -5435,8 +5737,8 @@ pub mod neural_rendering {
             let s = [[self.scale.x * self.scale.x, 0.0, 0.0], [0.0, self.scale.y * self.scale.y, 0.0], [0.0, 0.0, self.scale.z * self.scale.z]];
             for i in 0..3 { for j in 0..3 { self.covariance[i][j] = 0.0; for k in 0..3 { for l in 0..3 { self.covariance[i][j] += r[i][k] * s[k][l] * r[j][l]; } } } }
         }
-        pub fn evaluate_sh(&self, dir: &Vec3) -> Vec3 {
-            if self.sh_coeffs.is_empty() { return Vec3::new(0.5, 0.5, 0.5); }
+        pub fn evaluate_sh(&self, dir: &Vec3f) -> Vec3f {
+            if self.sh_coeffs.is_empty() { return Vec3f::new(0.5, 0.5, 0.5); }
             let c0 = 0.28209479177387814;
             let mut color = self.sh_coeffs[0].mul(c0);
             if self.sh_coeffs.len() > 1 {
@@ -5445,8 +5747,21 @@ pub mod neural_rendering {
                 if self.sh_coeffs.len() > 2 { color = color.add(&self.sh_coeffs[2].mul(c1 * dir.z)); }
                 if self.sh_coeffs.len() > 3 { color = color.add(&self.sh_coeffs[3].mul(c1 * dir.x)); }
             }
-            Vec3::new(color.x.max(0.0), color.y.max(0.0), color.z.max(0.0))
+            Vec3f::new(color.x.max(0.0), color.y.max(0.0), color.z.max(0.0))
         }
+    }
+
+    #[derive(Clone)]
+    pub struct ProjectedGaussian {
+        pub idx: usize,
+        pub ndc_x: f32,
+        pub ndc_y: f32,
+        pub depth: f32,
+        pub cov00: f32,
+        pub cov01: f32,
+        pub cov10: f32,
+        pub cov11: f32,
+        pub color: Vec3f,
     }
 
     pub struct GaussianSplatRenderer { pub gaussians: Vec<Gaussian3D>, pub tile_size: usize, pub sort_every_n_frames: usize }
@@ -5463,31 +5778,41 @@ pub mod neural_rendering {
             let cov2d = [[j[0][0] * j[0][0] * g.covariance[0][0], j[0][0] * j[1][1] * g.covariance[0][1]], [j[0][0] * j[1][1] * g.covariance[1][0], j[1][1] * j[1][1] * g.covariance[1][1]]];
             Some((ndc_x, ndc_y, -view_pos[2], cov2d))
         }
-        pub fn render(&self, width: usize, height: usize, view_matrix: &[[f32; 4]; 4], proj_matrix: &[[f32; 4]; 4], camera_pos: &Vec3) -> Vec<Vec3> {
-            let mut framebuffer = vec![Vec3::zero(); width * height];
-            let mut projected: Vec<(usize, f32, f32, f32, [[f32; 2]; 2], Vec3)> = Vec::new();
+        pub fn render(&self, width: usize, height: usize, view_matrix: &[[f32; 4]; 4], proj_matrix: &[[f32; 4]; 4], camera_pos: &Vec3f) -> Vec<Vec3f> {
+            let mut framebuffer = vec![Vec3f::zero(); width * height];
+            let mut projected: Vec<ProjectedGaussian> = Vec::new();
             for (i, g) in self.gaussians.iter().enumerate() {
                 if let Some((x, y, depth, cov2d)) = self.project_gaussian(g, view_matrix, proj_matrix) {
                     let dir = camera_pos.sub(&g.mean).normalize();
                     let color = g.evaluate_sh(&dir);
-                    projected.push((i, x, y, depth, cov2d, color));
+                    projected.push(ProjectedGaussian {
+                        idx: i,
+                        ndc_x: x,
+                        ndc_y: y,
+                        depth,
+                        cov00: cov2d[0][0],
+                        cov01: cov2d[0][1],
+                        cov10: cov2d[1][0],
+                        cov11: cov2d[1][1],
+                        color,
+                    });
                 }
             }
-            projected.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
-            for (idx, ndc_x, ndc_y, _, cov2d, color) in projected {
-                let px = ((ndc_x + 1.0) * 0.5 * width as f32) as i32;
-                let py = ((1.0 - ndc_y) * 0.5 * height as f32) as i32;
-                let radius = ((cov2d[0][0] + cov2d[1][1]).sqrt() * width as f32 * 3.0) as i32;
-                let opacity = self.gaussians[idx].opacity;
+            projected.sort_by(|a, b| b.depth.partial_cmp(&a.depth).unwrap_or(std::cmp::Ordering::Equal));
+            for pg in projected {
+                let px = ((pg.ndc_x + 1.0) * 0.5 * width as f32) as i32;
+                let py = ((1.0 - pg.ndc_y) * 0.5 * height as f32) as i32;
+                let radius = ((pg.cov00 + pg.cov11).sqrt() * width as f32 * 3.0) as i32;
+                let opacity = self.gaussians[pg.idx].opacity;
                 for dy in -radius..=radius { for dx in -radius..=radius {
                     let x = px + dx; let y = py + dy;
                     if x >= 0 && x < width as i32 && y >= 0 && y < height as i32 {
                         let fx = dx as f32 / (width as f32 * 0.5); let fy = dy as f32 / (height as f32 * 0.5);
-                        let power = -0.5 * (fx * fx * cov2d[0][0] + 2.0 * fx * fy * cov2d[0][1] + fy * fy * cov2d[1][1]);
+                        let power = -0.5 * (fx * fx * pg.cov00 + 2.0 * fx * fy * pg.cov01 + fy * fy * pg.cov11);
                         if power > -4.0 {
                             let alpha = opacity * power.exp();
                             let pixel_idx = y as usize * width + x as usize;
-                            framebuffer[pixel_idx] = framebuffer[pixel_idx].add(&color.mul(alpha));
+                            framebuffer[pixel_idx] = framebuffer[pixel_idx].add(&pg.color.mul(alpha));
                         }
                     }
                 }}
@@ -5497,15 +5822,15 @@ pub mod neural_rendering {
     }
 
     // Deferred Neural Shading
-    pub struct GBuffer { pub position: Vec<Vec3>, pub normal: Vec<Vec3>, pub albedo: Vec<Vec3>, pub metallic_roughness: Vec<(f32, f32)>, pub depth: Vec<f32>, pub width: usize, pub height: usize }
+    pub struct GBuffer { pub position: Vec<Vec3f>, pub normal: Vec<Vec3f>, pub albedo: Vec<Vec3f>, pub metallic_roughness: Vec<(f32, f32)>, pub depth: Vec<f32>, pub width: usize, pub height: usize }
     impl GBuffer {
         pub fn new(width: usize, height: usize) -> Self {
             let size = width * height;
-            Self { position: vec![Vec3::zero(); size], normal: vec![Vec3::zero(); size], albedo: vec![Vec3::zero(); size], metallic_roughness: vec![(0.0, 1.0); size], depth: vec![f32::MAX; size], width, height }
+            Self { position: vec![Vec3f::zero(); size], normal: vec![Vec3f::zero(); size], albedo: vec![Vec3f::zero(); size], metallic_roughness: vec![(0.0, 1.0); size], depth: vec![f32::MAX; size], width, height }
         }
         pub fn clear(&mut self) {
             for i in 0..self.position.len() {
-                self.position[i] = Vec3::zero(); self.normal[i] = Vec3::zero(); self.albedo[i] = Vec3::zero();
+                self.position[i] = Vec3f::zero(); self.normal[i] = Vec3f::zero(); self.albedo[i] = Vec3f::zero();
                 self.metallic_roughness[i] = (0.0, 1.0); self.depth[i] = f32::MAX;
             }
         }
@@ -5514,16 +5839,16 @@ pub mod neural_rendering {
     pub struct DeferredNeuralShader { pub ambient_net: Vec<Vec<f32>>, pub specular_net: Vec<Vec<f32>>, pub use_ssao: bool, pub ssao_radius: f32, pub ssao_samples: usize }
     impl DeferredNeuralShader {
         pub fn new() -> Self { Self { ambient_net: Vec::new(), specular_net: Vec::new(), use_ssao: true, ssao_radius: 0.5, ssao_samples: 16 } }
-        pub fn shade(&self, gbuffer: &GBuffer, lights: &[PointLight], camera_pos: &Vec3, rng: &mut impl FnMut() -> f32) -> Vec<Vec3> {
-            let mut output = vec![Vec3::zero(); gbuffer.width * gbuffer.height];
+        pub fn shade(&self, gbuffer: &GBuffer, lights: &[PointLight], camera_pos: &Vec3f, rng: fn() -> f32) -> Vec<Vec3f> {
+            let mut output = vec![Vec3f::zero(); gbuffer.width * gbuffer.height];
             for y in 0..gbuffer.height { for x in 0..gbuffer.width {
                 let idx = y * gbuffer.width + x;
-                if gbuffer.depth[idx] >= f32::MAX - 1.0 { output[idx] = Vec3::new(0.1, 0.1, 0.15); continue; }
+                if gbuffer.depth[idx] >= f32::MAX - 1.0 { output[idx] = Vec3f::new(0.1, 0.1, 0.15); continue; }
                 let pos = &gbuffer.position[idx]; let normal = &gbuffer.normal[idx]; let albedo = &gbuffer.albedo[idx];
                 let (metallic, roughness) = gbuffer.metallic_roughness[idx];
                 let v = camera_pos.sub(pos).normalize();
-                let f0 = Vec3::new(0.04, 0.04, 0.04).lerp(albedo, metallic);
-                let mut lo = Vec3::zero();
+                let f0 = Vec3f::new(0.04, 0.04, 0.04).lerp(albedo, metallic);
+                let mut lo = Vec3f::zero();
                 for light in lights {
                     let l = light.position.sub(pos);
                     let distance = l.length();
@@ -5534,7 +5859,7 @@ pub mod neural_rendering {
                     let ndf = distribution_ggx(normal, &h, roughness);
                     let g = geometry_smith(normal, &v, &l, roughness);
                     let f = fresnel_schlick(h.dot(&v).max(0.0), &f0);
-                    let ks = f.clone(); let kd = Vec3::ones().sub(&ks).mul(1.0 - metallic);
+                    let ks = f.clone(); let kd = Vec3f::ones().sub(&ks).mul(1.0 - metallic);
                     let diffuse = kd.hadamard(albedo).mul(1.0 / std::f32::consts::PI);
                     let denom = 4.0 * normal.dot(&v).max(0.0) * normal.dot(&l).max(0.0) + 0.0001;
                     let specular = ks.mul(ndf * g / denom);
@@ -5547,7 +5872,7 @@ pub mod neural_rendering {
             }}
             output
         }
-        fn compute_ssao(&self, gbuffer: &GBuffer, x: usize, y: usize, rng: &mut impl FnMut() -> f32) -> f32 {
+        fn compute_ssao(&self, gbuffer: &GBuffer, x: usize, y: usize, rng: fn() -> f32) -> f32 {
             let idx = y * gbuffer.width + x;
             let pos = &gbuffer.position[idx]; let normal = &gbuffer.normal[idx];
             let mut occlusion = 0.0;
@@ -5566,8 +5891,8 @@ pub mod neural_rendering {
         }
     }
 
-    pub struct PointLight { pub position: Vec3, pub color: Vec3, pub intensity: f32 }
-    impl PointLight { pub fn new(position: Vec3, color: Vec3, intensity: f32) -> Self { Self { position, color, intensity } } }
+    pub struct PointLight { pub position: Vec3f, pub color: Vec3f, pub intensity: f32 }
+    impl PointLight { pub fn new(position: Vec3f, color: Vec3f, intensity: f32) -> Self { Self { position, color, intensity } } }
 
     // Neural Texture Synthesis
     pub struct NeuralTexture { pub resolution: usize, pub channels: usize, pub data: Vec<f32>, pub feature_dim: usize }
@@ -5599,21 +5924,32 @@ pub mod neural_rendering {
         pub fn new(feature_dim: usize, hidden_dim: usize) -> Self {
             Self { weights: vec![vec![vec![0.0; feature_dim]; hidden_dim], vec![vec![0.0; hidden_dim]; hidden_dim], vec![vec![0.0; hidden_dim]; 3]], biases: vec![vec![0.0; hidden_dim], vec![0.0; hidden_dim], vec![0.0; 3]] }
         }
-        pub fn decode(&self, features: &[f32]) -> Vec3 {
-            let mut h: Vec<f32> = self.weights[0].iter().zip(&self.biases[0]).map(|(w, &b)| w.iter().zip(features).map(|(&wi, &fi)| wi * fi).sum::<f32>() + b).collect();
+        fn linear_layer(&self, layer: usize, x: &[f32]) -> Vec<f32> {
+            let mut out: Vec<f32> = Vec::with_capacity(self.weights[layer].len());
+            for o in 0..self.weights[layer].len() {
+                let w = &self.weights[layer][o];
+                let mut acc = self.biases[layer][o];
+                let n = w.len().min(x.len());
+                for j in 0..n { acc += w[j] * x[j]; }
+                out.push(acc);
+            }
+            out
+        }
+        pub fn decode(&self, features: &[f32]) -> Vec3f {
+            let mut h = self.linear_layer(0, features);
             h = h.iter().map(|&x| x.max(0.0)).collect();
-            h = self.weights[1].iter().zip(&self.biases[1]).map(|(w, &b)| w.iter().zip(&h).map(|(&wi, &hi)| wi * hi).sum::<f32>() + b).collect();
+            h = self.linear_layer(1, &h);
             h = h.iter().map(|&x| x.max(0.0)).collect();
-            let out: Vec<f32> = self.weights[2].iter().zip(&self.biases[2]).map(|(w, &b)| w.iter().zip(&h).map(|(&wi, &hi)| wi * hi).sum::<f32>() + b).collect();
-            Vec3::new(sigmoid(out[0]), sigmoid(out[1]), sigmoid(out[2]))
+            let out = self.linear_layer(2, &h);
+            Vec3f::new(sigmoid(out[0]), sigmoid(out[1]), sigmoid(out[2]))
         }
     }
 
     // Volume Rendering
-    pub struct VolumeData { pub data: Vec<f32>, pub dims: (usize, usize, usize), pub spacing: Vec3 }
+    pub struct VolumeData { pub data: Vec<f32>, pub dims: (usize, usize, usize), pub spacing: Vec3f }
     impl VolumeData {
-        pub fn new(dims: (usize, usize, usize)) -> Self { Self { data: vec![0.0; dims.0 * dims.1 * dims.2], dims, spacing: Vec3::ones() } }
-        pub fn sample(&self, pos: &Vec3) -> f32 {
+        pub fn new(dims: (usize, usize, usize)) -> Self { Self { data: vec![0.0; dims.0 * dims.1 * dims.2], dims, spacing: Vec3f::ones() } }
+        pub fn sample(&self, pos: &Vec3f) -> f32 {
             let x = (pos.x / self.spacing.x).clamp(0.0, (self.dims.0 - 1) as f32);
             let y = (pos.y / self.spacing.y).clamp(0.0, (self.dims.1 - 1) as f32);
             let z = (pos.z / self.spacing.z).clamp(0.0, (self.dims.2 - 1) as f32);
@@ -5630,19 +5966,19 @@ pub mod neural_rendering {
             let c0 = c00 * (1.0 - fy) + c10 * fy; let c1 = c01 * (1.0 - fy) + c11 * fy;
             c0 * (1.0 - fz) + c1 * fz
         }
-        pub fn gradient(&self, pos: &Vec3) -> Vec3 {
+        pub fn gradient(&self, pos: &Vec3f) -> Vec3f {
             let h = 0.5;
-            let dx = self.sample(&Vec3::new(pos.x + h, pos.y, pos.z)) - self.sample(&Vec3::new(pos.x - h, pos.y, pos.z));
-            let dy = self.sample(&Vec3::new(pos.x, pos.y + h, pos.z)) - self.sample(&Vec3::new(pos.x, pos.y - h, pos.z));
-            let dz = self.sample(&Vec3::new(pos.x, pos.y, pos.z + h)) - self.sample(&Vec3::new(pos.x, pos.y, pos.z - h));
-            Vec3::new(dx, dy, dz).mul(1.0 / (2.0 * h))
+            let dx = self.sample(&Vec3f::new(pos.x + h, pos.y, pos.z)) - self.sample(&Vec3f::new(pos.x - h, pos.y, pos.z));
+            let dy = self.sample(&Vec3f::new(pos.x, pos.y + h, pos.z)) - self.sample(&Vec3f::new(pos.x, pos.y - h, pos.z));
+            let dz = self.sample(&Vec3f::new(pos.x, pos.y, pos.z + h)) - self.sample(&Vec3f::new(pos.x, pos.y, pos.z - h));
+            Vec3f::new(dx, dy, dz).mul(1.0 / (2.0 * h))
         }
     }
 
-    pub struct TransferFunction { pub colors: Vec<Vec3>, pub opacities: Vec<f32>, pub range: (f32, f32) }
+    pub struct TransferFunction { pub colors: Vec<Vec3f>, pub opacities: Vec<f32>, pub range: (f32, f32) }
     impl TransferFunction {
-        pub fn new() -> Self { Self { colors: vec![Vec3::zero(), Vec3::new(0.2, 0.3, 0.8), Vec3::new(0.9, 0.2, 0.1), Vec3::ones()], opacities: vec![0.0, 0.1, 0.5, 1.0], range: (0.0, 1.0) } }
-        pub fn evaluate(&self, value: f32) -> (Vec3, f32) {
+        pub fn new() -> Self { Self { colors: vec![Vec3f::zero(), Vec3f::new(0.2, 0.3, 0.8), Vec3f::new(0.9, 0.2, 0.1), Vec3f::ones()], opacities: vec![0.0, 0.1, 0.5, 1.0], range: (0.0, 1.0) } }
+        pub fn evaluate(&self, value: f32) -> (Vec3f, f32) {
             let t = ((value - self.range.0) / (self.range.1 - self.range.0)).clamp(0.0, 1.0);
             let idx = (t * (self.colors.len() - 1) as f32).min((self.colors.len() - 2) as f32);
             let i = idx.floor() as usize;
@@ -5656,8 +5992,8 @@ pub mod neural_rendering {
     pub struct VolumeRenderer { pub volume: VolumeData, pub transfer_fn: TransferFunction, pub step_size: f32, pub max_steps: usize, pub use_early_termination: bool }
     impl VolumeRenderer {
         pub fn new(volume: VolumeData) -> Self { Self { volume, transfer_fn: TransferFunction::new(), step_size: 0.5, max_steps: 500, use_early_termination: true } }
-        pub fn render_ray(&self, ray: &Ray) -> Vec3 {
-            let mut color = Vec3::zero();
+        pub fn render_ray(&self, ray: &Ray) -> Vec3f {
+            let mut color = Vec3f::zero();
             let mut alpha = 0.0;
             for i in 0..self.max_steps {
                 if self.use_early_termination && alpha > 0.99 { break; }
@@ -5676,9 +6012,9 @@ pub mod neural_rendering {
 
     // Scene Graph for Neural Rendering
     pub struct SceneNode { pub transform: Transform, pub children: Vec<SceneNode>, pub mesh_id: Option<usize>, pub light_id: Option<usize> }
-    pub struct Transform { pub position: Vec3, pub rotation: [f32; 4], pub scale: Vec3 }
+    pub struct Transform { pub position: Vec3f, pub rotation: [f32; 4], pub scale: Vec3f }
     impl Transform {
-        pub fn identity() -> Self { Self { position: Vec3::zero(), rotation: [1.0, 0.0, 0.0, 0.0], scale: Vec3::ones() } }
+        pub fn identity() -> Self { Self { position: Vec3f::zero(), rotation: [1.0, 0.0, 0.0, 0.0], scale: Vec3f::ones() } }
         pub fn to_matrix(&self) -> [[f32; 4]; 4] {
             let (qw, qx, qy, qz) = (self.rotation[0], self.rotation[1], self.rotation[2], self.rotation[3]);
             let (sx, sy, sz) = (self.scale.x, self.scale.y, self.scale.z);
@@ -5691,11 +6027,11 @@ pub mod neural_rendering {
     }
 
     // Image Processing Utilities
-    pub struct Image { pub data: Vec<Vec3>, pub width: usize, pub height: usize }
+    pub struct Image { pub data: Vec<Vec3f>, pub width: usize, pub height: usize }
     impl Image {
-        pub fn new(width: usize, height: usize) -> Self { Self { data: vec![Vec3::zero(); width * height], width, height } }
-        pub fn set_pixel(&mut self, x: usize, y: usize, color: Vec3) { if x < self.width && y < self.height { self.data[y * self.width + x] = color; } }
-        pub fn get_pixel(&self, x: usize, y: usize) -> Vec3 { if x < self.width && y < self.height { self.data[y * self.width + x].clone() } else { Vec3::zero() } }
+        pub fn new(width: usize, height: usize) -> Self { Self { data: vec![Vec3f::zero(); width * height], width, height } }
+        pub fn set_pixel(&mut self, x: usize, y: usize, color: Vec3f) { if x < self.width && y < self.height { self.data[y * self.width + x] = color; } }
+        pub fn get_pixel(&self, x: usize, y: usize) -> Vec3f { if x < self.width && y < self.height { self.data[y * self.width + x].clone() } else { Vec3f::zero() } }
         pub fn tonemap_aces(&mut self) {
             for pixel in &mut self.data {
                 let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
@@ -5706,11 +6042,11 @@ pub mod neural_rendering {
         }
         pub fn gamma_correct(&mut self, gamma: f32) { let inv_gamma = 1.0 / gamma; for pixel in &mut self.data { pixel.x = pixel.x.powf(inv_gamma); pixel.y = pixel.y.powf(inv_gamma); pixel.z = pixel.z.powf(inv_gamma); } }
         pub fn apply_bloom(&mut self, threshold: f32, radius: usize, intensity: f32) {
-            let mut bright: Vec<Vec3> = self.data.iter().map(|p| { let lum = 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z; if lum > threshold { p.clone() } else { Vec3::zero() } }).collect();
+            let mut bright: Vec<Vec3f> = self.data.iter().map(|p| { let lum = 0.2126 * p.x + 0.7152 * p.y + 0.0722 * p.z; if lum > threshold { p.clone() } else { Vec3f::zero() } }).collect();
             for _ in 0..radius {
-                let mut blurred = vec![Vec3::zero(); self.width * self.height];
+                let mut blurred = vec![Vec3f::zero(); self.width * self.height];
                 for y in 0..self.height { for x in 0..self.width {
-                    let mut sum = Vec3::zero(); let mut count = 0.0;
+                    let mut sum = Vec3f::zero(); let mut count = 0.0;
                     for dy in -1i32..=1 { for dx in -1i32..=1 {
                         let nx = (x as i32 + dx).clamp(0, self.width as i32 - 1) as usize;
                         let ny = (y as i32 + dy).clamp(0, self.height as i32 - 1) as usize;
@@ -5725,11 +6061,11 @@ pub mod neural_rendering {
     }
 
     // Mesh and Geometry
-    pub struct Mesh { pub vertices: Vec<Vec3>, pub normals: Vec<Vec3>, pub uvs: Vec<(f32, f32)>, pub indices: Vec<usize>, pub material_id: usize }
+    pub struct Mesh { pub vertices: Vec<Vec3f>, pub normals: Vec<Vec3f>, pub uvs: Vec<(f32, f32)>, pub indices: Vec<usize>, pub material_id: usize }
     impl Mesh {
         pub fn new() -> Self { Self { vertices: Vec::new(), normals: Vec::new(), uvs: Vec::new(), indices: Vec::new(), material_id: 0 } }
         pub fn compute_normals(&mut self) {
-            self.normals = vec![Vec3::zero(); self.vertices.len()];
+            self.normals = vec![Vec3f::zero(); self.vertices.len()];
             for i in (0..self.indices.len()).step_by(3) {
                 let (i0, i1, i2) = (self.indices[i], self.indices[i + 1], self.indices[i + 2]);
                 let e1 = self.vertices[i1].sub(&self.vertices[i0]);
@@ -5758,8 +6094,8 @@ pub mod neural_rendering {
                 let theta = i as f32 / segments as f32 * 2.0 * std::f32::consts::PI;
                 let phi = j as f32 / rings as f32 * std::f32::consts::PI;
                 let x = radius * phi.sin() * theta.cos(); let y = radius * phi.cos(); let z = radius * phi.sin() * theta.sin();
-                mesh.vertices.push(Vec3::new(x, y, z));
-                mesh.normals.push(Vec3::new(x, y, z).normalize());
+                mesh.vertices.push(Vec3f { x, y, z });
+                mesh.normals.push(Vec3f { x, y, z }.normalize());
                 mesh.uvs.push((i as f32 / segments as f32, j as f32 / rings as f32));
             }}
             for j in 0..rings { for i in 0..segments {
@@ -5776,7 +6112,7 @@ pub mod neural_rendering {
             let normals = [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]];
             for (fi, face) in faces.iter().enumerate() {
                 let base = mesh.vertices.len();
-                for &vi in face { mesh.vertices.push(Vec3::new(v[vi][0], v[vi][1], v[vi][2])); mesh.normals.push(Vec3::new(normals[fi][0], normals[fi][1], normals[fi][2])); }
+                for &vi in face { mesh.vertices.push(Vec3f { x: v[vi][0], y: v[vi][1], z: v[vi][2] }); mesh.normals.push(Vec3f { x: normals[fi][0], y: normals[fi][1], z: normals[fi][2] }); }
                 mesh.uvs.extend_from_slice(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
                 mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             }
@@ -5785,10 +6121,10 @@ pub mod neural_rendering {
     }
 
     // Environment Mapping
-    pub struct EnvironmentMap { pub data: Vec<Vec3>, pub width: usize, pub height: usize }
+    pub struct EnvironmentMap { pub data: Vec<Vec3f>, pub width: usize, pub height: usize }
     impl EnvironmentMap {
-        pub fn new(width: usize, height: usize) -> Self { Self { data: vec![Vec3::zero(); width * height], width, height } }
-        pub fn sample(&self, dir: &Vec3) -> Vec3 {
+        pub fn new(width: usize, height: usize) -> Self { Self { data: vec![Vec3f::zero(); width * height], width, height } }
+        pub fn sample(&self, dir: &Vec3f) -> Vec3f {
             let theta = dir.z.atan2(dir.x); let phi = dir.y.asin();
             let u = (theta / (2.0 * std::f32::consts::PI) + 0.5).clamp(0.0, 1.0);
             let v = (phi / std::f32::consts::PI + 0.5).clamp(0.0, 1.0);
@@ -5796,14 +6132,14 @@ pub mod neural_rendering {
             let y = ((v * (self.height - 1) as f32) as usize).min(self.height - 1);
             self.data[y * self.width + x].clone()
         }
-        pub fn generate_procedural_sky(&mut self, sun_dir: &Vec3, sun_intensity: f32) {
+        pub fn generate_procedural_sky(&mut self, sun_dir: &Vec3f, sun_intensity: f32) {
             for y in 0..self.height { for x in 0..self.width {
                 let u = x as f32 / (self.width - 1) as f32; let v = y as f32 / (self.height - 1) as f32;
                 let theta = (u - 0.5) * 2.0 * std::f32::consts::PI; let phi = (v - 0.5) * std::f32::consts::PI;
-                let dir = Vec3::new(phi.cos() * theta.cos(), phi.sin(), phi.cos() * theta.sin());
+                let dir = Vec3f::new(phi.cos() * theta.cos(), phi.sin(), phi.cos() * theta.sin());
                 let sun_dot = dir.dot(sun_dir).max(0.0);
-                let sun_color = Vec3::new(1.0, 0.9, 0.7).mul(sun_dot.powf(128.0) * sun_intensity);
-                let sky_color = Vec3::new(0.3, 0.5, 0.9).lerp(&Vec3::new(0.1, 0.2, 0.4), v);
+                let sun_color = Vec3f::new(1.0, 0.9, 0.7).mul(sun_dot.powf(128.0) * sun_intensity);
+                let sky_color = Vec3f::new(0.3, 0.5, 0.9).lerp(&Vec3f::new(0.1, 0.2, 0.4), v);
                 self.data[y * self.width + x] = sky_color.add(&sun_color);
             }}
         }
@@ -5813,11 +6149,11 @@ pub mod neural_rendering {
     pub struct SuperSampler { pub samples_per_pixel: usize, pub jitter: bool }
     impl SuperSampler {
         pub fn new(spp: usize) -> Self { Self { samples_per_pixel: spp, jitter: true } }
-        pub fn get_offsets(&self, rng: &mut impl FnMut() -> f32) -> Vec<(f32, f32)> {
+        pub fn get_offsets(&self, rng: fn() -> f32) -> Vec<(f32, f32)> {
             if self.jitter { (0..self.samples_per_pixel).map(|_| (rng() - 0.5, rng() - 0.5)).collect() }
             else {
                 let n = (self.samples_per_pixel as f32).sqrt().ceil() as usize;
-                let mut offsets = Vec::new();
+                let mut offsets: Vec<(f32, f32)> = Vec::new();
                 for j in 0..n { for i in 0..n { if offsets.len() < self.samples_per_pixel { offsets.push(((i as f32 + 0.5) / n as f32 - 0.5, (j as f32 + 0.5) / n as f32 - 0.5)); } } }
                 offsets
             }
@@ -5825,14 +6161,14 @@ pub mod neural_rendering {
     }
 
     // Temporal Anti-Aliasing
-    pub struct TemporalAA { pub blend_factor: f32, history_buffer: Option<Vec<Vec3>> }
+    pub struct TemporalAA { pub blend_factor: f32, history_buffer: Option<Vec<Vec3f>> }
     impl TemporalAA {
         pub fn new(blend_factor: f32) -> Self { Self { blend_factor, history_buffer: None } }
-        pub fn apply(&mut self, current: &[Vec3], width: usize, height: usize) -> Vec<Vec3> {
+        pub fn apply(&mut self, current: &[Vec3f], width: usize, height: usize) -> Vec<Vec3f> {
             match &self.history_buffer {
                 None => { self.history_buffer = Some(current.to_vec()); current.to_vec() }
                 Some(history) => {
-                    let result: Vec<Vec3> = current.iter().zip(history).map(|(c, h)| c.lerp(h, self.blend_factor)).collect();
+                    let result: Vec<Vec3f> = current.iter().zip(history).map(|(c, h)| c.lerp(h, self.blend_factor)).collect();
                     self.history_buffer = Some(result.clone());
                     result
                 }

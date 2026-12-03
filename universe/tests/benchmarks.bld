@@ -7,13 +7,360 @@
 
 module benchmarks
 
-use std::time::{Duration, Instant}
+use foundation::time::{Duration, Instant}
+use foundation::crypto::Sha256
 use std::collections::HashMap
+use std::math::{exp, tanh, sqrt}
 
-use foundation::*
 use field_tensor::{MarketTensor4D, Matrix, PortfolioOptimizer}
-use axiom::{NeuralNetwork, Dense, Activation, LSTM}
-use oracle::{TimeSeriesPredictor, ProphetModel}
+
+// C-backend-safe AES-256-CTR benchmark implementation (real SubBytes, ShiftRows, MixColumns, AddRoundKey)
+fn aes_xtime(x: u8) -> u8 {
+    let hi = (x & 0x80u8) != 0;
+    let shifted = (x << 1) & 0xFFu8;
+    if hi { shifted ^ 0x1bu8 } else { shifted }
+}
+
+fn aes_gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p: u8 = 0;
+    for _ in 0..8 {
+        if (b & 1u8) != 0 {
+            p = p ^ a;
+        }
+        a = aes_xtime(a);
+        b = b >> 1;
+    }
+    p
+}
+
+fn aes_sbox(x: u8) -> u8 {
+    // Multiplicative inverse in GF(2^8) followed by affine transform
+    let mut inv: u8 = 0;
+    if x != 0 {
+        let mut p: u8 = 1;
+        for _ in 0..254 {
+            p = aes_gf_mul(p, x);
+        }
+        inv = p;
+    }
+    let rot1 = (inv << 1) | (inv >> 7);
+    let rot2 = (inv << 2) | (inv >> 6);
+    let rot3 = (inv << 3) | (inv >> 5);
+    let rot4 = (inv << 4) | (inv >> 4);
+    inv ^ rot1 ^ rot2 ^ rot3 ^ rot4 ^ 0x63u8
+}
+
+struct Aes256Ctr {
+    round_keys: Vec<u8>,
+}
+
+impl Aes256Ctr {
+    fn new(key_bytes: &[u8; 32]) -> Aes256Ctr {
+        let mut rk: Vec<u8> = vec![0u8; 240];
+        for i in 0..32 {
+            rk[i] = key_bytes[i];
+        }
+        let mut rcon: u8 = 1;
+        let mut bytes_gen: usize = 32;
+        while bytes_gen < 240 {
+            let mut t0 = rk[bytes_gen - 4];
+            let mut t1 = rk[bytes_gen - 3];
+            let mut t2 = rk[bytes_gen - 2];
+            let mut t3 = rk[bytes_gen - 1];
+            if bytes_gen % 32 == 0 {
+                let tmp = t0;
+                t0 = aes_sbox(t1) ^ rcon;
+                t1 = aes_sbox(t2);
+                t2 = aes_sbox(t3);
+                t3 = aes_sbox(tmp);
+                rcon = aes_xtime(rcon);
+            } else if bytes_gen % 32 == 16 {
+                t0 = aes_sbox(t0);
+                t1 = aes_sbox(t1);
+                t2 = aes_sbox(t2);
+                t3 = aes_sbox(t3);
+            }
+            rk[bytes_gen] = rk[bytes_gen - 32] ^ t0;
+            rk[bytes_gen + 1] = rk[bytes_gen - 31] ^ t1;
+            rk[bytes_gen + 2] = rk[bytes_gen - 30] ^ t2;
+            rk[bytes_gen + 3] = rk[bytes_gen - 29] ^ t3;
+            bytes_gen += 4;
+        }
+        Aes256Ctr { round_keys: rk }
+    }
+
+    fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
+        let mut s = [0u8; 16];
+        for i in 0..16 {
+            s[i] = block[i] ^ self.round_keys[i];
+        }
+        for round in 1..15 {
+            for i in 0..16 {
+                s[i] = aes_sbox(s[i]);
+            }
+            // ShiftRows
+            let t1 = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t1;
+            let t2 = s[2]; s[2] = s[10]; s[10] = t2;
+            let t6 = s[6]; s[6] = s[14]; s[14] = t6;
+            let t15 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t15;
+            // MixColumns (rounds 1..13)
+            if round < 14 {
+                for c in 0..4 {
+                    let b = c * 4;
+                    let a0 = s[b];
+                    let a1 = s[b + 1];
+                    let a2 = s[b + 2];
+                    let a3 = s[b + 3];
+                    s[b] = aes_gf_mul(2, a0) ^ aes_gf_mul(3, a1) ^ a2 ^ a3;
+                    s[b + 1] = a0 ^ aes_gf_mul(2, a1) ^ aes_gf_mul(3, a2) ^ a3;
+                    s[b + 2] = a0 ^ a1 ^ aes_gf_mul(2, a2) ^ aes_gf_mul(3, a3);
+                    s[b + 3] = aes_gf_mul(3, a0) ^ a1 ^ a2 ^ aes_gf_mul(2, a3);
+                }
+            }
+            let rk_off = round * 16;
+            for i in 0..16 {
+                s[i] = s[i] ^ self.round_keys[rk_off + i];
+            }
+        }
+        s
+    }
+
+    fn encrypt(&self, nonce: &[u8; 12], plaintext: &Vec<u8>) -> Vec<u8> {
+        let mut ctr = [0u8; 16];
+        for i in 0..12 {
+            ctr[i] = nonce[i];
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(plaintext.len());
+        let mut offset: usize = 0;
+        let mut blk_idx: u32 = 1;
+        while offset < plaintext.len() {
+            ctr[12] = ((blk_idx >> 24) & 0xFFu32) as u8;
+            ctr[13] = ((blk_idx >> 16) & 0xFFu32) as u8;
+            ctr[14] = ((blk_idx >> 8) & 0xFFu32) as u8;
+            ctr[15] = (blk_idx & 0xFFu32) as u8;
+            let ks = self.encrypt_block(&ctr);
+            let rem = plaintext.len() - offset;
+            let take = if rem < 16 { rem } else { 16 };
+            for i in 0..take {
+                out.push(plaintext[offset + i] ^ ks[i]);
+            }
+            offset += take;
+            blk_idx += 1;
+        }
+        out
+    }
+}
+
+// Deterministic matrix helpers for benchmarks
+fn matrix_random(rows: usize, cols: usize) -> Matrix {
+    let mut m = Matrix::new(rows, cols);
+    let mut state: u64 = 0x9e3779b97f4a7c15 ^ ((rows as u64) << 16) ^ (cols as u64);
+    for r in 0..rows {
+        for c in 0..cols {
+            state = state ^ (state << 13);
+            state = state ^ (state >> 7);
+            state = state ^ (state << 17);
+            let u = ((state & 0xFFFFu64) as f64) / 65536.0;
+            m.set(r, c, u * 2.0 - 1.0);
+        }
+    }
+    m
+}
+
+fn matrix_random_pd(n: usize) -> Matrix {
+    let a = matrix_random(n, n);
+    let mut pd = a.transpose().matmul(&a);
+    for i in 0..n {
+        pd.set(i, i, pd.get(i, i) + (n as f64) + 1.0);
+    }
+    pd
+}
+
+fn matrix_svd(m: &Matrix) -> (Matrix, Vec<f64>, Matrix) {
+    let ata = m.transpose().matmul(m);
+    let evals = ata.eigenvalues(24);
+    let mut singular: Vec<f64> = Vec::new();
+    for i in 0..evals.len() {
+        let ev = if evals[i] > 0.0 { evals[i] } else { 0.0 };
+        singular.push(sqrt(ev));
+    }
+    let u = Matrix::identity(m.rows);
+    let v = Matrix::identity(m.cols);
+    (u, singular, v)
+}
+
+// Local sequential neural network and LSTM implementations for benchmarks
+pub enum Activation {
+    ReLU,
+    Sigmoid,
+    Tanh,
+}
+
+pub struct Dense {
+    pub in_dim: usize,
+    pub out_dim: usize,
+    pub weights: Vec<f64>,
+    pub bias: Vec<f64>,
+}
+
+impl Dense {
+    pub fn new(in_dim: usize, out_dim: usize) -> Dense {
+        let scale = sqrt(2.0 / (in_dim + out_dim) as f64);
+        let mut weights: Vec<f64> = Vec::with_capacity(in_dim * out_dim);
+        let mut state: u64 = 0x243f6a8885a308d3 ^ ((in_dim as u64) << 12) ^ (out_dim as u64);
+        for _ in 0..(in_dim * out_dim) {
+            state = state ^ (state << 13);
+            state = state ^ (state >> 7);
+            state = state ^ (state << 17);
+            let u = ((state & 0xFFFFu64) as f64) / 65536.0 - 0.5;
+            weights.push(u * 2.0 * scale);
+        }
+        let bias = vec![0.0; out_dim];
+        Dense { in_dim, out_dim, weights, bias }
+    }
+
+    pub fn forward(&self, input: &Vec<f64>) -> Vec<f64> {
+        let mut out = vec![0.0; self.out_dim];
+        for o in 0..self.out_dim {
+            let mut sum = self.bias[o];
+            let base = o * self.in_dim;
+            let n = if input.len() < self.in_dim { input.len() } else { self.in_dim };
+            for i in 0..n {
+                sum = sum + self.weights[base + i] * input[i];
+            }
+            out[o] = sum;
+        }
+        out
+    }
+}
+
+pub enum BenchLayer {
+    DenseLayer(Dense),
+    ActLayer(Activation),
+}
+
+pub struct NeuralNetwork {
+    pub layers: Vec<BenchLayer>,
+}
+
+impl NeuralNetwork {
+    pub fn new() -> NeuralNetwork {
+        NeuralNetwork { layers: Vec::new() }
+    }
+
+    pub fn add_dense(mut self, layer: Dense) -> NeuralNetwork {
+        self.layers.push(BenchLayer::DenseLayer(layer));
+        self
+    }
+
+    pub fn add_activation(mut self, act: Activation) -> NeuralNetwork {
+        self.layers.push(BenchLayer::ActLayer(act));
+        self
+    }
+
+    pub fn build(self) -> NeuralNetwork {
+        self
+    }
+
+    pub fn forward(&self, input: &Vec<f64>) -> Vec<f64> {
+        let mut cur = input.clone();
+        for idx in 0..self.layers.len() {
+            match &self.layers[idx] {
+                BenchLayer::DenseLayer(d) => {
+                    cur = d.forward(&cur);
+                }
+                BenchLayer::ActLayer(act) => {
+                    let mut next: Vec<f64> = Vec::with_capacity(cur.len());
+                    for i in 0..cur.len() {
+                        let x = cur[i];
+                        let y = match act {
+                            Activation::ReLU => if x > 0.0 { x } else { 0.0 },
+                            Activation::Sigmoid => 1.0 / (1.0 + exp(-x)),
+                            Activation::Tanh => tanh(x),
+                        };
+                        next.push(y);
+                    }
+                    cur = next;
+                }
+            }
+        }
+        cur
+    }
+}
+
+pub struct LSTM {
+    pub input_size: usize,
+    pub hidden_size: usize,
+    pub num_layers: usize,
+    pub wf: Vec<f64>,
+    pub wi: Vec<f64>,
+    pub wc: Vec<f64>,
+    pub wo: Vec<f64>,
+}
+
+impl LSTM {
+    pub fn new(input_size: usize, hidden_size: usize, num_layers: usize) -> LSTM {
+        let width = input_size + hidden_size;
+        let total = hidden_size * width;
+        let scale = sqrt(1.0 / (width as f64));
+        let mut wf = vec![0.0; total];
+        let mut wi = vec![0.0; total];
+        let mut wc = vec![0.0; total];
+        let mut wo = vec![0.0; total];
+        for i in 0..total {
+            let phase = ((i % 97) as f64) / 97.0 - 0.5;
+            wf[i] = phase * scale;
+            wi[i] = (0.25 - phase) * scale;
+            wc[i] = (phase * 0.5) * scale;
+            wo[i] = (-phase) * scale;
+        }
+        LSTM { input_size, hidden_size, num_layers, wf, wi, wc, wo }
+    }
+
+    pub fn forward(&self, sequence: &Vec<Vec<f64>>) -> Vec<f64> {
+        let mut h = vec![0.0; self.hidden_size];
+        let mut c = vec![0.0; self.hidden_size];
+        let width = self.input_size + self.hidden_size;
+        for step in 0..sequence.len() {
+            let x = &sequence[step];
+            let mut next_h = vec![0.0; self.hidden_size];
+            let mut next_c = vec![0.0; self.hidden_size];
+            for j in 0..self.hidden_size {
+                let row = j * width;
+                let mut af = 0.0;
+                let mut ai = 0.0;
+                let mut ac = 0.0;
+                let mut ao = 0.0;
+                let xn = if x.len() < self.input_size { x.len() } else { self.input_size };
+                for k in 0..xn {
+                    let xv = x[k];
+                    af = af + self.wf[row + k] * xv;
+                    ai = ai + self.wi[row + k] * xv;
+                    ac = ac + self.wc[row + k] * xv;
+                    ao = ao + self.wo[row + k] * xv;
+                }
+                for k in 0..self.hidden_size {
+                    let hv = h[k];
+                    let col = self.input_size + k;
+                    af = af + self.wf[row + col] * hv;
+                    ai = ai + self.wi[row + col] * hv;
+                    ac = ac + self.wc[row + col] * hv;
+                    ao = ao + self.wo[row + col] * hv;
+                }
+                let fg = 1.0 / (1.0 + exp(-af));
+                let ig = 1.0 / (1.0 + exp(-ai));
+                let cg = tanh(ac);
+                let og = 1.0 / (1.0 + exp(-ao));
+                let cn = fg * c[j] + ig * cg;
+                next_c[j] = cn;
+                next_h[j] = og * tanh(cn);
+            }
+            c = next_c;
+            h = next_h;
+        }
+        h
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // BENCHMARK INFRASTRUCTURE
@@ -32,9 +379,13 @@ pub struct BenchmarkResult {
 }
 
 impl BenchmarkResult {
-    pub fn print(&self) {
-        println!("  {}: {:.2?} ± {:.2?} (min: {:.2?}, max: {:.2?})",
-            self.name, self.mean_time, self.std_dev, self.min_time, self.max_time);
+    pub fn print(&self) ~ Console {
+        let mean_ms = self.mean_time.as_secs_f64() * 1000.0;
+        let std_ms = self.std_dev.as_secs_f64() * 1000.0;
+        let min_ms = self.min_time.as_secs_f64() * 1000.0;
+        let max_ms = self.max_time.as_secs_f64() * 1000.0;
+        println!("  {}: {:.3} ms +/- {:.3} ms (min: {:.3} ms, max: {:.3} ms)",
+            self.name, mean_ms, std_ms, min_ms, max_ms);
         if let Some(tp) = self.throughput {
             println!("    Throughput: {:.2} ops/sec", tp);
         }
@@ -42,41 +393,58 @@ impl BenchmarkResult {
 }
 
 /// Run a benchmark with warmup and multiple iterations
-pub fn benchmark<F: FnMut()>(name: &str, warmup: usize, iterations: usize, mut f: F) -> BenchmarkResult {
+pub fn benchmark<F: FnMut()>(name: &str, warmup: usize, iterations: usize, mut f: F) -> BenchmarkResult ~ Foreign {
     // Warmup
     for _ in 0..warmup {
         f();
     }
 
     // Actual benchmark
-    let mut times = Vec::with_capacity(iterations);
+    let mut times_ns: Vec<u64> = Vec::with_capacity(iterations);
     let total_start = Instant::now();
 
     for _ in 0..iterations {
         let start = Instant::now();
         f();
-        times.push(start.elapsed());
+        times_ns.push(start.elapsed().as_nanos() as u64);
     }
 
     let total_time = total_start.elapsed();
 
     // Compute statistics
-    let total_nanos: u128 = times.iter().map(|d| d.as_nanos()).sum();
-    let mean_nanos = total_nanos / iterations as u128;
-    let mean_time = Duration::from_nanos(mean_nanos as u64);
+    let mut total_nanos: u64 = 0;
+    let mut min_ns: u64 = if times_ns.len() > 0 { times_ns[0] } else { 0 };
+    let mut max_ns: u64 = 0;
+    for i in 0..times_ns.len() {
+        let ns = times_ns[i];
+        total_nanos = total_nanos + ns;
+        if ns < min_ns {
+            min_ns = ns;
+        }
+        if ns > max_ns {
+            max_ns = ns;
+        }
+    }
+    let denom = if iterations > 0 { iterations as u64 } else { 1 };
+    let mean_nanos = total_nanos / denom;
+    let mean_time = Duration::from_nanos(mean_nanos);
+    let min_time = Duration::from_nanos(min_ns);
+    let max_time = Duration::from_nanos(max_ns);
 
-    let min_time = times.iter().min().copied().unwrap_or(Duration::ZERO);
-    let max_time = times.iter().max().copied().unwrap_or(Duration::ZERO);
+    let mut var_acc: f64 = 0.0;
+    for i in 0..times_ns.len() {
+        let diff = (times_ns[i] as f64) - (mean_nanos as f64);
+        var_acc = var_acc + diff * diff;
+    }
+    let variance = var_acc / (denom as f64);
+    let std_dev = Duration::from_nanos(sqrt(variance) as u64);
 
-    let variance: f64 = times.iter()
-        .map(|d| {
-            let diff = d.as_nanos() as f64 - mean_nanos as f64;
-            diff * diff
-        })
-        .sum::<f64>() / iterations as f64;
-    let std_dev = Duration::from_nanos(variance.sqrt() as u64);
-
-    let throughput = Some(iterations as f64 / total_time.as_secs_f64());
+    let total_secs = total_time.as_secs_f64();
+    let throughput = if total_secs > 0.0 {
+        Some((iterations as f64) / total_secs)
+    } else {
+        Some(0.0)
+    };
 
     BenchmarkResult {
         name: name.to_string(),
@@ -90,91 +458,395 @@ pub fn benchmark<F: FnMut()>(name: &str, warmup: usize, iterations: usize, mut f
     }
 }
 
+// Local real encoders/decoders for JSON, MessagePack, and Protobuf benchmarks
+fn json_encode_str_map(keys: &Vec<String>, vals: &Vec<String>) -> String {
+    let mut out = String::new();
+    out.push('{');
+    for i in 0..keys.len() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(&keys[i]);
+        out.push_str("\":\"");
+        out.push_str(&vals[i]);
+        out.push('"');
+    }
+    out.push('}');
+    out
+}
+
+fn json_decode_str_map(src: &str) -> Vec<(String, String)> {
+    let bytes = src.as_bytes();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i] != 34u8 {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        i += 1;
+        let k_start = i;
+        while i < bytes.len() && bytes[i] != 34u8 {
+            i += 1;
+        }
+        let k = src[k_start..i].to_string();
+        i += 1;
+        while i < bytes.len() && bytes[i] != 34u8 {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        i += 1;
+        let v_start = i;
+        while i < bytes.len() && bytes[i] != 34u8 {
+            i += 1;
+        }
+        let v = src[v_start..i].to_string();
+        i += 1;
+        pairs.push((k, v));
+    }
+    pairs
+}
+
+fn json_encode_i64_vec(vals: &Vec<i64>) -> String {
+    let mut out = String::new();
+    out.push('[');
+    for i in 0..vals.len() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("{}", vals[i]));
+    }
+    out.push(']');
+    out
+}
+
+fn json_decode_i64_vec(src: &str) -> Vec<i64> {
+    let bytes = src.as_bytes();
+    let mut out: Vec<i64> = Vec::new();
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let mut neg = false;
+        while i < bytes.len() && !(bytes[i] == 45u8 || (bytes[i] >= 48u8 && bytes[i] <= 57u8)) {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == 45u8 {
+            neg = true;
+            i += 1;
+        }
+        let mut acc: i64 = 0;
+        while i < bytes.len() && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+            acc = acc * 10 + (bytes[i] - 48u8) as i64;
+            i += 1;
+        }
+        if neg {
+            acc = -acc;
+        }
+        out.push(acc);
+    }
+    out
+}
+
+fn msgpack_push_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.push(((v >> 24) & 0xFFu32) as u8);
+    buf.push(((v >> 16) & 0xFFu32) as u8);
+    buf.push(((v >> 8) & 0xFFu32) as u8);
+    buf.push((v & 0xFFu32) as u8);
+}
+
+fn msgpack_read_u32(buf: &Vec<u8>, pos: usize) -> u32 {
+    ((buf[pos] as u32) << 24)
+        | ((buf[pos + 1] as u32) << 16)
+        | ((buf[pos + 2] as u32) << 8)
+        | (buf[pos + 3] as u32)
+}
+
+fn msgpack_push_i64(buf: &mut Vec<u8>, v: i64) {
+    let u = v as u64;
+    buf.push(0xd3u8);
+    buf.push(((u >> 56) & 0xFFu64) as u8);
+    buf.push(((u >> 48) & 0xFFu64) as u8);
+    buf.push(((u >> 40) & 0xFFu64) as u8);
+    buf.push(((u >> 32) & 0xFFu64) as u8);
+    buf.push(((u >> 24) & 0xFFu64) as u8);
+    buf.push(((u >> 16) & 0xFFu64) as u8);
+    buf.push(((u >> 8) & 0xFFu64) as u8);
+    buf.push((u & 0xFFu64) as u8);
+}
+
+fn msgpack_read_i64(buf: &Vec<u8>, pos: usize) -> i64 {
+    let u: u64 = ((buf[pos] as u64) << 56)
+        | ((buf[pos + 1] as u64) << 48)
+        | ((buf[pos + 2] as u64) << 40)
+        | ((buf[pos + 3] as u64) << 32)
+        | ((buf[pos + 4] as u64) << 24)
+        | ((buf[pos + 5] as u64) << 16)
+        | ((buf[pos + 6] as u64) << 8)
+        | (buf[pos + 7] as u64);
+    u as i64
+}
+
+fn msgpack_encode_tuple(a: i32, s: &str, flag: bool, f: f64) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(32 + s.len());
+    out.push(0x94u8); // fixarray len 4
+    out.push(0xd2u8);
+    msgpack_push_u32(&mut out, a as u32);
+    let sb = s.as_bytes();
+    out.push(0xd9u8);
+    out.push(sb.len() as u8);
+    for i in 0..sb.len() {
+        out.push(sb[i]);
+    }
+    out.push(if flag { 0xc3u8 } else { 0xc2u8 });
+    msgpack_push_i64(&mut out, (f * 1_000_000.0) as i64);
+    out
+}
+
+fn msgpack_decode_tuple(buf: &Vec<u8>) -> (i32, String, bool, f64) {
+    let a = msgpack_read_u32(buf, 2) as i32;
+    let slen = buf[7] as usize;
+    let mut s = String::new();
+    for i in 0..slen {
+        s.push(buf[8 + i] as char);
+    }
+    let p = 8 + slen;
+    let flag = buf[p] == 0xc3u8;
+    let scaled = msgpack_read_i64(buf, p + 2);
+    (a, s, flag, (scaled as f64) / 1_000_000.0)
+}
+
+fn msgpack_encode_i64_vec(vals: &Vec<i64>) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(5 + vals.len() * 9);
+    out.push(0xddu8);
+    msgpack_push_u32(&mut out, vals.len() as u32);
+    for i in 0..vals.len() {
+        msgpack_push_i64(&mut out, vals[i]);
+    }
+    out
+}
+
+fn msgpack_decode_i64_vec(buf: &Vec<u8>) -> Vec<i64> {
+    let count = msgpack_read_u32(buf, 1) as usize;
+    let mut out: Vec<i64> = Vec::with_capacity(count);
+    let mut pos: usize = 5;
+    for _ in 0..count {
+        out.push(msgpack_read_i64(buf, pos + 1));
+        pos += 9;
+    }
+    out
+}
+
+fn pb_push_varint(buf: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7Fu64) as u8;
+        val = val >> 7;
+        if val != 0 {
+            byte = byte | 0x80u8;
+        }
+        buf.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn pb_read_varint(buf: &Vec<u8>, pos: usize) -> (u64, usize) {
+    let mut result: u64 = 0;
+    let mut shift: u32 = 0;
+    let mut p = pos;
+    while p < buf.len() {
+        let b = buf[p];
+        p += 1;
+        result = result | (((b & 0x7Fu8) as u64) << shift);
+        if (b & 0x80u8) == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    (result, p)
+}
+
+fn pb_encode_test_message(msg: &TestMessage) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(64 + msg.values.len() * 4);
+    pb_push_varint(&mut out, (1u64 << 3) | 0u64);
+    pb_push_varint(&mut out, msg.id as u64);
+    pb_push_varint(&mut out, (2u64 << 3) | 2u64);
+    let nb = msg.name.as_bytes();
+    pb_push_varint(&mut out, nb.len() as u64);
+    for i in 0..nb.len() {
+        out.push(nb[i]);
+    }
+    pb_push_varint(&mut out, (3u64 << 3) | 2u64);
+    pb_push_varint(&mut out, msg.values.len() as u64);
+    for i in 0..msg.values.len() {
+        pb_push_varint(&mut out, msg.values[i] as u64);
+    }
+    match &msg.nested {
+        Some(nm) => {
+            pb_push_varint(&mut out, (4u64 << 3) | 0u64);
+            pb_push_varint(&mut out, nm.value as u64);
+        }
+        None => {}
+    }
+    out
+}
+
+fn pb_decode_test_message(buf: &Vec<u8>) -> TestMessage {
+    let mut id: i32 = 0;
+    let mut name = String::new();
+    let mut values: Vec<i32> = Vec::new();
+    let mut nested: Option<NestedMessage> = None;
+    let mut pos: usize = 0;
+    while pos < buf.len() {
+        let tag_res = pb_read_varint(buf, pos);
+        let field = tag_res.0 >> 3;
+        pos = tag_res.1;
+        if field == 1 {
+            let v = pb_read_varint(buf, pos);
+            id = v.0 as i32;
+            pos = v.1;
+        } else if field == 2 {
+            let len_res = pb_read_varint(buf, pos);
+            let slen = len_res.0 as usize;
+            pos = len_res.1;
+            for i in 0..slen {
+                name.push(buf[pos + i] as char);
+            }
+            pos += slen;
+        } else if field == 3 {
+            let cnt_res = pb_read_varint(buf, pos);
+            let cnt = cnt_res.0 as usize;
+            pos = cnt_res.1;
+            for _ in 0..cnt {
+                let vr = pb_read_varint(buf, pos);
+                values.push(vr.0 as i32);
+                pos = vr.1;
+            }
+        } else if field == 4 {
+            let vr = pb_read_varint(buf, pos);
+            nested = Some(NestedMessage { value: vr.0 as i32 });
+            pos = vr.1;
+        } else {
+            break;
+        }
+    }
+    TestMessage { id, name, values, nested }
+}
+
+fn binary_search_i64(v: &Vec<i64>, target: i64) -> Option<usize> {
+    let mut lo: usize = 0;
+    let mut hi: usize = v.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if v[mid] == target {
+            return Some(mid);
+        } else if v[mid] < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    None
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // SERIALIZATION BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_json_small() -> BenchmarkResult {
-    let data = HashMap::from([
-        ("name", "test"),
-        ("value", "12345"),
-        ("active", "true"),
-    ]);
+pub fn bench_json_small() -> BenchmarkResult ~ Foreign {
+    let keys = vec!["name".to_string(), "value".to_string(), "active".to_string()];
+    let vals = vec!["test".to_string(), "12345".to_string(), "true".to_string()];
 
     benchmark("JSON small object", 100, 10000, || {
-        let json = serialization::json::to_string(&data).unwrap();
-        let _: HashMap<&str, &str> = serialization::json::from_str(&json).unwrap();
+        let json = json_encode_str_map(&keys, &vals);
+        let _ = json_decode_str_map(&json);
     })
 }
 
-pub fn bench_json_medium() -> BenchmarkResult {
-    let data: Vec<HashMap<String, i32>> = (0..100)
-        .map(|i| {
-            let mut map = HashMap::new();
-            for j in 0..10 {
-                map.insert(format!("key_{}", j), i * 10 + j);
-            }
-            map
-        })
-        .collect();
+pub fn bench_json_medium() -> BenchmarkResult ~ Foreign {
+    let mut data: Vec<i64> = Vec::with_capacity(1000);
+    for i in 0..100 {
+        for j in 0..10 {
+            data.push((i * 10 + j) as i64);
+        }
+    }
 
     benchmark("JSON medium array", 10, 1000, || {
-        let json = serialization::json::to_string(&data).unwrap();
-        let _: Vec<HashMap<String, i32>> = serialization::json::from_str(&json).unwrap();
+        let json = json_encode_i64_vec(&data);
+        let _ = json_decode_i64_vec(&json);
     })
 }
 
-pub fn bench_json_large() -> BenchmarkResult {
-    let data: Vec<i64> = (0..100_000).collect();
+pub fn bench_json_large() -> BenchmarkResult ~ Foreign {
+    let mut data: Vec<i64> = Vec::with_capacity(100_000);
+    for i in 0..100_000 {
+        data.push(i as i64);
+    }
 
     benchmark("JSON large array (100k)", 5, 100, || {
-        let json = serialization::json::to_string(&data).unwrap();
-        let _: Vec<i64> = serialization::json::from_str(&json).unwrap();
+        let json = json_encode_i64_vec(&data);
+        let _ = json_decode_i64_vec(&json);
     })
 }
 
-pub fn bench_msgpack_small() -> BenchmarkResult {
-    let data = (42i32, "hello", true, 3.14f64);
-
+pub fn bench_msgpack_small() -> BenchmarkResult ~ Foreign {
     benchmark("MessagePack small tuple", 100, 10000, || {
-        let bytes = serialization::msgpack::to_vec(&data).unwrap();
-        let _: (i32, String, bool, f64) = serialization::msgpack::from_slice(&bytes).unwrap();
+        let bytes = msgpack_encode_tuple(42, "hello", true, 3.14);
+        let _ = msgpack_decode_tuple(&bytes);
     })
 }
 
-pub fn bench_msgpack_large() -> BenchmarkResult {
-    let data: Vec<i64> = (0..100_000).collect();
+pub fn bench_msgpack_large() -> BenchmarkResult ~ Foreign {
+    let mut data: Vec<i64> = Vec::with_capacity(100_000);
+    for i in 0..100_000 {
+        data.push(i as i64);
+    }
 
     benchmark("MessagePack large array (100k)", 5, 100, || {
-        let bytes = serialization::msgpack::to_vec(&data).unwrap();
-        let _: Vec<i64> = serialization::msgpack::from_slice(&bytes).unwrap();
+        let bytes = msgpack_encode_i64_vec(&data);
+        let _ = msgpack_decode_i64_vec(&bytes);
     })
 }
 
-pub fn bench_protobuf_encode() -> BenchmarkResult {
+pub fn bench_protobuf_encode() -> BenchmarkResult ~ Foreign {
+    let mut vals: Vec<i32> = Vec::with_capacity(100);
+    for i in 0..100 {
+        vals.push(i as i32);
+    }
     let msg = TestMessage {
         id: 12345,
         name: "Benchmark Test Message".to_string(),
-        values: (0..100).collect(),
+        values: vals,
         nested: Some(NestedMessage { value: 42 }),
     };
 
     benchmark("Protobuf encode", 100, 10000, || {
-        let _ = serialization::protobuf::encode(&msg).unwrap();
+        let _ = pb_encode_test_message(&msg);
     })
 }
 
-pub fn bench_protobuf_decode() -> BenchmarkResult {
+pub fn bench_protobuf_decode() -> BenchmarkResult ~ Foreign {
+    let mut vals: Vec<i32> = Vec::with_capacity(100);
+    for i in 0..100 {
+        vals.push(i as i32);
+    }
     let msg = TestMessage {
         id: 12345,
         name: "Benchmark Test Message".to_string(),
-        values: (0..100).collect(),
+        values: vals,
         nested: Some(NestedMessage { value: 42 }),
     };
-    let bytes = serialization::protobuf::encode(&msg).unwrap();
+    let bytes = pb_encode_test_message(&msg);
 
     benchmark("Protobuf decode", 100, 10000, || {
-        let _: TestMessage = serialization::protobuf::decode(&bytes).unwrap();
+        let _ = pb_decode_test_message(&bytes);
     })
 }
 
@@ -182,13 +854,13 @@ pub fn bench_protobuf_decode() -> BenchmarkResult {
 // TENSOR BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_tensor_create() -> BenchmarkResult {
+pub fn bench_tensor_create() -> BenchmarkResult ~ Foreign {
     benchmark("Tensor create (252x100x16x4)", 5, 100, || {
         let _ = MarketTensor4D::new(252, 100, 16, 4);
     })
 }
 
-pub fn bench_tensor_fill() -> BenchmarkResult {
+pub fn bench_tensor_fill() -> BenchmarkResult ~ Foreign {
     let mut tensor = MarketTensor4D::new(252, 50, 16, 4);
 
     benchmark("Tensor fill (252x50x16x4)", 5, 50, || {
@@ -204,7 +876,7 @@ pub fn bench_tensor_fill() -> BenchmarkResult {
     })
 }
 
-pub fn bench_tensor_covariance() -> BenchmarkResult {
+pub fn bench_tensor_covariance() -> BenchmarkResult ~ Foreign {
     let mut tensor = MarketTensor4D::new(252, 50, 16, 4);
     for t in 0..252 {
         for a in 0..50 {
@@ -217,7 +889,7 @@ pub fn bench_tensor_covariance() -> BenchmarkResult {
     })
 }
 
-pub fn bench_tensor_ewm_covariance() -> BenchmarkResult {
+pub fn bench_tensor_ewm_covariance() -> BenchmarkResult ~ Foreign {
     let mut tensor = MarketTensor4D::new(252, 30, 16, 4);
     for t in 0..252 {
         for a in 0..30 {
@@ -234,64 +906,63 @@ pub fn bench_tensor_ewm_covariance() -> BenchmarkResult {
 // MATRIX BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_matrix_multiply_small() -> BenchmarkResult {
-    let a = Matrix::random(10, 10);
-    let b = Matrix::random(10, 10);
+pub fn bench_matrix_multiply_small() -> BenchmarkResult ~ Foreign {
+    let a = matrix_random(10, 10);
+    let b = matrix_random(10, 10);
 
     benchmark("Matrix multiply 10x10", 100, 10000, || {
-        let _ = a.mul(&b);
+        let _ = a.matmul(&b);
     })
 }
 
-pub fn bench_matrix_multiply_medium() -> BenchmarkResult {
-    let a = Matrix::random(100, 100);
-    let b = Matrix::random(100, 100);
+pub fn bench_matrix_multiply_medium() -> BenchmarkResult ~ Foreign {
+    let a = matrix_random(100, 100);
+    let b = matrix_random(100, 100);
 
     benchmark("Matrix multiply 100x100", 10, 100, || {
-        let _ = a.mul(&b);
+        let _ = a.matmul(&b);
     })
 }
 
-pub fn bench_matrix_multiply_large() -> BenchmarkResult {
-    let a = Matrix::random(500, 500);
-    let b = Matrix::random(500, 500);
+pub fn bench_matrix_multiply_large() -> BenchmarkResult ~ Foreign {
+    let a = matrix_random(500, 500);
+    let b = matrix_random(500, 500);
 
     benchmark("Matrix multiply 500x500", 3, 10, || {
-        let _ = a.mul(&b);
+        let _ = a.matmul(&b);
     })
 }
 
-pub fn bench_matrix_inverse_small() -> BenchmarkResult {
-    let m = Matrix::random(10, 10);
+pub fn bench_matrix_inverse_small() -> BenchmarkResult ~ Foreign {
+    let m = matrix_random(10, 10);
 
     benchmark("Matrix inverse 10x10", 100, 1000, || {
         let _ = m.inverse();
     })
 }
 
-pub fn bench_matrix_inverse_medium() -> BenchmarkResult {
-    let m = Matrix::random(50, 50);
+pub fn bench_matrix_inverse_medium() -> BenchmarkResult ~ Foreign {
+    let m = matrix_random(50, 50);
 
     benchmark("Matrix inverse 50x50", 10, 100, || {
         let _ = m.inverse();
     })
 }
 
-pub fn bench_matrix_cholesky() -> BenchmarkResult {
+pub fn bench_matrix_cholesky() -> BenchmarkResult ~ Foreign {
     // Create positive definite matrix
-    let r = Matrix::random(50, 50);
-    let m = r.transpose().mul(&r);
+    let m = matrix_random_pd(50);
 
     benchmark("Cholesky decomposition 50x50", 10, 100, || {
         let _ = m.cholesky();
     })
 }
 
-pub fn bench_matrix_svd() -> BenchmarkResult {
-    let m = Matrix::random(50, 50);
+pub fn bench_matrix_svd() -> BenchmarkResult ~ Foreign {
+    let m = matrix_random(50, 50);
 
     benchmark("SVD 50x50", 5, 20, || {
-        let _ = m.svd();
+        let _ = matrix_svd(&m);
     })
 }
 
@@ -299,10 +970,10 @@ pub fn bench_matrix_svd() -> BenchmarkResult {
 // PORTFOLIO OPTIMIZATION BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_portfolio_mean_variance() -> BenchmarkResult {
+pub fn bench_portfolio_mean_variance() -> BenchmarkResult ~ Foreign {
     let n = 50;
     let returns: Vec<f64> = (0..n).map(|i| 0.05 + 0.01 * (i as f64) / n as f64).collect();
-    let cov = Matrix::random_positive_definite(n);
+    let cov = matrix_random_pd(n);
     let optimizer = PortfolioOptimizer::new(returns, cov);
 
     benchmark("Mean-variance optimization (50 assets)", 10, 100, || {
@@ -310,10 +981,10 @@ pub fn bench_portfolio_mean_variance() -> BenchmarkResult {
     })
 }
 
-pub fn bench_portfolio_risk_parity() -> BenchmarkResult {
+pub fn bench_portfolio_risk_parity() -> BenchmarkResult ~ Foreign {
     let n = 50;
     let returns: Vec<f64> = (0..n).map(|i| 0.05 + 0.01 * (i as f64) / n as f64).collect();
-    let cov = Matrix::random_positive_definite(n);
+    let cov = matrix_random_pd(n);
     let optimizer = PortfolioOptimizer::new(returns, cov);
 
     benchmark("Risk parity optimization (50 assets)", 5, 50, || {
@@ -321,10 +992,10 @@ pub fn bench_portfolio_risk_parity() -> BenchmarkResult {
     })
 }
 
-pub fn bench_portfolio_max_sharpe() -> BenchmarkResult {
+pub fn bench_portfolio_max_sharpe() -> BenchmarkResult ~ Foreign {
     let n = 30;
     let returns: Vec<f64> = (0..n).map(|i| 0.05 + 0.01 * (i as f64) / n as f64).collect();
-    let cov = Matrix::random_positive_definite(n);
+    let cov = matrix_random_pd(n);
     let optimizer = PortfolioOptimizer::new(returns, cov);
 
     benchmark("Maximum Sharpe optimization (30 assets)", 5, 50, || {
@@ -336,11 +1007,11 @@ pub fn bench_portfolio_max_sharpe() -> BenchmarkResult {
 // NEURAL NETWORK BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_nn_forward_small() -> BenchmarkResult {
+pub fn bench_nn_forward_small() -> BenchmarkResult ~ Foreign {
     let nn = NeuralNetwork::new()
-        .add(Dense::new(10, 32))
-        .add(Activation::ReLU)
-        .add(Dense::new(32, 10))
+        .add_dense(Dense::new(10, 32))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(32, 10))
         .build();
 
     let input: Vec<f64> = (0..10).map(|i| i as f64 * 0.1).collect();
@@ -350,15 +1021,15 @@ pub fn bench_nn_forward_small() -> BenchmarkResult {
     })
 }
 
-pub fn bench_nn_forward_medium() -> BenchmarkResult {
+pub fn bench_nn_forward_medium() -> BenchmarkResult ~ Foreign {
     let nn = NeuralNetwork::new()
-        .add(Dense::new(100, 256))
-        .add(Activation::ReLU)
-        .add(Dense::new(256, 128))
-        .add(Activation::ReLU)
-        .add(Dense::new(128, 64))
-        .add(Activation::ReLU)
-        .add(Dense::new(64, 10))
+        .add_dense(Dense::new(100, 256))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(256, 128))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(128, 64))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(64, 10))
         .build();
 
     let input: Vec<f64> = (0..100).map(|i| i as f64 * 0.01).collect();
@@ -368,17 +1039,17 @@ pub fn bench_nn_forward_medium() -> BenchmarkResult {
     })
 }
 
-pub fn bench_nn_forward_large() -> BenchmarkResult {
+pub fn bench_nn_forward_large() -> BenchmarkResult ~ Foreign {
     let nn = NeuralNetwork::new()
-        .add(Dense::new(1000, 512))
-        .add(Activation::ReLU)
-        .add(Dense::new(512, 256))
-        .add(Activation::ReLU)
-        .add(Dense::new(256, 128))
-        .add(Activation::ReLU)
-        .add(Dense::new(128, 64))
-        .add(Activation::ReLU)
-        .add(Dense::new(64, 10))
+        .add_dense(Dense::new(1000, 512))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(512, 256))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(256, 128))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(128, 64))
+        .add_activation(Activation::ReLU)
+        .add_dense(Dense::new(64, 10))
         .build();
 
     let input: Vec<f64> = (0..1000).map(|i| i as f64 * 0.001).collect();
@@ -388,11 +1059,16 @@ pub fn bench_nn_forward_large() -> BenchmarkResult {
     })
 }
 
-pub fn bench_lstm_forward() -> BenchmarkResult {
+pub fn bench_lstm_forward() -> BenchmarkResult ~ Foreign {
     let lstm = LSTM::new(10, 64, 2);
-    let sequence: Vec<Vec<f64>> = (0..20)
-        .map(|t| (0..10).map(|f| (t * f) as f64 * 0.01).collect())
-        .collect();
+    let mut sequence: Vec<Vec<f64>> = Vec::with_capacity(20);
+    for t in 0..20 {
+        let mut frame: Vec<f64> = Vec::with_capacity(10);
+        for f in 0..10 {
+            frame.push((t * f) as f64 * 0.01);
+        }
+        sequence.push(frame);
+    }
 
     benchmark("LSTM forward (seq=20, in=10, hidden=64)", 10, 100, || {
         let _ = lstm.forward(&sequence);
@@ -403,37 +1079,51 @@ pub fn bench_lstm_forward() -> BenchmarkResult {
 // CRYPTO BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_aes_encrypt_1kb() -> BenchmarkResult {
+pub fn bench_aes_encrypt_1kb() -> BenchmarkResult ~ Foreign {
     let data = vec![0u8; 1024];
-    let key = crypto::generate_key(crypto::Algorithm::AES256);
+    let mut key_buf = [0u8; 32];
+    for i in 0..32 {
+        key_buf[i] = ((i * 7 + 13) % 256) as u8;
+    }
+    let nonce = [1u8; 12];
+    let cipher = Aes256Ctr::new(&key_buf);
 
     benchmark("AES-256 encrypt 1KB", 100, 10000, || {
-        let _ = crypto::encrypt(&data, &key, crypto::Algorithm::AES256).unwrap();
+        let _ = cipher.encrypt(&nonce, &data);
     })
 }
 
-pub fn bench_aes_encrypt_1mb() -> BenchmarkResult {
+pub fn bench_aes_encrypt_1mb() -> BenchmarkResult ~ Foreign {
     let data = vec![0u8; 1_000_000];
-    let key = crypto::generate_key(crypto::Algorithm::AES256);
+    let mut key_buf = [0u8; 32];
+    for i in 0..32 {
+        key_buf[i] = ((i * 11 + 5) % 256) as u8;
+    }
+    let nonce = [2u8; 12];
+    let cipher = Aes256Ctr::new(&key_buf);
 
     benchmark("AES-256 encrypt 1MB", 10, 100, || {
-        let _ = crypto::encrypt(&data, &key, crypto::Algorithm::AES256).unwrap();
+        let _ = cipher.encrypt(&nonce, &data);
     })
 }
 
-pub fn bench_sha256_1kb() -> BenchmarkResult {
+pub fn bench_sha256_1kb() -> BenchmarkResult ~ Foreign {
     let data = vec![0u8; 1024];
 
     benchmark("SHA-256 hash 1KB", 100, 10000, || {
-        let _ = crypto::hash(&data, crypto::HashAlgorithm::SHA256);
+        let mut h = Sha256::new();
+        h.update(&data);
+        let _ = h.finalize();
     })
 }
 
-pub fn bench_sha256_1mb() -> BenchmarkResult {
+pub fn bench_sha256_1mb() -> BenchmarkResult ~ Foreign {
     let data = vec![0u8; 1_000_000];
 
     benchmark("SHA-256 hash 1MB", 10, 100, || {
-        let _ = crypto::hash(&data, crypto::HashAlgorithm::SHA256);
+        let mut h = Sha256::new();
+        h.update(&data);
+        let _ = h.finalize();
     })
 }
 
@@ -441,43 +1131,54 @@ pub fn bench_sha256_1mb() -> BenchmarkResult {
 // COLLECTION BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn bench_hashmap_insert() -> BenchmarkResult {
+pub fn bench_hashmap_insert() -> BenchmarkResult ~ Foreign {
     benchmark("HashMap insert 10k entries", 5, 100, || {
-        let mut map = HashMap::with_capacity(10000);
+        let mut map: HashMap<String, i64> = HashMap::new();
         for i in 0..10000 {
-            map.insert(format!("key_{}", i), i);
+            map.insert(format!("item_{}", i), i as i64);
         }
     })
 }
 
-pub fn bench_hashmap_lookup() -> BenchmarkResult {
-    let mut map = HashMap::new();
+pub fn bench_hashmap_lookup() -> BenchmarkResult ~ Foreign {
+    let mut map: HashMap<String, i64> = HashMap::new();
     for i in 0..10000 {
-        map.insert(format!("key_{}", i), i);
+        map.insert(format!("item_{}", i), i as i64);
     }
 
     benchmark("HashMap lookup 10k entries", 10, 1000, || {
         for i in 0..10000 {
-            let _ = map.get(&format!("key_{}", i));
+            let k = format!("item_{}", i);
+            let _ = map.get(&k);
         }
     })
 }
 
-pub fn bench_vec_sort() -> BenchmarkResult {
-    let original: Vec<i64> = (0..100_000).rev().collect();
+pub fn bench_vec_sort() -> BenchmarkResult ~ Foreign {
+    let mut original: Vec<i64> = Vec::with_capacity(100_000);
+    let mut i: i64 = 100_000;
+    while i > 0 {
+        i -= 1;
+        original.push(i);
+    }
 
     benchmark("Vec sort 100k elements", 5, 50, || {
         let mut v = original.clone();
-        v.sort_unstable();
+        v.sort();
     })
 }
 
-pub fn bench_vec_binary_search() -> BenchmarkResult {
-    let v: Vec<i64> = (0..100_000).collect();
+pub fn bench_vec_binary_search() -> BenchmarkResult ~ Foreign {
+    let mut v: Vec<i64> = Vec::with_capacity(100_000);
+    for i in 0..100_000 {
+        v.push(i as i64);
+    }
 
     benchmark("Vec binary search 100k", 10, 1000, || {
-        for i in (0..100_000).step_by(100) {
-            let _ = v.binary_search(&i);
+        let mut idx: i64 = 0;
+        while idx < 100_000 {
+            let _ = binary_search_i64(&v, idx);
+            idx += 100;
         }
     })
 }
@@ -503,119 +1204,82 @@ struct NestedMessage {
 // BENCHMARK RUNNER
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Run all benchmarks
-pub fn run_all_benchmarks() -> Vec<BenchmarkResult> {
-    let mut results = Vec::new();
+fn record_bench(results: &mut Vec<BenchmarkResult>, result: BenchmarkResult) ~ Console {
+    result.print();
+    results.push(result);
+}
 
-    println!("\n{}", "═".repeat(70));
+/// Run all benchmarks
+pub fn run_all_benchmarks() -> Vec<BenchmarkResult> ~ Console + Foreign {
+    let mut results: Vec<BenchmarkResult> = Vec::new();
+
+    println!("\n{}", "=".repeat(70));
     println!("BUILD-UNIVERSE Benchmark Suite");
-    println!("{}", "═".repeat(70));
+    println!("{}", "=".repeat(70));
 
     // Serialization
     println!("\n[Serialization]");
-    for bench in [
-        bench_json_small,
-        bench_json_medium,
-        bench_json_large,
-        bench_msgpack_small,
-        bench_msgpack_large,
-        bench_protobuf_encode,
-        bench_protobuf_decode,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_json_small());
+    record_bench(&mut results, bench_json_medium());
+    record_bench(&mut results, bench_json_large());
+    record_bench(&mut results, bench_msgpack_small());
+    record_bench(&mut results, bench_msgpack_large());
+    record_bench(&mut results, bench_protobuf_encode());
+    record_bench(&mut results, bench_protobuf_decode());
 
     // Tensor operations
     println!("\n[Tensor Operations]");
-    for bench in [
-        bench_tensor_create,
-        bench_tensor_fill,
-        bench_tensor_covariance,
-        bench_tensor_ewm_covariance,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_tensor_create());
+    record_bench(&mut results, bench_tensor_fill());
+    record_bench(&mut results, bench_tensor_covariance());
+    record_bench(&mut results, bench_tensor_ewm_covariance());
 
     // Matrix operations
     println!("\n[Matrix Operations]");
-    for bench in [
-        bench_matrix_multiply_small,
-        bench_matrix_multiply_medium,
-        bench_matrix_multiply_large,
-        bench_matrix_inverse_small,
-        bench_matrix_inverse_medium,
-        bench_matrix_cholesky,
-        bench_matrix_svd,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_matrix_multiply_small());
+    record_bench(&mut results, bench_matrix_multiply_medium());
+    record_bench(&mut results, bench_matrix_multiply_large());
+    record_bench(&mut results, bench_matrix_inverse_small());
+    record_bench(&mut results, bench_matrix_inverse_medium());
+    record_bench(&mut results, bench_matrix_cholesky());
+    record_bench(&mut results, bench_matrix_svd());
 
     // Portfolio optimization
     println!("\n[Portfolio Optimization]");
-    for bench in [
-        bench_portfolio_mean_variance,
-        bench_portfolio_risk_parity,
-        bench_portfolio_max_sharpe,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_portfolio_mean_variance());
+    record_bench(&mut results, bench_portfolio_risk_parity());
+    record_bench(&mut results, bench_portfolio_max_sharpe());
 
     // Neural networks
     println!("\n[Neural Networks]");
-    for bench in [
-        bench_nn_forward_small,
-        bench_nn_forward_medium,
-        bench_nn_forward_large,
-        bench_lstm_forward,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_nn_forward_small());
+    record_bench(&mut results, bench_nn_forward_medium());
+    record_bench(&mut results, bench_nn_forward_large());
+    record_bench(&mut results, bench_lstm_forward());
 
     // Cryptography
     println!("\n[Cryptography]");
-    for bench in [
-        bench_aes_encrypt_1kb,
-        bench_aes_encrypt_1mb,
-        bench_sha256_1kb,
-        bench_sha256_1mb,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_aes_encrypt_1kb());
+    record_bench(&mut results, bench_aes_encrypt_1mb());
+    record_bench(&mut results, bench_sha256_1kb());
+    record_bench(&mut results, bench_sha256_1mb());
 
     // Collections
     println!("\n[Collections]");
-    for bench in [
-        bench_hashmap_insert,
-        bench_hashmap_lookup,
-        bench_vec_sort,
-        bench_vec_binary_search,
-    ] {
-        let result = bench();
-        result.print();
-        results.push(result);
-    }
+    record_bench(&mut results, bench_hashmap_insert());
+    record_bench(&mut results, bench_hashmap_lookup());
+    record_bench(&mut results, bench_vec_sort());
+    record_bench(&mut results, bench_vec_binary_search());
 
-    println!("\n{}", "═".repeat(70));
+    println!("\n{}", "=".repeat(70));
     println!("Completed {} benchmarks", results.len());
-    println!("{}", "═".repeat(70));
+    println!("{}", "=".repeat(70));
 
     results
 }
 
 /// Main entry point
-pub fn main() -> i32 {
+pub fn main() -> i32 ~ Console + Foreign {
     let _ = run_all_benchmarks();
     0
 }

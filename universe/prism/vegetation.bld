@@ -1,8 +1,8 @@
 // BUILD-UNIVERSE Prism: Vegetation Rendering Shaders
 // Comprehensive vegetation system including grass, foliage, trees, and procedural generation
 
-use prism::lib::*;
-use spectrum::color::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4, lerp};
+use prism::gpu_api::*;
 
 // ============================================================================
 // VEGETATION CONFIGURATION
@@ -934,25 +934,25 @@ impl VegetationSystem {
         self.grass_positions_buffer = device.create_buffer(&BufferDescriptor {
             size: (max_grass_blades * 16) as u64,
             usage: BufferUsage::STORAGE,
-            ..default()
+            ..Default::default()
         });
 
         self.grass_params_buffer = device.create_buffer(&BufferDescriptor {
             size: (max_grass_blades * 16) as u64,
             usage: BufferUsage::STORAGE,
-            ..default()
+            ..Default::default()
         });
 
         self.grass_count_buffer = device.create_buffer(&BufferDescriptor {
             size: 4,
             usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
-            ..default()
+            ..Default::default()
         });
 
         self.grass_indirect_buffer = device.create_buffer(&BufferDescriptor {
             size: 16,
             usage: BufferUsage::INDIRECT | BufferUsage::COPY_DST,
-            ..default()
+            ..Default::default()
         });
 
         // Create interaction map
@@ -960,7 +960,7 @@ impl VegetationSystem {
             size: Extent3d { width: 256, height: 256, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create pipelines
@@ -975,7 +975,7 @@ impl VegetationSystem {
                 cull_mode: None,  // Double-sided
             },
             blend: BlendState::ALPHA_BLEND,
-            ..default()
+            ..Default::default()
         });
 
         self.foliage_render_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -984,14 +984,14 @@ impl VegetationSystem {
             primitive: PrimitiveState {
                 cull_mode: None,
             },
-            ..default()
+            ..Default::default()
         });
 
         self.impostor_render_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             vertex: IMPOSTOR_VERTEX_SHADER,
             fragment: IMPOSTOR_PIXEL_SHADER,
             blend: BlendState::ALPHA_BLEND,
-            ..default()
+            ..Default::default()
         });
     }
 

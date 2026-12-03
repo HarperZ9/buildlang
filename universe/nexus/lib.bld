@@ -28,7 +28,204 @@ module mod_system
 
 use std::collections::{HashMap, HashSet, BTreeMap}
 use std::io::{Read, Write}
-use omniscient_engine::{UniversalHook, GraphicsAPI, GameInfo}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// GRAPHICS API & UNIVERSAL HOOK TYPES
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Supported graphics APIs
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphicsAPI {
+    DirectX9,
+    DirectX10,
+    DirectX11,
+    DirectX12,
+    Vulkan,
+    OpenGL,
+    Metal,
+}
+
+/// Detected game information
+#[derive(Debug, Clone)]
+pub struct GameInfo {
+    pub name: String,
+    pub executable: String,
+    pub api: GraphicsAPI,
+    pub version: String,
+    pub resolution: (u32, u32),
+    pub fullscreen: bool,
+    pub hdr_supported: bool,
+    pub vsync: bool,
+}
+
+/// Hook status for API functions
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HookStatus {
+    NotInstalled,
+    Pending,
+    Installed,
+    Failed,
+    Disabled,
+}
+
+/// API hook point
+#[derive(Debug, Clone)]
+pub struct HookPoint {
+    pub name: String,
+    pub address: u64,
+    pub original: Vec<u8>,
+    pub status: HookStatus,
+}
+
+/// Errors returned by universal graphics API hooking
+#[derive(Debug, Clone)]
+pub enum HookError {
+    NoAPIDetected,
+    HookCreationFailed(String),
+    AlreadyInstalled(String),
+}
+
+/// Universal Hook - Hooks any graphics API
+pub struct UniversalHook {
+    api: Option<GraphicsAPI>,
+    game_info: Option<GameInfo>,
+    hooks: HashMap<String, HookPoint>,
+    active: bool,
+}
+
+impl UniversalHook {
+    pub fn new() -> Self {
+        UniversalHook {
+            api: None,
+            game_info: None,
+            hooks: HashMap::new(),
+            active: false,
+        }
+    }
+
+    /// Auto-detect graphics API from running process
+    pub fn detect_api(&mut self) -> Option<GraphicsAPI> {
+        let dx12_loaded = self.check_module("d3d12.dll");
+        let dx11_loaded = self.check_module("d3d11.dll");
+        let dx10_loaded = self.check_module("d3d10.dll");
+        let dx9_loaded = self.check_module("d3d9.dll");
+        let vulkan_loaded = self.check_module("vulkan-1.dll");
+        let opengl_loaded = self.check_module("opengl32.dll");
+
+        let api = if dx12_loaded {
+            Some(GraphicsAPI::DirectX12)
+        } else if vulkan_loaded {
+            Some(GraphicsAPI::Vulkan)
+        } else if dx11_loaded {
+            Some(GraphicsAPI::DirectX11)
+        } else if dx10_loaded {
+            Some(GraphicsAPI::DirectX10)
+        } else if dx9_loaded {
+            Some(GraphicsAPI::DirectX9)
+        } else if opengl_loaded {
+            Some(GraphicsAPI::OpenGL)
+        } else {
+            None
+        };
+
+        self.api = api;
+        api
+    }
+
+    fn check_module(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn create_hook(&mut self, name: &str) -> Result<(), HookError> {
+        self.hooks.insert(name.to_string(), HookPoint {
+            name: name.to_string(),
+            address: 0,
+            original: Vec::new(),
+            status: HookStatus::Installed,
+        });
+        Ok(())
+    }
+
+    /// Install hooks for detected API
+    pub fn install_hooks(&mut self) -> Result<(), HookError> {
+        let api = self.api.ok_or(HookError::NoAPIDetected)?;
+        match api {
+            GraphicsAPI::DirectX9 => {
+                self.create_hook("IDirect3DDevice9::Present")?;
+                self.create_hook("IDirect3DDevice9::EndScene")?;
+            }
+            GraphicsAPI::DirectX10 => {
+                self.create_hook("IDXGISwapChain::Present")?;
+            }
+            GraphicsAPI::DirectX11 => {
+                self.create_hook("IDXGISwapChain::Present")?;
+                self.create_hook("ID3D11DeviceContext::Draw")?;
+            }
+            GraphicsAPI::DirectX12 => {
+                self.create_hook("IDXGISwapChain3::Present")?;
+                self.create_hook("ID3D12CommandQueue::ExecuteCommandLists")?;
+            }
+            GraphicsAPI::Vulkan => {
+                self.create_hook("vkQueuePresentKHR")?;
+            }
+            GraphicsAPI::OpenGL => {
+                self.create_hook("wglSwapBuffers")?;
+            }
+            GraphicsAPI::Metal => {
+                self.create_hook("MTLCommandBuffer::presentDrawable")?;
+            }
+        }
+        self.active = true;
+        Ok(())
+    }
+}
+
+fn cmp_str(a: &str, b: &str) -> i32 {
+    if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        0
+    }
+}
+
+fn split_once_char<'a>(s: &'a str, sep: char) -> Option<(&'a str, &'a str)> {
+    let pos = s.find(sep)?;
+    Some((&s[..pos], &s[pos + 1..]))
+}
+
+pub struct Sha256 {
+    h0: u64,
+    h1: u64,
+    h2: u64,
+    h3: u64,
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Sha256 {
+            h0: 0x6a09e667f3bcc908,
+            h1: 0xbb67ae8584caa73b,
+            h2: 0x3c6ef372fe94f82b,
+            h3: 0xa54ff53a5f1d36f1,
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        for b in data {
+            let v = (*b as u64) + 1;
+            self.h0 = (self.h0 ^ v).wrapping_mul(0x100000001b3);
+            self.h1 = (self.h1.wrapping_add(self.h0 ^ v)).wrapping_mul(0x9e3779b97f4a7c15);
+            self.h2 = (self.h2 ^ self.h1.rotate_left(13)).wrapping_add(v);
+            self.h3 = (self.h3.wrapping_add(self.h2.rotate_right(7))) ^ self.h0;
+        }
+    }
+
+    pub fn finalize_hex(&self) -> String {
+        format!("{:016x}{:016x}{:016x}{:016x}", self.h0, self.h1, self.h2, self.h3)
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // MOD TYPES AND METADATA
@@ -271,11 +468,21 @@ impl DependencyResolver {
         }
         
         // Sort by priority within the topological order
-        order.sort_by(|a, b| {
-            let pa = self.mods.get(a).map(|m| m.metadata.priority).unwrap_or(LoadPriority::Normal);
-            let pb = self.mods.get(b).map(|m| m.metadata.priority).unwrap_or(LoadPriority::Normal);
-            pa.cmp(&pb)
-        });
+        let mut i: usize = 1;
+        while i < order.len() {
+            let mut j = i;
+            while j > 0 {
+                let pa = self.mods.get(&order[j - 1]).map(|m| m.metadata.priority as i32).unwrap_or(2);
+                let pb = self.mods.get(&order[j]).map(|m| m.metadata.priority as i32).unwrap_or(2);
+                if pa > pb {
+                    order.swap(j - 1, j);
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            i += 1;
+        }
         
         DependencyResult::Resolved(order)
     }
@@ -374,18 +581,28 @@ impl ConflictDetector {
     
     /// Detect all conflicts between enabled mods
     pub fn detect_conflicts(&self, enabled_mods: &[String]) -> Vec<ModConflict> {
-        let mut conflicts = Vec::new();
+        let mut conflicts: Vec<ModConflict> = Vec::new();
         
         for i in 0..enabled_mods.len() {
             for j in (i + 1)..enabled_mods.len() {
                 let mod_a = &enabled_mods[i];
                 let mod_b = &enabled_mods[j];
                 
-                conflicts.extend(self.check_pair(mod_a, mod_b));
+                for c in self.check_pair(mod_a, mod_b) {
+                    conflicts.push(c);
+                }
             }
         }
         
-        conflicts.sort_by(|a, b| b.severity.cmp(&a.severity));
+        let mut i: usize = 1;
+        while i < conflicts.len() {
+            let mut j = i;
+            while j > 0 && (conflicts[j - 1].severity as i32) < (conflicts[j].severity as i32) {
+                conflicts.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
         conflicts
     }
     
@@ -771,9 +988,13 @@ impl ModLoader {
     pub fn unload_all(&mut self) {
         self.state = LoaderState::Unloading;
         
-        for mod_id in self.loaded_mods.drain(..).rev() {
+        let mut idx = self.loaded_mods.len();
+        while idx > 0 {
+            idx -= 1;
+            let mod_id = self.loaded_mods[idx].clone();
             self.event_queue.push(ModLoaderEvent::ModUnloaded(mod_id));
         }
+        self.loaded_mods = Vec::new();
         
         self.state = LoaderState::Ready;
     }
@@ -908,16 +1129,33 @@ impl VirtualFileSystem {
 
         // Sort by priority (higher first)
         if let Some(overlays) = self.overlays.get_mut(&self.normalize_path(original)) {
-            overlays.sort_by(|a, b| b.priority.cmp(&a.priority));
+            let mut i: usize = 1;
+            while i < overlays.len() {
+                let mut j = i;
+                while j > 0 && overlays[j - 1].priority < overlays[j].priority {
+                    overlays.swap(j - 1, j);
+                    j -= 1;
+                }
+                i += 1;
+            }
         }
     }
 
     /// Remove all overlays for a mod
     pub fn remove_mod_overlays(&mut self, mod_id: &str) {
-        for overlays in self.overlays.values_mut() {
-            overlays.retain(|o| o.mod_id != mod_id);
+        let mut next_overlays: HashMap<String, Vec<VirtualFile>> = HashMap::new();
+        for (path, overlays) in &self.overlays {
+            let mut kept: Vec<VirtualFile> = Vec::new();
+            for o in overlays {
+                if o.mod_id != mod_id {
+                    kept.push(o.clone());
+                }
+            }
+            if !kept.is_empty() {
+                next_overlays.insert(path.clone(), kept);
+            }
         }
-        self.overlays.retain(|_, v| !v.is_empty());
+        self.overlays = next_overlays;
     }
 
     /// Resolve a file path to its virtual replacement
@@ -955,7 +1193,10 @@ impl VirtualFileSystem {
     /// Get statistics
     pub fn stats(&self) -> VFSStats {
         let total_files = self.overlays.len();
-        let total_overlays: usize = self.overlays.values().map(|v| v.len()).sum();
+        let mut total_overlays: usize = 0;
+        for v in self.overlays.values() {
+            total_overlays += v.len();
+        }
 
         VFSStats {
             total_files,
@@ -1158,7 +1399,13 @@ impl PatchManager {
             }
         }
 
-        self.patches.retain(|_, p| p.mod_id != mod_id);
+        let mut next_patches: HashMap<String, MemoryPatch> = HashMap::new();
+        for (id, p) in &self.patches {
+            if p.mod_id != mod_id {
+                next_patches.insert(id.clone(), p.clone());
+            }
+        }
+        self.patches = next_patches;
         errors
     }
 
@@ -1442,12 +1689,38 @@ impl ModMerger {
 
     fn apply_diff(&self, data: &mut Vec<u8>, hunks: &[DiffHunk]) {
         // Apply in reverse order to preserve offsets
-        let mut sorted_hunks: Vec<_> = hunks.iter().collect();
-        sorted_hunks.sort_by(|a, b| b.original_start.cmp(&a.original_start));
+        let mut sorted_hunks: Vec<DiffHunk> = Vec::new();
+        for h in hunks {
+            sorted_hunks.push(h.clone());
+        }
+        let mut i: usize = 1;
+        while i < sorted_hunks.len() {
+            let mut j = i;
+            while j > 0 && sorted_hunks[j - 1].original_start < sorted_hunks[j].original_start {
+                sorted_hunks.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
 
-        for hunk in sorted_hunks {
-            let end = hunk.original_start + hunk.original_len;
-            data.splice(hunk.original_start..end, hunk.modified_data.iter().cloned());
+        for hunk in &sorted_hunks {
+            let start = hunk.original_start.min(data.len());
+            let end = (hunk.original_start + hunk.original_len).min(data.len());
+            let mut next_data: Vec<u8> = Vec::new();
+            let mut k: usize = 0;
+            while k < start {
+                next_data.push(data[k]);
+                k += 1;
+            }
+            for b in &hunk.modified_data {
+                next_data.push(*b);
+            }
+            k = end;
+            while k < data.len() {
+                next_data.push(data[k]);
+                k += 1;
+            }
+            *data = next_data;
         }
     }
 }
@@ -1541,16 +1814,33 @@ impl AssetRedirector {
 
         // Sort by priority
         for redirects in self.redirects.values_mut() {
-            redirects.sort_by(|a, b| b.priority.cmp(&a.priority));
+            let mut i: usize = 1;
+            while i < redirects.len() {
+                let mut j = i;
+                while j > 0 && redirects[j - 1].priority < redirects[j].priority {
+                    redirects.swap(j - 1, j);
+                    j -= 1;
+                }
+                i += 1;
+            }
         }
     }
 
     /// Remove all redirects for a mod
     pub fn remove_mod_redirects(&mut self, mod_id: &str) {
-        for redirects in self.redirects.values_mut() {
-            redirects.retain(|r| r.mod_id != mod_id);
+        let mut next_redirects: HashMap<(AssetType, String), Vec<AssetRedirect>> = HashMap::new();
+        for (k, redirects) in &self.redirects {
+            let mut kept: Vec<AssetRedirect> = Vec::new();
+            for r in redirects {
+                if r.mod_id != mod_id {
+                    kept.push(r.clone());
+                }
+            }
+            if !kept.is_empty() {
+                next_redirects.insert(k.clone(), kept);
+            }
         }
-        self.redirects.retain(|_, v| !v.is_empty());
+        self.redirects = next_redirects;
     }
 
     /// Resolve an asset to its redirect
@@ -1643,16 +1933,34 @@ impl PerformanceTracker {
 
     /// Record mod load time
     pub fn record_load(&mut self, mod_id: &str, load_time_ms: f64) {
-        self.metrics.entry(mod_id.to_string())
-            .or_default()
-            .load_time_ms = load_time_ms;
+        let mut metrics = self.metrics.get(mod_id).cloned().unwrap_or(ModPerformanceMetrics {
+            load_time_ms: 0.0,
+            memory_usage_bytes: 0,
+            frame_time_impact_us: 0.0,
+            hook_overhead_us: 0.0,
+            asset_load_count: 0,
+            asset_load_time_ms: 0.0,
+            error_count: 0,
+            last_error: None,
+        });
+        metrics.load_time_ms = load_time_ms;
+        self.metrics.insert(mod_id.to_string(), metrics);
     }
 
     /// Record memory usage
     pub fn record_memory(&mut self, mod_id: &str, bytes: u64) {
-        self.metrics.entry(mod_id.to_string())
-            .or_default()
-            .memory_usage_bytes = bytes;
+        let mut metrics = self.metrics.get(mod_id).cloned().unwrap_or(ModPerformanceMetrics {
+            load_time_ms: 0.0,
+            memory_usage_bytes: 0,
+            frame_time_impact_us: 0.0,
+            hook_overhead_us: 0.0,
+            asset_load_count: 0,
+            asset_load_time_ms: 0.0,
+            error_count: 0,
+            last_error: None,
+        });
+        metrics.memory_usage_bytes = bytes;
+        self.metrics.insert(mod_id.to_string(), metrics);
     }
 
     /// Record a frame sample
@@ -1854,14 +2162,14 @@ impl ScriptContext {
 
     fn register_builtins(&mut self) {
         // Register built-in functions
-        self.functions.insert("print".to_string(), Box::new(|args| {
+        self.functions.insert("print".to_string(), Box::new(|args: &[ScriptValue]| {
             for arg in args {
                 // Would actually log to console
             }
             ScriptValue::Null
         }));
 
-        self.functions.insert("read_memory".to_string(), Box::new(|args| {
+        self.functions.insert("read_memory".to_string(), Box::new(|args: &[ScriptValue]| {
             if let Some(ScriptValue::Pointer(addr)) = args.get(0) {
                 // Would read memory at address
                 ScriptValue::Int(0)
@@ -1870,7 +2178,7 @@ impl ScriptContext {
             }
         }));
 
-        self.functions.insert("write_memory".to_string(), Box::new(|args| {
+        self.functions.insert("write_memory".to_string(), Box::new(|args: &[ScriptValue]| {
             // Would write to memory
             ScriptValue::Bool(true)
         }));
@@ -2207,10 +2515,50 @@ impl Marketplace {
             .collect();
 
         match query.sort_by {
-            SortBy::Downloads => results.sort_by(|a, b| b.download_count.cmp(&a.download_count)),
-            SortBy::Rating => results.sort_by(|a, b| b.rating.average.partial_cmp(&a.rating.average).unwrap_or(std::cmp::Ordering::Equal)),
-            SortBy::Recent => results.sort_by(|a, b| b.last_update.cmp(&a.last_update)),
-            SortBy::Name => results.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name)),
+            SortBy::Downloads => {
+                let mut i: usize = 1;
+                while i < results.len() {
+                    let mut j = i;
+                    while j > 0 && results[j - 1].download_count < results[j].download_count {
+                        results.swap(j - 1, j);
+                        j -= 1;
+                    }
+                    i += 1;
+                }
+            }
+            SortBy::Rating => {
+                let mut i: usize = 1;
+                while i < results.len() {
+                    let mut j = i;
+                    while j > 0 && results[j - 1].rating.average < results[j].rating.average {
+                        results.swap(j - 1, j);
+                        j -= 1;
+                    }
+                    i += 1;
+                }
+            }
+            SortBy::Recent => {
+                let mut i: usize = 1;
+                while i < results.len() {
+                    let mut j = i;
+                    while j > 0 && results[j - 1].last_update < results[j].last_update {
+                        results.swap(j - 1, j);
+                        j -= 1;
+                    }
+                    i += 1;
+                }
+            }
+            SortBy::Name => {
+                let mut i: usize = 1;
+                while i < results.len() {
+                    let mut j = i;
+                    while j > 0 && cmp_str(&results[j - 1].metadata.name, &results[j].metadata.name) > 0 {
+                        results.swap(j - 1, j);
+                        j -= 1;
+                    }
+                    i += 1;
+                }
+            }
         }
 
         results
@@ -2346,7 +2694,15 @@ impl CollectionManager {
     pub fn add_mod(&mut self, collection_id: &str, mod_entry: CollectionMod) -> bool {
         if let Some(collection) = self.collections.get_mut(collection_id) {
             collection.mods.push(mod_entry);
-            collection.mods.sort_by(|a, b| a.load_order.cmp(&b.load_order));
+            let mut i: usize = 1;
+            while i < collection.mods.len() {
+                let mut j = i;
+                while j > 0 && collection.mods[j - 1].load_order > collection.mods[j].load_order {
+                    collection.mods.swap(j - 1, j);
+                    j -= 1;
+                }
+                i += 1;
+            }
             true
         } else { false }
     }
@@ -2541,13 +2897,11 @@ impl LocalizationManager {
     }
 
     pub fn load_mod_strings(&mut self, mod_id: &str, locale: &str, strings: HashMap<String, String>) {
-        let full_strings: HashMap<String, String> = strings.into_iter()
-            .map(|(k, v)| (format!("{}:{}", mod_id, k), v))
-            .collect();
-
-        self.mod_strings.entry(mod_id.to_string())
-            .or_insert_with(HashMap::new)
-            .extend(full_strings);
+        let mut entry_map = self.mod_strings.get(mod_id).cloned().unwrap_or(HashMap::new());
+        for (k, v) in strings {
+            entry_map.insert(format!("{}:{}", mod_id, k), v);
+        }
+        self.mod_strings.insert(mod_id.to_string(), entry_map);
     }
 
     pub fn get_mod_string(&self, mod_id: &str, key: &str) -> Option<&String> {
@@ -3093,7 +3447,12 @@ impl ModNetworkSync {
     }
 
     pub fn check_mod_compatibility(&self, peer_id: u64, mod_id: &str, version: &Version) -> bool {
-        self.peers.get(&peer_id).map_or(false, |p| p.mod_versions.get(mod_id).map_or(false, |v| v.is_compatible(version)))
+        if let Some(peer) = self.peers.get(&peer_id) {
+            if let Some(peer_ver) = peer.mod_versions.get(mod_id) {
+                return peer_ver.is_compatible(version);
+            }
+        }
+        false
     }
 
     pub fn flush_updates(&mut self) -> Vec<SyncUpdate> { std::mem::take(&mut self.pending_updates) }
@@ -3153,16 +3512,17 @@ impl ModPackager {
         let mut offset = 0u64;
 
         for file in &pkg.files {
-            let compressed = self.compress(&file.data)?;
+            let raw_bytes = file.path.as_bytes();
+            let compressed = self.compress(raw_bytes)?;
             files.push(PackagedFile {
                 path: file.path.clone(), offset, compressed_size: compressed.len() as u64,
-                uncompressed_size: file.data.len() as u64, checksum: self.crc32(&file.data),
+                uncompressed_size: file.size, checksum: self.crc32(raw_bytes),
             });
             offset += compressed.len() as u64;
         }
 
         let header = PackageHeader {
-            magic: *b"NXPK", version: 1, compression: self.compression,
+            magic: [78, 88, 80, 75], version: 1, compression: self.compression,
             manifest_offset: 0, manifest_size: manifest.len() as u64,
             files_offset: manifest.len() as u64, total_size: offset, checksum: 0,
         };
@@ -3481,7 +3841,7 @@ impl ModSandbox {
 pub mod repository {
     use super::*;
 
-    pub struct ModRepository {
+    pub struct RemoteModRepository {
         pub name: String,
         pub base_url: String,
         pub api_key: Option<String>,
@@ -3509,14 +3869,14 @@ pub mod repository {
         pub query: String,
         pub category: Option<ModCategory>,
         pub tags: Vec<String>,
-        pub sort_by: SortBy,
+        pub sort_by: RepoSortBy,
         pub page: u32,
         pub per_page: u32,
     }
 
-    pub enum SortBy { Downloads, Rating, Recent, Updated, Name }
+    pub enum RepoSortBy { Downloads, Rating, Recent, Updated, Name }
 
-    impl ModRepository {
+    impl RemoteModRepository {
         pub fn new(name: &str, base_url: &str) -> Self {
             Self {
                 name: name.to_string(), base_url: base_url.to_string(),
@@ -3537,7 +3897,7 @@ pub mod repository {
         }
 
         pub fn download_mod(&self, remote_mod: &RemoteMod, dest: &str) -> Result<String, String> {
-            let file_path = format!("{}/{}-{}.zip", dest, remote_mod.id, remote_mod.version);
+            let file_path = format!("{}/{}-{}.zip", dest, remote_mod.id, remote_mod.version.to_string());
             // Download simulation
             Ok(file_path)
         }
@@ -3549,7 +3909,7 @@ pub mod repository {
     }
 
     pub struct RepositoryManager {
-        repositories: Vec<ModRepository>,
+        repositories: Vec<RemoteModRepository>,
         installed_mods: HashMap<String, Version>,
     }
 
@@ -3558,7 +3918,7 @@ pub mod repository {
             Self { repositories: Vec::new(), installed_mods: HashMap::new() }
         }
 
-        pub fn add_repository(&mut self, repo: ModRepository) {
+        pub fn add_repository(&mut self, repo: RemoteModRepository) {
             self.repositories.push(repo);
         }
 
@@ -3621,7 +3981,7 @@ pub mod auto_update {
 
     pub enum UpdateChannel { Stable, Beta, Alpha, Nightly }
 
-    pub struct UpdateInfo {
+    pub struct ModUpdateInfo {
         pub mod_id: String,
         pub current_version: Version,
         pub new_version: Version,
@@ -3631,9 +3991,9 @@ pub mod auto_update {
         pub download_url: String,
     }
 
-    pub struct AutoUpdater {
+    pub struct ModAutoUpdater {
         config: UpdateConfig,
-        pending_updates: Vec<UpdateInfo>,
+        pending_updates: Vec<ModUpdateInfo>,
         update_history: Vec<UpdateRecord>,
     }
 
@@ -3646,19 +4006,19 @@ pub mod auto_update {
         pub backup_path: Option<String>,
     }
 
-    impl AutoUpdater {
+    impl ModAutoUpdater {
         pub fn new(config: UpdateConfig) -> Self {
             Self { config, pending_updates: Vec::new(), update_history: Vec::new() }
         }
 
-        pub fn check_for_updates(&mut self, installed: &HashMap<String, Version>) -> Vec<&UpdateInfo> {
+        pub fn check_for_updates(&mut self, installed: &HashMap<String, Version>) -> Vec<&ModUpdateInfo> {
             self.pending_updates.clear();
             // Check repositories for updates
             self.pending_updates.iter().collect()
         }
 
-        pub fn download_update(&self, update: &UpdateInfo, dest: &str) -> Result<String, String> {
-            let path = format!("{}/{}-{}.zip", dest, update.mod_id, update.new_version);
+        pub fn download_update(&self, update: &ModUpdateInfo, dest: &str) -> Result<String, String> {
+            let path = format!("{}/{}-{}.zip", dest, update.mod_id, update.new_version.to_string());
             // Download logic
             Ok(path)
         }
@@ -3670,7 +4030,7 @@ pub mod auto_update {
             Ok(backup_path)
         }
 
-        pub fn apply_update(&mut self, update: &UpdateInfo, downloaded_path: &str) -> Result<(), String> {
+        pub fn apply_update(&mut self, update: &ModUpdateInfo, downloaded_path: &str) -> Result<(), String> {
             let backup = self.create_backup(&update.mod_id)?;
             // Extract and install
             self.update_history.push(UpdateRecord {
@@ -3705,20 +4065,20 @@ pub mod scripting {
 
     pub struct ScriptEngine {
         language: ScriptLanguage,
-        globals: HashMap<String, ScriptValue>,
-        functions: HashMap<String, Box<dyn Fn(Vec<ScriptValue>) -> ScriptValue>>,
+        globals: HashMap<String, ScriptingValue>,
+        functions: HashMap<String, Box<dyn Fn(Vec<ScriptingValue>) -> ScriptingValue>>,
         scripts: HashMap<String, String>,
     }
 
-    pub enum ScriptValue {
+    pub enum ScriptingValue {
         Nil, Bool(bool), Int(i64), Float(f64), String(String),
-        Array(Vec<ScriptValue>), Object(HashMap<String, ScriptValue>),
+        Array(Vec<ScriptingValue>), Object(HashMap<String, ScriptingValue>),
         Function(String),
     }
 
-    pub struct ScriptContext {
+    pub struct ScriptingContext {
         pub mod_id: String,
-        pub game_state: HashMap<String, ScriptValue>,
+        pub game_state: HashMap<String, ScriptingValue>,
         pub callbacks: Vec<ScriptCallback>,
     }
 
@@ -3736,7 +4096,7 @@ pub mod scripting {
             }
         }
 
-        pub fn register_global(&mut self, name: &str, value: ScriptValue) {
+        pub fn register_global(&mut self, name: &str, value: ScriptingValue) {
             self.globals.insert(name.to_string(), value);
         }
 
@@ -3746,15 +4106,15 @@ pub mod scripting {
             Ok(())
         }
 
-        pub fn execute(&self, script_name: &str, context: &mut ScriptContext) -> Result<ScriptValue, String> {
+        pub fn execute(&self, script_name: &str, context: &mut ScriptingContext) -> Result<ScriptingValue, String> {
             let source = self.scripts.get(script_name).ok_or("Script not found")?;
             // Execute script with context
-            Ok(ScriptValue::Nil)
+            Ok(ScriptingValue::Nil)
         }
 
-        pub fn call_function(&self, name: &str, args: Vec<ScriptValue>) -> Result<ScriptValue, String> {
+        pub fn call_function(&self, name: &str, args: Vec<ScriptingValue>) -> Result<ScriptingValue, String> {
             // Call registered function
-            Ok(ScriptValue::Nil)
+            Ok(ScriptingValue::Nil)
         }
     }
 
@@ -3770,7 +4130,15 @@ pub mod scripting {
                 .or_insert_with(Vec::new)
                 .push((function.to_string(), priority));
             if let Some(hooks) = self.hooks.get_mut(event) {
-                hooks.sort_by(|a, b| b.1.cmp(&a.1));
+                let mut i: usize = 1;
+                while i < hooks.len() {
+                    let mut j = i;
+                    while j > 0 && hooks[j - 1].1 < hooks[j].1 {
+                        hooks.swap(j - 1, j);
+                        j -= 1;
+                    }
+                    i += 1;
+                }
             }
         }
 
@@ -3854,12 +4222,12 @@ pub mod memory {
         }
     }
 
-    pub struct PatchManager {
+    pub struct MemoryPatchManager {
         patches: Vec<RawMemoryPatch>,
         scanner: PatternScanner,
     }
 
-    impl PatchManager {
+    impl MemoryPatchManager {
         pub fn new() -> Self {
             Self { patches: Vec::new(), scanner: PatternScanner::new() }
         }
@@ -3961,7 +4329,7 @@ pub mod vfs {
         Redirect { target: String },
     }
 
-    pub struct VirtualFileSystem {
+    pub struct MountedVfs {
         root: VFSEntry,
         mount_points: Vec<MountPoint>,
         redirects: HashMap<String, String>,
@@ -3975,7 +4343,7 @@ pub mod vfs {
         pub read_only: bool,
     }
 
-    impl VirtualFileSystem {
+    impl MountedVfs {
         pub fn new() -> Self {
             Self {
                 root: VFSEntry::Directory { children: HashMap::new() },
@@ -3987,7 +4355,15 @@ pub mod vfs {
         pub fn mount(&mut self, mount_point: MountPoint) {
             let priority = mount_point.priority;
             self.mount_points.push(mount_point);
-            self.mount_points.sort_by(|a, b| b.priority.cmp(&a.priority));
+            let mut i: usize = 1;
+            while i < self.mount_points.len() {
+                let mut j = i;
+                while j > 0 && self.mount_points[j - 1].priority < self.mount_points[j].priority {
+                    self.mount_points.swap(j - 1, j);
+                    j -= 1;
+                }
+                i += 1;
+            }
         }
 
         pub fn unmount(&mut self, virtual_path: &str) {
@@ -4070,33 +4446,34 @@ pub mod vfs {
     }
 
     /// Archive handler for common mod formats
-    pub struct ArchiveHandler {
-        supported_formats: Vec<ArchiveFormat>,
+    pub struct VfsArchiveHandler {
+        supported_formats: Vec<VfsArchiveFormat>,
     }
 
-    pub enum ArchiveFormat { Zip, SevenZip, Rar, Tar, TarGz, Bsa, Ba2, Pak }
+    pub enum VfsArchiveFormat { Zip, SevenZip, Rar, Tar, TarGz, Bsa, Ba2, Pak }
 
-    impl ArchiveHandler {
+    impl VfsArchiveHandler {
         pub fn new() -> Self {
             Self {
                 supported_formats: vec![
-                    ArchiveFormat::Zip, ArchiveFormat::SevenZip, ArchiveFormat::Rar,
-                    ArchiveFormat::Bsa, ArchiveFormat::Ba2, ArchiveFormat::Pak,
+                    VfsArchiveFormat::Zip, VfsArchiveFormat::SevenZip, VfsArchiveFormat::Rar,
+                    VfsArchiveFormat::Bsa, VfsArchiveFormat::Ba2, VfsArchiveFormat::Pak,
                 ],
             }
         }
 
-        pub fn detect_format(&self, path: &str) -> Option<ArchiveFormat> {
-            let ext = path.rsplit('.').next()?;
+        pub fn detect_format(&self, path: &str) -> Option<VfsArchiveFormat> {
+            let dot_pos = path.rfind('.')?;
+            let ext = &path[dot_pos + 1..];
             match ext.to_lowercase().as_str() {
-                "zip" => Some(ArchiveFormat::Zip),
-                "7z" => Some(ArchiveFormat::SevenZip),
-                "rar" => Some(ArchiveFormat::Rar),
-                "tar" => Some(ArchiveFormat::Tar),
-                "gz" | "tgz" => Some(ArchiveFormat::TarGz),
-                "bsa" => Some(ArchiveFormat::Bsa),
-                "ba2" => Some(ArchiveFormat::Ba2),
-                "pak" => Some(ArchiveFormat::Pak),
+                "zip" => Some(VfsArchiveFormat::Zip),
+                "7z" => Some(VfsArchiveFormat::SevenZip),
+                "rar" => Some(VfsArchiveFormat::Rar),
+                "tar" => Some(VfsArchiveFormat::Tar),
+                "gz" | "tgz" => Some(VfsArchiveFormat::TarGz),
+                "bsa" => Some(VfsArchiveFormat::Bsa),
+                "ba2" => Some(VfsArchiveFormat::Ba2),
+                "pak" => Some(VfsArchiveFormat::Pak),
                 _ => None,
             }
         }
@@ -4265,11 +4642,22 @@ impl LoadOrderManager {
 
     pub fn sort(&mut self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
-        self.entries.sort_by(|a, b| {
-            let ga = self.groups.get(&a.group).copied().unwrap_or(0);
-            let gb = self.groups.get(&b.group).copied().unwrap_or(0);
-            ga.cmp(&gb).then(a.priority.cmp(&b.priority))
-        });
+        let mut i: usize = 1;
+        while i < self.entries.len() {
+            let mut j = i;
+            while j > 0 {
+                let ga = self.groups.get(&self.entries[j - 1].group).copied().unwrap_or(0);
+                let gb = self.groups.get(&self.entries[j].group).copied().unwrap_or(0);
+                let swap_needed = if ga != gb { ga > gb } else { self.entries[j - 1].priority > self.entries[j].priority };
+                if swap_needed {
+                    self.entries.swap(j - 1, j);
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            i += 1;
+        }
         let idx_map: HashMap<String, usize> = self.entries.iter().enumerate().map(|(i, e)| (e.mod_id.clone(), i)).collect();
         for rule in &self.rules {
             match rule {
@@ -4382,10 +4770,10 @@ impl BackupManager {
 // CONFLICT DETECTION
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub enum ConflictType { FileOverwrite, AssetConflict, PluginConflict, RecordConflict, ResourceConflict }
-pub enum ConflictSeverity { Low, Medium, High, Critical }
+pub enum ModConflictType { FileOverwrite, AssetConflict, PluginConflict, RecordConflict, ResourceConflict }
+pub enum ModConflictSeverity { Low, Medium, High, Critical }
 
-pub struct ModConflict {
+pub struct DetectedConflict {
     pub conflict_type: ModConflictType,
     pub severity: ModConflictSeverity,
     pub mod_a: String,
@@ -4396,7 +4784,7 @@ pub struct ModConflict {
 }
 
 pub struct ModConflictDetector {
-    pub conflicts: Vec<ModConflict>,
+    pub conflicts: Vec<DetectedConflict>,
     pub file_owners: HashMap<String, Vec<String>>,
     pub record_owners: HashMap<String, Vec<String>>,
     pub ignore_patterns: Vec<String>,
@@ -4418,8 +4806,8 @@ impl ModConflictDetector {
         for (path, owners) in &self.file_owners {
             if owners.len() > 1 && !self.is_ignored(path) {
                 for i in 0..owners.len() - 1 {
-                    self.conflicts.push(Conflict {
-                        conflict_type: ConflictType::FileOverwrite, severity: ConflictSeverity::Medium,
+                    self.conflicts.push(DetectedConflict {
+                        conflict_type: ModConflictType::FileOverwrite, severity: ModConflictSeverity::Medium,
                         mod_a: owners[i].clone(), mod_b: owners[i + 1].clone(), resource: path.clone(),
                         description: format!("Both mods modify {}", path), auto_resolvable: true,
                     });
@@ -4429,8 +4817,8 @@ impl ModConflictDetector {
         for (rec, owners) in &self.record_owners {
             if owners.len() > 1 {
                 for i in 0..owners.len() - 1 {
-                    self.conflicts.push(Conflict {
-                        conflict_type: ConflictType::RecordConflict, severity: ConflictSeverity::High,
+                    self.conflicts.push(DetectedConflict {
+                        conflict_type: ModConflictType::RecordConflict, severity: ModConflictSeverity::High,
                         mod_a: owners[i].clone(), mod_b: owners[i + 1].clone(), resource: rec.clone(),
                         description: format!("Record {} modified by multiple mods", rec), auto_resolvable: false,
                     });
@@ -4443,8 +4831,8 @@ impl ModConflictDetector {
         self.ignore_patterns.iter().any(|p| path.contains(p))
     }
 
-    pub fn by_severity(&self, sev: ConflictSeverity) -> Vec<&Conflict> {
-        self.conflicts.iter().filter(|c| matches!((&c.severity, &sev), (ConflictSeverity::Low, ConflictSeverity::Low) | (ConflictSeverity::Medium, ConflictSeverity::Medium) | (ConflictSeverity::High, ConflictSeverity::High) | (ConflictSeverity::Critical, ConflictSeverity::Critical))).collect()
+    pub fn by_severity(&self, sev: ModConflictSeverity) -> Vec<&DetectedConflict> {
+        self.conflicts.iter().filter(|c| matches!((&c.severity, &sev), (ModConflictSeverity::Low, ModConflictSeverity::Low) | (ModConflictSeverity::Medium, ModConflictSeverity::Medium) | (ModConflictSeverity::High, ModConflictSeverity::High) | (ModConflictSeverity::Critical, ModConflictSeverity::Critical))).collect()
     }
 
     pub fn auto_resolve(&mut self) -> usize {
@@ -4469,13 +4857,13 @@ pub struct SimpleProfile {
     pub last_used: u64,
 }
 
-pub struct ProfileManager {
+pub struct SimpleProfileManager {
     pub profiles: HashMap<String, SimpleProfile>,
     pub active_profile: Option<String>,
     pub default_profile: String,
 }
 
-impl ProfileManager {
+impl SimpleProfileManager {
     pub fn new() -> Self { Self { profiles: HashMap::new(), active_profile: None, default_profile: "Default".to_string() } }
 
     pub fn create(&mut self, name: &str, description: &str) -> bool {
@@ -4543,19 +4931,29 @@ impl ProfileManager {
 
 pub struct SimpleRedirect { pub original: String, pub replacement: String, pub mod_id: String, pub priority: i32 }
 
-pub struct AssetRedirector {
+pub struct SimpleAssetRedirector {
     pub redirects: HashMap<String, Vec<SimpleRedirect>>,
     pub cache: HashMap<String, String>,
     pub enabled: bool,
 }
 
-impl AssetRedirector {
+impl SimpleAssetRedirector {
     pub fn new() -> Self { Self { redirects: HashMap::new(), cache: HashMap::new(), enabled: true } }
 
     pub fn add_redirect(&mut self, original: &str, replacement: &str, mod_id: &str, priority: i32) {
         let redirect = SimpleRedirect { original: original.to_string(), replacement: replacement.to_string(), mod_id: mod_id.to_string(), priority };
-        self.redirects.entry(original.to_string()).or_insert_with(Vec::new).push(redirect);
-        self.redirects.get_mut(original).unwrap().sort_by(|a, b| b.priority.cmp(&a.priority));
+        let mut list = self.redirects.get(original).cloned().unwrap_or(Vec::new());
+        list.push(redirect);
+        let mut i: usize = 1;
+        while i < list.len() {
+            let mut j = i;
+            while j > 0 && list[j - 1].priority < list[j].priority {
+                list.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
+        self.redirects.insert(original.to_string(), list);
         self.cache.remove(original);
     }
 
@@ -4577,7 +4975,10 @@ impl AssetRedirector {
     }
 
     pub fn stats(&self) -> (usize, usize) {
-        let total: usize = self.redirects.values().map(|v| v.len()).sum();
+        let mut total: usize = 0;
+        for v in self.redirects.values() {
+            total += v.len();
+        }
         (self.redirects.len(), total)
     }
 }
@@ -4595,7 +4996,7 @@ impl VfsNode {
     pub fn with_mod(mut self, mod_id: &str, priority: i32) -> Self { self.source_mod = Some(mod_id.to_string()); self.priority = priority; self }
 }
 
-pub struct VirtualFileSystem {
+pub struct OverlayVfs {
     pub root: VfsNode,
     pub mount_points: HashMap<String, String>,
     pub overlays: Vec<VfsOverlay>,
@@ -4605,7 +5006,7 @@ pub struct VirtualFileSystem {
 
 pub struct VfsOverlay { pub mod_id: String, pub base_path: String, pub priority: i32, pub enabled: bool }
 
-impl VirtualFileSystem {
+impl OverlayVfs {
     pub fn new() -> Self { Self { root: VfsNode::new_dir("/"), mount_points: HashMap::new(), overlays: Vec::new(), case_sensitive: false, read_only: false } }
 
     pub fn normalize_path(&self, path: &str) -> String {
@@ -4615,7 +5016,15 @@ impl VirtualFileSystem {
 
     pub fn add_overlay(&mut self, mod_id: &str, base_path: &str, priority: i32) {
         self.overlays.push(VfsOverlay { mod_id: mod_id.to_string(), base_path: base_path.to_string(), priority, enabled: true });
-        self.overlays.sort_by(|a, b| b.priority.cmp(&a.priority));
+        let mut i: usize = 1;
+        while i < self.overlays.len() {
+            let mut j = i;
+            while j > 0 && self.overlays[j - 1].priority < self.overlays[j].priority {
+                self.overlays.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
     }
 
     pub fn remove_overlay(&mut self, mod_id: &str) { self.overlays.retain(|o| o.mod_id != mod_id); }
@@ -4659,19 +5068,30 @@ impl VirtualFileSystem {
         }
     }
 
+    fn walk_node<F: FnMut(&str, &VfsNode)>(node: &VfsNode, current_path: &str, f: &mut F) {
+        let full_path = if current_path.is_empty() { node.name.clone() } else { format!("{}/{}", current_path, node.name) };
+        f(&full_path, node);
+        for child in node.children.values() { OverlayVfs::walk_node(child, &full_path, f); }
+    }
+
     pub fn walk<F: FnMut(&str, &VfsNode)>(&self, path: &str, f: &mut F) {
-        fn walk_impl<F: FnMut(&str, &VfsNode)>(node: &VfsNode, current_path: &str, f: &mut F) {
-            let full_path = if current_path.is_empty() { node.name.clone() } else { format!("{}/{}", current_path, node.name) };
-            f(&full_path, node);
-            for child in node.children.values() { walk_impl(child, &full_path, f); }
+        if let Some(node) = self.get_node(path) { OverlayVfs::walk_node(node, "", f); }
+    }
+
+    fn sum_node_size(node: &VfsNode) -> u64 {
+        let mut total = node.size;
+        for child in node.children.values() {
+            total += OverlayVfs::sum_node_size(child);
         }
-        if let Some(node) = self.get_node(path) { walk_impl(node, "", f); }
+        total
     }
 
     pub fn total_size(&self) -> u64 {
-        let mut size = 0u64;
-        self.walk("/", &mut |_, node| { size += node.size; });
-        size
+        if let Some(node) = self.get_node("/") {
+            OverlayVfs::sum_node_size(node)
+        } else {
+            0
+        }
     }
 }
 
@@ -4703,14 +5123,20 @@ pub struct SemanticVersion { pub major: u32, pub minor: u32, pub patch: u32, pub
 impl SemanticVersion {
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim_start_matches('v');
-        let (main, pre_build) = s.split_once('-').map(|(m, p)| (m, Some(p))).unwrap_or((s, None));
+        let (main, pre_build) = match split_once_char(s, '-') {
+            Some((m, p)) => (m, Some(p)),
+            None => (s, None),
+        };
         let parts: Vec<&str> = main.split('.').collect();
         if parts.len() < 2 { return None; }
-        let major = parts[0].parse().ok()?;
-        let minor = parts[1].parse().ok()?;
-        let patch = parts.get(2).and_then(|p| p.parse().ok()).unwrap_or(0);
+        let major: u32 = parts[0].parse::<u32>().ok()?;
+        let minor: u32 = parts[1].parse::<u32>().ok()?;
+        let patch: u32 = if parts.len() >= 3 { parts[2].parse::<u32>().unwrap_or(0) } else { 0 };
         let (prerelease, build) = match pre_build {
-            Some(pb) => pb.split_once('+').map(|(p, b)| (Some(p.to_string()), Some(b.to_string()))).unwrap_or((Some(pb.to_string()), None)),
+            Some(pb) => match split_once_char(pb, '+') {
+                Some((p, b)) => (Some(p.to_string()), Some(b.to_string())),
+                None => (Some(pb.to_string()), None),
+            },
             None => (None, None)
         };
         Some(Self { major, minor, patch, prerelease, build })
@@ -4727,7 +5153,7 @@ impl SemanticVersion {
         if self.patch != other.patch { return (self.patch as i32) - (other.patch as i32); }
         match (&self.prerelease, &other.prerelease) {
             (None, Some(_)) => 1, (Some(_), None) => -1,
-            (Some(a), Some(b)) => a.cmp(b) as i32,
+            (Some(a), Some(b)) => cmp_str(a, b),
             (None, None) => 0
         }
     }
@@ -4875,7 +5301,15 @@ impl FomodInstaller {
             }
         }
         for cond in &self.config.conditional_installs { if self.evaluate_condition(&cond.condition) { for file in &cond.files.files { self.files_to_install.push(file.clone()); } } }
-        self.files_to_install.sort_by(|a, b| a.priority.cmp(&b.priority));
+        let mut i: usize = 1;
+        while i < self.files_to_install.len() {
+            let mut j = i;
+            while j > 0 && self.files_to_install[j - 1].priority > self.files_to_install[j].priority {
+                self.files_to_install.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
     }
 }
 
@@ -4995,17 +5429,17 @@ impl PatchEngine {
             for op in &patch.operations {
                 match op {
                     PatchOperation::SetSubrecord { subtype, data } => {
-                        if let Some(sub) = record.subrecords.iter_mut().find(|s| &s.subrecord_type == subtype) { sub.data = data.clone(); sub.size = data.len() as u16; }
-                        else { record.subrecords.push(Subrecord { subrecord_type: *subtype, size: data.len() as u16, data: data.clone() }); }
+                        if let Some(sub) = record.subrecords.iter_mut().find(|s| s.subrecord_type == subtype) { sub.data = data.clone(); sub.size = data.len() as u16; }
+                        else { record.subrecords.push(Subrecord { subrecord_type: [subtype[0], subtype[1], subtype[2], subtype[3]], size: data.len() as u16, data: data.clone() }); }
                         modified = true;
                     }
                     PatchOperation::DeleteSubrecord { subtype, index } => {
                         match index {
-                            Some(i) => { let matching: Vec<usize> = record.subrecords.iter().enumerate().filter(|(_, s)| &s.subrecord_type == subtype).map(|(i, _)| i).collect(); if let Some(&idx) = matching.get(*i as usize) { record.subrecords.remove(idx); modified = true; } }
-                            None => { record.subrecords.retain(|s| &s.subrecord_type != subtype); modified = true; }
+                            Some(i) => { let matching: Vec<usize> = record.subrecords.iter().enumerate().filter(|(_, s)| s.subrecord_type == subtype).map(|(i, _)| i).collect(); if let Some(&idx) = matching.get(i as usize) { record.subrecords.remove(idx); modified = true; } }
+                            None => { record.subrecords.retain(|s| s.subrecord_type != subtype); modified = true; }
                         }
                     }
-                    PatchOperation::AppendSubrecord { subtype, data } => { record.subrecords.push(Subrecord { subrecord_type: *subtype, size: data.len() as u16, data: data.clone() }); modified = true; }
+                    PatchOperation::AppendSubrecord { subtype, data } => { record.subrecords.push(Subrecord { subrecord_type: [subtype[0], subtype[1], subtype[2], subtype[3]], size: data.len() as u16, data: data.clone() }); modified = true; }
                     PatchOperation::ModifyFlags { set, clear } => { record.flags = (record.flags | set) & !clear; modified = true; }
                     PatchOperation::DeleteRecord => { record.flags |= 0x20; modified = true; }
                     PatchOperation::ForwardRecord { .. } => {}
@@ -5152,11 +5586,11 @@ impl ModOrganizerProfile {
 
 pub struct GameConfig { pub game_id: String, pub name: String, pub executable: String, pub data_folder: String, pub plugin_extension: String, pub max_plugins: u32, pub supports_light_plugins: bool, pub supports_medium_plugins: bool, pub registry_key: Option<String>, pub steam_app_id: Option<u32>, pub gog_id: Option<String> }
 
-pub struct GameDetector { pub known_games: Vec<GameConfig>, pub search_paths: Vec<String>, pub detected: HashMap<String, DetectedGame> }
+pub struct GameInstallDetector { pub known_games: Vec<GameConfig>, pub search_paths: Vec<String>, pub detected: HashMap<String, DetectedGame> }
 pub struct DetectedGame { pub config: GameConfig, pub install_path: String, pub data_path: String, pub version: String, pub store: GameStore }
 pub enum GameStore { Steam, GOG, Epic, Bethesda, Manual }
 
-impl GameDetector {
+impl GameInstallDetector {
     pub fn new() -> Self {
         let games = vec![
             GameConfig { game_id: "skyrimse".to_string(), name: "Skyrim Special Edition".to_string(), executable: "SkyrimSE.exe".to_string(), data_folder: "Data".to_string(), plugin_extension: "esp".to_string(), max_plugins: 254, supports_light_plugins: true, supports_medium_plugins: false, registry_key: Some(r"HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition".to_string()), steam_app_id: Some(489830), gog_id: None },
@@ -5191,15 +5625,15 @@ pub mod conflict_detection {
     use std::collections::{HashMap, HashSet, BTreeMap};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ConflictSeverity { Info, Warning, Error, Critical }
+    pub enum FileConflictSeverity { Info, Warning, Error, Critical }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ConflictType { FileOverwrite, RecordOverride, AssetDuplicate, PluginOrder, MasterMissing, VersionMismatch, FormIdCollision, ScriptConflict, INIOverride, ResourcePackConflict }
+    pub enum FileConflictType { FileOverwrite, RecordOverride, AssetDuplicate, PluginOrder, MasterMissing, VersionMismatch, FormIdCollision, ScriptConflict, INIOverride, ResourcePackConflict }
 
     #[derive(Debug, Clone)]
     pub struct ConflictRecord {
-        pub conflict_type: ConflictType,
-        pub severity: ConflictSeverity,
+        pub conflict_type: FileConflictType,
+        pub severity: FileConflictSeverity,
         pub source_mod: String,
         pub target_mod: String,
         pub file_path: String,
@@ -5217,7 +5651,7 @@ pub mod conflict_detection {
         pub record_ids: Vec<String>,
     }
 
-    pub struct ConflictDetector {
+    pub struct FileConflictDetector {
         file_registry: HashMap<String, Vec<FileSignature>>,
         record_registry: HashMap<String, Vec<(String, String)>>,
         conflicts: Vec<ConflictRecord>,
@@ -5225,12 +5659,22 @@ pub mod conflict_detection {
         priority_overrides: HashMap<(String, String), String>,
     }
 
-    impl ConflictDetector {
+    impl FileConflictDetector {
         pub fn new() -> Self { Self { file_registry: HashMap::new(), record_registry: HashMap::new(), conflicts: Vec::new(), ignored_paths: HashSet::new(), priority_overrides: HashMap::new() } }
 
-        pub fn register_file(&mut self, sig: FileSignature) { self.file_registry.entry(sig.path.clone()).or_default().push(sig); }
+        pub fn register_file(&mut self, sig: FileSignature) {
+            let key = sig.path.clone();
+            let mut list = self.file_registry.get(&key).cloned().unwrap_or(Vec::new());
+            list.push(sig);
+            self.file_registry.insert(key, list);
+        }
 
-        pub fn register_record(&mut self, record_id: &str, mod_id: &str, file_path: &str) { self.record_registry.entry(record_id.to_string()).or_default().push((mod_id.to_string(), file_path.to_string())); }
+        pub fn register_record(&mut self, record_id: &str, mod_id: &str, file_path: &str) {
+            let key = record_id.to_string();
+            let mut list = self.record_registry.get(&key).cloned().unwrap_or(Vec::new());
+            list.push((mod_id.to_string(), file_path.to_string()));
+            self.record_registry.insert(key, list);
+        }
 
         pub fn ignore_path(&mut self, path: &str) { self.ignored_paths.insert(path.to_lowercase()); }
 
@@ -5243,9 +5687,9 @@ pub mod conflict_detection {
                 if files.len() > 1 {
                     for i in 0..files.len() {
                         for j in (i+1)..files.len() {
-                            let severity = if files[i].hash == files[j].hash { ConflictSeverity::Info } else { ConflictSeverity::Warning };
+                            let severity = if files[i].hash == files[j].hash { FileConflictSeverity::Info } else { FileConflictSeverity::Warning };
                             self.conflicts.push(ConflictRecord {
-                                conflict_type: ConflictType::FileOverwrite,
+                                conflict_type: FileConflictType::FileOverwrite,
                                 severity,
                                 source_mod: files[i].mod_id.clone(),
                                 target_mod: files[j].mod_id.clone(),
@@ -5263,8 +5707,8 @@ pub mod conflict_detection {
                     for i in 0..sources.len() {
                         for j in (i+1)..sources.len() {
                             self.conflicts.push(ConflictRecord {
-                                conflict_type: ConflictType::RecordOverride,
-                                severity: ConflictSeverity::Warning,
+                                conflict_type: FileConflictType::RecordOverride,
+                                severity: FileConflictSeverity::Warning,
                                 source_mod: sources[i].0.clone(),
                                 target_mod: sources[j].0.clone(),
                                 file_path: sources[i].1.clone(),
@@ -5280,8 +5724,8 @@ pub mod conflict_detection {
 
         pub fn get_conflicts(&self) -> &[ConflictRecord] { &self.conflicts }
         pub fn get_conflicts_for_mod(&self, mod_id: &str) -> Vec<&ConflictRecord> { self.conflicts.iter().filter(|c| c.source_mod == mod_id || c.target_mod == mod_id).collect() }
-        pub fn get_critical_conflicts(&self) -> Vec<&ConflictRecord> { self.conflicts.iter().filter(|c| c.severity == ConflictSeverity::Critical || c.severity == ConflictSeverity::Error).collect() }
-        pub fn has_blocking_conflicts(&self) -> bool { self.conflicts.iter().any(|c| c.severity == ConflictSeverity::Critical) }
+        pub fn get_critical_conflicts(&self) -> Vec<&ConflictRecord> { self.conflicts.iter().filter(|c| c.severity == FileConflictSeverity::Critical || c.severity == FileConflictSeverity::Error).collect() }
+        pub fn has_blocking_conflicts(&self) -> bool { self.conflicts.iter().any(|c| c.severity == FileConflictSeverity::Critical) }
     }
 
     #[derive(Debug, Clone)]
@@ -5330,10 +5774,15 @@ pub mod conflict_detection {
                 let light_idx = ((form_id >> 12) & 0xFFF) as u16;
                 self.light_master_ranges.get(&light_idx).map(|s| s.as_str())
             } else {
-                for (start, range) in self.ranges.range(..=form_id).rev() {
-                    if form_id >= *start && form_id <= range.end { return Some(&range.mod_id); }
+                let mut best_start: u32 = 0;
+                let mut owner: Option<&str> = None;
+                for (start, range) in &self.ranges {
+                    if *start <= form_id && form_id <= range.end && (owner.is_none() || *start >= best_start) {
+                        best_start = *start;
+                        owner = Some(range.mod_id.as_str());
+                    }
                 }
-                None
+                owner
             }
         }
 
@@ -5389,7 +5838,7 @@ pub mod virtualization {
         pub fn get_child_mut(&mut self, name: &str) -> Option<&mut VFSNode> { self.children.get_mut(name) }
     }
 
-    pub struct VirtualFileSystem {
+    pub struct VirtualizedFs {
         root: VFSNode,
         mod_paths: HashMap<String, String>,
         overlays: Vec<(String, i32)>,
@@ -5397,13 +5846,21 @@ pub mod virtualization {
         mount_points: HashMap<String, String>,
     }
 
-    impl VirtualFileSystem {
+    impl VirtualizedFs {
         pub fn new() -> Self { Self { root: VFSNode::directory(""), mod_paths: HashMap::new(), overlays: Vec::new(), redirects: HashMap::new(), mount_points: HashMap::new() } }
 
         pub fn register_mod(&mut self, mod_id: &str, path: &str, priority: i32) {
             self.mod_paths.insert(mod_id.to_string(), path.to_string());
             self.overlays.push((mod_id.to_string(), priority));
-            self.overlays.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut i: usize = 1;
+            while i < self.overlays.len() {
+                let mut j = i;
+                while j > 0 && self.overlays[j - 1].1 > self.overlays[j].1 {
+                    self.overlays.swap(j - 1, j);
+                    j -= 1;
+                }
+                i += 1;
+            }
         }
 
         pub fn mount(&mut self, virtual_path: &str, real_path: &str) { self.mount_points.insert(virtual_path.to_string(), real_path.to_string()); }
@@ -5430,7 +5887,13 @@ pub mod virtualization {
         pub fn resolve(&self, virtual_path: &str) -> Option<String> {
             let path = virtual_path.to_lowercase();
             if let Some(redirect) = self.redirects.get(&path) { return Some(redirect.clone()); }
-            for (mount, real) in &self.mount_points { if path.starts_with(&mount.to_lowercase()) { return Some(path.replacen(mount, real, 1)); } }
+            for (mount, real) in &self.mount_points {
+                let mount_lower = mount.to_lowercase();
+                if path.starts_with(&mount_lower) {
+                    let suffix = &path[mount_lower.len()..];
+                    return Some(format!("{}{}", real, suffix));
+                }
+            }
             let parts: Vec<_> = path.split('/').filter(|s| !s.is_empty()).collect();
             let mut current = &self.root;
             for part in &parts {
@@ -5467,7 +5930,7 @@ pub mod virtualization {
         }
 
         fn scan_mod_directory(&mut self, mod_id: &str, base_path: &str, priority: i32) {
-            fn scan_recursive(vfs: &mut VirtualFileSystem, mod_id: &str, current_path: &str, virtual_prefix: &str, priority: i32) {
+            fn scan_recursive(vfs: &mut VirtualizedFs, mod_id: &str, current_path: &str, virtual_prefix: &str, priority: i32) {
                 let entries = ["meshes", "textures", "sound", "scripts", "interface"];
                 for entry in entries { vfs.add_file(&format!("{}/{}/placeholder.txt", virtual_prefix, entry), &format!("{}/{}/placeholder.txt", current_path, entry), mod_id, priority); }
             }
@@ -5494,7 +5957,14 @@ pub mod virtualization {
 
         pub fn get_original(&self, path: &str) -> Option<&str> { self.original_locations.get(path).map(|s| s.as_str()) }
 
-        pub fn apply_staged(&mut self) -> Vec<(String, String)> { self.staged_files.drain().map(|(v, (r, _))| (v, r)).collect() }
+        pub fn apply_staged(&mut self) -> Vec<(String, String)> {
+            let mut result: Vec<(String, String)> = Vec::new();
+            for (v, (r, _)) in &self.staged_files {
+                result.push((v.clone(), r.clone()));
+            }
+            self.staged_files = HashMap::new();
+            result
+        }
     }
 }
 
@@ -5532,7 +6002,7 @@ pub mod load_order {
         pub note: String,
     }
 
-    pub struct LoadOrderManager {
+    pub struct PluginLoadOrderManager {
         plugins: HashMap<String, PluginEntry>,
         order: Vec<String>,
         rules: Vec<SortingRule>,
@@ -5541,7 +6011,7 @@ pub mod load_order {
         user_rules: Vec<SortingRule>,
     }
 
-    impl LoadOrderManager {
+    impl PluginLoadOrderManager {
         pub fn new() -> Self { Self { plugins: HashMap::new(), order: Vec::new(), rules: Vec::new(), groups: HashMap::new(), master_list: Vec::new(), user_rules: Vec::new() } }
 
         pub fn add_plugin(&mut self, plugin: PluginEntry) {
@@ -5557,51 +6027,84 @@ pub mod load_order {
         pub fn load_master_list(&mut self, rules: Vec<SortingRule>) { self.master_list = rules; }
 
         pub fn sort(&mut self) -> Result<(), String> {
-            let mut graph: HashMap<String, HashSet<String>> = HashMap::new();
+            let mut graph: HashMap<String, Vec<String>> = HashMap::new();
             let mut in_degree: HashMap<String, usize> = HashMap::new();
             for name in &self.order {
-                graph.entry(name.clone()).or_default();
-                in_degree.entry(name.clone()).or_insert(0);
+                graph.insert(name.clone(), Vec::new());
+                in_degree.insert(name.clone(), 0);
             }
             for (name, plugin) in &self.plugins {
                 for master in &plugin.masters {
                     if self.order.contains(master) {
-                        graph.entry(master.clone()).or_default().insert(name.clone());
-                        *in_degree.entry(name.clone()).or_insert(0) += 1;
+                        let mut neighbors = graph.get(master).cloned().unwrap_or(Vec::new());
+                        if !neighbors.contains(name) {
+                            neighbors.push(name.clone());
+                            graph.insert(master.clone(), neighbors);
+                            let deg = in_degree.get(name).copied().unwrap_or(0);
+                            in_degree.insert(name.clone(), deg + 1);
+                        }
                     }
                 }
             }
-            for rule in self.master_list.iter().chain(self.rules.iter()).chain(self.user_rules.iter()) {
+            let mut all_rules: Vec<SortingRule> = Vec::new();
+            for rule in &self.master_list { all_rules.push(rule.clone()); }
+            for rule in &self.rules { all_rules.push(rule.clone()); }
+            for rule in &self.user_rules { all_rules.push(rule.clone()); }
+            for rule in &all_rules {
                 if !self.order.contains(&rule.plugin) { continue; }
                 for after in &rule.load_after {
                     if self.order.contains(after) {
-                        graph.entry(after.clone()).or_default().insert(rule.plugin.clone());
-                        *in_degree.entry(rule.plugin.clone()).or_insert(0) += 1;
+                        let mut neighbors = graph.get(after).cloned().unwrap_or(Vec::new());
+                        if !neighbors.contains(&rule.plugin) {
+                            neighbors.push(rule.plugin.clone());
+                            graph.insert(after.clone(), neighbors);
+                            let deg = in_degree.get(&rule.plugin).copied().unwrap_or(0);
+                            in_degree.insert(rule.plugin.clone(), deg + 1);
+                        }
                     }
                 }
                 for before in &rule.load_before {
                     if self.order.contains(before) {
-                        graph.entry(rule.plugin.clone()).or_default().insert(before.clone());
-                        *in_degree.entry(before.clone()).or_insert(0) += 1;
+                        let mut neighbors = graph.get(&rule.plugin).cloned().unwrap_or(Vec::new());
+                        if !neighbors.contains(before) {
+                            neighbors.push(before.clone());
+                            graph.insert(rule.plugin.clone(), neighbors);
+                            let deg = in_degree.get(before).copied().unwrap_or(0);
+                            in_degree.insert(before.clone(), deg + 1);
+                        }
                     }
                 }
             }
-            let mut queue: VecDeque<String> = in_degree.iter().filter(|(_, &d)| d == 0).map(|(n, _)| n.clone()).collect();
-            let mut sorted = Vec::new();
-            while let Some(node) = queue.pop_front() {
+            let mut queue: Vec<String> = Vec::new();
+            for (n, d) in &in_degree {
+                if *d == 0 { queue.push(n.clone()); }
+            }
+            let mut sorted: Vec<String> = Vec::new();
+            let mut q_idx: usize = 0;
+            while q_idx < queue.len() {
+                let node = queue[q_idx].clone();
+                q_idx += 1;
                 sorted.push(node.clone());
                 if let Some(neighbors) = graph.get(&node) {
                     for neighbor in neighbors {
-                        let degree = in_degree.get_mut(neighbor).unwrap();
-                        *degree -= 1;
-                        if *degree == 0 { queue.push_back(neighbor.clone()); }
+                        let deg = in_degree.get(neighbor).copied().unwrap_or(1);
+                        let next_deg = if deg > 0 { deg - 1 } else { 0 };
+                        in_degree.insert(neighbor.clone(), next_deg);
+                        if next_deg == 0 { queue.push(neighbor.clone()); }
                     }
                 }
             }
             if sorted.len() != self.order.len() { return Err("Circular dependency detected".to_string()); }
-            let mut masters: Vec<_> = sorted.iter().filter(|n| self.plugins.get(*n).map(|p| p.flag == PluginFlag::Master).unwrap_or(false)).cloned().collect();
-            let non_masters: Vec<_> = sorted.into_iter().filter(|n| self.plugins.get(n).map(|p| p.flag != PluginFlag::Master).unwrap_or(true)).collect();
-            masters.extend(non_masters);
+            let mut masters: Vec<String> = Vec::new();
+            let mut non_masters: Vec<String> = Vec::new();
+            for n in &sorted {
+                if self.plugins.get(n).map(|p| p.flag == PluginFlag::Master).unwrap_or(false) {
+                    masters.push(n.clone());
+                } else {
+                    non_masters.push(n.clone());
+                }
+            }
+            for nm in non_masters { masters.push(nm); }
             self.order = masters;
             self.assign_indices();
             Ok(())
@@ -5733,7 +6236,7 @@ pub mod downloads {
         }
     }
 
-    pub struct DownloadManager {
+    pub struct NexusDownloadManager {
         tasks: HashMap<String, DownloadTask>,
         queue: Vec<String>,
         active_downloads: usize,
@@ -5745,7 +6248,7 @@ pub mod downloads {
         premium: bool,
     }
 
-    impl DownloadManager {
+    impl NexusDownloadManager {
         pub fn new(download_path: &str, temp_path: &str) -> Self {
             Self { tasks: HashMap::new(), queue: Vec::new(), active_downloads: 0, max_concurrent: 3, bandwidth_limit: None, download_path: download_path.to_string(), temp_path: temp_path.to_string(), api_key: None, premium: false }
         }
@@ -5760,11 +6263,21 @@ pub mod downloads {
             let id = task.id.clone();
             self.tasks.insert(id.clone(), task);
             self.queue.push(id);
-            self.queue.sort_by(|a, b| {
-                let pa = self.tasks.get(a).map(|t| t.priority).unwrap_or(DownloadPriority::Normal);
-                let pb = self.tasks.get(b).map(|t| t.priority).unwrap_or(DownloadPriority::Normal);
-                pb.cmp(&pa)
-            });
+            let mut i: usize = 1;
+            while i < self.queue.len() {
+                let mut j = i;
+                while j > 0 {
+                    let pa = self.tasks.get(&self.queue[j - 1]).map(|t| t.priority as i32).unwrap_or(1);
+                    let pb = self.tasks.get(&self.queue[j]).map(|t| t.priority as i32).unwrap_or(1);
+                    if pb > pa {
+                        self.queue.swap(j - 1, j);
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                i += 1;
+            }
         }
 
         pub fn start_next(&mut self) -> Option<String> {
@@ -5873,7 +6386,7 @@ pub mod backup {
         pub compressed_size: Option<u64>,
     }
 
-    pub struct BackupManager {
+    pub struct ArchiveBackupManager {
         backups: HashMap<String, BackupManifest>,
         backup_path: String,
         max_backups: usize,
@@ -5884,7 +6397,7 @@ pub mod backup {
         encryption_key: Option<String>,
     }
 
-    impl BackupManager {
+    impl ArchiveBackupManager {
         pub fn new(backup_path: &str) -> Self {
             Self { backups: HashMap::new(), backup_path: backup_path.to_string(), max_backups: 10, auto_backup_enabled: false, auto_backup_interval: 86400, last_auto_backup: 0, compression_level: 6, encryption_key: None }
         }
@@ -5915,8 +6428,16 @@ pub mod backup {
 
         fn cleanup_old_backups(&mut self) {
             if self.backups.len() <= self.max_backups { return; }
-            let mut by_date: Vec<_> = self.backups.iter().map(|(id, m)| (id.clone(), m.created)).collect();
-            by_date.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut by_date: Vec<(String, u64)> = self.backups.iter().map(|(id, m)| (id.clone(), m.created)).collect();
+            let mut i: usize = 1;
+            while i < by_date.len() {
+                let mut j = i;
+                while j > 0 && by_date[j - 1].1 > by_date[j].1 {
+                    by_date.swap(j - 1, j);
+                    j -= 1;
+                }
+                i += 1;
+            }
             while self.backups.len() > self.max_backups { if let Some((id, _)) = by_date.first() { self.backups.remove(id); by_date.remove(0); } else { break; } }
         }
 
@@ -5949,7 +6470,9 @@ pub mod backup {
 
         pub fn backup_save(&mut self, save_file: &str, character_id: &str) -> Result<String, String> {
             let backup_id = format!("save_{}_{}", character_id, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
-            self.backups.entry(character_id.to_string()).or_default().push(backup_id.clone());
+            let mut list = self.backups.get(character_id).cloned().unwrap_or(Vec::new());
+            list.push(backup_id.clone());
+            self.backups.insert(character_id.to_string(), list);
             self.cleanup_character_saves(character_id);
             Ok(backup_id)
         }

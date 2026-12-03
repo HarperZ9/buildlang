@@ -5,8 +5,7 @@
 module foundation::net;
 
 use foundation::core::*;
-use foundation::io_extended::*;
-use foundation::crypto::{TlsConnector, TlsStream};
+use foundation::io_extended::{TcpStream, UdpSocket, Read, Write, IoError, TlsConnector, TlsStream};
 use foundation::time::Duration;
 
 // ============================================================================
@@ -28,8 +27,8 @@ pub struct Url {
 
 impl Url {
     pub fn parse(input: &str) -> Result<Self, UrlError> {
-        let mut parser = UrlParser::new(input);
-        parser.parse()
+        let mut parser: UrlParser = UrlParser::new(input);
+        parser.parse_url()
     }
 
     pub fn scheme(self: &Self) -> &str { &self.scheme }
@@ -92,15 +91,15 @@ impl Url {
     }
 }
 
-struct UrlParser<'a> {
-    input: &'a str,
+struct UrlParser {
+    input: String,
     pos: usize,
 }
 
-impl<'a> UrlParser<'a> {
-    fn new(input: &'a str) -> Self { UrlParser { input, pos: 0 } }
+impl UrlParser {
+    fn new(input: &str) -> Self { UrlParser { input: input.to_string(), pos: 0 } }
 
-    fn parse(self: &mut Self) -> Result<Url, UrlError> {
+    fn parse_url(self: &mut Self) -> Result<Url, UrlError> {
         let scheme = self.parse_scheme()?;
         self.expect("://")?;
         let (username, password) = self.parse_userinfo();
@@ -193,7 +192,11 @@ impl<'a> UrlParser<'a> {
             self.pos += 1;
         }
         if self.pos > start {
-            self.input[start..self.pos].parse().map(Some).map_err(|_| UrlError::InvalidPort)
+            let port_str: &str = &self.input[start..self.pos];
+            match port_str.parse::<u16>() {
+                Ok(p) => Ok(Some(p)),
+                Err(_) => Err(UrlError::InvalidPort),
+            }
         } else { Ok(None) }
     }
 
@@ -254,7 +257,7 @@ pub fn url_encode(s: &str) -> String {
 /// URL decode a string
 pub fn url_decode(s: &str) -> Result<String, UrlError> {
     let mut result = Vec::new();
-    let bytes = s.as_bytes();
+    let bytes: Vec<u8> = s.as_bytes().to_vec();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
@@ -269,7 +272,10 @@ pub fn url_decode(s: &str) -> Result<String, UrlError> {
             result.push(bytes[i]); i += 1;
         }
     }
-    String::from_utf8(result).map_err(|_| UrlError::InvalidFormat)
+    match String::from_utf8(result) {
+        Ok(s) => Ok(s),
+        Err(_) => Err(UrlError::InvalidFormat),
+    }
 }
 
 // ============================================================================
@@ -352,8 +358,11 @@ pub struct Request {
 
 impl Request {
     pub fn new(method: Method, url: &str) -> Result<Self, HttpError> {
-        let url = Url::parse(url).map_err(|_| HttpError::InvalidUrl)?;
-        Ok(Request { method, url, headers: Headers::new(), body: None, timeout: None })
+        let parsed = match Url::parse(url) {
+            Ok(u) => u,
+            Err(_) => return Err(HttpError::InvalidUrl),
+        };
+        Ok(Request { method, url: parsed, headers: Headers::new(), body: None, timeout: None })
     }
 
     pub fn get(url: &str) -> Result<Self, HttpError> { Self::new(Method::GET, url) }
@@ -390,7 +399,7 @@ impl Request {
         self.timeout = Some(duration); self
     }
 
-    pub fn send(self: Self) -> Result<Response, HttpError> {
+    pub fn send(self: Self) -> Result<Response, HttpError> ~ Foreign {
         HttpClient::new().send(self)
     }
 }
@@ -415,7 +424,10 @@ impl Response {
     pub fn body(self: &Self) -> &[u8] { &self.body }
 
     pub fn text(self: &Self) -> Result<String, HttpError> {
-        String::from_utf8(self.body.clone()).map_err(|_| HttpError::InvalidUtf8)
+        match String::from_utf8(self.body.clone()) {
+            Ok(s) => Ok(s),
+            Err(_) => Err(HttpError::InvalidUtf8),
+        }
     }
 
     pub fn json<T: Deserialize>(self: &Self) -> Result<T, HttpError> {
@@ -424,7 +436,10 @@ impl Response {
     }
 
     pub fn content_length(self: &Self) -> Option<usize> {
-        self.headers.get("Content-Length").and_then(|v| v.parse().ok())
+        match self.headers.get("Content-Length") {
+            Some(v) => v.parse::<usize>().ok(),
+            None => None,
+        }
     }
 
     pub fn content_type(self: &Self) -> Option<&str> {
@@ -462,7 +477,7 @@ impl HttpClient {
         self.user_agent = ua.to_string(); self
     }
 
-    pub fn send(self: &Self, mut request: Request) -> Result<Response, HttpError> {
+    pub fn send(self: &Self, mut request: Request) -> Result<Response, HttpError> ~ Foreign {
         let mut redirects = 0;
 
         loop {
@@ -475,8 +490,9 @@ impl HttpClient {
             if request.headers.get("User-Agent").is_none() {
                 request.headers.insert("User-Agent", &self.user_agent);
             }
-            if let Some(ref body) = request.body {
-                request.headers.insert("Content-Length", &body.len().to_string());
+            if let Some(body) = request.body.clone() {
+                let blen: usize = body.len();
+                request.headers.insert("Content-Length", &format!("{}", blen));
             }
 
             let response = self.send_request(&request)?;
@@ -487,7 +503,10 @@ impl HttpClient {
                     return Err(HttpError::TooManyRedirects);
                 }
                 if let Some(location) = response.headers.get("Location") {
-                    let new_url = request.url.join(location).map_err(|_| HttpError::InvalidUrl)?;
+                    let new_url = match request.url.join(location) {
+                        Ok(u) => u,
+                        Err(_) => return Err(HttpError::InvalidUrl),
+                    };
                     request.url = new_url;
                     request.method = Method::GET;
                     request.body = None;
@@ -499,18 +518,26 @@ impl HttpClient {
         }
     }
 
-    fn send_request(self: &Self, request: &Request) -> Result<Response, HttpError> {
+    fn send_request(self: &Self, request: &Request) -> Result<Response, HttpError> ~ Foreign {
         let host = request.url.host().ok_or(HttpError::InvalidUrl)?;
         let port = request.url.port_or_default();
         let use_tls = request.url.scheme() == "https";
 
         // Connect
-        let stream = TcpStream::connect(&format!("{}:{}", host, port))
-            .map_err(|e| HttpError::ConnectionError(e.to_string()))?;
+        let stream = match TcpStream::connect(&format!("{}:{}", host, port)) {
+            Ok(s) => s,
+            Err(_) => return Err(HttpError::ConnectionError("connection failed".to_string())),
+        };
 
         if use_tls {
-            let tls = TlsConnector::new().map_err(|e| HttpError::TlsError(e.to_string()))?;
-            let tls_stream = tls.connect(host, stream).map_err(|e| HttpError::TlsError(e.to_string()))?;
+            let tls = match TlsConnector::new() {
+                Ok(t) => t,
+                Err(_) => return Err(HttpError::TlsError("TLS init failed".to_string())),
+            };
+            let tls_stream = match tls.connect(host, stream) {
+                Ok(s) => s,
+                Err(_) => return Err(HttpError::TlsError("TLS connect failed".to_string())),
+            };
             self.send_over_stream(request, tls_stream)
         } else {
             self.send_over_stream(request, stream)
@@ -531,11 +558,20 @@ impl HttpClient {
         }
         req_bytes.push_str("\r\n");
 
-        stream.write_all(req_bytes.as_bytes()).map_err(|e| HttpError::IoError(e.to_string()))?;
-        if let Some(ref body) = request.body {
-            stream.write_all(body).map_err(|e| HttpError::IoError(e.to_string()))?;
+        match stream.write_all(req_bytes.as_bytes()) {
+            Ok(_) => {}
+            Err(_) => return Err(HttpError::IoError("write failed".to_string())),
         }
-        stream.flush().map_err(|e| HttpError::IoError(e.to_string()))?;
+        if let Some(body) = &request.body {
+            match stream.write_all(body) {
+                Ok(_) => {}
+                Err(_) => return Err(HttpError::IoError("write body failed".to_string())),
+            }
+        }
+        match stream.flush() {
+            Ok(_) => {}
+            Err(_) => return Err(HttpError::IoError("flush failed".to_string())),
+        }
 
         // Parse response
         self.parse_response(&mut stream)
@@ -546,7 +582,10 @@ impl HttpClient {
         let mut line = String::new();
 
         // Status line
-        buf.read_line(&mut line).map_err(|e| HttpError::IoError(e.to_string()))?;
+        match buf.read_line(&mut line) {
+            Ok(_) => {}
+            Err(_) => return Err(HttpError::IoError("read status failed".to_string())),
+        }
         let parts: Vec<&str> = line.trim().splitn(3, ' ').collect();
         if parts.len() < 2 { return Err(HttpError::InvalidResponse); }
 
@@ -556,14 +595,20 @@ impl HttpClient {
             "HTTP/2" => Version::Http2,
             _ => return Err(HttpError::InvalidResponse),
         };
-        let status: u16 = parts[1].parse().map_err(|_| HttpError::InvalidResponse)?;
-        let status_text = parts.get(2).unwrap_or(&"").to_string();
+        let status: u16 = match parts[1].parse::<u16>() {
+            Ok(s) => s,
+            Err(_) => return Err(HttpError::InvalidResponse),
+        };
+        let status_text = if parts.len() > 2 { parts[2].to_string() } else { String::new() };
 
         // Headers
         let mut headers = Headers::new();
         loop {
-            line.clear();
-            buf.read_line(&mut line).map_err(|e| HttpError::IoError(e.to_string()))?;
+            line = String::new();
+            match buf.read_line(&mut line) {
+                Ok(_) => {}
+                Err(_) => return Err(HttpError::IoError("read header failed".to_string())),
+            }
             let trimmed = line.trim();
             if trimmed.is_empty() { break; }
 
@@ -581,17 +626,27 @@ impl HttpClient {
     }
 
     fn read_body<R: Read>(self: &Self, reader: &mut R, headers: &Headers) -> Result<Vec<u8>, HttpError> {
-        if let Some(len) = headers.get("Content-Length") {
-            let len: usize = len.parse().map_err(|_| HttpError::InvalidResponse)?;
-            let mut body = vec![0u8; len];
-            reader.read_exact(&mut body).map_err(|e| HttpError::IoError(e.to_string()))?;
-            Ok(body)
-        } else if headers.get("Transfer-Encoding").map(|v| v.contains("chunked")).unwrap_or(false) {
+        if let Some(len_str) = headers.get("Content-Length") {
+            let content_len: usize = match len_str.parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => return Err(HttpError::InvalidResponse),
+            };
+            let mut body = vec![0u8; content_len];
+            match reader.read_exact(&mut body) {
+                Ok(_) => Ok(body),
+                Err(_) => Err(HttpError::IoError("read body failed".to_string())),
+            }
+        } else if match headers.get("Transfer-Encoding") {
+            Some(v) => v.contains("chunked"),
+            None => false,
+        } {
             self.read_chunked(reader)
         } else {
             let mut body = Vec::new();
-            reader.read_to_end(&mut body).map_err(|e| HttpError::IoError(e.to_string()))?;
-            Ok(body)
+            match reader.read_to_end(&mut body) {
+                Ok(_) => Ok(body),
+                Err(_) => Err(HttpError::IoError("read body failed".to_string())),
+            }
         }
     }
 
@@ -601,33 +656,45 @@ impl HttpClient {
         let mut line = String::new();
 
         loop {
-            line.clear();
-            buf.read_line(&mut line).map_err(|e| HttpError::IoError(e.to_string()))?;
-            let size = usize::from_str_radix(line.trim(), 16).map_err(|_| HttpError::InvalidResponse)?;
+            line = String::new();
+            match buf.read_line(&mut line) {
+                Ok(_) => {}
+                Err(_) => return Err(HttpError::IoError("read chunk size failed".to_string())),
+            }
+            let size = match usize::from_str_radix(line.trim(), 16) {
+                Ok(s) => s,
+                Err(_) => return Err(HttpError::InvalidResponse),
+            };
             if size == 0 { break; }
 
             let mut chunk = vec![0u8; size];
-            buf.read_exact(&mut chunk).map_err(|e| HttpError::IoError(e.to_string()))?;
+            match buf.read_exact(&mut chunk) {
+                Ok(_) => {}
+                Err(_) => return Err(HttpError::IoError("read chunk failed".to_string())),
+            }
             body.extend_from_slice(&chunk);
 
             // Read trailing CRLF
-            line.clear();
-            buf.read_line(&mut line).map_err(|e| HttpError::IoError(e.to_string()))?;
+            line = String::new();
+            match buf.read_line(&mut line) {
+                Ok(_) => {}
+                Err(_) => return Err(HttpError::IoError("read crlf failed".to_string())),
+            }
         }
 
         Ok(body)
     }
 
     // Convenience methods
-    pub fn get(self: &Self, url: &str) -> Result<Response, HttpError> {
+    pub fn get(self: &Self, url: &str) -> Result<Response, HttpError> ~ Foreign {
         self.send(Request::get(url)?)
     }
 
-    pub fn post(self: &Self, url: &str, body: &[u8]) -> Result<Response, HttpError> {
+    pub fn post(self: &Self, url: &str, body: &[u8]) -> Result<Response, HttpError> ~ Foreign {
         self.send(Request::post(url)?.body(body.to_vec()))
     }
 
-    pub fn post_json<T: Serialize>(self: &Self, url: &str, value: &T) -> Result<Response, HttpError> {
+    pub fn post_json<T: Serialize>(self: &Self, url: &str, value: &T) -> Result<Response, HttpError> ~ Foreign {
         self.send(Request::post(url)?.json(value)?)
     }
 }
@@ -659,31 +726,41 @@ pub enum WsMessage {
 
 impl WebSocket {
     /// Connect to a WebSocket server
-    pub fn connect(url: &str) -> Result<Self, WsError> {
-        let url = Url::parse(url).map_err(|_| WsError::InvalidUrl)?;
-        let host = url.host().ok_or(WsError::InvalidUrl)?;
-        let port = url.port_or_default();
-        let use_tls = url.scheme() == "wss";
+    pub fn connect(url: &str) -> Result<Self, WsError> ~ Foreign {
+        let parsed = match Url::parse(url) {
+            Ok(u) => u,
+            Err(_) => return Err(WsError::InvalidUrl),
+        };
+        let host = parsed.host().ok_or(WsError::InvalidUrl)?;
+        let port = parsed.port_or_default();
+        let use_tls = parsed.scheme() == "wss";
 
-        let stream = TcpStream::connect(&format!("{}:{}", host, port))
-            .map_err(|e| WsError::ConnectionError(e.to_string()))?;
+        let stream = match TcpStream::connect(&format!("{}:{}", host, port)) {
+            Ok(s) => s,
+            Err(_) => return Err(WsError::ConnectionError("connection failed".to_string())),
+        };
 
         let stream: Box<dyn ReadWrite> = if use_tls {
-            let tls = TlsConnector::new().map_err(|e| WsError::TlsError(e.to_string()))?;
-            Box::new(tls.connect(host, stream).map_err(|e| WsError::TlsError(e.to_string()))?)
+            let tls = match TlsConnector::new() {
+                Ok(t) => t,
+                Err(_) => return Err(WsError::IoError("TLS init failed".to_string())),
+            };
+            let tls_s = match tls.connect(host, stream) {
+                Ok(s) => s,
+                Err(_) => return Err(WsError::IoError("TLS connect failed".to_string())),
+            };
+            Box::new(tls_s)
         } else {
             Box::new(stream)
         };
 
-        let mut ws = WebSocket { stream, url: url.clone(), is_client: true, closed: false };
+        let mut ws = WebSocket { stream, url: parsed.clone(), is_client: true, closed: false };
         ws.handshake()?;
         Ok(ws)
     }
 
     fn handshake(self: &mut Self) -> Result<(), WsError> {
-        use foundation::crypto::{random_bytes, base64_encode};
-
-        let key = base64_encode(&random_bytes(16));
+        let key = net_base64_encode(&net_random_bytes(16));
         let host = self.url.host().unwrap();
         let path = self.url.path();
 
@@ -697,11 +774,17 @@ impl WebSocket {
             path, host, key
         );
 
-        self.stream.write_all(request.as_bytes()).map_err(|e| WsError::IoError(e.to_string()))?;
+        match self.stream.write_all(request.as_bytes()) {
+            Ok(_) => {}
+            Err(_) => return Err(WsError::IoError("write failed".to_string())),
+        }
 
         // Read response
         let mut buf = [0u8; 1024];
-        let n = self.stream.read(&mut buf).map_err(|e| WsError::IoError(e.to_string()))?;
+        let n = match self.stream.read(&mut buf) {
+            Ok(n) => n,
+            Err(_) => return Err(WsError::IoError("read failed".to_string())),
+        };
         let response = String::from_utf8_lossy(&buf[..n]);
 
         if !response.contains("101") || !response.to_lowercase().contains("upgrade") {
@@ -716,7 +799,7 @@ impl WebSocket {
         if self.closed { return Err(WsError::ConnectionClosed); }
 
         let (opcode, payload) = match message {
-            WsMessage::Text(s) => (0x01, s.into_bytes()),
+            WsMessage::Text(s) => (0x01, s.as_bytes().to_vec()),
             WsMessage::Binary(b) => (0x02, b),
             WsMessage::Ping(b) => (0x09, b),
             WsMessage::Pong(b) => (0x0A, b),
@@ -734,7 +817,7 @@ impl WebSocket {
         self.send_frame(opcode, &payload)
     }
 
-    fn send_frame(self: &mut Self, opcode: u8, payload: &[u8]) -> Result<(), WsError> {
+    fn send_frame(self: &mut Self, opcode: u8, payload: &Vec<u8>) -> Result<(), WsError> {
         let mut frame = Vec::new();
 
         // FIN + opcode
@@ -754,7 +837,7 @@ impl WebSocket {
 
         // Masking key and masked payload (for client)
         if self.is_client {
-            let mask = foundation::crypto::random_bytes(4);
+            let mask = net_random_bytes(4);
             frame.extend_from_slice(&mask);
             for (i, byte) in payload.iter().enumerate() {
                 frame.push(byte ^ mask[i % 4]);
@@ -763,8 +846,14 @@ impl WebSocket {
             frame.extend_from_slice(payload);
         }
 
-        self.stream.write_all(&frame).map_err(|e| WsError::IoError(e.to_string()))?;
-        self.stream.flush().map_err(|e| WsError::IoError(e.to_string()))
+        match self.stream.write_all(&frame) {
+            Ok(_) => {}
+            Err(_) => return Err(WsError::IoError("write failed".to_string())),
+        }
+        match self.stream.flush() {
+            Ok(_) => Ok(()),
+            Err(_) => Err(WsError::IoError("flush failed".to_string())),
+        }
     }
 
     /// Receive a message
@@ -775,31 +864,46 @@ impl WebSocket {
 
     fn read_frame(self: &mut Self) -> Result<WsMessage, WsError> {
         let mut header = [0u8; 2];
-        self.stream.read_exact(&mut header).map_err(|e| WsError::IoError(e.to_string()))?;
+        match self.stream.read_exact(&mut header) {
+            Ok(_) => {}
+            Err(_) => return Err(WsError::IoError("read failed".to_string())),
+        }
 
         let _fin = (header[0] & 0x80) != 0;
         let opcode = header[0] & 0x0F;
         let masked = (header[1] & 0x80) != 0;
-        let mut len = (header[1] & 0x7F) as usize;
+        let mut frame_len = (header[1] & 0x7F) as usize;
 
-        if len == 126 {
+        if frame_len == 126 {
             let mut buf = [0u8; 2];
-            self.stream.read_exact(&mut buf).map_err(|e| WsError::IoError(e.to_string()))?;
-            len = u16::from_be_bytes(buf) as usize;
-        } else if len == 127 {
+            match self.stream.read_exact(&mut buf) {
+                Ok(_) => {}
+                Err(_) => return Err(WsError::IoError("read failed".to_string())),
+            }
+            frame_len = u16::from_be_bytes(buf) as usize;
+        } else if frame_len == 127 {
             let mut buf = [0u8; 8];
-            self.stream.read_exact(&mut buf).map_err(|e| WsError::IoError(e.to_string()))?;
-            len = u64::from_be_bytes(buf) as usize;
+            match self.stream.read_exact(&mut buf) {
+                Ok(_) => {}
+                Err(_) => return Err(WsError::IoError("read failed".to_string())),
+            }
+            frame_len = u64::from_be_bytes(buf) as usize;
         }
 
         let mask = if masked {
             let mut m = [0u8; 4];
-            self.stream.read_exact(&mut m).map_err(|e| WsError::IoError(e.to_string()))?;
+            match self.stream.read_exact(&mut m) {
+                Ok(_) => {}
+                Err(_) => return Err(WsError::IoError("read failed".to_string())),
+            }
             Some(m)
         } else { None };
 
-        let mut payload = vec![0u8; len];
-        self.stream.read_exact(&mut payload).map_err(|e| WsError::IoError(e.to_string()))?;
+        let mut payload = vec![0u8; frame_len];
+        match self.stream.read_exact(&mut payload) {
+            Ok(_) => {}
+            Err(_) => return Err(WsError::IoError("read failed".to_string())),
+        }
 
         if let Some(m) = mask {
             for (i, byte) in payload.iter_mut().enumerate() {
@@ -839,7 +943,7 @@ impl WebSocket {
 
 /// DNS resolver
 pub struct DnsResolver {
-    servers: Vec<SocketAddr>,
+    servers: Vec<NetSocketAddr>,
     timeout: Duration,
 }
 
@@ -863,19 +967,19 @@ impl DnsResolver {
     pub fn new() -> Self {
         DnsResolver {
             servers: vec![
-                "8.8.8.8:53".parse().unwrap(),
-                "8.8.4.4:53".parse().unwrap(),
+                NetSocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53),
+                NetSocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 4, 4)), 53),
             ],
             timeout: Duration::from_secs(5),
         }
     }
 
-    pub fn with_servers(servers: Vec<SocketAddr>) -> Self {
+    pub fn with_servers(servers: Vec<NetSocketAddr>) -> Self {
         DnsResolver { servers, timeout: Duration::from_secs(5) }
     }
 
     /// Resolve hostname to IP addresses
-    pub fn resolve(self: &Self, hostname: &str) -> Result<Vec<IpAddr>, DnsError> {
+    pub fn resolve(self: &Self, hostname: &str) -> Result<Vec<IpAddr>, DnsError> ~ Foreign {
         let records = self.query(hostname, RecordType::A)?;
         let mut addrs = Vec::new();
         for record in records {
@@ -891,12 +995,12 @@ impl DnsResolver {
     }
 
     /// Query DNS records
-    pub fn query(self: &Self, name: &str, record_type: RecordType) -> Result<Vec<DnsRecord>, DnsError> {
-        intrinsics::dns_query(&self.servers, name, record_type, self.timeout)
+    pub fn query(self: &Self, name: &str, record_type: RecordType) -> Result<Vec<DnsRecord>, DnsError> ~ Foreign {
+        build_net_dns_query(&self.servers, name, record_type, self.timeout)
     }
 
     /// Reverse DNS lookup
-    pub fn reverse(self: &Self, addr: IpAddr) -> Result<String, DnsError> {
+    pub fn reverse(self: &Self, addr: IpAddr) -> Result<String, DnsError> ~ Foreign {
         let ptr_name = match addr {
             IpAddr::V4(v4) => {
                 let octets = v4.octets();
@@ -904,7 +1008,11 @@ impl DnsResolver {
             }
             IpAddr::V6(v6) => {
                 let mut s = String::new();
-                for byte in v6.octets().iter().rev() {
+                let octets = v6.octets();
+                let mut idx: usize = 16;
+                while idx > 0 {
+                    idx -= 1;
+                    let byte = octets[idx];
                     s.push_str(&format!("{:x}.{:x}.", byte & 0xf, byte >> 4));
                 }
                 s.push_str("ip6.arpa");
@@ -925,39 +1033,49 @@ impl DnsResolver {
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ipv4Addr([u8; 4]);
+pub struct Ipv4Addr {
+    pub octets: [u8; 4],
+}
 
 impl Ipv4Addr {
-    pub const LOCALHOST: Ipv4Addr = Ipv4Addr([127, 0, 0, 1]);
-    pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr([0, 0, 0, 0]);
-    pub const BROADCAST: Ipv4Addr = Ipv4Addr([255, 255, 255, 255]);
+    pub const LOCALHOST: Ipv4Addr = Ipv4Addr { octets: [127, 0, 0, 1] };
+    pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr { octets: [0, 0, 0, 0] };
+    pub const BROADCAST: Ipv4Addr = Ipv4Addr { octets: [255, 255, 255, 255] };
 
-    pub fn new(a: u8, b: u8, c: u8, d: u8) -> Self { Ipv4Addr([a, b, c, d]) }
-    pub fn octets(self: &Self) -> [u8; 4] { self.0 }
+    pub fn new(a: u8, b: u8, c: u8, d: u8) -> Self { Ipv4Addr { octets: [a, b, c, d] } }
+    pub fn octets(self: &Self) -> [u8; 4] { self.octets }
 
     pub fn parse(s: &str) -> Option<Self> {
         let parts: Vec<&str> = s.split('.').collect();
         if parts.len() != 4 { return None; }
         let mut octets = [0u8; 4];
-        for (i, p) in parts.iter().enumerate() {
-            octets[i] = p.parse().ok()?;
+        let mut i: usize = 0;
+        while i < 4 {
+            let part: &str = parts[i];
+            match part.parse::<u8>() {
+                Ok(v) => { octets[i] = v; }
+                Err(_) => return None,
+            }
+            i += 1;
         }
-        Some(Ipv4Addr(octets))
+        Some(Ipv4Addr { octets })
     }
 
-    pub fn is_loopback(self: &Self) -> bool { self.0[0] == 127 }
+    pub fn is_loopback(self: &Self) -> bool { self.octets[0] == 127 }
     pub fn is_private(self: &Self) -> bool {
-        self.0[0] == 10 || (self.0[0] == 172 && self.0[1] >= 16 && self.0[1] <= 31)
-            || (self.0[0] == 192 && self.0[1] == 168)
+        self.octets[0] == 10 || (self.octets[0] == 172 && self.octets[1] >= 16 && self.octets[1] <= 31)
+            || (self.octets[0] == 192 && self.octets[1] == 168)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ipv6Addr([u8; 16]);
+pub struct Ipv6Addr {
+    pub octets: [u8; 16],
+}
 
 impl Ipv6Addr {
-    pub const LOCALHOST: Ipv6Addr = Ipv6Addr([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]);
-    pub const UNSPECIFIED: Ipv6Addr = Ipv6Addr([0; 16]);
+    pub const LOCALHOST: Ipv6Addr = Ipv6Addr { octets: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1] };
+    pub const UNSPECIFIED: Ipv6Addr = Ipv6Addr { octets: [0; 16] };
 
     pub fn new(a: u16, b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> Self {
         let mut octets = [0u8; 16];
@@ -965,23 +1083,67 @@ impl Ipv6Addr {
             octets[i*2] = (seg >> 8) as u8;
             octets[i*2 + 1] = seg as u8;
         }
-        Ipv6Addr(octets)
+        Ipv6Addr { octets }
     }
 
-    pub fn octets(self: &Self) -> [u8; 16] { self.0 }
-    pub fn is_loopback(self: &Self) -> bool { self.0 == Self::LOCALHOST.0 }
+    pub fn octets(self: &Self) -> [u8; 16] { self.octets }
+    pub fn is_loopback(self: &Self) -> bool { self.octets == Self::LOCALHOST.octets }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IpAddr { V4(Ipv4Addr), V6(Ipv6Addr) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SocketAddr { ip: IpAddr, port: u16 }
+pub struct NetSocketAddr { ip: IpAddr, port: u16 }
 
-impl SocketAddr {
-    pub fn new(ip: IpAddr, port: u16) -> Self { SocketAddr { ip, port } }
+impl NetSocketAddr {
+    pub fn new(ip: IpAddr, port: u16) -> Self { NetSocketAddr { ip, port } }
     pub fn ip(self: &Self) -> IpAddr { self.ip }
     pub fn port(self: &Self) -> u16 { self.port }
+}
+
+extern "C" {
+    fn build_net_dns_query(servers: &Vec<NetSocketAddr>, name: &str, record_type: RecordType, timeout: Duration) -> Result<Vec<DnsRecord>, DnsError>;
+}
+
+fn net_random_bytes(count: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut state: u64 = 0x9E3779B97F4A7C15u64;
+    let mut i: usize = 0;
+    while i < count {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push((state & 0xff) as u8);
+        i += 1;
+    }
+    out
+}
+
+fn net_base64_encode(input: &Vec<u8>) -> String {
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < input.len() {
+        let b0 = input[i] as u32;
+        let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(alphabet[((triple >> 18) & 63) as usize] as char);
+        out.push(alphabet[((triple >> 12) & 63) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(alphabet[((triple >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(alphabet[(triple & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
 }
 
 // ============================================================================

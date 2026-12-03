@@ -8,6 +8,313 @@
 
 module photon::texture_management
 
+#[derive(Clone, Copy)]
+struct vec2 {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy)]
+struct vec3 {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+#[derive(Clone, Copy)]
+struct vec4 {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+}
+
+fn vec2(x: f32, y: f32) -> vec2 {
+    vec2 { x, y }
+}
+
+fn vec3(x: f32, y: f32, z: f32) -> vec3 {
+    vec3 { x, y, z }
+}
+
+fn vec4(x: f32, y: f32, z: f32, w: f32) -> vec4 {
+    vec4 { x, y, z, w }
+}
+
+struct BufferUsage;
+impl BufferUsage {
+    const COPY_SRC: u32 = 1;
+    const COPY_DST: u32 = 2;
+    const MAP_READ: u32 = 4;
+    const MAP_WRITE: u32 = 8;
+    const STORAGE: u32 = 16;
+}
+
+struct BufferDesc {
+    size: u64,
+    usage: u32,
+    mapped_at_creation: bool,
+}
+
+struct TextureViewDesc {
+    base_mip_level: u32,
+    mip_level_count: u32,
+}
+
+#[derive(Clone, Copy)]
+struct GpuTextureView {
+    id: u32,
+}
+
+struct GpuTexture {
+    width: u32,
+    height: u32,
+    depth: u32,
+    array_layers: u32,
+    mip_levels: u32,
+    dimension: TextureDimension,
+    name: &str,
+}
+
+impl GpuTexture {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    fn array_layers(&self) -> u32 {
+        self.array_layers
+    }
+
+    fn mip_level_count(&self) -> u32 {
+        self.mip_levels
+    }
+
+    fn dimension(&self) -> TextureDimension {
+        self.dimension
+    }
+
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn create_view(&self, _desc: TextureViewDesc) -> GpuTextureView {
+        GpuTextureView { id: 0 }
+    }
+
+    fn create_view_default(&self) -> GpuTextureView {
+        GpuTextureView { id: 0 }
+    }
+}
+
+struct GpuBuffer {
+    size: u64,
+    data: Vec<u8>,
+}
+
+impl GpuBuffer {
+    fn map_read(&self) -> Vec<u8> {
+        self.data.clone()
+    }
+
+    fn unmap(&self) {}
+}
+
+struct GpuShader {
+    source_len: usize,
+}
+
+struct ComputePipelineDesc {
+    shader: GpuShader,
+    entry_point: &str,
+}
+
+struct GpuComputePipeline {
+    id: u32,
+}
+
+struct BindGroupEntry {
+    binding: u32,
+    resource_id: u32,
+}
+
+impl BindGroupEntry {
+    fn texture_view(binding: u32, view: &GpuTextureView) -> Self {
+        Self { binding, resource_id: view.id }
+    }
+
+    fn storage_texture(binding: u32, view: &GpuTextureView) -> Self {
+        Self { binding, resource_id: view.id }
+    }
+}
+
+struct BindGroupDesc {
+    entries: Vec<BindGroupEntry>,
+}
+
+struct BindlessBindGroupDesc {
+    texture_count: u32,
+    sampler_count: u32,
+}
+
+struct GpuBindGroup {
+    id: u32,
+}
+
+#[derive(Clone, Copy)]
+struct GpuSampler {
+    id: u32,
+}
+
+struct TextureCopyInfo {
+    mip_level: u32,
+}
+
+impl TextureCopyInfo {
+    fn default() -> Self {
+        Self { mip_level: 0 }
+    }
+}
+
+struct TextureDataLayout {
+    offset: u64,
+    bytes_per_row: u32,
+    rows_per_image: u32,
+}
+
+impl TextureDataLayout {
+    fn default() -> Self {
+        Self { offset: 0, bytes_per_row: 0, rows_per_image: 0 }
+    }
+}
+
+struct Origin3d {
+    x: u32,
+    y: u32,
+    z: u32,
+}
+
+impl Origin3d {
+    fn default() -> Self {
+        Self { x: 0, y: 0, z: 0 }
+    }
+}
+
+struct Extent3d {
+    width: u32,
+    height: u32,
+    depth: u32,
+}
+
+struct GpuQueue {
+    id: u32,
+}
+
+impl GpuQueue {
+    fn write_texture(
+        &self,
+        _texture: &GpuTexture,
+        _data: &[u8],
+        _layout: TextureDataLayout,
+        _origin: Origin3d,
+        _extent: Extent3d,
+    ) {}
+}
+
+#[derive(Clone, Copy)]
+struct GpuDevice {
+    id: u32,
+}
+
+impl GpuDevice {
+    fn create_shader(&self, src: &str) -> GpuShader {
+        GpuShader { source_len: src.len() }
+    }
+
+    fn create_compute_pipeline(&self, _desc: ComputePipelineDesc) -> GpuComputePipeline {
+        GpuComputePipeline { id: 0 }
+    }
+
+    fn create_texture(&self, desc: TextureDesc) -> GpuTexture {
+        GpuTexture {
+            width: desc.width,
+            height: desc.height,
+            depth: desc.depth,
+            array_layers: desc.array_layers,
+            mip_levels: desc.mip_levels,
+            dimension: desc.dimension,
+            name: "",
+        }
+    }
+
+    fn create_buffer(&self, desc: BufferDesc) -> GpuBuffer {
+        GpuBuffer { size: desc.size, data: Vec::new() }
+    }
+
+    fn create_bind_group(&self, _desc: BindGroupDesc) -> GpuBindGroup {
+        GpuBindGroup { id: 0 }
+    }
+
+    fn create_bindless_bind_group(&self, _desc: BindlessBindGroupDesc) -> GpuBindGroup {
+        GpuBindGroup { id: 0 }
+    }
+
+    fn update_bindless_descriptor(&self, _heap: &GpuBindGroup, _index: u32, _view: &GpuTextureView) {}
+
+    fn update_bindless_sampler(&self, _heap: &GpuBindGroup, _index: u32, _sampler: &GpuSampler) {}
+
+    fn queue(&self) -> GpuQueue {
+        GpuQueue { id: self.id }
+    }
+}
+
+struct GpuCommandEncoder {
+    dispatched: u32,
+}
+
+impl GpuCommandEncoder {
+    fn set_pipeline(&mut self, _pipeline: &GpuComputePipeline) {}
+    fn set_bind_group(&mut self, _slot: u32, _group: &GpuBindGroup) {}
+    fn set_push_constants<T>(&mut self, _data: &T) {}
+    fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+    fn copy_texture_to_buffer(&mut self, _src: &GpuTexture, _dst: &GpuBuffer, _info: TextureCopyInfo) {}
+}
+
+struct PriorityQueue<T> {
+    items: Vec<T>,
+}
+
+impl<T> PriorityQueue<T> {
+    fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    fn push(&mut self, item: T) {
+        self.items.push(item);
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 // =============================================================================
 // TEXTURE FORMAT DEFINITIONS
 // =============================================================================
@@ -783,13 +1090,11 @@ impl MipmapGenerator {
             let src_view = texture.create_view(TextureViewDesc {
                 base_mip_level: mip - 1,
                 mip_level_count: 1,
-                ..Default::default()
             });
 
             let dst_view = texture.create_view(TextureViewDesc {
                 base_mip_level: mip,
                 mip_level_count: 1,
-                ..Default::default()
             });
 
             let src_width = calculate_mip_size(texture.width(), mip - 1);
@@ -806,7 +1111,7 @@ impl MipmapGenerator {
             };
 
             let bind_group = self.device.create_bind_group(BindGroupDesc {
-                entries: [
+                entries: vec![
                     BindGroupEntry::texture_view(0, &src_view),
                     BindGroupEntry::storage_texture(1, &dst_view),
                 ],
@@ -840,20 +1145,18 @@ impl MipmapGenerator {
             let src_view = texture.create_view(TextureViewDesc {
                 base_mip_level: mip - 1,
                 mip_level_count: 1,
-                ..Default::default()
             });
 
             let dst_view = texture.create_view(TextureViewDesc {
                 base_mip_level: mip,
                 mip_level_count: 1,
-                ..Default::default()
             });
 
             let dst_width = calculate_mip_size(texture.width(), mip);
             let dst_height = calculate_mip_size(texture.height(), mip);
 
             let bind_group = self.device.create_bind_group(BindGroupDesc {
-                entries: [
+                entries: vec![
                     BindGroupEntry::texture_view(0, &src_view),
                     BindGroupEntry::storage_texture(1, &dst_view),
                 ],
@@ -1043,13 +1346,11 @@ impl TextureCompressor {
             let src_view = source.create_view(TextureViewDesc {
                 base_mip_level: mip,
                 mip_level_count: 1,
-                ..Default::default()
             });
 
             let dst_view = compressed.create_view(TextureViewDesc {
                 base_mip_level: mip,
                 mip_level_count: 1,
-                ..Default::default()
             });
 
             let uniforms = CompressionUniforms {
@@ -1062,7 +1363,7 @@ impl TextureCompressor {
             };
 
             let bind_group = self.device.create_bind_group(BindGroupDesc {
-                entries: [
+                entries: vec![
                     BindGroupEntry::texture_view(0, &src_view),
                     BindGroupEntry::storage_texture(1, &dst_view),
                 ],
@@ -1456,7 +1757,7 @@ struct VirtualTextureSystem {
     feedback_readback: GpuBuffer,
 
     // Streaming
-    pending_tiles: HashSet<(u32, u32, u32, u32)>,  // (vt_id, mip, tile_x, tile_y)
+    pending_tiles: Vec<(u32, u32, u32, u32)>,  // (vt_id, mip, tile_x, tile_y)
 
     // Pipelines
     feedback_analyze_pipeline: GpuComputePipeline,
@@ -1553,7 +1854,7 @@ impl VirtualTextureSystem {
             free_pages,
             feedback_buffer,
             feedback_readback,
-            pending_tiles: HashSet::new(),
+            pending_tiles: Vec::new(),
             feedback_analyze_pipeline,
             page_update_pipeline,
             virtual_textures: HashMap::new(),
@@ -1601,15 +1902,29 @@ impl VirtualTextureSystem {
         let feedback_data = self.feedback_readback.map_read();
 
         // Parse feedback and queue tile requests
-        for pixel in feedback_data.chunks(16) {
-            let vt_id = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
-            let mip = u32::from_le_bytes([pixel[4], pixel[5], pixel[6], pixel[7]]);
-            let tile_x = u32::from_le_bytes([pixel[8], pixel[9], pixel[10], pixel[11]]);
-            let tile_y = u32::from_le_bytes([pixel[12], pixel[13], pixel[14], pixel[15]]);
+        let mut off: usize = 0;
+        while off + 16 <= feedback_data.len() {
+            let vt_id = (feedback_data[off] as u32)
+                | ((feedback_data[off + 1] as u32) << 8)
+                | ((feedback_data[off + 2] as u32) << 16)
+                | ((feedback_data[off + 3] as u32) << 24);
+            let mip = (feedback_data[off + 4] as u32)
+                | ((feedback_data[off + 5] as u32) << 8)
+                | ((feedback_data[off + 6] as u32) << 16)
+                | ((feedback_data[off + 7] as u32) << 24);
+            let tile_x = (feedback_data[off + 8] as u32)
+                | ((feedback_data[off + 9] as u32) << 8)
+                | ((feedback_data[off + 10] as u32) << 16)
+                | ((feedback_data[off + 11] as u32) << 24);
+            let tile_y = (feedback_data[off + 12] as u32)
+                | ((feedback_data[off + 13] as u32) << 8)
+                | ((feedback_data[off + 14] as u32) << 16)
+                | ((feedback_data[off + 15] as u32) << 24);
 
             if vt_id != 0xFFFFFFFF {
                 self.request_tile(vt_id, mip, tile_x, tile_y);
             }
+            off += 16;
         }
 
         self.feedback_readback.unmap();
@@ -1621,7 +1936,16 @@ impl VirtualTextureSystem {
 
         // Check if already resident or pending
         if !self.is_tile_resident(vt_id, mip, tile_x, tile_y) {
-            self.pending_tiles.insert(key);
+            let mut exists = false;
+            for item in &self.pending_tiles {
+                if item.0 == vt_id && item.1 == mip && item.2 == tile_x && item.3 == tile_y {
+                    exists = true;
+                    break;
+                }
+            }
+            if !exists {
+                self.pending_tiles.push(key);
+            }
         }
     }
 
@@ -1641,22 +1965,30 @@ impl VirtualTextureSystem {
     /// Process pending tile requests
     fn process_tile_requests(&mut self, frame: u64, encoder: &mut GpuCommandEncoder) {
         let mut tiles_to_load: Vec<(u32, u32, u32, u32)> = Vec::new();
+        let mut remaining_tiles: Vec<(u32, u32, u32, u32)> = Vec::new();
 
-        for tile in &self.pending_tiles {
+        let pending_count = self.pending_tiles.len();
+        let mut pi: usize = 0;
+        while pi < pending_count {
+            let tile = self.pending_tiles[pi];
             if self.free_pages.len() > 0 {
-                tiles_to_load.push(*tile);
+                tiles_to_load.push(tile);
             } else {
                 // Need to evict
                 self.evict_lru_tile(frame);
                 if self.free_pages.len() > 0 {
-                    tiles_to_load.push(*tile);
+                    tiles_to_load.push(tile);
+                } else {
+                    remaining_tiles.push(tile);
                 }
             }
+            pi += 1;
         }
+
+        self.pending_tiles = remaining_tiles;
 
         for (vt_id, mip, tile_x, tile_y) in tiles_to_load {
             self.load_tile(vt_id, mip, tile_x, tile_y, frame, encoder);
-            self.pending_tiles.remove(&(vt_id, mip, tile_x, tile_y));
         }
     }
 
@@ -1735,7 +2067,7 @@ impl VirtualTextureSystem {
         };
 
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
+            entries: vec![
                 BindGroupEntry::storage_texture(0, &self.page_table_texture.create_view_default()),
             ],
         });
@@ -1794,7 +2126,7 @@ struct AtlasRect {
 /// Atlas node for binary tree packing
 struct AtlasNode {
     rect: AtlasRect,
-    children: Option<(Box<AtlasNode>, Box<AtlasNode>)>,
+    children: Vec<AtlasNode>,
     texture_id: Option<u32>,
 }
 
@@ -1802,18 +2134,19 @@ impl AtlasNode {
     fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
         AtlasNode {
             rect: AtlasRect { x, y, width, height },
-            children: None,
+            children: Vec::new(),
             texture_id: None,
         }
     }
 
     fn insert(&mut self, width: u32, height: u32, padding: u32) -> Option<AtlasRect> {
         // If we have children, try them first
-        if let Some((ref mut left, ref mut right)) = self.children {
-            if let Some(rect) = left.insert(width, height, padding) {
-                return Some(rect);
+        if self.children.len() == 2 {
+            let left_res = self.children[0].insert(width, height, padding);
+            if left_res.is_some() {
+                return left_res;
             }
-            return right.insert(width, height, padding);
+            return self.children[1].insert(width, height, padding);
         }
 
         // If this node is occupied, can't insert
@@ -1843,28 +2176,18 @@ impl AtlasNode {
         let dw = self.rect.width - padded_w;
         let dh = self.rect.height - padded_h;
 
-        let (left, right) = if dw > dh {
+        if dw > dh {
             // Split vertically
-            (
-                Box::new(AtlasNode::new(self.rect.x, self.rect.y, padded_w, self.rect.height)),
-                Box::new(AtlasNode::new(self.rect.x + padded_w, self.rect.y, dw, self.rect.height)),
-            )
+            self.children.push(AtlasNode::new(self.rect.x, self.rect.y, padded_w, self.rect.height));
+            self.children.push(AtlasNode::new(self.rect.x + padded_w, self.rect.y, dw, self.rect.height));
         } else {
             // Split horizontally
-            (
-                Box::new(AtlasNode::new(self.rect.x, self.rect.y, self.rect.width, padded_h)),
-                Box::new(AtlasNode::new(self.rect.x, self.rect.y + padded_h, self.rect.width, dh)),
-            )
-        };
-
-        self.children = Some((left, right));
-
-        // Insert into first child
-        if let Some((ref mut left, _)) = self.children {
-            return left.insert(width, height, padding);
+            self.children.push(AtlasNode::new(self.rect.x, self.rect.y, self.rect.width, padded_h));
+            self.children.push(AtlasNode::new(self.rect.x, self.rect.y + padded_h, self.rect.width, dh));
         }
 
-        None
+        // Insert into first child
+        self.children[0].insert(width, height, padding)
     }
 }
 
@@ -2159,9 +2482,15 @@ impl TextureCache {
             for x in 0..64 {
                 let checker = ((x / 8) + (y / 8)) % 2 == 0;
                 if checker {
-                    data.extend_from_slice(&[255, 0, 255, 255]); // Pink
+                    data.push(255);
+                    data.push(0);
+                    data.push(255);
+                    data.push(255); // Pink
                 } else {
-                    data.extend_from_slice(&[0, 0, 0, 255]); // Black
+                    data.push(0);
+                    data.push(0);
+                    data.push(0);
+                    data.push(255); // Black
                 }
             }
         }
@@ -2438,7 +2767,7 @@ impl ProceduralGenerator {
         };
 
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
+            entries: vec![
                 BindGroupEntry::storage_texture(0, &texture.create_view_default()),
             ],
         });

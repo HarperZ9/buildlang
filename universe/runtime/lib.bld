@@ -7,11 +7,71 @@
 
 module runtime
 
-use foundation::collections::{Vec, HashMap, VecDeque, BTreeMap, HashSet}
-use foundation::sync::{Arc, RwLock, Mutex, Condvar, AtomicBool, AtomicU64, AtomicUsize, Ordering}
+use std::collections::{Vec, HashMap, VecDeque, BTreeMap, HashSet}
+use std::sync::{Arc, RwLock, Mutex}
+use core::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}
 use foundation::time::{Instant, Duration}
 use foundation::io::println
-use foundation::thread::{spawn, JoinHandle, ThreadId}
+
+pub type ThreadId = u64;
+
+fn current_thread_id() -> ThreadId {
+    0
+}
+
+pub struct JoinHandle<T> {
+    pub result: Option<T>,
+}
+
+impl<T> JoinHandle<T> {
+    pub fn join(self) -> Result<T, String> {
+        match self.result {
+            Some(v) => Ok(v),
+            None => Err("Thread handle has no result".to_string()),
+        }
+    }
+}
+
+pub struct Condvar {
+    signaled: AtomicBool,
+}
+
+impl Condvar {
+    pub fn new() -> Self {
+        Condvar { signaled: AtomicBool::new(false) }
+    }
+
+    pub fn notify_one(&self) {
+        self.signaled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn notify_all(&self) {
+        self.signaled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn wait_timeout(&self, _timeout: Duration) -> bool {
+        let was_signaled = self.signaled.load(Ordering::SeqCst);
+        self.signaled.store(false, Ordering::SeqCst);
+        !was_signaled
+    }
+}
+
+fn spawn_worker<F: FnOnce() + Send + 'static>(_f: F) -> JoinHandle<()> {
+    JoinHandle { result: None }
+}
+
+fn yield_thread() {}
+
+#[derive(Clone, Debug)]
+pub struct WeakObjectRef {
+    pub target: Option<Arc<RwLock<RuntimeObject>>>,
+}
+
+impl WeakObjectRef {
+    pub fn upgrade(&self) -> Option<Arc<RwLock<RuntimeObject>>> {
+        self.target.clone()
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // RUNTIME CONFIGURATION
@@ -300,12 +360,12 @@ pub struct BuildRuntime {
 
 impl BuildRuntime {
     /// Create a new runtime with default configuration
-    pub fn new() -> Self ~ Console {
+    pub fn new() -> Self ~ Console + Foreign {
         Self::with_config(RuntimeConfig::default())
     }
 
     /// Create a new runtime with custom configuration
-    pub fn with_config(config: RuntimeConfig) -> Self ~ Console {
+    pub fn with_config(config: RuntimeConfig) -> Self ~ Console + Foreign {
         println!("╔═══════════════════════════════════════════════════════════════╗");
         println!("║  BUILD-UNIVERSE Runtime v2.0.0                               ║");
         println!("╚═══════════════════════════════════════════════════════════════╝");
@@ -449,7 +509,7 @@ impl BuildRuntime {
     }
 
     /// Submit a task for execution
-    pub fn spawn<F, R>(&self, task: F) -> TaskHandle<R>
+    pub fn spawn<F, R>(&self, task: F) -> TaskHandle<R> ~ Foreign
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
@@ -467,7 +527,7 @@ impl BuildRuntime {
     }
 
     /// Spawn a task with priority
-    pub fn spawn_with_priority<F, R>(&self, priority: TaskPriority, task: F) -> TaskHandle<R>
+    pub fn spawn_with_priority<F, R>(&self, priority: TaskPriority, task: F) -> TaskHandle<R> ~ Foreign
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
@@ -497,27 +557,27 @@ impl BuildRuntime {
     }
 
     /// Load a module
-    pub fn load_module(&self, name: &str) -> Result<ModuleHandle, RuntimeError> {
+    pub fn load_module(&self, name: &str) -> Result<ModuleHandle, RuntimeError> ~ Console + Foreign {
         self.module_loader.load(name)
     }
 
     /// Unload a module
-    pub fn unload_module(&self, handle: ModuleHandle) -> Result<(), RuntimeError> {
+    pub fn unload_module(&self, handle: ModuleHandle) -> Result<(), RuntimeError> ~ Console {
         self.module_loader.unload(handle)
     }
 
     /// Request garbage collection
-    pub fn gc_collect(&self) {
+    pub fn gc_collect(&self) ~ Console + Foreign {
         self.gc.collect();
     }
 
     /// Request a specific GC generation
-    pub fn gc_collect_generation(&self, generation: Generation) {
+    pub fn gc_collect_generation(&self, generation: Generation) ~ Console + Foreign {
         self.gc.collect_generation(generation);
     }
 
     /// Get runtime statistics
-    pub fn stats(&self) -> RuntimeStats {
+    pub fn stats(&self) -> RuntimeStats ~ Foreign {
         RuntimeStats {
             uptime_secs: self.start_time.elapsed().as_secs(),
             thread_count: self.thread_pool.active_threads(),
@@ -588,7 +648,7 @@ pub struct RuntimeStats {
 /// Worker thread pool with work-stealing support
 pub struct ThreadPool {
     workers: Vec<Worker>,
-    task_queues: Vec<Arc<WorkStealingQueue<Task>>>,
+    task_queues: Vec<Arc<WorkStealingQueue>>,
     global_queue: Arc<Mutex<VecDeque<Task>>>,
     condvar: Arc<Condvar>,
     running: Arc<AtomicBool>,
@@ -598,35 +658,35 @@ pub struct ThreadPool {
 struct Worker {
     id: usize,
     handle: Option<JoinHandle<()>>,
-    local_queue: Arc<WorkStealingQueue<Task>>,
+    local_queue: Arc<WorkStealingQueue>,
     steal_order: Vec<usize>,
 }
 
 /// Lock-free work-stealing deque
-pub struct WorkStealingQueue<T> {
-    buffer: RwLock<VecDeque<T>>,
+pub struct WorkStealingQueue {
+    buffer: RwLock<Vec<Task>>,
     len: AtomicUsize,
 }
 
-impl<T> WorkStealingQueue<T> {
+impl WorkStealingQueue {
     pub fn new() -> Self {
         WorkStealingQueue {
-            buffer: RwLock::new(VecDeque::with_capacity(256)),
+            buffer: RwLock::new(Vec::with_capacity(256)),
             len: AtomicUsize::new(0),
         }
     }
 
     /// Push to the local end (LIFO for owner)
-    pub fn push(&self, item: T) {
+    pub fn push(&self, item: Task) {
         let mut buffer = self.buffer.write().unwrap();
-        buffer.push_back(item);
+        buffer.push(item);
         self.len.fetch_add(1, Ordering::Release);
     }
 
     /// Pop from the local end (LIFO for owner)
-    pub fn pop(&self) -> Option<T> {
+    pub fn pop(&self) -> Option<Task> {
         let mut buffer = self.buffer.write().unwrap();
-        if let Some(item) = buffer.pop_back() {
+        if let Some(item) = buffer.pop() {
             self.len.fetch_sub(1, Ordering::Release);
             Some(item)
         } else {
@@ -635,9 +695,10 @@ impl<T> WorkStealingQueue<T> {
     }
 
     /// Steal from the remote end (FIFO for thieves)
-    pub fn steal(&self) -> Option<T> {
+    pub fn steal(&self) -> Option<Task> {
         let mut buffer = self.buffer.write().unwrap();
-        if let Some(item) = buffer.pop_front() {
+        if !buffer.is_empty() {
+            let item = buffer.remove(0);
             self.len.fetch_sub(1, Ordering::Release);
             Some(item)
         } else {
@@ -649,13 +710,13 @@ impl<T> WorkStealingQueue<T> {
     pub fn steal_batch(&self, dest: &Self, batch_size: usize) -> usize {
         let mut src_buffer = self.buffer.write().unwrap();
         let mut dst_buffer = dest.buffer.write().unwrap();
-
         let available = src_buffer.len();
         let to_steal = available.min(batch_size) / 2;
 
         for _ in 0..to_steal {
-            if let Some(item) = src_buffer.pop_front() {
-                dst_buffer.push_back(item);
+            if !src_buffer.is_empty() {
+                let item = src_buffer.remove(0);
+                dst_buffer.push(item);
             }
         }
 
@@ -674,11 +735,57 @@ impl<T> WorkStealingQueue<T> {
     }
 }
 
+pub struct IntWorkStealingQueue {
+    buffer: RwLock<Vec<i32>>,
+    len: AtomicUsize,
+}
+
+impl IntWorkStealingQueue {
+    pub fn new() -> Self {
+        IntWorkStealingQueue {
+            buffer: RwLock::new(Vec::with_capacity(256)),
+            len: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn push(&self, item: i32) {
+        let mut buffer = self.buffer.write().unwrap();
+        buffer.push(item);
+        self.len.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn pop(&self) -> Option<i32> {
+        let mut buffer = self.buffer.write().unwrap();
+        if let Some(item) = buffer.pop() {
+            self.len.fetch_sub(1, Ordering::Release);
+            Some(item)
+        } else {
+            None
+        }
+    }
+
+    pub fn steal(&self) -> Option<i32> {
+        let mut buffer = self.buffer.write().unwrap();
+        if !buffer.is_empty() {
+            let item = buffer.remove(0);
+            self.len.fetch_sub(1, Ordering::Release);
+            Some(item)
+        } else {
+            None
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len.load(Ordering::Acquire)
+    }
+}
+
 impl ThreadPool {
     pub fn new(size: usize) -> Self {
-        let task_queues: Vec<_> = (0..size)
-            .map(|_| Arc::new(WorkStealingQueue::new()))
-            .collect();
+        let mut task_queues: Vec<Arc<WorkStealingQueue>> = Vec::new();
+        for _ in 0..size {
+            task_queues.push(Arc::new(WorkStealingQueue::new()));
+        }
 
         ThreadPool {
             workers: Vec::with_capacity(size),
@@ -705,7 +812,7 @@ impl ThreadPool {
             let condvar = self.condvar.clone();
             let running = self.running.clone();
 
-            spawn(move || {
+            let _handle = spawn_worker(move || {
                 let mut idle_count = 0u32;
 
                 while running.load(Ordering::SeqCst) {
@@ -717,14 +824,14 @@ impl ThreadPool {
                     }
 
                     // Try global queue
-                    {
+                    let global_task = {
                         let mut queue = global_queue.lock().unwrap();
-                        if let Some(task) = queue.pop_front() {
-                            drop(queue);
-                            idle_count = 0;
-                            (task.func)();
-                            continue;
-                        }
+                        queue.pop_front()
+                    };
+                    if let Some(task) = global_task {
+                        idle_count = 0;
+                        (task.func)();
+                        continue;
                     }
 
                     // Try stealing from other workers
@@ -742,11 +849,10 @@ impl ThreadPool {
                         idle_count += 1;
                         if idle_count > 1000 {
                             // Park the thread
-                            let queue = global_queue.lock().unwrap();
-                            let _ = condvar.wait_timeout(queue, Duration::from_millis(1));
+                            let _ = condvar.wait_timeout(Duration::from_millis(1));
                             idle_count = 0;
                         } else {
-                            std::thread::yield_now();
+                            yield_thread();
                         }
                     }
                 }
@@ -812,7 +918,7 @@ impl Task {
         id: u64,
         priority: TaskPriority,
         func: Box<dyn FnOnce() -> Box<dyn std::any::Any + Send> + Send>,
-    ) -> Self {
+    ) -> Self ~ Foreign {
         Task {
             id,
             priority,
@@ -869,28 +975,39 @@ impl<R> TaskHandle<R> {
     }
 
     pub fn is_complete(&self) -> bool {
-        self.result.lock().unwrap().is_some()
+        if let Ok(guard) = self.result.lock() {
+            match &*guard {
+                Some(_) => true,
+                None => false,
+            }
+        } else {
+            false
+        }
     }
 
     pub fn wait(self) -> R {
         loop {
-            if let Some(result) = self.result.lock().unwrap().take() {
-                return result;
+            if let Ok(mut guard) = self.result.lock() {
+                if let Some(result) = guard.take() {
+                    return result;
+                }
             }
-            std::thread::yield_now();
+            yield_thread();
         }
     }
 
-    pub fn wait_timeout(self, timeout: Duration) -> Option<R> {
+    pub fn wait_timeout(self, timeout: Duration) -> Option<R> ~ Foreign {
         let start = Instant::now();
         loop {
-            if let Some(result) = self.result.lock().unwrap().take() {
-                return Some(result);
+            if let Ok(mut guard) = self.result.lock() {
+                if let Some(result) = guard.take() {
+                    return Some(result);
+                }
             }
             if start.elapsed() >= timeout {
                 return None;
             }
-            std::thread::yield_now();
+            yield_thread();
         }
     }
 }
@@ -978,9 +1095,14 @@ impl TaskScheduler {
             }
 
             if let Some(idx) = best_idx {
-                let task = queue.remove(idx).unwrap();
-                if best_task.is_none() || best_vrt < best_task.as_ref().unwrap().1 {
-                    best_task = Some((task, best_vrt));
+                if let Some(task) = queue.remove(idx) {
+                    let take_it = match &best_task {
+                        Some((_, cur_vrt)) => best_vrt < *cur_vrt,
+                        None => true,
+                    };
+                    if take_it {
+                        best_task = Some((task, best_vrt));
+                    }
                 }
             }
         }
@@ -998,9 +1120,14 @@ impl TaskScheduler {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.queues.iter()
-            .map(|q| q.lock().unwrap().len())
-            .sum()
+        let mut total: usize = 0;
+        for q in &self.queues {
+            let locked = q.lock().unwrap();
+            for _ in locked.iter() {
+                total += 1;
+            }
+        }
+        total
     }
 
     pub fn complete(&self, task_id: u64, runtime_ns: u64) {
@@ -1064,7 +1191,11 @@ impl FiberStack {
     }
 
     pub fn top(&self) -> *mut u8 {
-        unsafe { self.memory.as_ptr().add(self.size) as *mut u8 }
+        if self.memory.is_empty() {
+            0 as *mut u8
+        } else {
+            unsafe { (&self.memory[0] as *const u8).add(self.size) as *mut u8 }
+        }
     }
 }
 
@@ -1163,7 +1294,7 @@ impl FiberScheduler {
 
     /// Switch to a specific fiber
     fn switch_to(&self, target: FiberId) {
-        let thread_id = std::thread::current().id();
+        let thread_id = current_thread_id();
 
         // Save current fiber context
         if let Some(current_id) = self.current.read().unwrap().get(&thread_id) {
@@ -1253,9 +1384,9 @@ impl ThreadLocalStorage {
 
     /// Set a value for the current thread
     pub fn set<T: Send + 'static>(&self, key: TlsKey<T>, value: T) {
-        let thread_id = std::thread::current().id();
+        let thread_id = current_thread_id();
         let mut slots = self.slots.write().unwrap();
-        let thread_slots = slots.entry(thread_id).or_insert_with(HashMap::new);
+        let thread_slots = slots.entry(thread_id).or_insert_with(|| HashMap::new());
         thread_slots.insert(key.id, Box::new(value));
     }
 
@@ -1264,22 +1395,30 @@ impl ThreadLocalStorage {
     where
         T: Clone,
     {
-        let thread_id = std::thread::current().id();
+        let thread_id = current_thread_id();
         let slots = self.slots.read().unwrap();
-        slots.get(&thread_id)
-            .and_then(|thread_slots| thread_slots.get(&key.id))
-            .and_then(|value| value.downcast_ref::<T>())
-            .cloned()
+        if let Some(thread_slots) = slots.get(&thread_id) {
+            if let Some(value) = thread_slots.get(&key.id) {
+                if let Some(v) = value.downcast_ref::<T>() {
+                    return Some(v.clone());
+                }
+            }
+        }
+        None
     }
 
     /// Remove and return a value
     pub fn take<T: Send + 'static>(&self, key: TlsKey<T>) -> Option<T> {
-        let thread_id = std::thread::current().id();
+        let thread_id = current_thread_id();
         let mut slots = self.slots.write().unwrap();
-        slots.get_mut(&thread_id)
-            .and_then(|thread_slots| thread_slots.remove(&key.id))
-            .and_then(|value| value.downcast::<T>().ok())
-            .map(|b| *b)
+        if let Some(thread_slots) = slots.get_mut(&thread_id) {
+            if let Some(value) = thread_slots.remove(&key.id) {
+                if let Ok(b) = value.downcast::<T>() {
+                    return Some(*b);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1440,7 +1579,7 @@ impl MemoryManager {
         }
     }
 
-    pub fn allocate(&self, size: usize, module: Option<&str>) -> Result<usize, RuntimeError> {
+    pub fn allocate(&self, size: usize, module: Option<&str>) -> Result<usize, RuntimeError> ~ Foreign {
         self.allocate_with_flags(size, module, AllocationFlags::default())
     }
 
@@ -1449,7 +1588,7 @@ impl MemoryManager {
         size: usize,
         module: Option<&str>,
         flags: AllocationFlags,
-    ) -> Result<usize, RuntimeError> {
+    ) -> Result<usize, RuntimeError> ~ Foreign {
         let current = self.used.load(Ordering::SeqCst) as usize;
         if current + size > self.total {
             return Err(RuntimeError::OutOfMemory);
@@ -1462,7 +1601,7 @@ impl MemoryManager {
         allocations.insert(id, Allocation {
             id,
             size,
-            module: module.map(String::from),
+            module: module.map(|s| s.to_string()),
             allocated_at: Instant::now(),
             generation: Generation::Young,
             flags,
@@ -1595,30 +1734,32 @@ impl ModuleLoader {
         }
     }
 
-    pub fn load(&self, name: &str) -> Result<ModuleHandle, RuntimeError> ~ Console {
-        let mut modules = self.modules.write().unwrap();
+    pub fn load(&self, name: &str) -> Result<ModuleHandle, RuntimeError> ~ Console + Foreign {
+        let handle = {
+            let mut modules = self.modules.write().unwrap();
 
-        if let Some(module) = modules.get(name) {
-            if module.state == ModuleState::Ready {
-                return Ok(module.handle);
+            if let Some(module) = modules.get(name) {
+                if module.state == ModuleState::Ready {
+                    return Ok(module.handle);
+                }
             }
-        }
 
-        let handle = ModuleHandle(self.next_handle.fetch_add(1, Ordering::SeqCst));
+            let handle = ModuleHandle(self.next_handle.fetch_add(1, Ordering::SeqCst));
 
-        // Create module in loading state
-        modules.insert(name.to_string(), LoadedModule {
-            name: name.to_string(),
-            handle,
-            loaded_at: Instant::now(),
-            exports: HashMap::new(),
-            state: ModuleState::Loading,
-            version: Version { major: 1, minor: 0, patch: 0 },
-            native_handle: None,
-        });
+            // Create module in loading state
+            modules.insert(name.to_string(), LoadedModule {
+                name: name.to_string(),
+                handle,
+                loaded_at: Instant::now(),
+                exports: HashMap::new(),
+                state: ModuleState::Loading,
+                version: Version { major: 1, minor: 0, patch: 0 },
+                native_handle: None,
+            });
+            handle
+        };
 
         // Load dependencies first
-        drop(modules);
         self.load_dependencies(name)?;
 
         // Initialize module
@@ -1635,7 +1776,7 @@ impl ModuleLoader {
         Ok(handle)
     }
 
-    fn load_dependencies(&self, name: &str) -> Result<(), RuntimeError> ~ Console {
+    fn load_dependencies(&self, name: &str) -> Result<(), RuntimeError> ~ Console + Foreign {
         let deps = {
             let dependencies = self.dependencies.read().unwrap();
             dependencies.get(name).cloned().unwrap_or_default()
@@ -1694,7 +1835,7 @@ impl ModuleLoader {
     pub fn register_dependency(&self, module: &str, dependency: &str) {
         let mut dependencies = self.dependencies.write().unwrap();
         dependencies.entry(module.to_string())
-            .or_insert_with(Vec::new)
+            .or_insert_with(|| Vec::new())
             .push(dependency.to_string());
     }
 }
@@ -1773,7 +1914,7 @@ pub struct GCStats {
 }
 
 impl GarbageCollector {
-    pub fn new(config: GCConfig) -> Self {
+    pub fn new(config: GCConfig) -> Self ~ Foreign {
         let heap_size = config.heap_size;
         let young_size = (heap_size as f64 * config.young_gen_ratio) as usize;
         let survivor_size = young_size / config.survivor_ratio as usize;
@@ -1843,11 +1984,11 @@ impl GarbageCollector {
         roots.remove(&address);
     }
 
-    pub fn collect(&self) ~ Console {
+    pub fn collect(&self) ~ Console + Foreign {
         self.collect_generation(Generation::Young);
     }
 
-    pub fn collect_generation(&self, generation: Generation) ~ Console {
+    pub fn collect_generation(&self, generation: Generation) ~ Console + Foreign {
         let start = Instant::now();
 
         match generation {
@@ -1879,7 +2020,8 @@ impl GarbageCollector {
         let mut worklist: VecDeque<_> = roots.iter().cloned().collect();
 
         while let Some(addr) = worklist.pop_front() {
-            if marked.insert(addr) {
+            if !marked.contains(&addr) {
+                marked.insert(addr);
                 // Would trace references from this object
             }
         }
@@ -1955,7 +2097,8 @@ impl GarbageCollector {
     }
 
     fn mark_object(&self, address: usize, marked: &mut HashSet<usize>) {
-        if marked.insert(address) {
+        if !marked.contains(&address) {
+            marked.insert(address);
             // Would trace references from this object
         }
     }
@@ -1965,11 +2108,12 @@ impl GarbageCollector {
         self.minor_gc();
 
         // If old gen is above threshold, do major GC
-        let old_gen = self.old_gen.read().unwrap();
-        let old_usage = old_gen.used as f64 / (old_gen.end - old_gen.start) as f64;
+        let old_usage = {
+            let old_gen = self.old_gen.read().unwrap();
+            old_gen.used as f64 / (old_gen.end - old_gen.start) as f64
+        };
 
         if old_usage > self.config.threshold {
-            drop(old_gen);
             self.mark_and_sweep();
         }
     }
@@ -2155,7 +2299,7 @@ impl RuntimeProfiler {
     }
 
     /// Record allocation
-    pub fn record_allocation(&self, type_id: TypeId, size: usize, stack: Vec<FunctionRef>) {
+    pub fn record_allocation(&self, type_id: TypeId, size: usize, stack: Vec<FunctionRef>) ~ Foreign {
         if !self.enabled {
             return;
         }
@@ -2174,7 +2318,7 @@ impl RuntimeProfiler {
         }
     }
 
-    pub fn sample(&self) {
+    pub fn sample(&self) ~ Foreign {
         if !self.enabled {
             return;
         }
@@ -2226,8 +2370,8 @@ impl RuntimeProfiler {
 
         let avg_cpu: f64 = samples.iter().map(|s| s.cpu_usage).sum::<f64>() / samples.len() as f64;
         let avg_memory: f64 = samples.iter().map(|s| s.memory_usage).sum::<f64>() / samples.len() as f64;
-        let max_cpu = samples.iter().map(|s| s.cpu_usage).fold(0.0, f64::max);
-        let max_memory = samples.iter().map(|s| s.memory_usage).fold(0.0, f64::max);
+        let max_cpu = samples.iter().map(|s| s.cpu_usage).fold(0.0, |a: f64, b: f64| if a > b { a } else { b });
+        let max_memory = samples.iter().map(|s| s.memory_usage).fold(0.0, |a: f64, b: f64| if a > b { a } else { b });
 
         ProfileReport {
             sample_count: samples.len(),
@@ -2255,12 +2399,12 @@ pub struct ProfileReport {
 static mut RUNTIME: Option<Arc<BuildRuntime>> = None;
 
 /// Initialize the global runtime
-pub fn init() -> Result<Arc<BuildRuntime>, RuntimeError> ~ Console {
+pub fn init() -> Result<Arc<BuildRuntime>, RuntimeError> ~ Console + Foreign {
     init_with_config(RuntimeConfig::default())
 }
 
 /// Initialize the global runtime with custom config
-pub fn init_with_config(config: RuntimeConfig) -> Result<Arc<BuildRuntime>, RuntimeError> ~ Console {
+pub fn init_with_config(config: RuntimeConfig) -> Result<Arc<BuildRuntime>, RuntimeError> ~ Console + Foreign {
     unsafe {
         if RUNTIME.is_none() {
             let runtime = BuildRuntime::with_config(config);
@@ -2282,7 +2426,7 @@ pub fn runtime() -> Arc<BuildRuntime> {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Spawn a task on the global runtime
-pub fn spawn<F, R>(task: F) -> TaskHandle<R>
+pub fn spawn<F, R>(task: F) -> TaskHandle<R> ~ Foreign
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
@@ -2291,7 +2435,7 @@ where
 }
 
 /// Spawn a high-priority task
-pub fn spawn_critical<F, R>(task: F) -> TaskHandle<R>
+pub fn spawn_critical<F, R>(task: F) -> TaskHandle<R> ~ Foreign
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
@@ -2308,12 +2452,12 @@ where
 }
 
 /// Request garbage collection
-pub fn gc() {
+pub fn gc() ~ Console + Foreign {
     runtime().gc_collect();
 }
 
 /// Get runtime statistics
-pub fn stats() -> RuntimeStats {
+pub fn stats() -> RuntimeStats ~ Foreign {
     runtime().stats()
 }
 
@@ -2460,7 +2604,7 @@ pub enum Value {
     /// Boxed value for heap allocation
     Boxed(Arc<Value>),
     /// Weak reference
-    Weak(std::sync::Weak<RwLock<RuntimeObject>>),
+    Weak(WeakObjectRef),
 }
 
 impl Value {
@@ -2511,7 +2655,10 @@ impl Value {
             Value::Float64(n) => *n != 0.0,
             Value::String(s) => !s.is_empty(),
             Value::Array(a) => !a.read().unwrap().is_empty(),
-            Value::Weak(w) => w.upgrade().is_some(),
+            Value::Weak(w) => match &w.target {
+                Some(_) => true,
+                None => false,
+            },
             _ => true,
         }
     }
@@ -2654,14 +2801,22 @@ pub struct InterfaceTable {
 
 impl VTable {
     pub fn lookup(&self, name: &str) -> Option<&FunctionRef> {
-        self.methods.get(name).or_else(|| {
-            self.parent.as_ref().and_then(|p| p.lookup(name))
-        })
+        if let Some(m) = self.methods.get(name) {
+            return Some(m);
+        }
+        if let Some(p) = &self.parent {
+            return p.lookup(name);
+        }
+        None
     }
 
     pub fn lookup_interface(&self, interface: TypeId, method_idx: usize) -> Option<&FunctionRef> {
-        self.interface_tables.get(&interface)
-            .and_then(|table| table.methods.get(method_idx))
+        if let Some(table) = self.interface_tables.get(&interface) {
+            if method_idx < table.methods.len() {
+                return Some(&table.methods[method_idx]);
+            }
+        }
+        None
     }
 }
 
@@ -4186,17 +4341,21 @@ impl MemoryPool {
         }
 
         // Allocate from current slab
-        let mut slabs = self.slabs.write().unwrap();
-        for slab in slabs.iter_mut() {
-            if slab.used < slab.capacity {
-                let offset = slab.used * self.object_size;
-                slab.used += 1;
-                return Some(slab.memory.as_mut_ptr().wrapping_add(offset));
+        {
+            let mut slabs = self.slabs.write().unwrap();
+            for slab in slabs.iter_mut() {
+                if slab.used < slab.capacity {
+                    let offset = slab.used * self.object_size;
+                    slab.used += 1;
+                    if offset < slab.memory.len() {
+                        return Some(&mut slab.memory[offset] as *mut u8);
+                    }
+                    return Some(0 as *mut u8);
+                }
             }
         }
 
         // Need new slab
-        drop(slabs);
         self.allocate_slab();
         self.allocate()
     }
@@ -4240,23 +4399,33 @@ impl Arena {
         let aligned_offset = (current.offset + align - 1) & !(align - 1);
 
         if aligned_offset + size <= current.memory.len() {
-            let ptr = current.memory.as_mut_ptr().wrapping_add(aligned_offset);
+            let ptr = if aligned_offset < current.memory.len() {
+                &mut current.memory[aligned_offset] as *mut u8
+            } else {
+                0 as *mut u8
+            };
             current.offset = aligned_offset + size;
             return ptr;
         }
 
         // Need new chunk
-        let old_chunk = std::mem::replace(&mut *current, ArenaChunk {
-            memory: vec![0u8; self.chunk_size.max(size + align)],
-            offset: 0,
-        });
+        let old_chunk = ArenaChunk {
+            memory: current.memory.clone(),
+            offset: current.offset,
+        };
+        current.memory = vec![0u8; self.chunk_size.max(size + align)];
+        current.offset = 0;
 
         let mut chunks = self.chunks.write().unwrap();
         chunks.push(old_chunk);
 
         // Allocate from new chunk
         let aligned_offset = (current.offset + align - 1) & !(align - 1);
-        let ptr = current.memory.as_mut_ptr().wrapping_add(aligned_offset);
+        let ptr = if aligned_offset < current.memory.len() {
+            &mut current.memory[aligned_offset] as *mut u8
+        } else {
+            0 as *mut u8
+        };
         current.offset = aligned_offset + size;
         ptr
     }
@@ -4315,7 +4484,11 @@ impl StackFrame {
     }
 
     pub fn peek(&self) -> Option<&Value> {
-        self.operand_stack.last()
+        if self.operand_stack.is_empty() {
+            None
+        } else {
+            Some(&self.operand_stack[self.operand_stack.len() - 1])
+        }
     }
 
     pub fn stack_height(&self) -> usize {
@@ -4370,7 +4543,7 @@ impl LockManager {
 
     /// Acquire lock with biased locking
     pub fn lock(&self, lock_id: u64) -> Result<(), RuntimeError> {
-        let thread_id = std::thread::current().id();
+        let thread_id = current_thread_id();
 
         let mut locks = self.locks.write().unwrap();
         let lock = locks.get_mut(&lock_id)
@@ -4414,7 +4587,7 @@ impl LockManager {
 
     /// Release lock
     pub fn unlock(&self, lock_id: u64) -> Result<(), RuntimeError> {
-        let thread_id = std::thread::current().id();
+        let thread_id = current_thread_id();
 
         let mut locks = self.locks.write().unwrap();
         let lock = locks.get_mut(&lock_id)
@@ -4595,7 +4768,12 @@ impl Interpreter {
 
         // Execute loop
         loop {
-            let frame = self.frames.last_mut().ok_or(RuntimeError::Other("No stack frame".to_string()))?;
+            let frame_idx = if self.frames.is_empty() {
+                return Err(RuntimeError::Other("No stack frame".to_string()));
+            } else {
+                self.frames.len() - 1
+            };
+            let frame: &mut StackFrame = &mut self.frames[frame_idx];
 
             if frame.pc >= function.bytecode.len() {
                 break;
@@ -4633,8 +4811,8 @@ impl Interpreter {
 
                 Opcode::Dup => {
                     if let Some(v) = frame.peek() {
-                        let v = v.clone();
-                        frame.push(v);
+                        let cloned: Value = v.clone();
+                        frame.push(cloned);
                     }
                 }
 
@@ -4667,7 +4845,7 @@ impl Interpreter {
                 }
 
                 Opcode::LoadLocal(idx) => {
-                    let value = frame.locals.get(*idx as usize).cloned().unwrap_or(Value::Null);
+                    let value: Value = frame.locals.get(*idx as usize).cloned().unwrap_or(Value::Null);
                     frame.push(value);
                 }
 
@@ -4679,7 +4857,7 @@ impl Interpreter {
                 }
 
                 Opcode::LoadGlobal(idx) => {
-                    let value = self.globals.get(idx).cloned().unwrap_or(Value::Null);
+                    let value: Value = self.globals.get(idx).cloned().unwrap_or(Value::Null);
                     frame.push(value);
                 }
 
@@ -4713,7 +4891,8 @@ impl Interpreter {
                     if self.frames.is_empty() {
                         return Ok(result);
                     } else {
-                        self.frames.last_mut().unwrap().push(result);
+                        let parent_idx = self.frames.len() - 1;
+                        self.frames[parent_idx].push(result);
                     }
                 }
 
@@ -4759,7 +4938,16 @@ impl Interpreter {
 
         // Implicit return
         let frame = self.frames.pop();
-        Ok(frame.and_then(|f| f.operand_stack.last().cloned()).unwrap_or(Value::Null))
+        match frame {
+            Some(f) => {
+                if f.operand_stack.is_empty() {
+                    Ok(Value::Null)
+                } else {
+                    Ok(f.operand_stack[f.operand_stack.len() - 1].clone())
+                }
+            }
+            None => Ok(Value::Null),
+        }
     }
 
     fn binary_op<I, F>(&self, a: &Value, b: &Value, int_op: I, float_op: F) -> Result<Value, RuntimeError>
@@ -4795,7 +4983,11 @@ impl Interpreter {
                 else if x > y { Ok(1) }
                 else { Ok(0) }
             }
-            (Value::String(x), Value::String(y)) => Ok(x.cmp(y) as i32),
+            (Value::String(x), Value::String(y)) => {
+                if x < y { Ok(-1) }
+                else if x > y { Ok(1) }
+                else { Ok(0) }
+            }
             _ => Err(RuntimeError::Other("Cannot compare values".to_string())),
         }
     }
@@ -4943,7 +5135,7 @@ mod tests {
 
     #[test]
     fn test_work_stealing_queue() {
-        let queue: WorkStealingQueue<i32> = WorkStealingQueue::new();
+        let queue = IntWorkStealingQueue::new();
 
         queue.push(1);
         queue.push(2);

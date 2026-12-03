@@ -75,8 +75,7 @@ tier = 1
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "chromatic"
@@ -86,8 +85,7 @@ tier = 1
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "delta"
@@ -117,8 +115,7 @@ tier = 2
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "entropy"
@@ -128,8 +125,7 @@ tier = 2
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "field-tensor"
@@ -159,7 +155,7 @@ tier = 2
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
+xfail = "HarperZ9/buildlang#290: bare lib.bld relative import of sibling spectrum fails standalone C build"
 note = "registered for a standalone C build; fails it today (see xfail)"
 
 [[component]]
@@ -170,7 +166,7 @@ tier = 2
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
+xfail = "HarperZ9/buildlang#290: bare lib.bld relative import of sibling spectrum fails standalone C build"
 note = "registered for a standalone C build; fails it today (see xfail)"
 
 [[component]]
@@ -181,8 +177,7 @@ tier = 2
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "lumina"
@@ -192,7 +187,7 @@ tier = 3
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
+xfail = "HarperZ9/buildlang#290: bare lib.bld relative import of sibling spectrum fails standalone C build"
 note = "registered for a standalone C build; fails it today (see xfail)"
 
 [[component]]
@@ -203,8 +198,7 @@ tier = 3
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "nexus"
@@ -214,8 +208,7 @@ tier = 3
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "refract"
@@ -225,8 +218,7 @@ tier = 3
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
-note = "registered for a standalone C build; fails it today (see xfail)"
+note = "compiles standalone to C with buildc"
 
 [[component]]
 name = "wavelength"
@@ -236,6 +228,6 @@ tier = 3
 requires = "buildc"
 verify = "buildc lib.bld --target c -o lib.c"
 expect = "build"
-xfail = "HarperZ9/buildlang#290: does not compile to C with the current compiler"
+xfail = "HarperZ9/buildlang#290: bare lib.bld relative import of sibling spectrum fails standalone C build"
 note = "registered for a standalone C build; fails it today (see xfail)"
 

@@ -7,10 +7,196 @@
 
 module docs
 
-use foundation::io::{println, print, File, read_to_string, write_string}
-use foundation::collections::{Vec, HashMap}
-use foundation::fs::{create_dir_all, walk_dir, exists}
-use foundation::path::Path
+use std::io::{println, print}
+use std::collections::{Vec, HashMap}
+
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub inner: String,
+}
+
+impl Path {
+    pub fn new(s: &str) -> Path {
+        Path { inner: s.to_string() }
+    }
+
+    pub fn to_str(&self) -> Option<&str> {
+        Some(self.inner.as_str())
+    }
+
+    pub fn parent(&self) -> Option<Path> {
+        let trimmed = self.inner.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(pos) = trimmed.rfind('/') {
+            if pos == 0 {
+                return Some(Path::new("/"));
+            }
+            return Some(Path::new(&trimmed[..pos]));
+        }
+        if let Some(pos) = trimmed.rfind('\\') {
+            if pos == 0 {
+                return Some(Path::new("\\"));
+            }
+            return Some(Path::new(&trimmed[..pos]));
+        }
+        None
+    }
+
+    pub fn file_name(&self) -> Option<&str> {
+        let trimmed = self.inner.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(pos) = trimmed.rfind('/') {
+            return Some(&trimmed[pos + 1..]);
+        }
+        if let Some(pos) = trimmed.rfind('\\') {
+            return Some(&trimmed[pos + 1..]);
+        }
+        Some(trimmed)
+    }
+
+    pub fn file_stem(&self) -> Option<&str> {
+        if let Some(name) = self.file_name() {
+            if let Some(dot) = name.rfind('.') {
+                if dot > 0 {
+                    return Some(&name[..dot]);
+                }
+            }
+            return Some(name);
+        }
+        None
+    }
+
+    pub fn join(&self, other: &str) -> Path {
+        if other.starts_with("/") || other.starts_with("\\") {
+            Path::new(other)
+        } else if self.inner.is_empty() || self.inner == "." {
+            Path::new(other)
+        } else if self.inner.ends_with("/") || self.inner.ends_with("\\") {
+            Path::new(&format!("{}{}", self.inner, other))
+        } else {
+            Path::new(&format!("{}/{}", self.inner, other))
+        }
+    }
+}
+
+fn read_to_string(path: &str) -> Result<String, DocError> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(e) => Err(DocError::IoError(e.to_string())),
+    }
+}
+
+fn write_string(path: &str, content: &str) -> Result<(), DocError> {
+    match std::fs::write(path, content) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(DocError::IoError(e.to_string())),
+    }
+}
+
+fn create_dir_all(path: &str) -> Result<(), DocError> {
+    match std::fs::create_dir_all(path) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(DocError::IoError(e.to_string())),
+    }
+}
+
+fn exists(path: &str) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocalDuration {
+    nanos: u64,
+}
+
+impl LocalDuration {
+    fn as_millis(&self) -> u64 {
+        self.nanos / 1_000_000
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocalInstant {
+    nanos: u64,
+}
+
+impl LocalInstant {
+    fn now() -> Self {
+        LocalInstant { nanos: 0 }
+    }
+
+    fn elapsed(&self) -> LocalDuration {
+        LocalDuration { nanos: 0 }
+    }
+}
+
+fn join_strings(items: &Vec<String>, sep: &str) -> String {
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < items.len() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(&items[i]);
+        i += 1;
+    }
+    out
+}
+
+fn str_contains(hay: &str, needle: &str) -> bool {
+    hay.contains(needle)
+}
+
+fn first_line_of(s: &str) -> String {
+    match s.find('\n') {
+        Some(idx) => s[..idx].trim_end_matches('\r').to_string(),
+        None => s.to_string(),
+    }
+}
+
+fn join_strs(items: &[&str], sep: &str) -> String {
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < items.len() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(items[i]);
+        i += 1;
+    }
+    out
+}
+
+fn walk_dir(path: &str) -> Result<Vec<String>, DocError> {
+    let mut results: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = vec![path.to_string()];
+    let mut qi: usize = 0;
+    while qi < queue.len() {
+        let dir = queue[qi].clone();
+        qi += 1;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry_res in entries {
+                if let Ok(entry) = entry_res {
+                    let p = entry.path();
+                    let p_str = format!("{}", p.display());
+                    if p.is_dir() {
+                        queue.push(p_str);
+                    } else {
+                        results.push(p_str);
+                    }
+                }
+            }
+        }
+    }
+    Ok(results)
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // DOCUMENTATION MODEL
@@ -120,17 +306,21 @@ impl DocParser {
             submodules: Vec::new(),
         };
 
-        let mut lines = content.lines().enumerate().peekable();
+        let lines: Vec<&str> = content.lines().collect();
         let mut current_doc: Vec<String> = Vec::new();
         let mut current_attrs: Vec<Attribute> = Vec::new();
 
-        while let Some((line_num, line)) = lines.next() {
+        let mut line_num: usize = 0;
+        while line_num < lines.len() {
+            let line = lines[line_num];
             self.current_line = line_num + 1;
             let line = line.trim();
+            let next_line = if line_num + 1 < lines.len() { lines[line_num + 1] } else { "" };
+            line_num += 1;
 
             // Skip empty lines
             if line.is_empty() {
-                if !current_doc.is_empty() && !self.is_doc_line(lines.peek().map(|(_, l)| *l).unwrap_or("")) {
+                if !current_doc.is_empty() && !self.is_doc_line(next_line) {
                     current_doc.clear();
                 }
                 continue;
@@ -199,51 +389,51 @@ impl DocParser {
 
     fn parse_item(&mut self, line: &str, doc: &[String], attrs: &[Attribute]) -> Option<DocItem> {
         let visibility = self.parse_visibility(line);
-        let line = self.strip_visibility(line);
+        let line: String = self.strip_visibility(line);
 
         // Function
         if line.starts_with("fn ") || line.starts_with("async fn ") {
-            return Some(self.parse_function(line, doc, attrs, visibility));
+            return Some(self.parse_function(&line, doc, attrs, visibility));
         }
 
         // Struct
         if line.starts_with("struct ") {
-            return Some(self.parse_struct(line, doc, attrs, visibility));
+            return Some(self.parse_struct(&line, doc, attrs, visibility));
         }
 
         // Enum
         if line.starts_with("enum ") {
-            return Some(self.parse_enum(line, doc, attrs, visibility));
+            return Some(self.parse_enum(&line, doc, attrs, visibility));
         }
 
         // Trait
         if line.starts_with("trait ") {
-            return Some(self.parse_trait(line, doc, attrs, visibility));
+            return Some(self.parse_trait(&line, doc, attrs, visibility));
         }
 
         // Impl
         if line.starts_with("impl ") || line.starts_with("impl<") {
-            return Some(self.parse_impl(line, doc, attrs));
+            return Some(self.parse_impl(&line, doc, attrs));
         }
 
         // Type alias
         if line.starts_with("type ") {
-            return Some(self.parse_type_alias(line, doc, attrs, visibility));
+            return Some(self.parse_type_alias(&line, doc, attrs, visibility));
         }
 
         // Constant
         if line.starts_with("const ") {
-            return Some(self.parse_const(line, doc, attrs, visibility));
+            return Some(self.parse_const(&line, doc, attrs, visibility));
         }
 
         // Static
         if line.starts_with("static ") {
-            return Some(self.parse_static(line, doc, attrs, visibility));
+            return Some(self.parse_static(&line, doc, attrs, visibility));
         }
 
         // Macro
-        if line.starts_with("macro_rules!") || line.contains("macro ") {
-            return Some(self.parse_macro(line, doc, attrs, visibility));
+        if line.starts_with("macro_rules!") || str_contains(&line, "macro ") {
+            return Some(self.parse_macro(&line, doc, attrs, visibility));
         }
 
         None
@@ -265,15 +455,15 @@ impl DocParser {
         }
     }
 
-    fn strip_visibility(&self, line: &str) -> &str {
+    fn strip_visibility(&self, line: &str) -> String {
         if line.starts_with("pub(") {
             if let Some(idx) = line.find(')') {
-                return line[idx + 1..].trim();
+                return line[idx + 1..].trim().to_string();
             }
         } else if line.starts_with("pub ") {
-            return line[4..].trim();
+            return line[4..].trim().to_string();
         }
-        line
+        line.to_string()
     }
 
     fn parse_function(&self, line: &str, doc: &[String], attrs: &[Attribute], vis: Visibility) -> DocItem {
@@ -295,7 +485,7 @@ impl DocParser {
             name,
             kind: ItemKind::Function,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature,
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -317,7 +507,7 @@ impl DocParser {
             name,
             kind: ItemKind::Struct,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature,
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -335,7 +525,7 @@ impl DocParser {
             name: name.clone(),
             kind: ItemKind::Enum,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature: format!("enum {}", name),
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -353,7 +543,7 @@ impl DocParser {
             name: name.clone(),
             kind: ItemKind::Trait,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature: format!("trait {}", name),
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -366,23 +556,33 @@ impl DocParser {
         let signature = line.trim_end_matches('{').trim().to_string();
 
         // Extract the type being implemented
-        let name = if line.contains(" for ") {
-            // impl Trait for Type
-            line.split(" for ").last().unwrap_or("").split('{').next().unwrap_or("").trim().to_string()
+        let name = if let Some(for_idx) = line.find(" for ") {
+            let after_for = &line[for_idx + 5..];
+            let end_idx = after_for.find('{').unwrap_or(after_for.len());
+            after_for[..end_idx].trim().to_string()
         } else {
-            // impl Type
-            line.strip_prefix("impl")
-                .and_then(|s| s.split('{').next())
-                .map(|s| s.trim().trim_start_matches('<').split('>').last().unwrap_or("").trim())
-                .unwrap_or("")
-                .to_string()
+            let rest = match line.strip_prefix("impl") {
+                Some(r) => r,
+                None => line,
+            };
+            let end_idx = rest.find('{').unwrap_or(rest.len());
+            let head = rest[..end_idx].trim();
+            if head.starts_with("<") {
+                if let Some(gt_idx) = head.rfind('>') {
+                    head[gt_idx + 1..].trim().to_string()
+                } else {
+                    head.to_string()
+                }
+            } else {
+                head.to_string()
+            }
         };
 
         DocItem {
             name,
             kind: ItemKind::Impl,
             visibility: Visibility::Public,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature,
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -400,7 +600,7 @@ impl DocParser {
             name: name.clone(),
             kind: ItemKind::Type,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature: format!("type {}", line.trim_end_matches(';').trim()),
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -418,7 +618,7 @@ impl DocParser {
             name: name.clone(),
             kind: ItemKind::Constant,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature: format!("const {}", line.trim_end_matches(';').trim()),
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -437,7 +637,7 @@ impl DocParser {
             name: name.clone(),
             kind: ItemKind::Static,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature: format!("static {}", line.trim_end_matches(';').trim()),
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -447,12 +647,10 @@ impl DocParser {
     }
 
     fn parse_macro(&self, line: &str, doc: &[String], attrs: &[Attribute], vis: Visibility) -> DocItem {
-        let name = if line.starts_with("macro_rules!") {
-            line.strip_prefix("macro_rules!")
-                .and_then(|s| s.split('{').next())
-                .map(|s| s.trim())
-                .unwrap_or("unknown")
-                .to_string()
+        let name = if let Some(rest) = line.strip_prefix("macro_rules!") {
+            let end_idx = rest.find('{').unwrap_or(rest.len());
+            let trimmed = rest[..end_idx].trim();
+            if trimmed.is_empty() { "unknown".to_string() } else { trimmed.to_string() }
         } else {
             "macro".to_string()
         };
@@ -461,7 +659,7 @@ impl DocParser {
             name: name.clone(),
             kind: ItemKind::Macro,
             visibility: vis,
-            doc_comment: if doc.is_empty() { None } else { Some(doc.join("\n")) },
+            doc_comment: if doc.is_empty() { None } else { Some(join_strings(doc, "\n")) },
             signature: format!("{}!", name),
             source_file: self.current_file.clone(),
             line_number: self.current_line,
@@ -578,7 +776,7 @@ impl HtmlGenerator {
                 module.name
             ));
             if let Some(ref doc) = module.doc_comment {
-                let first_line = doc.lines().next().unwrap_or("");
+                let first_line = first_line_of(doc);
                 html.push_str(&format!(" - {}", first_line));
             }
             html.push_str("</li>\n");
@@ -1191,7 +1389,8 @@ impl ApiDocGenerator {
     fn extract_return_type(&self, signature: &str) -> Option<String> {
         if let Some(arrow_idx) = signature.find("->") {
             let return_part = signature[arrow_idx + 2..].trim();
-            let return_type = return_part.split('{').next().unwrap_or(return_part).trim();
+            let brace_pos = return_part.find('{').unwrap_or(return_part.len());
+            let return_type = return_part[..brace_pos].trim();
             if !return_type.is_empty() {
                 return Some(return_type.to_string());
             }
@@ -1209,7 +1408,7 @@ impl ApiDocGenerator {
                 if line.contains("```") {
                     if in_example {
                         examples.push(current_example.clone());
-                        current_example.clear();
+                        current_example = String::new();
                     }
                     in_example = !in_example;
                 } else if in_example {
@@ -1253,7 +1452,7 @@ impl ApiDocGenerator {
 
         self.cross_refs
             .entry(from.to_string())
-            .or_insert_with(Vec::new)
+            .or_insert_with(|| Vec::new())
             .push(cross_ref);
     }
 
@@ -1325,9 +1524,10 @@ impl ApiDocGenerator {
                 TypeKind::Union => "union",
             };
 
-            let desc = type_info.doc.as_ref()
-                .and_then(|d| d.lines().next())
-                .unwrap_or("");
+            let desc = match &type_info.doc {
+                Some(d) => first_line_of(d),
+                None => String::new(),
+            };
 
             html.push_str(&format!(
                 "<tr><td><a href=\"{}.html\">{}</a></td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
@@ -1335,7 +1535,7 @@ impl ApiDocGenerator {
                 type_info.name,
                 type_info.module,
                 kind_str,
-                html_escape(desc)
+                html_escape(&desc)
             ));
         }
 
@@ -1382,7 +1582,7 @@ impl ApiDocGenerator {
             TypeKind::Union => "union",
         };
 
-        html.push_str(&format!(r#"<!DOCTYPE html>
+        html.push_str(&format!(r##"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -1396,7 +1596,7 @@ impl ApiDocGenerator {
 <main class="type-doc">
 <h1>{} {}</h1>
 <p class="module-path">Module: <code>{}</code></p>
-"#, type_info.name, type_info.module, type_info.module, type_info.name, kind_str, type_info.name, type_info.module));
+"##, type_info.name, type_info.module, type_info.module, type_info.name, kind_str, type_info.name, type_info.module));
 
         if let Some(ref doc) = type_info.doc {
             html.push_str("<div class=\"doc-content\">\n");
@@ -1480,7 +1680,7 @@ impl ApiDocGenerator {
     fn generate_function_html(&self, path: &str, func_info: &FunctionInfo) -> Result<(), DocError> {
         let mut html = String::new();
 
-        html.push_str(&format!(r#"<!DOCTYPE html>
+        html.push_str(&format!(r##"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -1495,7 +1695,7 @@ impl ApiDocGenerator {
 <h1>fn {}</h1>
 <pre class="signature"><code>{}</code></pre>
 <p class="module-path">Module: <code>{}</code></p>
-"#, func_info.name, func_info.module, func_info.module, func_info.name, func_info.name, html_escape(&func_info.signature), func_info.module));
+"##, func_info.name, func_info.module, func_info.module, func_info.name, func_info.name, html_escape(&func_info.signature), func_info.module));
 
         if let Some(ref doc) = func_info.doc {
             html.push_str("<div class=\"doc-content\">\n");
@@ -1611,7 +1811,7 @@ document.getElementById('api-search').addEventListener('input', function(e) {{
     );
     // Update UI with results
 }});
-"#, index.join(",\n"));
+"#, join_strings(&index, ",\n"));
 
         write_string(&format!("{}/api-search.js", self.config.output_dir), &js)?;
         Ok(())
@@ -1627,10 +1827,14 @@ document.getElementById('api-search').addEventListener('input', function(e) {{
         // Types section
         md.push_str("### Types\n\n");
         for (path, type_info) in &self.type_index {
+            let desc = match &type_info.doc {
+                Some(d) => first_line_of(d),
+                None => String::new(),
+            };
             md.push_str(&format!("- [{}](#{}) - {}\n",
                 type_info.name,
                 path.replace("::", "-"),
-                type_info.doc.as_ref().and_then(|d| d.lines().next()).unwrap_or("")
+                desc
             ));
         }
 
@@ -1738,7 +1942,7 @@ paths:
             yaml.push_str("    post:\n");
             yaml.push_str(&format!("      summary: {}\n", func_info.name));
             if let Some(ref doc) = func_info.doc {
-                yaml.push_str(&format!("      description: |\n        {}\n", doc.lines().next().unwrap_or("")));
+                yaml.push_str(&format!("      description: |\n        {}\n", first_line_of(doc)));
             }
             yaml.push_str("      responses:\n");
             yaml.push_str("        '200':\n");
@@ -2108,7 +2312,9 @@ impl MarkdownParser {
 
             // Footnote definition
             if self.config.footnotes && line.starts_with("[^") {
-                if let Some((block, consumed)) = self.parse_footnote_def(&lines[i..]) {
+                if let Some(pair) = self.parse_footnote_def(&lines[i..]) {
+                    let block: MarkdownBlock = pair.0;
+                    let consumed: usize = pair.1;
                     blocks.push(block);
                     i += consumed;
                     continue;
@@ -2206,23 +2412,17 @@ impl MarkdownParser {
 
         // Check for diagram types
         if let Some(ref lang) = language {
-            match lang.as_str() {
-                "mermaid" => {
-                    return (MarkdownBlock::Diagram { kind: DiagramKind::Mermaid, source: content }, i);
-                }
-                "plantuml" | "puml" => {
-                    return (MarkdownBlock::Diagram { kind: DiagramKind::PlantUml, source: content }, i);
-                }
-                "dot" | "graphviz" => {
-                    return (MarkdownBlock::Diagram { kind: DiagramKind::Dot, source: content }, i);
-                }
-                "ditaa" => {
-                    return (MarkdownBlock::Diagram { kind: DiagramKind::Ditaa, source: content }, i);
-                }
-                "svgbob" => {
-                    return (MarkdownBlock::Diagram { kind: DiagramKind::Svgbob, source: content }, i);
-                }
-                _ => {}
+            let lang_s: String = lang.clone();
+            if lang_s == "mermaid" {
+                return (MarkdownBlock::Diagram { kind: DiagramKind::Mermaid, source: content }, i);
+            } else if lang_s == "plantuml" || lang_s == "puml" {
+                return (MarkdownBlock::Diagram { kind: DiagramKind::PlantUml, source: content }, i);
+            } else if lang_s == "dot" || lang_s == "graphviz" {
+                return (MarkdownBlock::Diagram { kind: DiagramKind::Dot, source: content }, i);
+            } else if lang_s == "ditaa" {
+                return (MarkdownBlock::Diagram { kind: DiagramKind::Ditaa, source: content }, i);
+            } else if lang_s == "svgbob" {
+                return (MarkdownBlock::Diagram { kind: DiagramKind::Svgbob, source: content }, i);
             }
         }
 
@@ -2247,7 +2447,7 @@ impl MarkdownParser {
             }
         }
 
-        let inner_text = content_lines.join("\n");
+        let inner_text = join_strings(&content_lines, "\n");
         let inner_doc = self.parse(&inner_text);
 
         let blocks = match inner_doc {
@@ -2325,16 +2525,13 @@ impl MarkdownParser {
         }
 
         // Ordered: 1. 2. etc.
-        let mut chars = line.chars();
-        while let Some(c) = chars.next() {
-            if c.is_ascii_digit() {
-                continue;
-            }
-            if c == '.' || c == ')' {
-                let rest = chars.as_str().trim_start();
-                return rest;
-            }
-            break;
+        let bytes = line.as_bytes();
+        let mut idx: usize = 0;
+        while idx < bytes.len() && bytes[idx] >= b'0' && bytes[idx] <= b'9' {
+            idx += 1;
+        }
+        if idx > 0 && idx < bytes.len() && (bytes[idx] == b'.' || bytes[idx] == b')') {
+            return line[idx + 1..].trim_start();
         }
 
         line
@@ -2383,27 +2580,30 @@ impl MarkdownParser {
         let line = line.strip_prefix('|').unwrap_or(line);
         let line = line.strip_suffix('|').unwrap_or(line);
 
-        line.split('|')
-            .map(|cell| cell.trim().to_string())
-            .collect()
+        let mut cells: Vec<String> = Vec::new();
+        for cell in line.split('|') {
+            cells.push(cell.trim().to_string());
+        }
+        cells
     }
 
     fn parse_table_alignments(&self, line: &str) -> Vec<Alignment> {
-        self.parse_table_row(line)
-            .into_iter()
-            .map(|cell| {
-                let cell = cell.trim();
-                let left = cell.starts_with(':');
-                let right = cell.ends_with(':');
+        let mut aligns: Vec<Alignment> = Vec::new();
+        let cells = self.parse_table_row(line);
+        for cell_s in cells {
+            let cell = cell_s.trim();
+            let left = cell.starts_with(":");
+            let right = cell.ends_with(":");
 
-                match (left, right) {
-                    (true, true) => Alignment::Center,
-                    (true, false) => Alignment::Left,
-                    (false, true) => Alignment::Right,
-                    (false, false) => Alignment::None,
-                }
-            })
-            .collect()
+            let align = match (left, right) {
+                (true, true) => Alignment::Center,
+                (true, false) => Alignment::Left,
+                (false, true) => Alignment::Right,
+                (false, false) => Alignment::None,
+            };
+            aligns.push(align);
+        }
+        aligns
     }
 
     fn parse_admonition(&self, lines: &[&str]) -> (MarkdownBlock, usize) {
@@ -2469,7 +2669,7 @@ impl MarkdownParser {
             i += 1;
         }
 
-        let inner_text = content_lines.join("\n");
+        let inner_text = join_strings(&content_lines, "\n");
         let inner_doc = self.parse(&inner_text);
 
         let blocks = match inner_doc {
@@ -2555,7 +2755,7 @@ impl MarkdownParser {
                 }
             }
 
-            let inner_text = content_lines.join("\n");
+            let inner_text = join_strings(&content_lines, "\n");
             let inner_doc = self.parse(&inner_text);
 
             let blocks = match inner_doc {
@@ -2584,8 +2784,9 @@ impl MarkdownParser {
         }
 
         while i < lines.len() {
-            if lines[i].contains(delimiter) {
-                let line = lines[i];
+            let cur_line = lines[i];
+            if str_contains(cur_line, delimiter) {
+                let line = cur_line;
                 if let Some(end_idx) = line.find(delimiter) {
                     content.push_str(&line[..end_idx]);
                 }
@@ -2624,7 +2825,7 @@ impl MarkdownParser {
             i += 1;
         }
 
-        let text = content_lines.join(if self.config.hard_breaks { "\n" } else { " " });
+        let text = join_strings(&content_lines, if self.config.hard_breaks { "\n" } else { " " });
         let inlines = self.parse_inlines(&text);
 
         (MarkdownBlock::Paragraph(inlines), i.max(1))
@@ -2644,7 +2845,7 @@ impl MarkdownParser {
                 '\\' if i + 1 < chars.len() => {
                     if !current_text.is_empty() {
                         inlines.push(MarkdownInline::Text(current_text.clone()));
-                        current_text.clear();
+                        current_text = String::new();
                     }
                     current_text.push(chars[i + 1]);
                     i += 2;
@@ -2660,7 +2861,7 @@ impl MarkdownParser {
                         if let Some((content, consumed)) = self.find_inline_close(&chars[i..], &format!("{}{}", marker, marker)) {
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             let inner = self.parse_inlines(&content);
                             inlines.push(MarkdownInline::Strong(inner));
@@ -2674,7 +2875,7 @@ impl MarkdownParser {
                         if let Some((content, consumed)) = self.find_inline_close(&chars[i..], &format!("{}", marker)) {
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             let inner = self.parse_inlines(&content);
                             inlines.push(MarkdownInline::Emphasis(inner));
@@ -2692,7 +2893,7 @@ impl MarkdownParser {
                     if let Some((content, consumed)) = self.find_inline_close(&chars[i..], "~~") {
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         let inner = self.parse_inlines(&content);
                         inlines.push(MarkdownInline::Strikethrough(inner));
@@ -2708,10 +2909,12 @@ impl MarkdownParser {
                     let backticks: String = chars[i..].iter().take_while(|&&ch| ch == '`').collect();
                     let bt_count = backticks.len();
 
-                    if let Some((content, consumed)) = self.find_inline_close(&chars[i..], &backticks) {
+                    if let Some(pair) = self.find_inline_close(&chars[i..], &backticks) {
+                        let content: String = pair.0;
+                        let consumed: usize = pair.1;
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         inlines.push(MarkdownInline::Code(content.trim().to_string()));
                         i += consumed;
@@ -2727,7 +2930,7 @@ impl MarkdownParser {
                     if let Some((alt, url, title, consumed)) = self.parse_link_or_image(&chars[i + 1..]) {
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         inlines.push(MarkdownInline::Image { url, alt, title });
                         i += consumed + 1;
@@ -2741,7 +2944,7 @@ impl MarkdownParser {
                     if let Some((text_content, url, title, consumed)) = self.parse_link_or_image(&chars[i..]) {
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         let content = self.parse_inlines(&text_content);
                         inlines.push(MarkdownInline::Link { url, title, content });
@@ -2755,7 +2958,7 @@ impl MarkdownParser {
                             let label: String = chars[i + 2..i + end].iter().collect();
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             inlines.push(MarkdownInline::FootnoteRef(label));
                             i += end + 1;
@@ -2773,7 +2976,7 @@ impl MarkdownParser {
                         if let Some((content, consumed)) = self.find_inline_close(&chars[i..], "$") {
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             inlines.push(MarkdownInline::Math(content));
                             i += consumed;
@@ -2791,7 +2994,7 @@ impl MarkdownParser {
                         if emoji_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             inlines.push(MarkdownInline::Emoji(emoji_name));
                             i += end + 2;
@@ -2810,7 +3013,7 @@ impl MarkdownParser {
                            || content.starts_with("mailto:") {
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             let text_inlines = vec![MarkdownInline::Text(content.clone())];
                             inlines.push(MarkdownInline::Link {
@@ -2831,7 +3034,7 @@ impl MarkdownParser {
                     if let Some((content, consumed)) = self.find_inline_close(&chars[i..], "^") {
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         let inner = self.parse_inlines(&content);
                         inlines.push(MarkdownInline::Superscript(inner));
@@ -2847,7 +3050,7 @@ impl MarkdownParser {
                     if let Some((content, consumed)) = self.find_inline_close(&chars[i..], "==") {
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         let inner = self.parse_inlines(&content);
                         inlines.push(MarkdownInline::Highlight(inner));
@@ -2863,22 +3066,22 @@ impl MarkdownParser {
                     if self.config.hard_breaks {
                         if !current_text.is_empty() {
                             inlines.push(MarkdownInline::Text(current_text.clone()));
-                            current_text.clear();
+                            current_text = String::new();
                         }
                         inlines.push(MarkdownInline::HardBreak);
                     } else {
                         // Check for two trailing spaces (hard break)
                         if current_text.ends_with("  ") {
-                            current_text.truncate(current_text.len() - 2);
+                            current_text = current_text[..current_text.len() - 2].to_string();
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             inlines.push(MarkdownInline::HardBreak);
                         } else {
                             if !current_text.is_empty() {
                                 inlines.push(MarkdownInline::Text(current_text.clone()));
-                                current_text.clear();
+                                current_text = String::new();
                             }
                             inlines.push(MarkdownInline::SoftBreak);
                         }
@@ -3060,15 +3263,13 @@ impl MarkdownParser {
         }
 
         // Ordered
-        let mut chars = trimmed.chars();
-        while let Some(c) = chars.next() {
-            if c.is_ascii_digit() {
-                continue;
-            }
-            if (c == '.' || c == ')') && chars.next().map(|c| c == ' ').unwrap_or(false) {
-                return true;
-            }
-            break;
+        let bytes = trimmed.as_bytes();
+        let mut bi: usize = 0;
+        while bi < bytes.len() && bytes[bi] >= b'0' && bytes[bi] <= b'9' {
+            bi += 1;
+        }
+        if bi > 0 && bi + 1 < bytes.len() && (bytes[bi] == b'.' || bytes[bi] == b')') && bytes[bi + 1] == b' ' {
+            return true;
         }
 
         false
@@ -3090,34 +3291,33 @@ impl MarkdownParser {
     }
 
     fn is_table_row(&self, line: &str) -> bool {
-        line.contains('|')
+        line.contains("|")
     }
 
     fn is_table_delimiter(&self, line: &str) -> bool {
         let line = line.trim();
         line.chars().all(|c| c == '|' || c == '-' || c == ':' || c == ' ')
-            && line.contains('-')
-            && line.contains('|')
+            && line.contains("-")
+            && line.contains("|")
     }
 
     fn slugify(&self, text: &str) -> String {
-        text.to_lowercase()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() {
-                    c
-                } else if c.is_whitespace() || c == '-' {
-                    '-'
-                } else {
-                    '\0'
-                }
-            })
-            .filter(|&c| c != '\0')
-            .collect::<String>()
-            .split('-')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-")
+        let lower = text.to_lowercase();
+        let mut cleaned = String::new();
+        for c in lower.chars() {
+            if c.is_alphanumeric() {
+                cleaned.push(c);
+            } else if c.is_whitespace() || c == '-' {
+                cleaned.push('-');
+            }
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for s in cleaned.split('-') {
+            if !s.is_empty() {
+                parts.push(s.to_string());
+            }
+        }
+        join_strings(&parts, "-")
     }
 
     /// Render markdown AST to HTML
@@ -3573,7 +3773,7 @@ impl DoctestRunner {
         let mut current_code = String::new();
         let mut code_start_line = 0;
         let mut code_lang = String::new();
-        let mut code_attrs = Vec::new();
+        let mut code_attrs: Vec<String> = Vec::new();
 
         for (line_offset, line) in doc.lines().enumerate() {
             let line_num = base_line + line_offset;
@@ -3602,7 +3802,7 @@ impl DoctestRunner {
                         });
                     }
 
-                    current_code.clear();
+                    current_code = String::new();
                     code_attrs.clear();
                     in_code_block = false;
                 } else {
@@ -3612,8 +3812,13 @@ impl DoctestRunner {
 
                     let info = line.trim().strip_prefix("```").unwrap_or("");
                     let parts: Vec<&str> = info.split(',').collect();
-                    code_lang = parts.first().unwrap_or(&"").trim().to_string();
-                    code_attrs = parts.iter().skip(1).map(|s| s.trim().to_string()).collect();
+                    code_lang = if parts.is_empty() { String::new() } else { parts[0].trim().to_string() };
+                    code_attrs.clear();
+                    let mut pi: usize = 1;
+                    while pi < parts.len() {
+                        code_attrs.push(parts[pi].trim().to_string());
+                        pi += 1;
+                    }
                 }
             } else if in_code_block {
                 current_code.push_str(line);
@@ -3665,16 +3870,18 @@ impl DoctestRunner {
         if expected.is_empty() {
             None
         } else {
-            Some(expected.join("\n"))
+            Some(join_strings(&expected, "\n"))
         }
     }
 
     fn clean_code(&self, code: &str) -> String {
-        code.lines()
-            .filter(|line| !line.trim().starts_with("// =>"))
-            .filter(|line| !line.trim().starts_with("# ")) // Hidden lines
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut kept: Vec<String> = Vec::new();
+        for line in code.lines() {
+            if !line.trim().starts_with("// =>") && !line.trim().starts_with("# ") {
+                kept.push(line.to_string());
+            }
+        }
+        join_strings(&kept, "\n")
     }
 
     /// Run all extracted doctests
@@ -3768,7 +3975,7 @@ impl DoctestRunner {
     }
 
     fn run_single(&self, doctest: &Doctest) -> DoctestResult {
-        let start = std::time::Instant::now();
+        let start = LocalInstant::now();
 
         // Wrap code with necessary boilerplate
         let full_code = self.wrap_code(&doctest.code);
@@ -3789,7 +3996,7 @@ impl DoctestRunner {
     }
 
     fn compile_only(&self, doctest: &Doctest) -> DoctestResult {
-        let start = std::time::Instant::now();
+        let start = LocalInstant::now();
         let full_code = self.wrap_code(&doctest.code);
 
         // Simulate compilation check
@@ -4036,16 +4243,18 @@ impl ChangelogGenerator {
         let first_line = lines.first()?;
 
         // Parse conventional commit: type(scope)!: description
-        let mut chars = first_line.chars().peekable();
+        let chars: Vec<char> = first_line.chars().collect();
+        let mut pos: usize = 0;
         let mut commit_type = String::new();
         let mut scope = None;
         let mut breaking = false;
 
         // Parse type
-        while let Some(&c) = chars.peek() {
+        while pos < chars.len() {
+            let c = chars[pos];
             if c.is_alphanumeric() {
                 commit_type.push(c);
-                chars.next();
+                pos += 1;
             } else {
                 break;
             }
@@ -4056,16 +4265,17 @@ impl ChangelogGenerator {
         }
 
         // Parse optional scope
-        if chars.peek() == Some(&'(') {
-            chars.next(); // consume '('
+        if pos < chars.len() && chars[pos] == '(' {
+            pos += 1; // consume '('
             let mut scope_str = String::new();
-            while let Some(&c) = chars.peek() {
+            while pos < chars.len() {
+                let c = chars[pos];
                 if c == ')' {
-                    chars.next();
+                    pos += 1;
                     break;
                 }
                 scope_str.push(c);
-                chars.next();
+                pos += 1;
             }
             if !scope_str.is_empty() {
                 scope = Some(scope_str);
@@ -4073,34 +4283,39 @@ impl ChangelogGenerator {
         }
 
         // Check for breaking change marker
-        if chars.peek() == Some(&'!') {
+        if pos < chars.len() && chars[pos] == '!' {
             breaking = true;
-            chars.next();
+            pos += 1;
         }
 
         // Expect colon
-        if chars.next() != Some(':') {
+        if pos >= chars.len() || chars[pos] != ':' {
             return None;
         }
+        pos += 1;
 
         // Skip space
-        while chars.peek() == Some(&' ') {
-            chars.next();
+        while pos < chars.len() && chars[pos] == ' ' {
+            pos += 1;
         }
 
         // Rest is description
-        let description: String = chars.collect();
+        let mut description = String::new();
+        while pos < chars.len() {
+            description.push(chars[pos]);
+            pos += 1;
+        }
 
         // Parse body for additional info
         let body = if lines.len() > 2 {
-            Some(lines[2..].join("\n"))
+            Some(join_strs(&lines[2..], "\n"))
         } else {
             None
         };
 
         // Check for BREAKING CHANGE in body
         if let Some(ref body_text) = body {
-            if body_text.contains("BREAKING CHANGE:") || body_text.contains("BREAKING-CHANGE:") {
+            if str_contains(body_text, "BREAKING CHANGE:") || str_contains(body_text, "BREAKING-CHANGE:") {
                 breaking = true;
             }
         }
@@ -4134,10 +4349,14 @@ impl ChangelogGenerator {
             while let Some(idx) = lower_text[search_start..].find(&lower_pattern) {
                 let actual_idx = search_start + idx + pattern.len();
                 let num_start = actual_idx;
-                let num: String = text[num_start..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
+                let mut num = String::new();
+                for c in text[num_start..].chars() {
+                    if c.is_ascii_digit() {
+                        num.push(c);
+                    } else {
+                        break;
+                    }
+                }
 
                 if !num.is_empty() {
                     refs.push(format!("#{}", num));
@@ -4147,9 +4366,24 @@ impl ChangelogGenerator {
             }
         }
 
-        refs.sort();
-        refs.dedup();
-        refs
+        let mut ri: usize = 1;
+        while ri < refs.len() {
+            let mut rj = ri;
+            while rj > 0 && refs[rj] < refs[rj - 1] {
+                let tmp = refs[rj - 1].clone();
+                refs[rj - 1] = refs[rj].clone();
+                refs[rj] = tmp;
+                rj -= 1;
+            }
+            ri += 1;
+        }
+        let mut deduped: Vec<String> = Vec::new();
+        for r in refs {
+            if deduped.is_empty() || deduped[deduped.len() - 1] != r {
+                deduped.push(r);
+            }
+        }
+        deduped
     }
 
     /// Generate changelog from versions
@@ -4179,7 +4413,7 @@ impl ChangelogGenerator {
             let mut grouped: HashMap<String, Vec<&ChangelogEntry>> = HashMap::new();
             for entry in &version.entries {
                 grouped.entry(entry.commit_type.clone())
-                    .or_insert_with(Vec::new)
+                    .or_insert_with(|| Vec::new())
                     .push(entry);
             }
 
@@ -4197,10 +4431,23 @@ impl ChangelogGenerator {
             }
 
             // Group by type
-            let mut type_order: Vec<_> = self.config.types.iter().collect();
-            type_order.sort_by_key(|(_, config)| config.order);
+            let mut type_order: Vec<(String, ChangeTypeConfig)> = Vec::new();
+            for (k, v) in self.config.types.iter() {
+                type_order.push((k.clone(), v.clone()));
+            }
+            let mut ti: usize = 1;
+            while ti < type_order.len() {
+                let mut tj = ti;
+                while tj > 0 && type_order[tj].1.order < type_order[tj - 1].1.order {
+                    let tmp = type_order[tj - 1].clone();
+                    type_order[tj - 1] = type_order[tj].clone();
+                    type_order[tj] = tmp;
+                    tj -= 1;
+                }
+                ti += 1;
+            }
 
-            for (type_key, type_config) in type_order {
+            for (type_key, type_config) in &type_order {
                 if type_config.hidden {
                     continue;
                 }
@@ -4260,7 +4507,7 @@ impl ChangelogGenerator {
                 }
             }
 
-            line.push_str(&refs.join(", "));
+            line.push_str(&join_strings(&refs, ", "));
             line.push(')');
         }
 
@@ -4563,8 +4810,8 @@ impl DocCoverageAnalyzer {
         match kind {
             ItemKind::Function | ItemKind::Method => {
                 // Check for parameter documentation
-                if self.config.require_params && signature.contains('(') {
-                    let has_params = signature.contains(':') && !signature.contains("(&self)")
+                if self.config.require_params && signature.contains("(") {
+                    let has_params = signature.contains(":") && !signature.contains("(&self)")
                         && !signature.contains("(&mut self)") && !signature.contains("(self)");
 
                     if has_params && !doc_lower.contains("# arguments")
@@ -4636,10 +4883,23 @@ impl DocCoverageAnalyzer {
         md.push_str("| Kind | Total | Documented | Coverage |\n");
         md.push_str("|------|-------|------------|----------|\n");
 
-        let mut kinds: Vec<_> = report.by_kind.iter().collect();
-        kinds.sort_by_key(|(k, _)| k.clone());
+        let mut kinds: Vec<(String, KindCoverage)> = Vec::new();
+        for (k, v) in report.by_kind.iter() {
+            kinds.push((k.clone(), v.clone()));
+        }
+        let mut ki: usize = 1;
+        while ki < kinds.len() {
+            let mut kj = ki;
+            while kj > 0 && kinds[kj].0 < kinds[kj - 1].0 {
+                let tmp = kinds[kj - 1].clone();
+                kinds[kj - 1] = kinds[kj].clone();
+                kinds[kj] = tmp;
+                kj -= 1;
+            }
+            ki += 1;
+        }
 
-        for (kind, coverage) in kinds {
+        for (kind, coverage) in &kinds {
             md.push_str(&format!("| {} | {} | {} | {:.1}% |\n",
                 kind, coverage.total, coverage.documented, coverage.coverage_percent));
         }
@@ -5198,7 +5458,7 @@ impl I18nDocManager {
 
         // Remove trailing comma
         if template.ends_with(",\n") {
-            template.truncate(template.len() - 2);
+            template = template[..template.len() - 2].to_string();
             template.push('\n');
         }
 
@@ -5371,7 +5631,7 @@ impl SearchIndexGenerator {
 
         for (pos, token) in tokens.iter().enumerate() {
             positions.entry(token.clone())
-                .or_insert_with(Vec::new)
+                .or_insert_with(|| Vec::new())
                 .push(pos);
         }
 
@@ -5386,24 +5646,55 @@ impl SearchIndexGenerator {
 
             self.index.terms
                 .entry(term)
-                .or_insert_with(Vec::new)
+                .or_insert_with(|| Vec::new())
                 .push(occurrence);
         }
     }
 
     fn tokenize(&self, text: &str) -> Vec<String> {
-        text.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|s| s.len() >= self.config.min_word_length)
-            .filter(|s| !self.config.stopwords.contains(&s.to_string()))
-            .map(|s| {
-                if self.config.enable_stemming {
-                    self.stem(s)
-                } else {
-                    s.to_string()
+        let lower = text.to_lowercase();
+        let mut tokens: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for c in lower.chars() {
+            if c.is_alphanumeric() {
+                current.push(c);
+            } else {
+                if current.len() >= self.config.min_word_length {
+                    let mut is_stop = false;
+                    for sw in &self.config.stopwords {
+                        if sw == &current {
+                            is_stop = true;
+                            break;
+                        }
+                    }
+                    if !is_stop {
+                        if self.config.enable_stemming {
+                            tokens.push(self.stem(&current));
+                        } else {
+                            tokens.push(current.clone());
+                        }
+                    }
                 }
-            })
-            .collect()
+                current = String::new();
+            }
+        }
+        if current.len() >= self.config.min_word_length {
+            let mut is_stop = false;
+            for sw in &self.config.stopwords {
+                if sw == &current {
+                    is_stop = true;
+                    break;
+                }
+            }
+            if !is_stop {
+                if self.config.enable_stemming {
+                    tokens.push(self.stem(&current));
+                } else {
+                    tokens.push(current);
+                }
+            }
+        }
+        tokens
     }
 
     fn stem(&self, word: &str) -> String {
@@ -5415,7 +5706,7 @@ impl SearchIndexGenerator {
 
         for suffix in suffixes {
             if result.ends_with(suffix) && result.len() > suffix.len() + 2 {
-                result.truncate(result.len() - suffix.len());
+                result = result[..result.len() - suffix.len()].to_string();
                 break;
             }
         }
@@ -5425,12 +5716,15 @@ impl SearchIndexGenerator {
 
     fn create_excerpt(&self, content: &str) -> String {
         let words: Vec<&str> = content.split_whitespace().collect();
-        let excerpt_words: Vec<&str> = words.iter()
-            .take(self.config.max_excerpt_length / 5) // Approximate words
-            .copied()
-            .collect();
+        let max_words = self.config.max_excerpt_length / 5;
+        let mut excerpt_words: Vec<String> = Vec::new();
+        let mut wi: usize = 0;
+        while wi < words.len() && wi < max_words {
+            excerpt_words.push(words[wi].to_string());
+            wi += 1;
+        }
 
-        let mut excerpt = excerpt_words.join(" ");
+        let mut excerpt = join_strings(&excerpt_words, " ");
         if words.len() > excerpt_words.len() {
             excerpt.push_str("...");
         }
@@ -5477,7 +5771,7 @@ impl SearchIndexGenerator {
             let occ_strs: Vec<String> = occurrences.iter()
                 .map(|o| format!("{{\"d\":\"{}\",\"f\":{}}}", o.doc_id, o.frequency))
                 .collect();
-            json.push_str(&occ_strs.join(","));
+            json.push_str(&join_strings(&occ_strs, ","));
             json.push(']');
             if i < term_count - 1 { json.push(','); }
             json.push('\n');

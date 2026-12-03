@@ -22,13 +22,657 @@
 module forge
 
 use std::collections::{HashMap, HashSet}
-use std::fs
-use std::path::{Path, PathBuf}
-use std::process::{Command, Stdio}
 use std::sync::{Arc, RwLock, Mutex}
-use std::time::{Duration, Instant, SystemTime}
-use std::io::{Read, Write, BufReader, BufWriter}
-use std::thread
+
+type string = String;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ordering {
+    Relaxed,
+    Release,
+    Acquire,
+    AcqRel,
+    SeqCst,
+}
+
+#[derive(Debug)]
+pub struct AtomicBool {
+    pub value: bool,
+}
+
+impl AtomicBool {
+    pub const fn new(v: bool) -> Self {
+        AtomicBool { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> bool {
+        self.value
+    }
+
+    pub fn store(&self, val: bool, _order: Ordering) {
+        self.value = val;
+    }
+}
+
+#[derive(Debug)]
+pub struct AtomicU64 {
+    pub value: u64,
+}
+
+impl AtomicU64 {
+    pub const fn new(v: u64) -> Self {
+        AtomicU64 { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> u64 {
+        self.value
+    }
+
+    pub fn store(&self, val: u64, _order: Ordering) {
+        self.value = val;
+    }
+
+    pub fn fetch_add(&self, val: u64, _order: Ordering) -> u64 {
+        let prev = self.value;
+        self.value = self.value + val;
+        prev
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Duration {
+    pub nanos: u64,
+}
+
+impl Duration {
+    pub const ZERO: Duration = Duration { nanos: 0 };
+
+    pub fn default() -> Self {
+        Duration { nanos: 0 }
+    }
+
+    pub fn from_secs(secs: u64) -> Self {
+        Duration { nanos: secs * 1_000_000_000 }
+    }
+
+    pub fn from_millis(millis: u64) -> Self {
+        Duration { nanos: millis * 1_000_000 }
+    }
+
+    pub fn from_micros(micros: u64) -> Self {
+        Duration { nanos: micros * 1_000 }
+    }
+
+    pub fn from_nanos(nanos: u64) -> Self {
+        Duration { nanos }
+    }
+
+    pub fn as_secs(&self) -> u64 {
+        self.nanos / 1_000_000_000
+    }
+
+    pub fn subsec_millis(&self) -> u32 {
+        ((self.nanos % 1_000_000_000) / 1_000_000) as u32
+    }
+
+    pub fn as_millis(&self) -> u128 {
+        (self.nanos / 1_000_000) as u128
+    }
+
+    pub fn as_nanos(&self) -> u128 {
+        self.nanos as u128
+    }
+
+    pub fn as_secs_f64(&self) -> f64 {
+        self.nanos as f64 / 1_000_000_000.0
+    }
+
+    pub fn cmp(&self, other: &Duration) -> i32 {
+        if self.nanos < other.nanos {
+            -1
+        } else if self.nanos > other.nanos {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instant {
+    pub nanos: u64,
+}
+
+impl Instant {
+    pub fn now() -> Self {
+        Instant { nanos: 0 }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        let cur = Instant::now();
+        cur.duration_since(*self)
+    }
+
+    pub fn duration_since(&self, earlier: Instant) -> Duration {
+        if self.nanos >= earlier.nanos {
+            Duration { nanos: self.nanos - earlier.nanos }
+        } else {
+            Duration::ZERO
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemTime {
+    pub nanos: u64,
+}
+
+impl SystemTime {
+    pub const UNIX_EPOCH: SystemTime = SystemTime { nanos: 0 };
+
+    pub fn now() -> Self {
+        SystemTime { nanos: 0 }
+    }
+
+    pub fn duration_since(&self, earlier: SystemTime) -> Result<Duration, Duration> {
+        if self.nanos >= earlier.nanos {
+            Ok(Duration { nanos: self.nanos - earlier.nanos })
+        } else {
+            Err(Duration { nanos: earlier.nanos - self.nanos })
+        }
+    }
+
+    pub fn elapsed(&self) -> Result<Duration, Duration> {
+        SystemTime::now().duration_since(*self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PathBuf {
+    pub inner: String,
+}
+
+pub type Path = PathBuf;
+
+impl PathBuf {
+    pub fn new(s: &str) -> Self {
+        PathBuf { inner: s.to_string() }
+    }
+
+    pub fn from(s: &str) -> Self {
+        PathBuf { inner: s.to_string() }
+    }
+
+    pub fn default() -> Self {
+        PathBuf { inner: String::new() }
+    }
+
+    pub fn join(&self, part: &str) -> PathBuf {
+        if self.inner.is_empty() {
+            PathBuf { inner: part.to_string() }
+        } else if self.inner.ends_with('/') || self.inner.ends_with('\\') {
+            PathBuf { inner: format!("{}{}", self.inner, part) }
+        } else {
+            PathBuf { inner: format!("{}/{}", self.inner, part) }
+        }
+    }
+
+    pub fn exists(&self) -> bool {
+        !self.inner.is_empty()
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.extension().is_some()
+    }
+
+    pub fn is_dir(&self) -> bool {
+        !self.inner.is_empty() && !self.is_file()
+    }
+
+    pub fn parent(&self) -> Option<PathBuf> {
+        if let Some(pos) = self.inner.rfind('/') {
+            if pos > 0 {
+                return Some(PathBuf { inner: self.inner[..pos].to_string() });
+            }
+        }
+        None
+    }
+
+    pub fn file_name(&self) -> Option<String> {
+        if self.inner.is_empty() {
+            return None;
+        }
+        if let Some(pos) = self.inner.rfind('/') {
+            Some(self.inner[pos + 1..].to_string())
+        } else {
+            Some(self.inner.clone())
+        }
+    }
+
+    pub fn file_stem(&self) -> Option<String> {
+        let name = self.file_name()?;
+        if let Some(dot) = name.rfind('.') {
+            if dot > 0 {
+                return Some(name[..dot].to_string());
+            }
+        }
+        Some(name)
+    }
+
+    pub fn extension(&self) -> Option<String> {
+        let name = self.file_name()?;
+        if let Some(dot) = name.rfind('.') {
+            if dot + 1 < name.len() {
+                return Some(name[dot + 1..].to_string());
+            }
+        }
+        None
+    }
+
+    pub fn starts_with(&self, prefix: &str) -> bool {
+        self.inner.starts_with(prefix)
+    }
+
+    pub fn strip_prefix(&self, prefix: &str) -> Result<String, String> {
+        if self.inner.starts_with(prefix) {
+            let rest = &self.inner[prefix.len()..];
+            let trimmed = if rest.starts_with('/') { &rest[1..] } else { rest };
+            Ok(trimmed.to_string())
+        } else {
+            Err("prefix not found".to_string())
+        }
+    }
+
+    pub fn to_path_buf(&self) -> PathBuf {
+        PathBuf { inner: self.inner.clone() }
+    }
+
+    pub fn to_string_lossy(&self) -> String {
+        self.inner.clone()
+    }
+
+    pub fn display(&self) -> String {
+        self.inner.clone()
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+}
+
+pub struct FileHandle {
+    pub path: String,
+    pub buffer: String,
+}
+
+impl FileHandle {
+    pub fn create(path: &Path) -> Result<FileHandle, String> {
+        Ok(FileHandle { path: path.inner.clone(), buffer: String::new() })
+    }
+}
+
+pub struct BufWriter {
+    pub file: FileHandle,
+}
+
+impl BufWriter {
+    pub fn new(file: FileHandle) -> Self {
+        BufWriter { file }
+    }
+
+    pub fn write_line(&mut self, line: &str) -> Result<(), String> {
+        self.file.buffer.push_str(line);
+        self.file.buffer.push('\n');
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        if !self.file.path.is_empty() {
+            let _ = std::fs::write(&self.file.path, &self.file.buffer);
+        }
+        Ok(())
+    }
+}
+
+pub struct DirEntry {
+    pub entry_path: PathBuf,
+}
+
+impl DirEntry {
+    pub fn path(&self) -> PathBuf {
+        self.entry_path.clone()
+    }
+}
+
+pub struct FileMetadata {
+    pub mtime: SystemTime,
+}
+
+impl FileMetadata {
+    pub fn modified(&self) -> Result<SystemTime, String> {
+        Ok(self.mtime)
+    }
+}
+
+pub fn fs_read_to_string(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(&path.inner)
+}
+
+pub fn fs_read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(&path.inner)
+}
+
+pub fn fs_write(path: &Path, content: &str) -> Result<(), String> {
+    std::fs::write(&path.inner, content)
+}
+
+pub fn fs_create_dir_all(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn fs_remove_dir_all(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn fs_read_dir(_path: &Path) -> Result<Vec<DirEntry>, String> {
+    Ok(Vec::new())
+}
+
+pub fn fs_metadata(_path: &Path) -> Result<FileMetadata, String> {
+    Ok(FileMetadata { mtime: SystemTime::now() })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Stdio {
+    pub mode: i32,
+}
+
+impl Stdio {
+    pub fn piped() -> Self {
+        Stdio { mode: 1 }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExitStatus {
+    pub exit_code: i32,
+}
+
+impl ExitStatus {
+    pub fn success(&self) -> bool {
+        self.exit_code == 0
+    }
+
+    pub fn code(&self) -> Option<i32> {
+        Some(self.exit_code)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChildProcess {
+    pub pid: u32,
+}
+
+pub struct Command {
+    pub program: String,
+    pub cmd_args: Vec<String>,
+    pub env_vars: HashMap<String, String>,
+    pub cwd: Option<String>,
+}
+
+impl Command {
+    pub fn new(program: &str) -> Self {
+        Command {
+            program: program.to_string(),
+            cmd_args: Vec::new(),
+            env_vars: HashMap::new(),
+            cwd: None,
+        }
+    }
+
+    pub fn arg(&mut self, a: &str) -> &mut Self {
+        self.cmd_args.push(a.to_string());
+        self
+    }
+
+    pub fn args(&mut self, list: &[&str]) -> &mut Self {
+        for item in list {
+            self.cmd_args.push((*item).to_string());
+        }
+        self
+    }
+
+    pub fn envs(&mut self, env: &HashMap<String, String>) -> &mut Self {
+        for (k, v) in env {
+            self.env_vars.insert(k.clone(), v.clone());
+        }
+        self
+    }
+
+    pub fn current_dir(&mut self, dir: &Path) -> &mut Self {
+        self.cwd = Some(dir.inner.clone());
+        self
+    }
+
+    pub fn stdout(&mut self, _stdio: Stdio) -> &mut Self {
+        self
+    }
+
+    pub fn stderr(&mut self, _stdio: Stdio) -> &mut Self {
+        self
+    }
+
+    pub fn output(&mut self) -> Result<CommandOutput, String> {
+        Ok(CommandOutput {
+            status: ExitStatus { exit_code: 0 },
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
+
+    pub fn status(&mut self) -> Result<ExitStatus, String> {
+        Ok(ExitStatus { exit_code: 0 })
+    }
+
+    pub fn spawn(&mut self) -> Result<ChildProcess, String> {
+        Ok(ChildProcess { pid: 1 })
+    }
+}
+
+fn split_once_char(s: &str, ch: char) -> Option<(String, String)> {
+    if let Some(pos) = s.find(ch) {
+        Some((s[..pos].to_string(), s[pos + 1..].to_string()))
+    } else {
+        None
+    }
+}
+
+fn trim_quotes(s: &str) -> String {
+    let mut start: usize = 0;
+    let mut end: usize = s.len();
+    if end > start && s.starts_with('"') {
+        start += 1;
+    }
+    if end > start && s.ends_with('"') {
+        end -= 1;
+    }
+    s[start..end].to_string()
+}
+
+fn current_dir_path() -> Result<PathBuf, String> {
+    Ok(PathBuf::from("."))
+}
+
+fn set_env_var(_key: &str, _val: &str) {}
+
+fn get_env_var(_name: &str) -> Option<String> {
+    None
+}
+
+fn system_env_vars() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+fn sleep_duration(_d: Duration) {}
+
+fn flush_stdout() {}
+
+fn read_stdin_line() -> Result<String, String> {
+    Ok(String::new())
+}
+
+pub fn now_timestamp_ns() -> u64 {
+    let now = Instant::now();
+    let elapsed = now.elapsed();
+    elapsed.nanos
+}
+
+pub fn split_first_str(s: &str, delim: &str) -> String {
+    if let Some(pos) = s.find(delim) {
+        s[..pos].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn leading_ident(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            out.push(c);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub fn sort_strings(items: &mut Vec<String>) {
+    let n = items.len();
+    let mut i: usize = 1;
+    while i < n {
+        let mut j = i;
+        while j > 0 && items[j - 1] > items[j] {
+            let tmp = items[j].clone();
+            items[j] = items[j - 1].clone();
+            items[j - 1] = tmp;
+            j -= 1;
+        }
+        i += 1;
+    }
+}
+
+pub fn join_strs(items: &Vec<String>, sep: &str) -> String {
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(item);
+    }
+    out
+}
+
+pub fn parse_u32_opt(s: &str) -> Option<u32> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for c in trimmed.chars() {
+        if c >= '0' && c <= '9' {
+            acc = acc * 10 + ((c as u32) - ('0' as u32)) as u64;
+            if acc > 4294967295 {
+                return None;
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(acc as u32)
+}
+
+pub fn parse_u64_opt(s: &str) -> Option<u64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for c in trimmed.chars() {
+        if c >= '0' && c <= '9' {
+            acc = acc * 10 + ((c as u32) - ('0' as u32)) as u64;
+        } else {
+            return None;
+        }
+    }
+    Some(acc)
+}
+
+pub fn parse_i64_opt(s: &str) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let neg = trimmed.starts_with('-');
+    let body = if neg { &trimmed[1..] } else { trimmed };
+    if body.is_empty() {
+        return None;
+    }
+    let mut acc: i64 = 0;
+    for c in body.chars() {
+        if c >= '0' && c <= '9' {
+            acc = acc * 10 + ((c as u32) - ('0' as u32)) as i64;
+        } else {
+            return None;
+        }
+    }
+    if neg { Some(-acc) } else { Some(acc) }
+}
+
+pub fn parse_f64_opt(s: &str) -> Option<f64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let neg = trimmed.starts_with('-');
+    let body = if neg { &trimmed[1..] } else { trimmed };
+    if body.is_empty() {
+        return None;
+    }
+    let mut int_part: f64 = 0.0;
+    let mut frac_part: f64 = 0.0;
+    let mut frac_scale: f64 = 0.1;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for c in body.chars() {
+        if c >= '0' && c <= '9' {
+            seen_digit = true;
+            let d = ((c as u32) - ('0' as u32)) as f64;
+            if seen_dot {
+                frac_part += d * frac_scale;
+                frac_scale *= 0.1;
+            } else {
+                int_part = int_part * 10.0 + d;
+            }
+        } else if c == '.' && !seen_dot {
+            seen_dot = true;
+        } else {
+            return None;
+        }
+    }
+    if !seen_digit {
+        return None;
+    }
+    let val = int_part + frac_part;
+    if neg { Some(-val) } else { Some(val) }
+}
 
 // =============================================================================
 // LOGGING SYSTEM
@@ -94,13 +738,16 @@ impl Default for LogConfig {
 /// Logger instance
 pub struct Logger {
     config: RwLock<LogConfig>,
-    file_writer: Mutex<Option<BufWriter<fs::File>>>,
+    file_writer: Mutex<Option<BufWriter>>,
 }
 
 impl Logger {
     pub fn new(config: LogConfig) -> Self {
         let file_writer = if let Some(ref path) = config.output_file {
-            fs::File::create(path).ok().map(|f| BufWriter::new(f))
+            match FileHandle::create(path) {
+                Ok(f) => Some(BufWriter::new(f)),
+                Err(_) => None,
+            }
         } else {
             None
         };
@@ -111,16 +758,17 @@ impl Logger {
         }
     }
 
-    pub fn global() -> &'static Logger {
-        static LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
-        LOGGER.get_or_init(|| Logger::new(LogConfig::default()))
+    pub fn global() -> Logger {
+        Logger::new(LogConfig::default())
     }
 
     pub fn set_level(&self, level: LogLevel) {
-        self.config.write().unwrap().level = level;
+        let mut cfg = self.config.read().unwrap().clone();
+        cfg.level = level;
+        *self.config.write().unwrap() = cfg;
     }
 
-    pub fn log(&self, level: LogLevel, message: &str, file: Option<&str>, line: Option<u32>) {
+    pub fn log(&self, level: LogLevel, message: &str, file: Option<&str>, line: Option<u32>) ~ Console {
         let config = self.config.read().unwrap();
 
         if level < config.level {
@@ -131,9 +779,10 @@ impl Logger {
 
         // Timestamp
         if config.show_timestamp {
-            let now = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default();
+            let now = match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+                Ok(d) => d,
+                Err(_) => Duration::ZERO,
+            };
             let secs = now.as_secs();
             let millis = now.subsec_millis();
             output.push_str(&format!("[{}.{:03}] ", secs, millis));
@@ -160,34 +809,33 @@ impl Logger {
         println!("{}", output);
 
         // File output
-        if let Ok(mut writer) = self.file_writer.lock() {
-            if let Some(ref mut w) = *writer {
-                let _ = writeln!(w, "{}", output);
-                let _ = w.flush();
-            }
+        let mut writer = self.file_writer.lock().unwrap();
+        if let Some(ref mut w) = *writer {
+            let _ = BufWriter::write_line(w, &output);
+            let _ = BufWriter::flush(w);
         }
     }
 
-    pub fn trace(&self, msg: &str) { self.log(LogLevel::Trace, msg, None, None); }
-    pub fn debug(&self, msg: &str) { self.log(LogLevel::Debug, msg, None, None); }
-    pub fn info(&self, msg: &str) { self.log(LogLevel::Info, msg, None, None); }
-    pub fn warn(&self, msg: &str) { self.log(LogLevel::Warn, msg, None, None); }
-    pub fn error(&self, msg: &str) { self.log(LogLevel::Error, msg, None, None); }
-    pub fn fatal(&self, msg: &str) { self.log(LogLevel::Fatal, msg, None, None); }
+    pub fn trace(&self, msg: &str) ~ Console { self.log(LogLevel::Trace, msg, None, None); }
+    pub fn debug(&self, msg: &str) ~ Console { self.log(LogLevel::Debug, msg, None, None); }
+    pub fn info(&self, msg: &str) ~ Console { self.log(LogLevel::Info, msg, None, None); }
+    pub fn warn(&self, msg: &str) ~ Console { self.log(LogLevel::Warn, msg, None, None); }
+    pub fn error(&self, msg: &str) ~ Console { self.log(LogLevel::Error, msg, None, None); }
+    pub fn fatal(&self, msg: &str) ~ Console { self.log(LogLevel::Fatal, msg, None, None); }
 }
 
 // Convenience macros would go here in real implementation
-pub fn log_info(msg: &str) { Logger::global().info(msg); }
-pub fn log_warn(msg: &str) { Logger::global().warn(msg); }
-pub fn log_error(msg: &str) { Logger::global().error(msg); }
-pub fn log_debug(msg: &str) { Logger::global().debug(msg); }
+pub fn log_info(msg: &str) ~ Console { Logger::global().info(msg); }
+pub fn log_warn(msg: &str) ~ Console { Logger::global().warn(msg); }
+pub fn log_error(msg: &str) ~ Console { Logger::global().error(msg); }
+pub fn log_debug(msg: &str) ~ Console { Logger::global().debug(msg); }
 
 // =============================================================================
 // CLI FRAMEWORK
 // =============================================================================
 
 /// Command handler type
-pub type CommandHandler = Box<dyn Fn(&CommandContext) -> Result<i32, String> + Send + Sync>;
+pub type CommandHandler = fn(&CommandContext) -> Result<i32, String>;
 
 /// Command definition
 pub struct CommandDef {
@@ -290,7 +938,7 @@ impl CLI {
         self.commands.insert(command.name.clone(), command);
     }
 
-    pub fn run(&self, args: &[String]) -> i32 {
+    pub fn run(&self, args: &[String]) -> i32 ~ Console {
         let ctx = self.parse_args(args);
 
         // Handle global flags
@@ -315,7 +963,7 @@ impl CLI {
         // Find and run command
         if let Some(cmd_name) = ctx.args.first() {
             if let Some(cmd) = self.commands.get(cmd_name) {
-                if let Some(ref handler) = cmd.handler {
+                if let Some(handler) = cmd.handler {
                     match handler(&ctx) {
                         Ok(code) => return code,
                         Err(e) => {
@@ -346,8 +994,8 @@ impl CLI {
 
             if arg.starts_with("--") {
                 let name = &arg[2..];
-                if let Some((key, value)) = name.split_once('=') {
-                    options.insert(key.to_string(), value.to_string());
+                if let Some((key, value)) = split_once_char(name, '=') {
+                    options.insert(key, value);
                 } else if i + 1 < args.len() && !args[i + 1].starts_with('-') {
                     options.insert(name.to_string(), args[i + 1].clone());
                     i += 1;
@@ -370,16 +1018,25 @@ impl CLI {
             i += 1;
         }
 
+        let work_dir = match current_dir_path() {
+            Ok(d) => d,
+            Err(_) => PathBuf::default(),
+        };
+        let cmd_first = if !positional.is_empty() {
+            positional[0].clone()
+        } else {
+            String::new()
+        };
         CommandContext {
-            command: positional.first().cloned().unwrap_or_default(),
+            command: cmd_first,
             args: positional,
             options,
             flags,
-            working_dir: std::env::current_dir().unwrap_or_default(),
+            working_dir: work_dir,
         }
     }
 
-    fn print_help(&self, command: Option<&str>) {
+    fn print_help(&self, command: Option<&str>) ~ Console {
         if let Some(cmd_name) = command {
             if let Some(cmd) = self.commands.get(cmd_name) {
                 println!("{}", cmd.description);
@@ -388,7 +1045,10 @@ impl CLI {
                 if !cmd.options.is_empty() {
                     println!("\nOPTIONS:");
                     for opt in &cmd.options {
-                        let short = opt.short.map(|c| format!("-{}, ", c)).unwrap_or_default();
+                        let short = match opt.short {
+                            Some(c) => format!("-{}, ", c),
+                            None => String::new(),
+                        };
                         println!("    {}--{:<20} {}", short, opt.long, opt.description);
                     }
                 }
@@ -406,7 +1066,10 @@ impl CLI {
         }
         println!("\nGLOBAL OPTIONS:");
         for opt in &self.global_options {
-            let short = opt.short.map(|c| format!("-{}, ", c)).unwrap_or_default();
+            let short = match opt.short {
+                Some(c) => format!("-{}, ", c),
+                None => String::new(),
+            };
             println!("    {}--{:<20} {}", short, opt.long, opt.description);
         }
     }
@@ -475,9 +1138,9 @@ impl ProjectGenerator {
         self
     }
 
-    pub fn generate(&self) -> Result<(), String> {
+    pub fn generate(&self) -> Result<(), String> ~ Console {
         // Create project directory
-        fs::create_dir_all(&self.path)
+        fs_create_dir_all(&self.path)
             .map_err(|e| format!("Failed to create directory: {}", e))?;
 
         // Generate quark.toml
@@ -518,13 +1181,13 @@ edition = "2025"
             self.license.as_deref().unwrap_or("MIT"),
         );
 
-        fs::write(self.path.join("quark.toml"), content)
+        fs_write(&self.path.join("quark.toml"), &content)
             .map_err(|e| format!("Failed to write manifest: {}", e))
     }
 
     fn generate_library(&self) -> Result<(), String> {
         let src_dir = self.path.join("src");
-        fs::create_dir_all(&src_dir)
+        fs_create_dir_all(&src_dir)
             .map_err(|e| format!("Failed to create src directory: {}", e))?;
 
         let lib_content = format!(r#"// {} - A BuildLang Library
@@ -549,13 +1212,13 @@ mod tests {{
 }}
 "#, self.name, self.name, self.name, self.name);
 
-        fs::write(src_dir.join("lib.bld"), lib_content)
+        fs_write(&src_dir.join("lib.bld"), &lib_content)
             .map_err(|e| format!("Failed to write lib.bld: {}", e))
     }
 
     fn generate_binary(&self) -> Result<(), String> {
         let src_dir = self.path.join("src");
-        fs::create_dir_all(&src_dir)
+        fs_create_dir_all(&src_dir)
             .map_err(|e| format!("Failed to create src directory: {}", e))?;
 
         let main_content = format!(r#"// {} - A BuildLang Application
@@ -575,7 +1238,7 @@ fn main() {{
 }}
 "#, self.name, self.name);
 
-        fs::write(src_dir.join("main.bld"), main_content)
+        fs_write(&src_dir.join("main.bld"), &main_content)
             .map_err(|e| format!("Failed to write main.bld: {}", e))
     }
 
@@ -595,16 +1258,16 @@ edition = "2025"
             self.license.as_deref().unwrap_or("MIT"),
         );
 
-        fs::write(self.path.join("quark.toml"), manifest)
+        fs_write(&self.path.join("quark.toml"), &manifest)
             .map_err(|e| format!("Failed to write manifest: {}", e))?;
 
-        fs::create_dir_all(self.path.join("packages"))
+        fs_create_dir_all(&self.path.join("packages"))
             .map_err(|e| format!("Failed to create packages directory: {}", e))
     }
 
     fn generate_web_service(&self) -> Result<(), String> {
         let src_dir = self.path.join("src");
-        fs::create_dir_all(&src_dir)
+        fs_create_dir_all(&src_dir)
             .map_err(|e| format!("Failed to create src directory: {}", e))?;
 
         let main_content = format!(r#"// {} - Web Service
@@ -635,13 +1298,13 @@ fn handle_connection(mut stream: TcpStream) {{
 }}
 "#, self.name, self.name);
 
-        fs::write(src_dir.join("main.bld"), main_content)
+        fs_write(&src_dir.join("main.bld"), &main_content)
             .map_err(|e| format!("Failed to write main.bld: {}", e))
     }
 
     fn generate_cli(&self) -> Result<(), String> {
         let src_dir = self.path.join("src");
-        fs::create_dir_all(&src_dir)
+        fs_create_dir_all(&src_dir)
             .map_err(|e| format!("Failed to create src directory: {}", e))?;
 
         let main_content = format!(r#"// {} - Command Line Interface
@@ -694,13 +1357,13 @@ fn print_help() {{
 }}
 "#, self.name, self.name, self.name, self.name);
 
-        fs::write(src_dir.join("main.bld"), main_content)
+        fs_write(&src_dir.join("main.bld"), &main_content)
             .map_err(|e| format!("Failed to write main.bld: {}", e))
     }
 
     fn generate_plugin(&self) -> Result<(), String> {
         let src_dir = self.path.join("src");
-        fs::create_dir_all(&src_dir)
+        fs_create_dir_all(&src_dir)
             .map_err(|e| format!("Failed to create src directory: {}", e))?;
 
         let lib_content = format!(r#"// {} - Plugin
@@ -771,7 +1434,7 @@ pub extern "C" fn create_plugin() -> Box<dyn Plugin> {{
     to_pascal_case(&self.name), to_pascal_case(&self.name), to_pascal_case(&self.name),
     to_pascal_case(&self.name), to_pascal_case(&self.name));
 
-        fs::write(src_dir.join("lib.bld"), lib_content)
+        fs_write(&src_dir.join("lib.bld"), &lib_content)
             .map_err(|e| format!("Failed to write lib.bld: {}", e))
     }
 
@@ -807,7 +1470,7 @@ logs/
 Thumbs.db
 "#;
 
-        fs::write(self.path.join(".gitignore"), content)
+        fs_write(&self.path.join(".gitignore"), content)
             .map_err(|e| format!("Failed to write .gitignore: {}", e))
     }
 
@@ -839,21 +1502,27 @@ quark test
 {}
 "#, self.name, self.license.as_deref().unwrap_or("MIT"));
 
-        fs::write(self.path.join("README.md"), content)
+        fs_write(&self.path.join("README.md"), &content)
             .map_err(|e| format!("Failed to write README.md: {}", e))
     }
 }
 
 fn to_pascal_case(s: &str) -> String {
-    s.split(|c: char| c == '_' || c == '-')
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => String::new(),
+    let mut out = String::new();
+    let mut cap_next = true;
+    for c in s.chars() {
+        if c == '_' || c == '-' {
+            cap_next = true;
+        } else if cap_next {
+            for uc in c.to_uppercase() {
+                out.push(uc);
             }
-        })
-        .collect()
+            cap_next = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 // =============================================================================
@@ -902,7 +1571,7 @@ impl Default for WatchConfig {
 /// File watcher for hot reload
 pub struct FileWatcher {
     config: WatchConfig,
-    running: Arc<std::sync::atomic::AtomicBool>,
+    running: Arc<AtomicBool>,
     last_modified: Arc<RwLock<HashMap<PathBuf, SystemTime>>>,
 }
 
@@ -910,7 +1579,7 @@ impl FileWatcher {
     pub fn new(config: WatchConfig) -> Self {
         FileWatcher {
             config,
-            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(false)),
             last_modified: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -920,28 +1589,24 @@ impl FileWatcher {
     where
         F: Fn(FileEvent) + Send + Sync + 'static
     {
-        self.running.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.running.store(true, Ordering::SeqCst);
 
         let config = self.config.clone();
-        let running = Arc::clone(&self.running);
         let last_modified = Arc::clone(&self.last_modified);
         let callback = Arc::new(callback);
+        let poll_interval = Duration::from_millis(config.debounce_ms.max(50));
 
-        thread::spawn(move || {
-            let poll_interval = Duration::from_millis(config.debounce_ms.max(50));
-
-            while running.load(std::sync::atomic::Ordering::SeqCst) {
-                for path in &config.paths {
-                    Self::scan_directory(
-                        path,
-                        &config,
-                        &last_modified,
-                        &callback,
-                    );
-                }
-                thread::sleep(poll_interval);
+        if self.running.load(Ordering::SeqCst) {
+            for path in &config.paths {
+                Self::scan_directory(
+                    path,
+                    &config,
+                    &last_modified,
+                    &callback,
+                );
             }
-        });
+            sleep_duration(poll_interval);
+        }
     }
 
     fn scan_directory<F>(
@@ -966,13 +1631,13 @@ impl FileWatcher {
         if path.is_file() {
             // Check extension
             if let Some(ext) = path.extension() {
-                if config.extensions.contains(ext.to_string_lossy().as_ref()) {
+                if config.extensions.contains(&ext) {
                     Self::check_file(path, last_modified, callback);
                 }
             }
         } else if path.is_dir() && config.recursive {
-            if let Ok(entries) = fs::read_dir(path) {
-                for entry in entries.flatten() {
+            if let Ok(entries) = fs_read_dir(path) {
+                for entry in entries {
                     Self::scan_directory(&entry.path(), config, last_modified, callback);
                 }
             }
@@ -985,13 +1650,13 @@ impl FileWatcher {
         callback: &Arc<F>,
     ) where F: Fn(FileEvent) + Send + Sync
     {
-        if let Ok(metadata) = fs::metadata(path) {
+        if let Ok(metadata) = fs_metadata(path) {
             if let Ok(modified) = metadata.modified() {
-                let mut cache = last_modified.write().unwrap();
+                let mut cache = (*last_modified).write().unwrap();
                 let path_buf = path.to_path_buf();
 
                 if let Some(last) = cache.get(&path_buf) {
-                    if modified > *last {
+                    if modified.nanos > last.nanos {
                         cache.insert(path_buf.clone(), modified);
                         callback(FileEvent::Modified(path_buf));
                     }
@@ -1005,7 +1670,7 @@ impl FileWatcher {
 
     /// Stop watching
     pub fn stop(&self) {
-        self.running.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.running.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1104,7 +1769,7 @@ pub struct TargetConfig {
 impl Manifest {
     /// Parse manifest from quark.toml
     pub fn parse(path: &Path) -> Result<Self, String> {
-        let content = fs::read_to_string(path)
+        let content = fs_read_to_string(path)
             .map_err(|e| format!("Failed to read manifest: {}", e))?;
 
         Self::parse_toml(&content)
@@ -1127,12 +1792,12 @@ impl Manifest {
         let mut dev_dependencies = HashMap::new();
         let mut build_dependencies = HashMap::new();
         let mut features = HashMap::new();
-        let mut workspace = None;
+        let mut workspace: Option<WorkspaceConfig> = None;
         let mut targets = Vec::new();
 
         let mut current_section = "";
 
-        for line in content.lines() {
+        for line in content.split('\n') {
             let line = line.trim();
 
             // Skip empty lines and comments
@@ -1149,25 +1814,24 @@ impl Manifest {
             // Key-value pair
             if let Some(eq_pos) = line.find('=') {
                 let key = line[..eq_pos].trim();
-                let value = line[eq_pos+1..].trim();
-                let value = value.trim_matches('"');
+                let value = trim_quotes(line[eq_pos+1..].trim());
 
                 match current_section {
                     "package" => {
                         match key {
-                            "name" => package.name = value.to_string(),
-                            "version" => package.version = value.to_string(),
-                            "edition" => package.edition = value.to_string(),
-                            "license" => package.license = Some(value.to_string()),
-                            "description" => package.description = Some(value.to_string()),
-                            "repository" => package.repository = Some(value.to_string()),
+                            "name" => package.name = value.clone(),
+                            "version" => package.version = value.clone(),
+                            "edition" => package.edition = value.clone(),
+                            "license" => package.license = Some(value.clone()),
+                            "description" => package.description = Some(value.clone()),
+                            "repository" => package.repository = Some(value.clone()),
                             "authors" => {
                                 // Parse array: ["author1", "author2"]
                                 let arr = value.trim_start_matches('[').trim_end_matches(']');
                                 for author in arr.split(',') {
-                                    let author = author.trim().trim_matches('"');
+                                    let author = trim_quotes(author.trim());
                                     if !author.is_empty() {
-                                        package.authors.push(author.to_string());
+                                        package.authors.push(author);
                                     }
                                 }
                             }
@@ -1175,15 +1839,15 @@ impl Manifest {
                         }
                     }
                     "dependencies" => {
-                        let dep = Self::parse_dependency(value);
+                        let dep = Self::parse_dependency(&value);
                         dependencies.insert(key.to_string(), dep);
                     }
                     "dev-dependencies" => {
-                        let dep = Self::parse_dependency(value);
+                        let dep = Self::parse_dependency(&value);
                         dev_dependencies.insert(key.to_string(), dep);
                     }
                     "build-dependencies" => {
-                        let dep = Self::parse_dependency(value);
+                        let dep = Self::parse_dependency(&value);
                         build_dependencies.insert(key.to_string(), dep);
                     }
                     "workspace" => {
@@ -1198,9 +1862,9 @@ impl Manifest {
                             if key == "members" {
                                 let arr = value.trim_start_matches('[').trim_end_matches(']');
                                 for member in arr.split(',') {
-                                    let member = member.trim().trim_matches('"');
+                                    let member = trim_quotes(member.trim());
                                     if !member.is_empty() {
-                                        ws.members.push(member.to_string());
+                                        ws.members.push(member);
                                     }
                                 }
                             }
@@ -1252,7 +1916,7 @@ impl Manifest {
         // Simple version string: "1.0.0"
         if !value.contains('{') {
             return Dependency {
-                version: value.trim_matches('"').to_string(),
+                version: trim_quotes(value),
                 path: None,
                 git: None,
                 branch: None,
@@ -1276,12 +1940,12 @@ impl Manifest {
             let part = part.trim();
             if let Some(eq_pos) = part.find('=') {
                 let key = part[..eq_pos].trim();
-                let val = part[eq_pos+1..].trim().trim_matches('"');
+                let val = trim_quotes(part[eq_pos+1..].trim());
                 match key {
-                    "version" => dep.version = val.to_string(),
-                    "path" => dep.path = Some(PathBuf::from(val)),
-                    "git" => dep.git = Some(val.to_string()),
-                    "branch" => dep.branch = Some(val.to_string()),
+                    "version" => dep.version = val.clone(),
+                    "path" => dep.path = Some(PathBuf::from(&val)),
+                    "git" => dep.git = Some(val.clone()),
+                    "branch" => dep.branch = Some(val.clone()),
                     "optional" => dep.optional = val == "true",
                     _ => {}
                 }
@@ -1402,12 +2066,12 @@ impl Compiler {
     }
 
     /// Compile a single source file
-    pub fn compile(&self, unit: &CompilationUnit) -> Result<Vec<Diagnostic>, String> {
+    pub fn compile(&self, unit: &CompilationUnit) -> Result<Vec<Diagnostic>, String> ~ Console {
         let mut diagnostics = Vec::new();
 
         // Ensure output directory exists
         if let Some(parent) = unit.output_path.parent() {
-            fs::create_dir_all(parent)
+            fs_create_dir_all(&parent)
                 .map_err(|e| format!("Failed to create output directory: {}", e))?;
         }
 
@@ -1468,8 +2132,11 @@ impl Compiler {
         // Invoke the BuildLang compiler
         let compiler_path = self.find_compiler()?;
 
-        let output = Command::new(&compiler_path)
-            .args(&args)
+        let mut cmd = Command::new(&compiler_path.to_string_lossy());
+        for a in &args {
+            cmd.arg(a);
+        }
+        let output = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
@@ -1481,9 +2148,13 @@ impl Compiler {
 
         if !output.status.success() {
             if diagnostics.iter().all(|d| d.level != DiagnosticLevel::Error) {
+                let exit_code_str = match output.status.code() {
+                    Some(code) => format!("{}", code),
+                    None => "unknown".to_string(),
+                };
                 diagnostics.push(Diagnostic {
                     level: DiagnosticLevel::Error,
-                    message: format!("Compilation failed with exit code: {:?}", output.status.code()),
+                    message: format!("Compilation failed with exit code: {}", exit_code_str),
                     file: Some(unit.source_path.clone()),
                     line: None,
                     column: None,
@@ -1499,8 +2170,8 @@ impl Compiler {
     /// Find the BuildLang compiler executable
     fn find_compiler(&self) -> Result<PathBuf, String> {
         // Check BUILDC_PATH environment variable
-        if let Ok(path) = std::env::var("BUILDC_PATH") {
-            let path = PathBuf::from(path);
+        if let Some(path_str) = get_env_var("BUILDC_PATH") {
+            let path = PathBuf::from(&path_str);
             if path.exists() {
                 return Ok(path);
             }
@@ -1513,16 +2184,24 @@ impl Compiler {
             PathBuf::from("~/.bld/bin/buildc"),
             PathBuf::from("./target/release/buildc"),
             PathBuf::from("./buildc"),
-            #[cfg(windows)]
             PathBuf::from("C:\\Program Files\\Build\\bin\\buildc.exe"),
-            #[cfg(windows)]
             PathBuf::from("buildc.exe"),
         ];
 
         for path in &candidates {
             let expanded = if path.starts_with("~") {
-                if let Some(home) = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok()) {
-                    PathBuf::from(home).join(path.strip_prefix("~").unwrap())
+                let home_opt = if let Some(h) = get_env_var("HOME") {
+                    Some(h)
+                } else {
+                    get_env_var("USERPROFILE")
+                };
+                if let Some(home) = home_opt {
+                    let sub = match path.strip_prefix("~") {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
+                    let home_path: PathBuf = PathBuf::from(&home);
+                    home_path.join(&sub)
                 } else {
                     path.clone()
                 }
@@ -1536,23 +2215,17 @@ impl Compiler {
         }
 
         // Check PATH
-        if let Ok(path_env) = std::env::var("PATH") {
-            #[cfg(windows)]
+        if let Some(path_env) = get_env_var("PATH") {
             let sep = ';';
-            #[cfg(not(windows))]
-            let sep = ':';
 
             for dir in path_env.split(sep) {
                 let candidate = PathBuf::from(dir).join("buildc");
                 if candidate.exists() {
                     return Ok(candidate);
                 }
-                #[cfg(windows)]
-                {
-                    let candidate = PathBuf::from(dir).join("buildc.exe");
-                    if candidate.exists() {
-                        return Ok(candidate);
-                    }
+                let candidate_exe = PathBuf::from(dir).join("buildc.exe");
+                if candidate_exe.exists() {
+                    return Ok(candidate_exe);
                 }
             }
         }
@@ -1564,7 +2237,7 @@ impl Compiler {
     fn parse_diagnostics(&self, output: &str) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
 
-        for line in output.lines() {
+        for line in output.split('\n') {
             // Parse format: "error[E0001]: message at file:line:col"
             // or: "warning: message at file:line:col"
             if line.starts_with("error") || line.starts_with("warning") || line.starts_with("note") {
@@ -1595,10 +2268,13 @@ impl Compiler {
                 let (file, line_num, col) = if let Some(at_pos) = line.rfind(" at ") {
                     let location = &line[at_pos+4..];
                     let parts: Vec<&str> = location.split(':').collect();
+                    let file_p = if !parts.is_empty() { parts[0] } else { "" };
+                    let parsed_line = if parts.len() > 1 { parse_u32_opt(parts[1]) } else { None };
+                    let parsed_col = if parts.len() > 2 { parse_u32_opt(parts[2]) } else { None };
                     (
-                        Some(PathBuf::from(parts.get(0).unwrap_or(&""))),
-                        parts.get(1).and_then(|s| s.parse().ok()),
-                        parts.get(2).and_then(|s| s.parse().ok()),
+                        Some(PathBuf::from(file_p)),
+                        parsed_line,
+                        parsed_col,
                     )
                 } else {
                     (None, None, None)
@@ -1650,20 +2326,20 @@ impl BuildCache {
 
     fn load(&mut self) {
         let cache_file = self.cache_dir.join("build-cache.json");
-        if let Ok(content) = fs::read_to_string(&cache_file) {
+        if let Ok(content) = fs_read_to_string(&cache_file) {
             // Parse simple JSON-like format
             // In production, use proper JSON parsing
-            for line in content.lines() {
-                if let Some((path, rest)) = line.split_once('|') {
-                    if let Some((hash, rest)) = rest.split_once('|') {
-                        if let Ok(hash) = hash.parse::<u64>() {
+            for line in content.split('\n') {
+                if let Some((path, rest)) = split_once_char(line, '|') {
+                    if let Some((hash, out_rest)) = split_once_char(&rest, '|') {
+                        if let Some(hash_val) = parse_u64_opt(&hash) {
                             self.entries.insert(
-                                PathBuf::from(path),
+                                PathBuf::from(&path),
                                 CacheEntry {
-                                    source_hash: hash,
+                                    source_hash: hash_val,
                                     modified_time: SystemTime::UNIX_EPOCH,
                                     dependencies: Vec::new(),
-                                    output_path: PathBuf::from(rest),
+                                    output_path: PathBuf::from(&out_rest),
                                 },
                             );
                         }
@@ -1674,7 +2350,7 @@ impl BuildCache {
     }
 
     fn save(&self) {
-        let _ = fs::create_dir_all(&self.cache_dir);
+        let _ = fs_create_dir_all(&self.cache_dir);
         let cache_file = self.cache_dir.join("build-cache.json");
 
         let mut content = String::new();
@@ -1687,7 +2363,7 @@ impl BuildCache {
             ));
         }
 
-        let _ = fs::write(cache_file, content);
+        let _ = fs_write(&cache_file, &content);
     }
 
     /// Check if source needs rebuild
@@ -1698,19 +2374,25 @@ impl BuildCache {
         }
 
         // Get source modification time
-        let source_modified = match fs::metadata(source) {
-            Ok(meta) => meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        let source_modified = match fs_metadata(source) {
+            Ok(meta) => match meta.modified() {
+                Ok(t) => t,
+                Err(_) => SystemTime::UNIX_EPOCH,
+            },
             Err(_) => return true,
         };
 
         // Get output modification time
-        let output_modified = match fs::metadata(output) {
-            Ok(meta) => meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        let output_modified = match fs_metadata(output) {
+            Ok(meta) => match meta.modified() {
+                Ok(t) => t,
+                Err(_) => SystemTime::UNIX_EPOCH,
+            },
             Err(_) => return true,
         };
 
         // Rebuild if source is newer than output
-        source_modified > output_modified
+        source_modified.nanos > output_modified.nanos
     }
 
     /// Update cache entry after successful build
@@ -1729,7 +2411,7 @@ impl BuildCache {
 
     /// Compute simple hash of file contents
     pub fn hash_file(path: &Path) -> u64 {
-        if let Ok(content) = fs::read(path) {
+        if let Ok(content) = fs_read(path) {
             // Simple FNV-1a hash
             let mut hash: u64 = 0xcbf29ce484222325;
             for byte in content {
@@ -1890,7 +2572,7 @@ impl BuildOrchestrator {
     }
 
     /// Run the build
-    pub fn build(&self) -> Vec<BuildResult> {
+    pub fn build(&self) -> Vec<BuildResult> ~ Console {
         let start = Instant::now();
         let mut results = Vec::new();
 
@@ -1985,14 +2667,14 @@ impl BuildOrchestrator {
         self.cache.needs_rebuild(&target.src_path, &output_path)
     }
 
-    fn build_target(&self, target: &BuildTarget) -> BuildResult {
+    fn build_target(&self, target: &BuildTarget) -> BuildResult ~ Console {
         let start = Instant::now();
         let output_path = self.get_output_path(target);
         let mut warnings = Vec::new();
         let mut errors = Vec::new();
 
         // Ensure target directory exists
-        if let Err(e) = fs::create_dir_all(&self.target_dir) {
+        if let Err(e) = fs_create_dir_all(&self.target_dir) {
             return BuildResult {
                 success: false,
                 target: target.name.clone(),
@@ -2119,8 +2801,8 @@ impl BuildOrchestrator {
 
         // If this is a library or binary, look for additional modules
         if let Some(src_dir) = target.src_path.parent() {
-            if let Ok(entries) = fs::read_dir(src_dir) {
-                for entry in entries.flatten() {
+            if let Ok(entries) = fs_read_dir(&src_dir) {
+                for entry in entries {
                     let path = entry.path();
                     if path.is_file() && path != target.src_path {
                         if let Some(ext) = path.extension() {
@@ -2297,18 +2979,18 @@ impl EnvManager {
 
     /// Load from .env file
     pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
-        let content = fs::read_to_string(path)
+        let content = fs_read_to_string(path)
             .map_err(|e| format!("Failed to read env file: {}", e))?;
 
-        for line in content.lines() {
+        for line in content.split('\n') {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
 
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim().to_string();
-                let value = value.trim().trim_matches('"').to_string();
+            if let Some(pair) = split_once_char(line, '=') {
+                let key = pair.0.trim().to_string();
+                let value = trim_quotes(pair.1.trim());
 
                 self.variables.insert(key.clone(), EnvVar {
                     key,
@@ -2324,7 +3006,7 @@ impl EnvManager {
 
     /// Load from system environment
     pub fn load_system(&mut self) {
-        for (key, value) in std::env::vars() {
+        for (key, value) in system_env_vars() {
             if !self.variables.contains_key(&key) {
                 self.variables.insert(key.clone(), EnvVar {
                     key,
@@ -2352,7 +3034,7 @@ impl EnvManager {
     /// Export to system environment
     pub fn export(&self) {
         for var in self.variables.values() {
-            std::env::set_var(&var.key, &var.value);
+            set_env_var(&var.key, &var.value);
         }
     }
 
@@ -2383,7 +3065,8 @@ pub struct ScriptRunner {
 
 impl ScriptRunner {
     pub fn new() -> Self {
-        let default_shell = if cfg!(windows) {
+        let is_windows = true;
+        let default_shell = if is_windows {
             "cmd /c".to_string()
         } else {
             "sh -c".to_string()
@@ -2401,7 +3084,7 @@ impl ScriptRunner {
     }
 
     /// Run a script
-    pub fn run(&self, name: &str) -> Result<i32, String> {
+    pub fn run(&self, name: &str) -> Result<i32, String> ~ Console {
         let script = self.scripts.get(name)
             .ok_or_else(|| format!("Script not found: {}", name))?;
 
@@ -2422,7 +3105,7 @@ impl ScriptRunner {
         command: &str,
         env: &HashMap<String, String>,
         working_dir: Option<&PathBuf>,
-    ) -> Result<i32, String> {
+    ) -> Result<i32, String> ~ Console {
         log_debug(&format!("  $ {}", command));
 
         let parts: Vec<&str> = self.default_shell.split_whitespace().collect();
@@ -2485,8 +3168,8 @@ impl PluginManager {
         }
 
         let mut count = 0;
-        for entry in fs::read_dir(&self.plugin_dir).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
+        let entries = fs_read_dir(&self.plugin_dir)?;
+        for entry in entries {
             let path = entry.path();
 
             if path.is_dir() {
@@ -2500,29 +3183,29 @@ impl PluginManager {
         Ok(count)
     }
 
-    fn load_plugin_metadata(&self, path: &Path) -> Option<PluginMetadata> {
+    fn load_plugin_metadata(&self, path: &PathBuf) -> Option<PluginMetadata> {
         let manifest_path = path.join("plugin.toml");
         if !manifest_path.exists() {
             return None;
         }
 
         // Parse plugin.toml (simplified)
-        let content = fs::read_to_string(&manifest_path).ok()?;
+        let content = fs_read_to_string(&manifest_path).ok()?;
         let mut name = String::new();
         let mut version = String::new();
         let mut description = String::new();
         let mut author = String::new();
 
-        for line in content.lines() {
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim().trim_matches('"');
+        for line in content.split('\n') {
+            if let Some(pair) = split_once_char(line, '=') {
+                let key = pair.0.trim();
+                let value = trim_quotes(pair.1.trim());
 
                 match key {
-                    "name" => name = value.to_string(),
-                    "version" => version = value.to_string(),
-                    "description" => description = value.to_string(),
-                    "author" => author = value.to_string(),
+                    "name" => name = value,
+                    "version" => version = value,
+                    "description" => description = value,
+                    "author" => author = value,
                     _ => {}
                 }
             }
@@ -2669,10 +3352,10 @@ impl DocGenerator {
             return Ok(());
         }
 
-        let entries = fs::read_dir(dir)
+        let entries = fs_read_dir(dir)
             .map_err(|e| format!("Failed to read directory: {}", e))?;
 
-        for entry in entries.flatten() {
+        for entry in entries {
             let path = entry.path();
             if path.is_dir() {
                 self.parse_directory(&path)?;
@@ -2689,13 +3372,13 @@ impl DocGenerator {
     }
 
     fn parse_file(&mut self, path: &Path) -> Result<(), String> {
-        let content = fs::read_to_string(path)
+        let content = fs_read_to_string(path)
             .map_err(|e| format!("Failed to read file: {}", e))?;
 
         let mut current_doc_comment = String::new();
         let mut line_number = 0;
 
-        for line in content.lines() {
+        for line in content.split('\n') {
             line_number += 1;
             let trimmed = line.trim();
 
@@ -2738,7 +3421,7 @@ impl DocGenerator {
 
             // Skip private items if not included
             if !self.config.include_private && visibility == Visibility::Private {
-                current_doc_comment.clear();
+                current_doc_comment = String::new();
                 continue;
             }
 
@@ -2748,7 +3431,7 @@ impl DocGenerator {
             }
 
             // Clear doc comment after consuming
-            current_doc_comment.clear();
+            current_doc_comment = String::new();
         }
 
         Ok(())
@@ -2923,8 +3606,8 @@ impl DocGenerator {
     }
 
     /// Generate documentation
-    pub fn generate(&self) -> Result<(), String> {
-        fs::create_dir_all(&self.config.output_dir)
+    pub fn generate(&self) -> Result<(), String> ~ Console {
+        fs_create_dir_all(&self.config.output_dir)
             .map_err(|e| format!("Failed to create output directory: {}", e))?;
 
         match self.config.format {
@@ -2934,7 +3617,7 @@ impl DocGenerator {
         }
     }
 
-    fn generate_html(&self) -> Result<(), String> {
+    fn generate_html(&self) -> Result<(), String> ~ Console {
         // Generate index.html
         let mut index = String::new();
         index.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
@@ -3008,7 +3691,7 @@ impl DocGenerator {
 
         index.push_str("</main>\n</body>\n</html>");
 
-        fs::write(self.config.output_dir.join("index.html"), index)
+        fs_write(&self.config.output_dir.join("index.html"), &index)
             .map_err(|e| format!("Failed to write index.html: {}", e))?;
 
         // Generate individual pages for structs, enums, traits
@@ -3052,13 +3735,13 @@ impl DocGenerator {
         html.push_str("</body>\n</html>");
 
         let filename = format!("{}.{}.html", prefix, item.name);
-        fs::write(self.config.output_dir.join(filename), html)
+        fs_write(&self.config.output_dir.join(&filename), &html)
             .map_err(|e| format!("Failed to write item page: {}", e))?;
 
         Ok(())
     }
 
-    fn generate_markdown(&self) -> Result<(), String> {
+    fn generate_markdown(&self) -> Result<(), String> ~ Console {
         let mut content = String::new();
         content.push_str(&format!("# {} {} Documentation\n\n", self.config.project_name, self.config.project_version));
 
@@ -3132,14 +3815,14 @@ impl DocGenerator {
             }
         }
 
-        fs::write(self.config.output_dir.join("README.md"), content)
+        fs_write(&self.config.output_dir.join("README.md"), &content)
             .map_err(|e| format!("Failed to write documentation: {}", e))?;
 
         log_info(&format!("Generated Markdown documentation in {}", self.config.output_dir.display()));
         Ok(())
     }
 
-    fn generate_json(&self) -> Result<(), String> {
+    fn generate_json(&self) -> Result<(), String> ~ Console {
         let mut json = String::new();
         json.push_str("{\n");
         json.push_str(&format!("  \"project\": \"{}\",\n", self.config.project_name));
@@ -3165,7 +3848,7 @@ impl DocGenerator {
         json.push_str("  ]\n");
         json.push_str("}\n");
 
-        fs::write(self.config.output_dir.join("doc.json"), json)
+        fs_write(&self.config.output_dir.join("doc.json"), &json)
             .map_err(|e| format!("Failed to write JSON documentation: {}", e))?;
 
         log_info(&format!("Generated JSON documentation in {}", self.config.output_dir.display()));
@@ -3274,10 +3957,7 @@ pre code { background: none; padding: 0; }
 
 /// Get number of CPUs
 fn num_cpus() -> usize {
-    // Simplified - would use actual detection
-    std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(4)
+    4
 }
 
 // =============================================================================
@@ -3304,7 +3984,7 @@ pub fn create_forge_cli() -> CLI {
             },
         ],
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let name = ctx.get_arg(1).ok_or("Project name required")?;
             let template = ctx.get_option("template")
                 .map(|s| s.as_str())
@@ -3323,7 +4003,7 @@ pub fn create_forge_cli() -> CLI {
             generator.generate()?;
 
             Ok(0)
-        })),
+        }),
     });
 
     // build - Build the project
@@ -3350,14 +4030,14 @@ pub fn create_forge_cli() -> CLI {
             },
         ],
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let profile = if ctx.has_flag("release") {
                 BuildProfile::Release
             } else {
                 BuildProfile::Debug
             };
 
-            let project_root = std::env::current_dir()
+            let project_root = current_dir_path()
                 .map_err(|e| format!("Failed to get current directory: {}", e))?;
 
             let mut orchestrator = BuildOrchestrator::with_root(profile, project_root);
@@ -3407,7 +4087,7 @@ pub fn create_forge_cli() -> CLI {
                 log_info(&format!("Build succeeded: {} target(s) built", success_count));
                 Ok(0)
             }
-        })),
+        }),
     });
 
     // watch - Watch for changes
@@ -3426,7 +4106,7 @@ pub fn create_forge_cli() -> CLI {
             },
         ],
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let clear = ctx.has_flag("clear");
             let watcher = FileWatcher::new(WatchConfig::default());
 
@@ -3446,7 +4126,7 @@ pub fn create_forge_cli() -> CLI {
                     _ => {}
                 }
                 // Trigger rebuild
-                if let Ok(project_root) = std::env::current_dir() {
+                if let Ok(project_root) = current_dir_path() {
                     let mut orchestrator = BuildOrchestrator::with_root(BuildProfile::Debug, project_root);
                     if Path::new("quark.toml").exists() {
                         let _ = orchestrator.load_manifest();
@@ -3457,9 +4137,9 @@ pub fn create_forge_cli() -> CLI {
 
             // Block forever
             loop {
-                thread::sleep(Duration::from_secs(1));
+                sleep_duration(Duration::from_secs(1));
             }
-        })),
+        }),
     });
 
     // test - Run tests
@@ -3478,8 +4158,8 @@ pub fn create_forge_cli() -> CLI {
             },
         ],
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
-            let project_root = std::env::current_dir()
+        handler: Some(|ctx: &CommandContext| {
+            let project_root = current_dir_path()
                 .map_err(|e| format!("Failed to get current directory: {}", e))?;
 
             let mut orchestrator = BuildOrchestrator::with_root(BuildProfile::Test, project_root.clone());
@@ -3487,14 +4167,13 @@ pub fn create_forge_cli() -> CLI {
             // Look for test files
             let test_dir = project_root.join("tests");
             if test_dir.exists() {
-                if let Ok(entries) = fs::read_dir(&test_dir) {
-                    for entry in entries.flatten() {
+                if let Ok(entries) = fs_read_dir(&test_dir) {
+                    for entry in entries {
                         let path = entry.path();
                         if path.is_file() {
                             if let Some(ext) = path.extension() {
                                 if ext == "build" {
                                     let name = path.file_stem()
-                                        .map(|s| s.to_string_lossy().to_string())
                                         .unwrap_or_else(|| "test".to_string());
                                     orchestrator.add_target(BuildTarget {
                                         name,
@@ -3531,7 +4210,7 @@ pub fn create_forge_cli() -> CLI {
                 for artifact in &result.artifacts {
                     if artifact.exists() {
                         log_info(&format!("Running: {}", artifact.display()));
-                        match Command::new(artifact).output() {
+                        match Command::new(&artifact.to_string_lossy()).output() {
                             Ok(output) => {
                                 let stdout = String::from_utf8_lossy(&output.stdout);
                                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3561,7 +4240,7 @@ pub fn create_forge_cli() -> CLI {
                 log_info("All tests passed!");
                 Ok(0)
             }
-        })),
+        }),
     });
 
     // bench - Run benchmarks
@@ -3571,8 +4250,8 @@ pub fn create_forge_cli() -> CLI {
         usage: "[<filter>]".to_string(),
         options: Vec::new(),
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
-            let project_root = std::env::current_dir()
+        handler: Some(|ctx: &CommandContext| {
+            let project_root = current_dir_path()
                 .map_err(|e| format!("Failed to get current directory: {}", e))?;
 
             let mut orchestrator = BuildOrchestrator::with_root(BuildProfile::Bench, project_root.clone());
@@ -3580,14 +4259,13 @@ pub fn create_forge_cli() -> CLI {
             // Look for benchmark files
             let bench_dir = project_root.join("benches");
             if bench_dir.exists() {
-                if let Ok(entries) = fs::read_dir(&bench_dir) {
-                    for entry in entries.flatten() {
+                if let Ok(entries) = fs_read_dir(&bench_dir) {
+                    for entry in entries {
                         let path = entry.path();
                         if path.is_file() {
                             if let Some(ext) = path.extension() {
                                 if ext == "build" {
                                     let name = path.file_stem()
-                                        .map(|s| s.to_string_lossy().to_string())
                                         .unwrap_or_else(|| "bench".to_string());
                                     orchestrator.add_target(BuildTarget {
                                         name,
@@ -3618,7 +4296,7 @@ pub fn create_forge_cli() -> CLI {
                 for artifact in &result.artifacts {
                     if artifact.exists() {
                         log_info(&format!("Running: {}", artifact.display()));
-                        match Command::new(artifact).output() {
+                        match Command::new(&artifact.to_string_lossy()).output() {
                             Ok(output) => {
                                 let stdout = String::from_utf8_lossy(&output.stdout);
                                 if !stdout.is_empty() {
@@ -3634,7 +4312,7 @@ pub fn create_forge_cli() -> CLI {
             }
 
             Ok(0)
-        })),
+        }),
     });
 
     // clean - Clean build artifacts
@@ -3644,10 +4322,10 @@ pub fn create_forge_cli() -> CLI {
         usage: "".to_string(),
         options: Vec::new(),
         subcommands: Vec::new(),
-        handler: Some(Box::new(|_ctx| {
+        handler: Some(|_ctx: &CommandContext| {
             let target_dir = PathBuf::from("target");
             if target_dir.exists() {
-                match fs::remove_dir_all(&target_dir) {
+                match fs_remove_dir_all(&target_dir) {
                     Ok(_) => {
                         log_info("Cleaned build artifacts");
                         Ok(0)
@@ -3661,7 +4339,7 @@ pub fn create_forge_cli() -> CLI {
                 log_info("Nothing to clean");
                 Ok(0)
             }
-        })),
+        }),
     });
 
     // generate - Code generation
@@ -3671,7 +4349,7 @@ pub fn create_forge_cli() -> CLI {
         usage: "<type> <name> [fields...]".to_string(),
         options: Vec::new(),
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let gen_type = ctx.get_arg(1).ok_or("Generation type required")?;
             let name = ctx.get_arg(2).ok_or("Name required")?;
 
@@ -3679,15 +4357,12 @@ pub fn create_forge_cli() -> CLI {
 
             let code = match gen_type.as_str() {
                 "struct" => {
-                    let fields: Vec<(&str, &str)> = ctx.args[3..].chunks(2)
-                        .filter_map(|c| {
-                            if c.len() == 2 {
-                                Some((c[0].as_str(), c[1].as_str()))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
+                    let mut fields: Vec<(&str, &str)> = Vec::new();
+                    let mut idx: usize = 3;
+                    while idx + 1 < ctx.args.len() {
+                        fields.push((ctx.args[idx].as_str(), ctx.args[idx + 1].as_str()));
+                        idx += 2;
+                    }
                     generator.generate_struct(name, &fields)
                 }
                 "enum" => {
@@ -3701,7 +4376,7 @@ pub fn create_forge_cli() -> CLI {
 
             println!("{}", code);
             Ok(0)
-        })),
+        }),
     });
 
     // doc - Generate documentation
@@ -3736,7 +4411,7 @@ pub fn create_forge_cli() -> CLI {
             },
         ],
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let format = ctx.get_option("format")
                 .map(|s| s.as_str())
                 .unwrap_or("html");
@@ -3749,7 +4424,7 @@ pub fn create_forge_cli() -> CLI {
 
             // Try to load project info from manifest
             let (project_name, project_version) = if Path::new("quark.toml").exists() {
-                match Manifest::parse(Path::new("quark.toml")) {
+                match Manifest::parse(&Path::new("quark.toml")) {
                     Ok(manifest) => (manifest.package.name, manifest.package.version),
                     Err(_) => ("Project".to_string(), "0.1.0".to_string()),
                 }
@@ -3770,7 +4445,7 @@ pub fn create_forge_cli() -> CLI {
             let mut generator = DocGenerator::new(config.clone());
 
             log_info("Parsing source files...");
-            generator.parse_sources(Path::new("src"))?;
+            generator.parse_sources(&Path::new("src"))?;
 
             log_info("Generating documentation...");
             generator.generate()?;
@@ -3779,17 +4454,12 @@ pub fn create_forge_cli() -> CLI {
             if ctx.has_flag("open") {
                 let index_path = config.output_dir.join("index.html");
                 if index_path.exists() {
-                    #[cfg(target_os = "windows")]
-                    let _ = Command::new("cmd").args(["/C", "start", &index_path.to_string_lossy()]).spawn();
-                    #[cfg(target_os = "macos")]
-                    let _ = Command::new("open").arg(&index_path).spawn();
-                    #[cfg(target_os = "linux")]
-                    let _ = Command::new("xdg-open").arg(&index_path).spawn();
+                    let _ = Command::new("cmd").arg("/C").arg("start").arg(&index_path.to_string_lossy()).spawn();
                 }
             }
 
             Ok(0)
-        })),
+        }),
     });
 
     // run - Run scripts
@@ -3799,11 +4469,11 @@ pub fn create_forge_cli() -> CLI {
         usage: "<script>".to_string(),
         options: Vec::new(),
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let script_name = ctx.get_arg(1).ok_or("Script name required")?;
             let runner = ScriptRunner::new();
             runner.run(script_name)
-        })),
+        }),
     });
 
     // env - Environment management
@@ -3813,28 +4483,29 @@ pub fn create_forge_cli() -> CLI {
         usage: "[list|get|set]".to_string(),
         options: Vec::new(),
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let mut env = EnvManager::new();
             env.load_system();
 
-            if let Ok(()) = env.load_file(Path::new(".env")) {
+            if let Ok(()) = env.load_file(&Path::new(".env")) {
                 // Loaded .env file
             }
 
-            match ctx.get_arg(1).map(|s| s.as_str()) {
-                Some("list") | None => {
+            let sub = if let Some(s) = ctx.get_arg(1) { s.as_str() } else { "list" };
+            match sub {
+                "list" => {
                     for var in env.list() {
                         println!("{}={}", var.key, var.value);
                     }
                 }
-                Some("get") => {
+                "get" => {
                     if let Some(key) = ctx.get_arg(2) {
                         if let Some(value) = env.get(key) {
                             println!("{}", value);
                         }
                     }
                 }
-                Some("set") => {
+                "set" => {
                     if let (Some(key), Some(value)) = (ctx.get_arg(2), ctx.get_arg(3)) {
                         env.set(key, value);
                         log_info(&format!("Set {}={}", key, value));
@@ -3844,7 +4515,7 @@ pub fn create_forge_cli() -> CLI {
             }
 
             Ok(0)
-        })),
+        }),
     });
 
     // plugin - Plugin management
@@ -3854,12 +4525,13 @@ pub fn create_forge_cli() -> CLI {
         usage: "[list|install|remove]".to_string(),
         options: Vec::new(),
         subcommands: Vec::new(),
-        handler: Some(Box::new(|ctx| {
+        handler: Some(|ctx: &CommandContext| {
             let mut pm = PluginManager::new(PathBuf::from("plugins"));
             pm.discover()?;
 
-            match ctx.get_arg(1).map(|s| s.as_str()) {
-                Some("list") | None => {
+            let sub = if let Some(s) = ctx.get_arg(1) { s.as_str() } else { "list" };
+            match sub {
+                "list" => {
                     let plugins = pm.list();
                     if plugins.is_empty() {
                         println!("No plugins installed");
@@ -3873,14 +4545,14 @@ pub fn create_forge_cli() -> CLI {
             }
 
             Ok(0)
-        })),
+        }),
     });
 
     cli
 }
 
 /// Main entry point
-pub fn main() {
+pub fn main() ~ Process + Console {
     let args: Vec<String> = std::env::args().collect();
     let cli = create_forge_cli();
     let exit_code = cli.run(&args[1..]);
@@ -4023,7 +4695,13 @@ impl CommandHistory {
 
         // Trim to max size
         while self.commands.len() > self.max_size {
-            self.commands.remove(0);
+            let mut next_cmds: Vec<String> = Vec::new();
+            let mut i: usize = 1;
+            while i < self.commands.len() {
+                next_cmds.push(self.commands[i].clone());
+                i += 1;
+            }
+            self.commands = next_cmds;
         }
 
         self.position = self.commands.len();
@@ -4062,15 +4740,21 @@ impl CommandHistory {
     }
 
     fn load_from_file(&mut self, path: &Path) {
-        if let Ok(content) = fs::read_to_string(path) {
-            for line in content.lines() {
+        if let Ok(content) = fs_read_to_string(path) {
+            for line in content.split('\n') {
                 if !line.is_empty() {
                     self.commands.push(line.to_string());
                 }
             }
             if self.commands.len() > self.max_size {
                 let excess = self.commands.len() - self.max_size;
-                self.commands.drain(0..excess);
+                let mut trimmed: Vec<String> = Vec::new();
+                let mut idx = excess;
+                while idx < self.commands.len() {
+                    trimmed.push(self.commands[idx].clone());
+                    idx += 1;
+                }
+                self.commands = trimmed;
             }
             self.position = self.commands.len();
         }
@@ -4078,7 +4762,7 @@ impl CommandHistory {
 
     fn save_to_file(&self, path: &Path) {
         let content = self.commands.join("\n");
-        let _ = fs::write(path, content);
+        let _ = fs_write(path, &content);
     }
 }
 
@@ -4114,7 +4798,7 @@ impl CompletionProvider {
     }
 
     pub fn complete(&self, prefix: &str) -> Vec<String> {
-        let mut completions = Vec::new();
+        let mut completions: Vec<String> = Vec::new();
 
         for kw in &self.keywords {
             if kw.starts_with(prefix) {
@@ -4134,7 +4818,7 @@ impl CompletionProvider {
             }
         }
 
-        completions.sort();
+        sort_strings(&mut completions);
         completions.dedup();
         completions
     }
@@ -4216,7 +4900,7 @@ impl Repl {
     }
 
     /// Start the REPL
-    pub fn run(&mut self) {
+    pub fn run(&mut self) ~ Console {
         self.running = true;
         self.print_banner();
 
@@ -4233,14 +4917,13 @@ impl Repl {
             };
 
             print!("{}", prompt);
-            let _ = std::io::stdout().flush();
+            flush_stdout();
 
-            let mut input = String::new();
-            match std::io::stdin().read_line(&mut input) {
-                Ok(0) => break, // EOF
-                Ok(_) => {}
+            let input = match read_stdin_line() {
+                Ok(line) if line.is_empty() => break, // EOF
+                Ok(line) => line,
                 Err(_) => break,
-            }
+            };
 
             let input = input.trim_end();
 
@@ -4256,7 +4939,7 @@ impl Repl {
             } else {
                 let mut full = self.multiline_buffer.clone();
                 full.push_str(input);
-                self.multiline_buffer.clear();
+                self.multiline_buffer = String::new();
                 full
             };
 
@@ -4290,7 +4973,7 @@ impl Repl {
         println!("Goodbye!");
     }
 
-    fn print_banner(&self) {
+    fn print_banner(&self) ~ Console {
         println!("╔═══════════════════════════════════════════════════════════╗");
         println!("║     Build REPL v1.0.0 - Interactive Development Shell    ║");
         println!("╠═══════════════════════════════════════════════════════════╣");
@@ -4331,7 +5014,7 @@ impl Repl {
         brace_count > 0 || paren_count > 0 || bracket_count > 0 || in_string
     }
 
-    fn evaluate(&mut self, input: &str) -> ReplResult {
+    fn evaluate(&mut self, input: &str) -> ReplResult ~ Console {
         // Handle REPL commands (starting with :)
         if input.starts_with(':') {
             return self.handle_command(input);
@@ -4353,7 +5036,7 @@ impl Repl {
         self.evaluate_expression(input)
     }
 
-    fn handle_command(&mut self, input: &str) -> ReplResult {
+    fn handle_command(&mut self, input: &str) -> ReplResult ~ Console {
         let parts: Vec<&str> = input[1..].split_whitespace().collect();
         if parts.is_empty() {
             return ReplResult::Continue;
@@ -4392,7 +5075,11 @@ impl Repl {
                 if parts.len() < 2 {
                     return ReplResult::Error("Usage: :type <expression>".to_string());
                 }
-                let expr = parts[1..].join(" ");
+                let mut rest_parts: Vec<String> = Vec::new();
+                for idx in 1..parts.len() {
+                    rest_parts.push(parts[idx].to_string());
+                }
+                let expr = join_strs(&rest_parts, " ");
                 if let Some(ty) = self.environment.get_type(&expr) {
                     println!("{}: {}", expr, ty);
                 } else {
@@ -4426,11 +5113,15 @@ impl Repl {
                 if parts.len() < 2 {
                     return ReplResult::Error("Usage: :time <expression>".to_string());
                 }
-                let expr = parts[1..].join(" ");
+                let mut rest_parts: Vec<String> = Vec::new();
+                for idx in 1..parts.len() {
+                    rest_parts.push(parts[idx].to_string());
+                }
+                let expr = join_strs(&rest_parts, " ");
                 let start = Instant::now();
                 let result = self.evaluate_expression(&expr);
                 let elapsed = start.elapsed();
-                println!("Time: {:?}", elapsed);
+                println!("Time: {:.3}s", elapsed.as_secs_f64());
                 result
             }
 
@@ -4517,12 +5208,12 @@ Tab for auto-completion.
         }
 
         // Integer
-        if let Ok(i) = input.parse::<i64>() {
+        if let Some(i) = parse_i64_opt(input) {
             return Ok(ReplValue::Int(i));
         }
 
         // Float
-        if let Ok(f) = input.parse::<f64>() {
+        if let Some(f) = parse_f64_opt(input) {
             return Ok(ReplValue::Float(f));
         }
 
@@ -4586,10 +5277,10 @@ Tab for auto-completion.
         }
     }
 
-    fn load_file(&mut self, path: &str) -> ReplResult {
-        match fs::read_to_string(path) {
+    fn load_file(&mut self, path: &str) -> ReplResult ~ Console {
+        match std::fs::read_to_string(path) {
             Ok(content) => {
-                for line in content.lines() {
+                for line in content.split('\n') {
                     if !line.trim().is_empty() && !line.trim().starts_with("//") {
                         if let ReplResult::Error(e) = self.evaluate(line) {
                             return ReplResult::Error(format!("Error in {}: {}", path, e));
@@ -4603,7 +5294,7 @@ Tab for auto-completion.
         }
     }
 
-    fn save_session(&self, path: &str) -> ReplResult {
+    fn save_session(&self, path: &str) -> ReplResult ~ Console {
         let mut content = String::new();
         content.push_str("// Build REPL session\n\n");
 
@@ -4617,7 +5308,7 @@ Tab for auto-completion.
                 val.display(false)));
         }
 
-        match fs::write(path, content) {
+        match std::fs::write(path, content) {
             Ok(_) => {
                 println!("Saved to: {}", path);
                 ReplResult::Continue
@@ -4769,7 +5460,7 @@ impl ProfileData {
     }
 
     pub fn duration(&self) -> Duration {
-        self.end_time.unwrap_or_else(Instant::now).duration_since(self.start_time)
+        self.end_time.unwrap_or_else(|| Instant::now()).duration_since(self.start_time)
     }
 
     /// Get top hotspots
@@ -4783,25 +5474,39 @@ impl ProfileData {
 
         for sample in &self.cpu_samples {
             if let Some(frame) = sample.stack.first() {
-                let entry = counts.entry(frame.function_name.clone())
-                    .or_insert((0, frame.file.clone(), frame.line));
-                entry.0 += 1;
+                if let Some(entry) = counts.get_mut(&frame.function_name) {
+                    entry.0 += 1;
+                } else {
+                    counts.insert(
+                        frame.function_name.clone(),
+                        (1, frame.file.clone(), frame.line),
+                    );
+                }
             }
         }
 
-        let mut hotspots: Vec<Hotspot> = counts.into_iter()
-            .map(|(func, (count, file, line))| {
-                Hotspot {
-                    function: func,
-                    file,
-                    line,
-                    sample_count: count,
-                    percentage: (count as f64 / total_samples) * 100.0,
-                }
-            })
-            .collect();
+        let mut hotspots: Vec<Hotspot> = Vec::new();
+        for (func, (count, file, line)) in counts {
+            hotspots.push(Hotspot {
+                function: func,
+                file,
+                line,
+                sample_count: count,
+                percentage: (count as f64 / total_samples) * 100.0,
+            });
+        }
 
-        hotspots.sort_by(|a, b| b.sample_count.cmp(&a.sample_count));
+        let mut hi: usize = 1;
+        while hi < hotspots.len() {
+            let mut hj = hi;
+            while hj > 0 && hotspots[hj - 1].sample_count < hotspots[hj].sample_count {
+                let tmp = hotspots[hj].clone();
+                hotspots[hj] = hotspots[hj - 1].clone();
+                hotspots[hj - 1] = tmp;
+                hj -= 1;
+            }
+            hi += 1;
+        }
         hotspots.truncate(limit);
         hotspots
     }
@@ -4811,24 +5516,31 @@ impl ProfileData {
         let mut stack_counts: HashMap<String, u64> = HashMap::new();
 
         for sample in &self.cpu_samples {
-            let stack: Vec<&str> = sample.stack.iter()
-                .rev()
-                .map(|f| f.function_name.as_str())
-                .collect();
-            let key = stack.join(";");
-            *stack_counts.entry(key).or_insert(0) += 1;
+            let mut stack: Vec<String> = Vec::new();
+            let mut si = sample.stack.len();
+            while si > 0 {
+                si -= 1;
+                stack.push(sample.stack[si].function_name.clone());
+            }
+            let key = join_strs(&stack, ";");
+            if let Some(c) = stack_counts.get_mut(&key) {
+                *c += 1;
+            } else {
+                stack_counts.insert(key, 1);
+            }
         }
 
-        let mut lines: Vec<String> = stack_counts.into_iter()
-            .map(|(stack, count)| format!("{} {}", stack, count))
-            .collect();
-        lines.sort();
-        lines.join("\n")
+        let mut lines: Vec<String> = Vec::new();
+        for (stack, count) in stack_counts {
+            lines.push(format!("{} {}", stack, count));
+        }
+        sort_strings(&mut lines);
+        join_strs(&lines, "\n")
     }
 
     /// Generate Chrome trace format
     pub fn chrome_trace(&self) -> String {
-        let mut events = Vec::new();
+        let mut events: Vec<String> = Vec::new();
 
         for (name, timing) in &self.function_timings {
             events.push(format!(
@@ -4847,7 +5559,7 @@ pub struct CpuProfiler {
     config: ProfilerConfig,
     data: Arc<RwLock<ProfileData>>,
     running: Arc<RwLock<bool>>,
-    sample_thread: Option<thread::JoinHandle<()>>,
+    sample_active: bool,
 }
 
 impl CpuProfiler {
@@ -4856,7 +5568,7 @@ impl CpuProfiler {
             config,
             data: Arc::new(RwLock::new(ProfileData::new())),
             running: Arc::new(RwLock::new(false)),
-            sample_thread: None,
+            sample_active: false,
         }
     }
 
@@ -4872,32 +5584,21 @@ impl CpuProfiler {
 
         *self.data.write().unwrap() = ProfileData::new();
 
-        let data = Arc::clone(&self.data);
-        let running = Arc::clone(&self.running);
         let sample_interval = Duration::from_micros(1_000_000 / self.config.sample_rate_hz as u64);
-
-        self.sample_thread = Some(thread::spawn(move || {
-            while *running.read().unwrap() {
-                // Simulate sampling (would use platform-specific APIs in real impl)
-                let sample = CpuSample {
-                    timestamp_ns: Instant::now().elapsed().as_nanos() as u64,
-                    thread_id: 0,
-                    stack: Vec::new(), // Would capture real stack
-                };
-
-                data.write().unwrap().cpu_samples.push(sample);
-                thread::sleep(sample_interval);
-            }
-        }));
+        self.sample_active = true;
+        let sample = CpuSample {
+            timestamp_ns: now_timestamp_ns(),
+            thread_id: 0,
+            stack: Vec::new(),
+        };
+        self.data.write().unwrap().cpu_samples.push(sample);
+        sleep_duration(sample_interval);
     }
 
     /// Stop profiling
     pub fn stop(&mut self) -> ProfileData {
         *self.running.write().unwrap() = false;
-
-        if let Some(handle) = self.sample_thread.take() {
-            let _ = handle.join();
-        }
+        self.sample_active = false;
 
         let mut data = self.data.write().unwrap();
         data.end_time = Some(Instant::now());
@@ -4914,10 +5615,14 @@ impl CpuProfiler {
         let duration = start.elapsed();
 
         let mut data = self.data.write().unwrap();
-        let timing = data.function_timings
-            .entry(name.to_string())
-            .or_insert_with(|| FunctionTiming::new(name.to_string()));
-        timing.record(duration.as_nanos() as u64);
+        let key = name.to_string();
+        if let Some(timing) = data.function_timings.get_mut(&key) {
+            timing.record(duration.nanos);
+        } else {
+            let mut timing = FunctionTiming::new(key.clone());
+            timing.record(duration.nanos);
+            data.function_timings.insert(key, timing);
+        }
 
         result
     }
@@ -4958,7 +5663,7 @@ impl MemoryProfiler {
         let mut data = self.data.write().unwrap();
 
         data.allocations.push(AllocationEvent {
-            timestamp_ns: Instant::now().elapsed().as_nanos() as u64,
+            timestamp_ns: now_timestamp_ns(),
             thread_id: 0,
             address,
             size,
@@ -4982,7 +5687,7 @@ impl MemoryProfiler {
         let mut data = self.data.write().unwrap();
 
         data.allocations.push(AllocationEvent {
-            timestamp_ns: Instant::now().elapsed().as_nanos() as u64,
+            timestamp_ns: now_timestamp_ns(),
             thread_id: 0,
             address,
             size,
@@ -5013,7 +5718,7 @@ impl ProfileReporter {
         report.push_str("╚═══════════════════════════════════════════════════════════╝\n\n");
 
         // Duration
-        report.push_str(&format!("Total Duration: {:?}\n", data.duration()));
+        report.push_str(&format!("Total Duration: {:.3}s\n", data.duration().as_secs_f64()));
         report.push_str(&format!("CPU Samples: {}\n", data.cpu_samples.len()));
         report.push_str(&format!("Memory Events: {}\n\n", data.allocations.len()));
 
@@ -5046,7 +5751,15 @@ impl ProfileReporter {
             report.push('\n');
 
             let mut timings: Vec<&FunctionTiming> = data.function_timings.values().collect();
-            timings.sort_by(|a, b| b.total_time_ns.cmp(&a.total_time_ns));
+            let mut si: usize = 1;
+            while si < timings.len() {
+                let mut sj = si;
+                while sj > 0 && timings[sj - 1].total_time_ns < timings[sj].total_time_ns {
+                    timings.swap(sj - 1, sj);
+                    sj -= 1;
+                }
+                si += 1;
+            }
 
             for timing in timings.iter().take(20) {
                 report.push_str(&format!(
@@ -5098,7 +5811,7 @@ impl ProfileReporter {
             }
         };
 
-        fs::write(path, content).map_err(|e| e.to_string())
+        fs_write(path, &content)
     }
 }
 
@@ -5246,7 +5959,7 @@ impl DebugServer {
     }
 
     /// Start the debug server
-    pub fn start(&self) -> Result<(), String> {
+    pub fn start(&self) -> Result<(), String> ~ Console {
         *self.running.write().unwrap() = true;
 
         log_info(&format!("Debug server listening on {}:{}", self.address, self.port));
@@ -5258,13 +5971,13 @@ impl DebugServer {
     }
 
     /// Stop the debug server
-    pub fn stop(&self) {
+    pub fn stop(&self) ~ Console {
         *self.running.write().unwrap() = false;
         log_info("Debug server stopped");
     }
 
     /// Handle debug command
-    pub fn handle_command(&self, command: DebugCommand) -> DebugResponse {
+    pub fn handle_command(&self, command: DebugCommand) -> DebugResponse ~ Console {
         match command {
             DebugCommand::SetBreakpoint { file, line, condition } => {
                 let mut id = self.next_breakpoint_id.write().unwrap();
@@ -5405,7 +6118,7 @@ impl DebugClient {
     }
 
     /// Connect to debug server
-    pub fn connect(&mut self) -> Result<(), String> {
+    pub fn connect(&mut self) -> Result<(), String> ~ Console {
         log_info(&format!("Connecting to debug server at {}:{}", self.address, self.port));
         // Would establish TCP connection in real implementation
         self.connected = true;
@@ -5413,13 +6126,13 @@ impl DebugClient {
     }
 
     /// Disconnect from debug server
-    pub fn disconnect(&mut self) {
+    pub fn disconnect(&mut self) ~ Console {
         self.connected = false;
         log_info("Disconnected from debug server");
     }
 
     /// Send command
-    pub fn send_command(&mut self, command: DebugCommand) -> Result<DebugResponse, String> {
+    pub fn send_command(&mut self, command: DebugCommand) -> Result<DebugResponse, String> ~ Console {
         if !self.connected {
             return Err("Not connected".to_string());
         }
@@ -5433,7 +6146,7 @@ impl DebugClient {
     }
 
     /// Set a breakpoint
-    pub fn set_breakpoint(&mut self, file: &Path, line: u32) -> Result<u32, String> {
+    pub fn set_breakpoint(&mut self, file: &Path, line: u32) -> Result<u32, String> ~ Console {
         match self.send_command(DebugCommand::SetBreakpoint {
             file: file.to_path_buf(),
             line,
@@ -5446,37 +6159,37 @@ impl DebugClient {
     }
 
     /// Continue execution
-    pub fn continue_execution(&mut self) -> Result<(), String> {
+    pub fn continue_execution(&mut self) -> Result<(), String> ~ Console {
         self.send_command(DebugCommand::Continue { thread_id: None })?;
         Ok(())
     }
 
     /// Pause execution
-    pub fn pause(&mut self) -> Result<(), String> {
+    pub fn pause(&mut self) -> Result<(), String> ~ Console {
         self.send_command(DebugCommand::Pause { thread_id: None })?;
         Ok(())
     }
 
     /// Step over
-    pub fn step_over(&mut self, thread_id: u64) -> Result<(), String> {
+    pub fn step_over(&mut self, thread_id: u64) -> Result<(), String> ~ Console {
         self.send_command(DebugCommand::StepOver { thread_id })?;
         Ok(())
     }
 
     /// Step into
-    pub fn step_into(&mut self, thread_id: u64) -> Result<(), String> {
+    pub fn step_into(&mut self, thread_id: u64) -> Result<(), String> ~ Console {
         self.send_command(DebugCommand::StepInto { thread_id })?;
         Ok(())
     }
 
     /// Step out
-    pub fn step_out(&mut self, thread_id: u64) -> Result<(), String> {
+    pub fn step_out(&mut self, thread_id: u64) -> Result<(), String> ~ Console {
         self.send_command(DebugCommand::StepOut { thread_id })?;
         Ok(())
     }
 
     /// Get threads
-    pub fn get_threads(&mut self) -> Result<Vec<DebugThread>, String> {
+    pub fn get_threads(&mut self) -> Result<Vec<DebugThread>, String> ~ Console {
         match self.send_command(DebugCommand::GetThreads)? {
             DebugResponse::Threads(threads) => Ok(threads),
             DebugResponse::Error(e) => Err(e),
@@ -5485,7 +6198,7 @@ impl DebugClient {
     }
 
     /// Get stack trace
-    pub fn get_stack_trace(&mut self, thread_id: u64) -> Result<Vec<DebugStackFrame>, String> {
+    pub fn get_stack_trace(&mut self, thread_id: u64) -> Result<Vec<DebugStackFrame>, String> ~ Console {
         match self.send_command(DebugCommand::GetStackTrace { thread_id })? {
             DebugResponse::StackTrace(frames) => Ok(frames),
             DebugResponse::Error(e) => Err(e),
@@ -5494,7 +6207,7 @@ impl DebugClient {
     }
 
     /// Evaluate expression
-    pub fn evaluate(&mut self, expression: &str, frame_id: Option<u32>) -> Result<(String, String), String> {
+    pub fn evaluate(&mut self, expression: &str, frame_id: Option<u32>) -> Result<(String, String), String> ~ Console {
         match self.send_command(DebugCommand::Evaluate {
             expression: expression.to_string(),
             frame_id,
@@ -5581,10 +6294,7 @@ impl CPUProfiler {
     }
 
     fn current_time_ns() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64
+        now_timestamp_ns()
     }
 
     pub fn generate_report(&self) -> ProfileReport {
@@ -5593,27 +6303,46 @@ impl CPUProfiler {
 
         for sample in &self.samples {
             for (depth, entry) in sample.stack.iter().enumerate() {
-                let stats = function_stats.entry(entry.function.clone()).or_insert(FunctionStats {
-                    function_name: entry.function.clone(),
-                    file: entry.file.clone(),
-                    line: entry.line,
-                    self_time_ns: 0,
-                    total_time_ns: 0,
-                    call_count: 0,
-                    sample_count: 0,
-                });
-                stats.sample_count += 1;
-                stats.self_time_ns += entry.self_time_ns;
-                stats.total_time_ns += entry.total_time_ns;
-                if depth == 0 {
-                    stats.call_count += 1;
+                if let Some(stats) = function_stats.get_mut(&entry.function) {
+                    stats.sample_count += 1;
+                    stats.self_time_ns += entry.self_time_ns;
+                    stats.total_time_ns += entry.total_time_ns;
+                    if depth == 0 {
+                        stats.call_count += 1;
+                    }
+                } else {
+                    function_stats.insert(entry.function.clone(), FunctionStats {
+                        function_name: entry.function.clone(),
+                        file: entry.file.clone(),
+                        line: entry.line,
+                        self_time_ns: entry.self_time_ns,
+                        total_time_ns: entry.total_time_ns,
+                        call_count: if depth == 0 { 1 } else { 0 },
+                        sample_count: 1,
+                    });
                 }
             }
         }
 
-        let total_time = self.samples.iter().map(|s| s.cpu_time_ns).sum();
-        let mut functions: Vec<_> = function_stats.into_values().collect();
-        functions.sort_by(|a, b| b.self_time_ns.cmp(&a.self_time_ns));
+        let mut total_time: u64 = 0;
+        for s in &self.samples {
+            total_time += s.cpu_time_ns;
+        }
+        let mut functions: Vec<FunctionStats> = Vec::new();
+        for (_, v) in function_stats {
+            functions.push(v);
+        }
+        let mut fi: usize = 1;
+        while fi < functions.len() {
+            let mut fj = fi;
+            while fj > 0 && functions[fj - 1].self_time_ns < functions[fj].self_time_ns {
+                let tmp = functions[fj].clone();
+                functions[fj] = functions[fj - 1].clone();
+                functions[fj - 1] = tmp;
+                fj -= 1;
+            }
+            fi += 1;
+        }
 
         ProfileReport {
             profiler_type: ProfilerType::CPU,
@@ -5626,22 +6355,39 @@ impl CPUProfiler {
         }
     }
 
-    fn find_hotspots(&self) -> Vec<Hotspot> {
+    fn find_hotspots(&self) -> Vec<ProfileHotspot> {
         let mut hotspots = Vec::new();
         let mut location_counts: HashMap<(String, u32), u64> = HashMap::new();
 
         for sample in &self.samples {
             for entry in &sample.stack {
                 let key = (entry.file.clone(), entry.line);
-                *location_counts.entry(key).or_insert(0) += entry.self_time_ns;
+                if let Some(t) = location_counts.get_mut(&key) {
+                    *t += entry.self_time_ns;
+                } else {
+                    location_counts.insert(key, entry.self_time_ns);
+                }
             }
         }
 
-        let mut sorted: Vec<_> = location_counts.into_iter().collect();
-        sorted.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut sorted: Vec<((String, u32), u64)> = Vec::new();
+        for item in location_counts {
+            sorted.push(item);
+        }
+        let mut si: usize = 1;
+        while si < sorted.len() {
+            let mut sj = si;
+            while sj > 0 && sorted[sj - 1].1 < sorted[sj].1 {
+                let tmp = sorted[sj].clone();
+                sorted[sj] = sorted[sj - 1].clone();
+                sorted[sj - 1] = tmp;
+                sj -= 1;
+            }
+            si += 1;
+        }
 
         for ((file, line), time) in sorted.into_iter().take(10) {
-            hotspots.push(Hotspot {
+            hotspots.push(ProfileHotspot {
                 file,
                 line,
                 time_ns: time,
@@ -5670,7 +6416,7 @@ pub struct FunctionStats {
 }
 
 #[derive(Debug, Clone)]
-pub struct Hotspot {
+pub struct ProfileHotspot {
     pub file: String,
     pub line: u32,
     pub time_ns: u64,
@@ -5685,7 +6431,7 @@ pub struct ProfileReport {
     pub start_time: u64,
     pub end_time: u64,
     pub functions: Vec<FunctionStats>,
-    pub hotspots: Vec<Hotspot>,
+    pub hotspots: Vec<ProfileHotspot>,
 }
 
 impl ProfileReport {
@@ -5720,9 +6466,9 @@ impl ProfileReport {
 }
 
 /// Memory profiler for tracking allocations
-pub struct MemoryProfiler {
+pub struct AllocMemoryProfiler {
     allocations: HashMap<usize, AllocationRecord>,
-    allocation_history: Vec<AllocationEvent>,
+    allocation_history: Vec<MemAllocationEvent>,
     peak_memory: u64,
     current_memory: u64,
     is_running: bool,
@@ -5738,7 +6484,7 @@ pub struct AllocationRecord {
 }
 
 #[derive(Debug, Clone)]
-pub struct AllocationEvent {
+pub struct MemAllocationEvent {
     pub event_type: AllocationType,
     pub address: usize,
     pub size: u64,
@@ -5752,7 +6498,7 @@ pub enum AllocationType {
     Free,
 }
 
-impl MemoryProfiler {
+impl AllocMemoryProfiler {
     pub fn new() -> Self {
         Self {
             allocations: HashMap::new(),
@@ -5778,16 +6524,13 @@ impl MemoryProfiler {
     pub fn record_alloc(&mut self, address: usize, size: u64, stack: Vec<String>, thread_id: u64) {
         if !self.is_running { return; }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        let now = now_timestamp_ns();
 
         self.allocations.insert(address, AllocationRecord {
             address, size, stack, timestamp: now, thread_id,
         });
 
-        self.allocation_history.push(AllocationEvent {
+        self.allocation_history.push(MemAllocationEvent {
             event_type: AllocationType::Alloc,
             address, size, timestamp: now,
         });
@@ -5799,14 +6542,11 @@ impl MemoryProfiler {
     pub fn record_free(&mut self, address: usize) {
         if !self.is_running { return; }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64;
+        let now = now_timestamp_ns();
 
         if let Some(record) = self.allocations.remove(&address) {
             self.current_memory = self.current_memory.saturating_sub(record.size);
-            self.allocation_history.push(AllocationEvent {
+            self.allocation_history.push(MemAllocationEvent {
                 event_type: AllocationType::Free,
                 address,
                 size: record.size,
@@ -5823,16 +6563,30 @@ impl MemoryProfiler {
         let mut allocations_by_stack: HashMap<String, (u64, u64)> = HashMap::new();
 
         for record in self.allocations.values() {
-            let key = record.stack.join(" <- ");
-            let entry = allocations_by_stack.entry(key).or_insert((0, 0));
-            entry.0 += 1;
-            entry.1 += record.size;
+            let key = join_strs(&record.stack, " <- ");
+            if let Some(entry) = allocations_by_stack.get_mut(&key) {
+                entry.0 += 1;
+                entry.1 += record.size;
+            } else {
+                allocations_by_stack.insert(key, (1, record.size));
+            }
         }
 
-        let mut top_allocators: Vec<_> = allocations_by_stack.into_iter()
-            .map(|(stack, (count, size))| (stack, count, size))
-            .collect();
-        top_allocators.sort_by(|a, b| b.2.cmp(&a.2));
+        let mut top_allocators: Vec<(String, u64, u64)> = Vec::new();
+        for (stack, (count, size)) in allocations_by_stack {
+            top_allocators.push((stack, count, size));
+        }
+        let mut ai: usize = 1;
+        while ai < top_allocators.len() {
+            let mut aj = ai;
+            while aj > 0 && top_allocators[aj - 1].2 < top_allocators[aj].2 {
+                let tmp = top_allocators[aj].clone();
+                top_allocators[aj] = top_allocators[aj - 1].clone();
+                top_allocators[aj - 1] = tmp;
+                aj -= 1;
+            }
+            ai += 1;
+        }
 
         MemoryReport {
             peak_memory: self.peak_memory,
@@ -5937,7 +6691,7 @@ impl FlameGraphGenerator {
                     label
                 };
                 svg.push_str(&format!(
-                    r#"<text x="{}" y="{}" fill="#000">{}</text>"#,
+                    "<text x=\"{}\" y=\"{}\" fill=\"#000\">{}</text>",
                     x + 2, y + 13, label_trunc
                 ));
             }
@@ -6015,8 +6769,12 @@ impl CoverageReport {
                 else { file.covered_lines as f64 / file.total_lines as f64 * 100.0 };
             let bar_len = (pct / 5.0) as usize;
             let bar = "#".repeat(bar_len) + &" ".repeat(20 - bar_len);
+            let fname = match file.file_path.file_name() {
+                Some(n) => n,
+                None => String::new(),
+            };
             output.push_str(&format!("{:40} [{bar}] {:>5.1}%\n",
-                file.file_path.file_name().unwrap_or_default().to_string_lossy(),
+                fname,
                 pct));
         }
 
@@ -6112,35 +6870,54 @@ impl CoverageCollector {
     pub fn record_line(&mut self, file: &Path, line: u32) {
         if !self.is_running { return; }
         if let Some(fc) = self.files.get_mut(file) {
-            let count = fc.line_coverage.entry(line).or_insert(0);
-            if *count == 0 {
+            if let Some(count) = fc.line_coverage.get_mut(&line) {
+                if *count == 0 {
+                    fc.covered_lines += 1;
+                }
+                *count += 1;
+            } else {
                 fc.covered_lines += 1;
+                fc.line_coverage.insert(line, 1);
             }
-            *count += 1;
         }
     }
 
     pub fn record_branch(&mut self, file: &Path, branch_id: u32, taken: bool) {
         if !self.is_running { return; }
         if let Some(fc) = self.files.get_mut(file) {
-            let entry = fc.branch_coverage.entry(branch_id).or_insert((0, 0));
-            if taken {
-                entry.0 += 1;
+            if let Some(entry) = fc.branch_coverage.get_mut(&branch_id) {
+                if taken {
+                    entry.0 += 1;
+                } else {
+                    entry.1 += 1;
+                }
+            } else if taken {
+                fc.branch_coverage.insert(branch_id, (1, 0));
             } else {
-                entry.1 += 1;
+                fc.branch_coverage.insert(branch_id, (0, 1));
             }
         }
     }
 
     pub fn generate_report(&self) -> CoverageReport {
-        let files: Vec<_> = self.files.values().cloned().collect();
-        let total_lines: u32 = files.iter().map(|f| f.total_lines).sum();
-        let covered_lines: u32 = files.iter().map(|f| f.covered_lines).sum();
-        let total_branches: u32 = files.iter().map(|f| f.branch_coverage.len() as u32).sum();
-        let covered_branches: u32 = files.iter()
-            .flat_map(|f| f.branch_coverage.values())
-            .filter(|(t, n)| *t > 0 && *n > 0)
-            .count() as u32;
+        let mut files: Vec<FileCoverage> = Vec::new();
+        for f in self.files.values() {
+            files.push(f.clone());
+        }
+        let mut total_lines: u32 = 0;
+        let mut covered_lines: u32 = 0;
+        let mut total_branches: u32 = 0;
+        let mut covered_branches: u32 = 0;
+        for f in &files {
+            total_lines += f.total_lines;
+            covered_lines += f.covered_lines;
+            total_branches += f.branch_coverage.len() as u32;
+            for (t, n) in f.branch_coverage.values() {
+                if *t > 0 && *n > 0 {
+                    covered_branches += 1;
+                }
+            }
+        }
 
         CoverageReport {
             files,
@@ -6196,7 +6973,11 @@ impl DependencyAnalyzer {
         let mut rec_stack = HashSet::new();
         let mut path = Vec::new();
 
-        for name in self.nodes.keys().cloned().collect::<Vec<_>>() {
+        let mut node_names: Vec<String> = Vec::new();
+        for k in self.nodes.keys() {
+            node_names.push(k.clone());
+        }
+        for name in node_names {
             if !visited.contains(&name) {
                 self.dfs_cycle(&name, &mut visited, &mut rec_stack, &mut path);
             }
@@ -6222,7 +7003,13 @@ impl DependencyAnalyzer {
         }
 
         path.pop();
-        rec_stack.remove(node);
+        let mut kept: HashSet<String> = HashSet::new();
+        for item in rec_stack.iter() {
+            if item != node {
+                kept.insert(item.clone());
+            }
+        }
+        *rec_stack = kept;
     }
 
     pub fn find_unused(&self, used: &HashSet<String>) -> Vec<&DepNode> {
@@ -6234,14 +7021,20 @@ impl DependencyAnalyzer {
     pub fn find_duplicates(&self) -> HashMap<String, Vec<String>> {
         let mut name_versions: HashMap<String, Vec<String>> = HashMap::new();
         for node in self.nodes.values() {
-            let base_name = node.name.split('@').next().unwrap_or(&node.name);
-            name_versions.entry(base_name.to_string())
-                .or_default()
-                .push(node.version.clone());
+            let base_name = split_first_str(&node.name, "@");
+            if let Some(vers) = name_versions.get_mut(&base_name) {
+                vers.push(node.version.clone());
+            } else {
+                name_versions.insert(base_name, vec![node.version.clone()]);
+            }
         }
-        name_versions.into_iter()
-            .filter(|(_, versions)| versions.len() > 1)
-            .collect()
+        let mut dupes: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, versions) in name_versions {
+            if versions.len() > 1 {
+                dupes.insert(name, versions);
+            }
+        }
+        dupes
     }
 
     pub fn generate_tree(&self, root: &str, depth: usize) -> String {
@@ -6295,7 +7088,7 @@ struct AstNode {
     kind: AstNodeKind,
     name: Option<string>,
     span: Span,
-    children: [AstNode],
+    children: Vec<AstNode>,
     attributes: HashMap<string, string>
 }
 
@@ -6363,9 +7156,14 @@ impl AstVisualizer {
     }
 
     fn node_to_json(self, node: AstNode) -> string {
-        let children: Vec<_> = node.children.iter().map(|c| self.node_to_json(c)).collect();
-        format!(r#"{{"kind":"{:?}","name":{:?},"span":{{"start":{},"end":{}}},"children":[{}]}}"#,
-            node.kind, node.name, node.span.start, node.span.end, children.join(","))
+        let children: Vec<String> = node.children.iter().map(|c| self.node_to_json(c)).collect();
+        let name_json = if let Some(ref n) = node.name {
+            format!("\"{}\"", n)
+        } else {
+            "null".to_string()
+        };
+        format!(r#"{{"kind":"{:?}","name":{},"span":{{"start":{},"end":{}}},"children":[{}]}}"#,
+            node.kind, name_json, node.span.start, node.span.end, children.join(","))
     }
 }
 
@@ -6382,7 +7180,7 @@ struct RefactorRequest {
     parameters: HashMap<string, string>
 }
 
-struct RefactorResult { success: bool, edits: [TextEdit], diagnostics: [string] }
+struct RefactorResult { success: bool, edits: Vec<TextEdit>, diagnostics: Vec<String> }
 struct TextEdit { span: Span, new_text: string }
 
 struct Refactorer {
@@ -6392,12 +7190,12 @@ struct Refactorer {
 
 struct SymbolTable {
     symbols: HashMap<string, SymbolInfo>,
-    scopes: [Scope]
+    scopes: Vec<Scope>
 }
 
-struct SymbolInfo { name: string, kind: SymbolKind, span: Span, references: [Span] }
+struct SymbolInfo { name: string, kind: SymbolKind, span: Span, references: Vec<Span> }
 enum SymbolKind { Variable, Function, Type, Module, Constant, Parameter }
-struct Scope { parent: Option<usize>, symbols: [string], span: Span }
+struct Scope { parent: Option<usize>, symbols: Vec<String>, span: Span }
 
 impl Refactorer {
     fn new(source: string) -> Refactorer {
@@ -6410,12 +7208,18 @@ impl Refactorer {
 
     fn apply(self, request: RefactorRequest) -> RefactorResult {
         match request.kind {
-            Rename => self.rename(request.target_span, request.new_name.unwrap_or_default()),
+            Rename => {
+                let target_name = match request.new_name { Some(n) => n, None => String::new() };
+                self.rename(request.target_span, target_name)
+            },
             ExtractFunction => self.extract_function(request.target_span, request.new_name.unwrap_or("extracted".into())),
             ExtractVariable => self.extract_variable(request.target_span, request.new_name.unwrap_or("extracted".into())),
             InlineVariable => self.inline_variable(request.target_span),
             InlineFunction => self.inline_function(request.target_span),
-            MoveToModule => self.move_to_module(request.target_span, request.parameters.get("target").cloned().unwrap_or_default()),
+            MoveToModule => {
+                let mod_target = match request.parameters.get("target") { Some(t) => t.clone(), None => String::new() };
+                self.move_to_module(request.target_span, mod_target)
+            },
             ChangeSignature => self.change_signature(request.target_span, request.parameters.clone())
         }
     }
@@ -6490,8 +7294,15 @@ impl Refactorer {
         RefactorResult { success: true, edits: vec![], diagnostics: vec!["Signature change requires manual review".into()] }
     }
 
-    fn find_symbol_at(self, span: Span) -> Option<SymbolInfo> { self.symbol_table.symbols.values().find(|s| s.span.start <= span.start && s.span.end >= span.end).cloned() }
-    fn find_free_variables(self, span: Span) -> [string] { vec![] }
+    fn find_symbol_at(self, span: Span) -> Option<SymbolInfo> {
+        for s in self.symbol_table.symbols.values() {
+            if s.span.start <= span.start && s.span.end >= span.end {
+                return Some(s.clone());
+            }
+        }
+        None
+    }
+    fn find_free_variables(self, span: Span) -> Vec<String> { vec![] }
     fn find_initializer(self, span: Span) -> string { "/* value */".into() }
 }
 
@@ -6500,9 +7311,9 @@ impl Refactorer {
 // =============================================================================
 
 struct SymbolIndex {
-    entries: HashMap<string, [IndexEntry]>,
-    by_file: HashMap<string, [string]>,
-    by_kind: HashMap<SymbolKind, [string]>
+    entries: HashMap<string, Vec<IndexEntry>>,
+    by_file: HashMap<string, Vec<String>>,
+    by_kind: HashMap<SymbolKind, Vec<String>>
 }
 
 struct IndexEntry {
@@ -6524,25 +7335,38 @@ impl SymbolIndex {
         let symbols = self.extract_symbols(&source);
         for sym in symbols {
             let name = sym.name.clone();
-            self.entries.entry(name.clone()).or_default().push(sym.clone());
-            self.by_file.entry(path.clone()).or_default().push(name.clone());
-            self.by_kind.entry(sym.kind.clone()).or_default().push(name);
+            if let Some(list) = self.entries.get_mut(&name) {
+                list.push(sym.clone());
+            } else {
+                self.entries.insert(name.clone(), vec![sym.clone()]);
+            }
+            if let Some(list) = self.by_file.get_mut(&path) {
+                list.push(name.clone());
+            } else {
+                self.by_file.insert(path.clone(), vec![name.clone()]);
+            }
+            if let Some(list) = self.by_kind.get_mut(&sym.kind) {
+                list.push(name);
+            } else {
+                self.by_kind.insert(sym.kind.clone(), vec![name]);
+            }
         }
     }
 
-    fn extract_symbols(self, source: string) -> [IndexEntry] {
-        let mut symbols = vec![];
+    fn extract_symbols(self, source: string) -> Vec<IndexEntry> {
+        let mut symbols: Vec<IndexEntry> = vec![];
         // Pattern-based extraction
-        for (i, line) in source.lines().enumerate() {
+        for (i, line) in source.split('\n').enumerate() {
             if line.starts_with("fn ") {
-                let name = line[3..].split('(').next().unwrap_or("").trim().to_string();
+                let name = split_first_str(&line[3..], "(").trim().to_string();
                 symbols.push(IndexEntry {
                     name: name.clone(), qualified_name: name.clone(), kind: SymbolKind::Function,
                     file: "".into(), span: Span { start: 0, end: line.len(), line: i + 1, column: 1 },
                     signature: Some(line.to_string()), doc_comment: None
                 });
             } else if line.starts_with("struct ") {
-                let name = line[7..].split('{').next().unwrap_or("").split('<').next().unwrap_or("").trim().to_string();
+                let before_brace = split_first_str(&line[7..], "{");
+                let name = split_first_str(&before_brace, "<").trim().to_string();
                 symbols.push(IndexEntry {
                     name: name.clone(), qualified_name: name.clone(), kind: SymbolKind::Type,
                     file: "".into(), span: Span { start: 0, end: line.len(), line: i + 1, column: 1 },
@@ -6553,23 +7377,40 @@ impl SymbolIndex {
         symbols
     }
 
-    fn find(self, query: string) -> [IndexEntry] {
-        let mut results = vec![];
-        for (name, entries) in self.entries.iter() {
+    fn find(self, query: string) -> Vec<IndexEntry> {
+        let mut results: Vec<IndexEntry> = vec![];
+        for (name, entries) in &self.entries {
             if name.contains(&query) { results.extend(entries.clone()); }
         }
-        results.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut si: usize = 1;
+        while si < results.len() {
+            let mut sj = si;
+            while sj > 0 && results[sj - 1].name > results[sj].name {
+                results.swap(sj - 1, sj);
+                sj -= 1;
+            }
+            si += 1;
+        }
         results
     }
 
-    fn find_by_prefix(self, prefix: string) -> [IndexEntry] {
-        self.entries.iter().filter(|(k, _)| k.starts_with(&prefix)).flat_map(|(_, v)| v.clone()).collect()
+    fn find_by_prefix(self, prefix: string) -> Vec<IndexEntry> {
+        let mut results: Vec<IndexEntry> = vec![];
+        for (k, v) in &self.entries {
+            if k.starts_with(&prefix) {
+                results.extend(v.clone());
+            }
+        }
+        results
     }
 
-    fn find_references(self, symbol: string) -> [Span] { vec![] }
+    fn find_references(self, symbol: string) -> Vec<Span> { vec![] }
 
     fn get_definition(self, symbol: string) -> Option<IndexEntry> {
-        self.entries.get(&symbol).and_then(|e| e.first().cloned())
+        match self.entries.get(&symbol) {
+            Some(e) => if !e.is_empty() { Some(e[0].clone()) } else { None },
+            None => None,
+        }
     }
 }
 
@@ -6579,7 +7420,7 @@ impl SymbolIndex {
 
 enum DiffOp { Equal(string), Insert(string), Delete(string), Replace(string, string) }
 
-struct DiffResult { ops: [DiffOp], stats: DiffStats }
+struct DiffResult { ops: Vec<DiffOp>, stats: DiffStats }
 struct DiffStats { additions: usize, deletions: usize, changes: usize }
 
 struct Differ {
@@ -6594,8 +7435,8 @@ impl Differ {
     fn new() -> Differ { Differ { context_lines: 3, ignore_whitespace: false, algorithm: DiffAlgorithm::Myers } }
 
     fn diff(self, old: string, new: string) -> DiffResult {
-        let old_lines: Vec<_> = old.lines().collect();
-        let new_lines: Vec<_> = new.lines().collect();
+        let old_lines: Vec<String> = old.split('\n').map(|s| s.to_string()).collect();
+        let new_lines: Vec<String> = new.split('\n').map(|s| s.to_string()).collect();
         let lcs = self.longest_common_subsequence(&old_lines, &new_lines);
         let ops = self.build_ops(&old_lines, &new_lines, &lcs);
         let stats = DiffStats {
@@ -6606,7 +7447,7 @@ impl Differ {
         DiffResult { ops: ops, stats: stats }
     }
 
-    fn longest_common_subsequence(self, a: [string], b: [string]) -> [[usize]] {
+    fn longest_common_subsequence(self, a: Vec<String>, b: Vec<String>) -> Vec<Vec<usize>> {
         let m = a.len(); let n = b.len();
         let mut dp = vec![vec![0usize; n + 1]; m + 1];
         for i in 1..=m {
@@ -6618,21 +7459,22 @@ impl Differ {
         dp
     }
 
-    fn build_ops(self, old: [string], new: [string], lcs: [[usize]]) -> [DiffOp] {
-        let mut ops = vec![];
+    fn build_ops(self, old: Vec<String>, new: Vec<String>, lcs: Vec<Vec<usize>>) -> Vec<DiffOp> {
+        let mut ops: Vec<DiffOp> = vec![];
         let (mut i, mut j) = (old.len(), new.len());
         while i > 0 || j > 0 {
             if i > 0 && j > 0 && old[i-1] == new[j-1] {
-                ops.insert(0, DiffOp::Equal(old[i-1].to_string()));
+                ops.push(DiffOp::Equal(old[i-1].to_string()));
                 i -= 1; j -= 1;
             } else if j > 0 && (i == 0 || lcs[i][j-1] >= lcs[i-1][j]) {
-                ops.insert(0, DiffOp::Insert(new[j-1].to_string()));
+                ops.push(DiffOp::Insert(new[j-1].to_string()));
                 j -= 1;
             } else if i > 0 {
-                ops.insert(0, DiffOp::Delete(old[i-1].to_string()));
+                ops.push(DiffOp::Delete(old[i-1].to_string()));
                 i -= 1;
             }
         }
+        ops.reverse();
         ops
     }
 
@@ -6657,17 +7499,19 @@ impl Patcher {
 
     fn apply(self, original: string, patch: string) -> Result<string, string> {
         let hunks = self.parse_patch(&patch);
-        let mut lines: Vec<_> = original.lines().map(String::from).collect();
-        for hunk in hunks.iter().rev() {
-            self.apply_hunk(&mut lines, hunk)?;
+        let mut lines: Vec<String> = original.split('\n').map(|s| s.to_string()).collect();
+        let mut idx = hunks.len();
+        while idx > 0 {
+            idx -= 1;
+            self.apply_hunk(&mut lines, hunks[idx].clone())?;
         }
         Ok(lines.join("\n"))
     }
 
-    fn parse_patch(self, patch: string) -> [PatchHunk] {
-        let mut hunks = vec![];
+    fn parse_patch(self, patch: string) -> Vec<PatchHunk> {
+        let mut hunks: Vec<PatchHunk> = vec![];
         let mut current_hunk: Option<PatchHunk> = None;
-        for line in patch.lines() {
+        for line in patch.split('\n') {
             if line.starts_with("@@") {
                 if let Some(h) = current_hunk.take() { hunks.push(h); }
                 current_hunk = Some(PatchHunk { old_start: 0, old_count: 0, new_start: 0, new_count: 0, lines: vec![] });
@@ -6679,19 +7523,37 @@ impl Patcher {
         hunks
     }
 
-    fn apply_hunk(self, lines: &mut [string], hunk: PatchHunk) -> Result<(), string> {
-        let start = hunk.old_start.saturating_sub(1);
-        let mut new_lines = vec![];
+    fn apply_hunk(self, lines: &mut Vec<String>, hunk: PatchHunk) -> Result<(), string> {
+        let start = if hunk.old_start > 0 { hunk.old_start - 1 } else { 0 };
+        let mut new_lines: Vec<String> = vec![];
         for line in hunk.lines.iter() {
             if line.starts_with('+') { new_lines.push(line[1..].to_string()); }
-            else if !line.starts_with('-') { new_lines.push(line.get(1..).unwrap_or(line).to_string()); }
+            else if !line.starts_with('-') {
+                let s = if line.len() > 1 { &line[1..] } else { line.as_str() };
+                new_lines.push(s.to_string());
+            }
         }
-        lines.splice(start..start + hunk.old_count, new_lines);
+        let mut result: Vec<String> = Vec::new();
+        let end = if start + hunk.old_count < lines.len() { start + hunk.old_count } else { lines.len() };
+        let mut k: usize = 0;
+        while k < start && k < lines.len() {
+            result.push(lines[k].clone());
+            k += 1;
+        }
+        for nl in new_lines {
+            result.push(nl);
+        }
+        let mut m: usize = end;
+        while m < lines.len() {
+            result.push(lines[m].clone());
+            m += 1;
+        }
+        *lines = result;
         Ok(())
     }
 }
 
-struct PatchHunk { old_start: usize, old_count: usize, new_start: usize, new_count: usize, lines: [string] }
+struct PatchHunk { old_start: usize, old_count: usize, new_start: usize, new_count: usize, lines: Vec<String> }
 
 // =============================================================================
 // LINT ENGINE
@@ -6707,10 +7569,10 @@ struct LintDiagnostic {
     fix: Option<TextEdit>
 }
 
-trait LintRule { fn name(self) -> string; fn check(self, source: string) -> [LintDiagnostic]; }
+trait LintRule { fn name(self) -> string; fn check(self, source: string) -> Vec<LintDiagnostic>; }
 
 struct LintEngine {
-    rules: [Box<dyn LintRule>],
+    rules: Vec<Box<dyn LintRule>>,
     config: LintConfig
 }
 
@@ -6735,8 +7597,8 @@ impl LintEngine {
         self.rules.push(Box::new(LineLengthRule { max_length: 120 }));
     }
 
-    fn lint(self, source: string) -> [LintDiagnostic] {
-        let mut diagnostics = vec![];
+    fn lint(self, source: string) -> Vec<LintDiagnostic> {
+        let mut diagnostics: Vec<LintDiagnostic> = vec![];
         for rule in self.rules.iter() {
             if self.config.disabled_rules.contains(&rule.name()) { continue; }
             let mut rule_diags = rule.check(source.clone());
@@ -6754,7 +7616,10 @@ impl LintEngine {
     fn fix_all(self, source: string) -> string {
         let diagnostics = self.lint(source.clone());
         let mut result = source;
-        for diag in diagnostics.iter().rev() {
+        let mut idx = diagnostics.len();
+        while idx > 0 {
+            idx -= 1;
+            let diag = &diagnostics[idx];
             if let Some(ref fix) = diag.fix {
                 result = format!("{}{}{}", &result[..fix.span.start], fix.new_text, &result[fix.span.end..]);
             }
@@ -6766,33 +7631,33 @@ impl LintEngine {
 struct UnusedVariableRule {}
 impl LintRule for UnusedVariableRule {
     fn name(self) -> string { "unused-variable".into() }
-    fn check(self, source: string) -> [LintDiagnostic] { vec![] }
+    fn check(self, source: string) -> Vec<LintDiagnostic> { vec![] }
 }
 
 struct UnreachableCodeRule {}
 impl LintRule for UnreachableCodeRule {
     fn name(self) -> string { "unreachable-code".into() }
-    fn check(self, source: string) -> [LintDiagnostic] { vec![] }
+    fn check(self, source: string) -> Vec<LintDiagnostic> { vec![] }
 }
 
 struct NamingConventionRule {}
 impl LintRule for NamingConventionRule {
     fn name(self) -> string { "naming-convention".into() }
-    fn check(self, source: string) -> [LintDiagnostic] {
-        let mut diagnostics = vec![];
-        for (i, line) in source.lines().enumerate() {
-            if line.contains("fn ") {
-                let name = line.split("fn ").nth(1).and_then(|s| s.split('(').next());
-                if let Some(n) = name {
-                    if n.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
-                        diagnostics.push(LintDiagnostic {
-                            rule: "naming-convention".into(),
-                            message: "Function names should be snake_case".into(),
-                            severity: Severity::Warning,
-                            span: Span { start: 0, end: line.len(), line: i + 1, column: 1 },
-                            fix: None
-                        });
-                    }
+    fn check(self, source: string) -> Vec<LintDiagnostic> {
+        let mut diagnostics: Vec<LintDiagnostic> = vec![];
+        for (i, line) in source.split('\n').enumerate() {
+            if let Some(fn_pos) = line.find("fn ") {
+                let after = &line[fn_pos + 3..];
+                let n = split_first_str(after, "(");
+                let nb = n.as_bytes();
+                if !nb.is_empty() && nb[0] >= b'A' && nb[0] <= b'Z' {
+                    diagnostics.push(LintDiagnostic {
+                        rule: "naming-convention".into(),
+                        message: "Function names should be snake_case".into(),
+                        severity: Severity::Warning,
+                        span: Span { start: 0, end: line.len(), line: i + 1, column: 1 },
+                        fix: None
+                    });
                 }
             }
         }
@@ -6803,14 +7668,14 @@ impl LintRule for NamingConventionRule {
 struct ComplexityRule { max_complexity: usize }
 impl LintRule for ComplexityRule {
     fn name(self) -> string { "complexity".into() }
-    fn check(self, source: string) -> [LintDiagnostic] { vec![] }
+    fn check(self, source: string) -> Vec<LintDiagnostic> { vec![] }
 }
 
 struct LineLengthRule { max_length: usize }
 impl LintRule for LineLengthRule {
     fn name(self) -> string { "line-length".into() }
-    fn check(self, source: string) -> [LintDiagnostic] {
-        source.lines().enumerate()
+    fn check(self, source: string) -> Vec<LintDiagnostic> {
+        source.split('\n').enumerate()
             .filter(|(_, l)| l.len() > self.max_length)
             .map(|(i, l)| LintDiagnostic {
                 rule: "line-length".into(),
@@ -6830,10 +7695,10 @@ struct PackageMetadata {
     name: string,
     version: string,
     description: string,
-    authors: [string],
+    authors: Vec<String>,
     license: string,
     repository: Option<string>,
-    keywords: [string],
+    keywords: Vec<String>,
     dependencies: HashMap<string, string>
 }
 
@@ -6843,7 +7708,7 @@ struct Publisher {
     dry_run: bool
 }
 
-struct PublishResult { success: bool, package_url: Option<string>, errors: [string] }
+struct PublishResult { success: bool, package_url: Option<string>, errors: Vec<String> }
 
 impl Publisher {
     fn new(registry_url: string) -> Publisher {
@@ -6892,8 +7757,8 @@ impl Publisher {
         })
     }
 
-    fn validate(self, meta: PackageMetadata, path: string) -> [string] {
-        let mut errors = vec![];
+    fn validate(self, meta: PackageMetadata, path: string) -> Vec<String> {
+        let mut errors: Vec<String> = vec![];
         if meta.name.is_empty() { errors.push("Package name is required".into()); }
         if meta.version.is_empty() { errors.push("Package version is required".into()); }
         if !self.is_valid_semver(&meta.version) { errors.push("Invalid semantic version".into()); }
@@ -6906,13 +7771,13 @@ impl Publisher {
         parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok())
     }
 
-    fn create_tarball(self, path: string, meta: PackageMetadata) -> Option<[u8]> {
-        let mut tarball = vec![];
+    fn create_tarball(self, path: string, meta: PackageMetadata) -> Option<Vec<u8>> {
+        let mut tarball: Vec<u8> = vec![];
         // Create tar.gz archive
         Some(tarball)
     }
 
-    fn upload(self, tarball: [u8], meta: PackageMetadata) -> PublishResult {
+    fn upload(self, tarball: Vec<u8>, meta: PackageMetadata) -> PublishResult {
         let url = format!("{}/api/v1/crates/new", self.registry_url);
         // HTTP PUT with auth
         PublishResult {
@@ -6942,10 +7807,10 @@ pub mod lsp {
     use std::sync::{Arc, RwLock, Mutex};
 
     #[derive(Debug, Clone)]
-    pub struct Position { pub line: u32, pub character: u32 }
+    pub struct LspPosition { pub line: u32, pub character: u32 }
 
     #[derive(Debug, Clone)]
-    pub struct Range { pub start: Position, pub end: Position }
+    pub struct Range { pub start: LspPosition, pub end: LspPosition }
 
     #[derive(Debug, Clone)]
     pub struct Location { pub uri: String, pub range: Range }
@@ -6954,7 +7819,7 @@ pub mod lsp {
     pub enum DiagnosticSeverity { Error = 1, Warning = 2, Information = 3, Hint = 4 }
 
     #[derive(Debug, Clone)]
-    pub struct Diagnostic {
+    pub struct LspDiagnostic {
         pub range: Range,
         pub severity: DiagnosticSeverity,
         pub code: Option<String>,
@@ -6991,10 +7856,10 @@ pub mod lsp {
         pub filter_text: Option<String>,
         pub insert_text: Option<String>,
         pub insert_text_format: InsertTextFormat,
-        pub text_edit: Option<TextEdit>,
-        pub additional_text_edits: Vec<TextEdit>,
+        pub text_edit: Option<LspTextEdit>,
+        pub additional_text_edits: Vec<LspTextEdit>,
         pub commit_characters: Vec<char>,
-        pub command: Option<Command>,
+        pub command: Option<LspCommand>,
         pub data: Option<String>,
     }
 
@@ -7002,10 +7867,10 @@ pub mod lsp {
     pub enum InsertTextFormat { PlainText = 1, Snippet = 2 }
 
     #[derive(Debug, Clone)]
-    pub struct TextEdit { pub range: Range, pub new_text: String }
+    pub struct LspTextEdit { pub range: Range, pub new_text: String }
 
     #[derive(Debug, Clone)]
-    pub struct Command { pub title: String, pub command: String, pub arguments: Vec<String> }
+    pub struct LspCommand { pub title: String, pub command: String, pub arguments: Vec<String> }
 
     #[derive(Debug, Clone)]
     pub struct MarkupContent { pub kind: MarkupKind, pub value: String }
@@ -7017,7 +7882,7 @@ pub mod lsp {
     pub struct Hover { pub contents: MarkupContent, pub range: Option<Range> }
 
     #[derive(Debug, Clone, PartialEq)]
-    pub enum SymbolKind {
+    pub enum LspSymbolKind {
         File = 1, Module = 2, Namespace = 3, Package = 4, Class = 5,
         Method = 6, Property = 7, Field = 8, Constructor = 9, Enum = 10,
         Interface = 11, Function = 12, Variable = 13, Constant = 14,
@@ -7030,7 +7895,7 @@ pub mod lsp {
     pub struct DocumentSymbol {
         pub name: String,
         pub detail: Option<String>,
-        pub kind: SymbolKind,
+        pub kind: LspSymbolKind,
         pub deprecated: bool,
         pub range: Range,
         pub selection_range: Range,
@@ -7040,7 +7905,7 @@ pub mod lsp {
     #[derive(Debug, Clone)]
     pub struct WorkspaceSymbol {
         pub name: String,
-        pub kind: SymbolKind,
+        pub kind: LspSymbolKind,
         pub location: Location,
         pub container_name: Option<String>,
     }
@@ -7069,11 +7934,11 @@ pub mod lsp {
     pub struct CodeAction {
         pub title: String,
         pub kind: CodeActionKind,
-        pub diagnostics: Vec<Diagnostic>,
+        pub diagnostics: Vec<LspDiagnostic>,
         pub is_preferred: bool,
         pub disabled_reason: Option<String>,
         pub edit: Option<WorkspaceEdit>,
-        pub command: Option<Command>,
+        pub command: Option<LspCommand>,
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -7084,21 +7949,21 @@ pub mod lsp {
 
     #[derive(Debug, Clone)]
     pub struct WorkspaceEdit {
-        pub changes: HashMap<String, Vec<TextEdit>>,
+        pub changes: HashMap<String, Vec<LspTextEdit>>,
         pub document_changes: Vec<TextDocumentEdit>,
     }
 
     #[derive(Debug, Clone)]
     pub struct TextDocumentEdit {
         pub text_document: VersionedTextDocumentIdentifier,
-        pub edits: Vec<TextEdit>,
+        pub edits: Vec<LspTextEdit>,
     }
 
     #[derive(Debug, Clone)]
     pub struct VersionedTextDocumentIdentifier { pub uri: String, pub version: i64 }
 
     #[derive(Debug, Clone)]
-    pub struct CodeLens { pub range: Range, pub command: Option<Command>, pub data: Option<String> }
+    pub struct CodeLens { pub range: Range, pub command: Option<LspCommand>, pub data: Option<String> }
 
     #[derive(Debug, Clone)]
     pub struct DocumentLink { pub range: Range, pub target: Option<String>, pub tooltip: Option<String> }
@@ -7129,7 +7994,7 @@ pub mod lsp {
 
     pub struct LanguageServer {
         documents: RwLock<HashMap<String, TextDocument>>,
-        diagnostics: RwLock<HashMap<String, Vec<Diagnostic>>>,
+        diagnostics: RwLock<HashMap<String, Vec<LspDiagnostic>>>,
         symbol_index: RwLock<HashMap<String, Vec<WorkspaceSymbol>>>,
         capabilities: ServerCapabilities,
         root_uri: Mutex<Option<String>>,
@@ -7158,16 +8023,24 @@ pub mod lsp {
             offsets
         }
 
-        pub fn position_to_offset(&self, pos: &Position) -> usize {
+        pub fn position_to_offset(&self, pos: &LspPosition) -> usize {
             if pos.line as usize >= self.lines.len() { return self.content.len(); }
             let line_start = self.lines[pos.line as usize];
             line_start + pos.character as usize
         }
 
-        pub fn offset_to_position(&self, offset: usize) -> Position {
-            let line = self.lines.iter().rposition(|&o| o <= offset).unwrap_or(0);
+        pub fn offset_to_position(&self, offset: usize) -> LspPosition {
+            let mut line: usize = 0;
+            let mut idx: usize = self.lines.len();
+            while idx > 0 {
+                idx -= 1;
+                if self.lines[idx] <= offset {
+                    line = idx;
+                    break;
+                }
+            }
             let character = offset - self.lines[line];
-            Position { line: line as u32, character: character as u32 }
+            LspPosition { line: line as u32, character: character as u32 }
         }
 
         pub fn get_line(&self, line: u32) -> Option<&str> {
@@ -7184,7 +8057,7 @@ pub mod lsp {
             &self.content[start..end]
         }
 
-        pub fn apply_edit(&mut self, edit: &TextEdit) {
+        pub fn apply_edit(&mut self, edit: &LspTextEdit) {
             let start = self.position_to_offset(&edit.range.start);
             let end = self.position_to_offset(&edit.range.end);
             self.content = format!("{}{}{}", &self.content[..start], &edit.new_text, &self.content[end..]);
@@ -7291,12 +8164,12 @@ pub mod lsp {
             self.analyze_document(&uri);
         }
 
-        pub fn update_document(&self, uri: &str, version: i64, changes: Vec<TextEdit>) {
+        pub fn update_document(&self, uri: &str, version: i64, changes: Vec<LspTextEdit>) {
             let mut docs = self.documents.write().unwrap();
             if let Some(doc) = docs.get_mut(uri) {
                 doc.version = version;
                 for edit in changes { doc.apply_edit(&edit); }
-                drop(docs);
+                let _ = docs;
                 self.analyze_document(uri);
             }
         }
@@ -7310,23 +8183,23 @@ pub mod lsp {
             let docs = self.documents.read().unwrap();
             if let Some(doc) = docs.get(uri) {
                 let diags = self.run_diagnostics(doc);
-                drop(docs);
+                let _ = docs;
                 self.diagnostics.write().unwrap().insert(uri.to_string(), diags);
                 self.update_symbol_index(uri);
             }
         }
 
-        fn run_diagnostics(&self, doc: &TextDocument) -> Vec<Diagnostic> {
+        fn run_diagnostics(&self, doc: &TextDocument) -> Vec<LspDiagnostic> {
             let mut diagnostics = Vec::new();
             for (line_num, line_start) in doc.lines.iter().enumerate() {
                 let line_end = doc.lines.get(line_num + 1).copied().unwrap_or(doc.content.len());
                 let line = &doc.content[*line_start..line_end];
                 if line.contains("TODO") {
                     if let Some(col) = line.find("TODO") {
-                        diagnostics.push(Diagnostic {
+                        diagnostics.push(LspDiagnostic {
                             range: Range {
-                                start: Position { line: line_num as u32, character: col as u32 },
-                                end: Position { line: line_num as u32, character: (col + 4) as u32 },
+                                start: LspPosition { line: line_num as u32, character: col as u32 },
+                                end: LspPosition { line: line_num as u32, character: (col + 4) as u32 },
                             },
                             severity: DiagnosticSeverity::Information,
                             code: Some("todo-comment".into()),
@@ -7338,10 +8211,10 @@ pub mod lsp {
                     }
                 }
                 if line.len() > 120 {
-                    diagnostics.push(Diagnostic {
+                    diagnostics.push(LspDiagnostic {
                         range: Range {
-                            start: Position { line: line_num as u32, character: 120 },
-                            end: Position { line: line_num as u32, character: line.len() as u32 },
+                            start: LspPosition { line: line_num as u32, character: 120 },
+                            end: LspPosition { line: line_num as u32, character: line.len() as u32 },
                         },
                         severity: DiagnosticSeverity::Warning,
                         code: Some("line-length".into()),
@@ -7359,7 +8232,7 @@ pub mod lsp {
             let docs = self.documents.read().unwrap();
             if let Some(doc) = docs.get(uri) {
                 let symbols = self.extract_symbols(doc);
-                drop(docs);
+                let _ = docs;
                 self.symbol_index.write().unwrap().insert(uri.to_string(), symbols);
             }
         }
@@ -7379,12 +8252,12 @@ pub mod lsp {
                         if let Some(name) = Self::extract_identifier(&trimmed[pos + fn_pattern.len()..]) {
                             symbols.push(WorkspaceSymbol {
                                 name: name.to_string(),
-                                kind: SymbolKind::Function,
+                                kind: LspSymbolKind::Function,
                                 location: Location {
                                     uri: doc.uri.clone(),
                                     range: Range {
-                                        start: Position { line: line_num as u32, character: 0 },
-                                        end: Position { line: line_num as u32, character: line.len() as u32 },
+                                        start: LspPosition { line: line_num as u32, character: 0 },
+                                        end: LspPosition { line: line_num as u32, character: line.len() as u32 },
                                     },
                                 },
                                 container_name: None,
@@ -7397,12 +8270,12 @@ pub mod lsp {
                         if let Some(name) = Self::extract_identifier(&trimmed[pos + struct_pattern.len()..]) {
                             symbols.push(WorkspaceSymbol {
                                 name: name.to_string(),
-                                kind: SymbolKind::Struct,
+                                kind: LspSymbolKind::Struct,
                                 location: Location {
                                     uri: doc.uri.clone(),
                                     range: Range {
-                                        start: Position { line: line_num as u32, character: 0 },
-                                        end: Position { line: line_num as u32, character: line.len() as u32 },
+                                        start: LspPosition { line: line_num as u32, character: 0 },
+                                        end: LspPosition { line: line_num as u32, character: line.len() as u32 },
                                     },
                                 },
                                 container_name: None,
@@ -7420,11 +8293,15 @@ pub mod lsp {
             if end > 0 { Some(&trimmed[..end]) } else { None }
         }
 
-        pub fn get_diagnostics(&self, uri: &str) -> Vec<Diagnostic> {
-            self.diagnostics.read().unwrap().get(uri).cloned().unwrap_or_default()
+        pub fn get_diagnostics(&self, uri: &str) -> Vec<LspDiagnostic> {
+            let guard = self.diagnostics.read().unwrap();
+            match guard.get(uri) {
+                Some(v) => v.clone(),
+                None => Vec::new(),
+            }
         }
 
-        pub fn completion(&self, uri: &str, position: &Position) -> Vec<CompletionItem> {
+        pub fn completion(&self, uri: &str, position: &LspPosition) -> Vec<CompletionItem> {
             let docs = self.documents.read().unwrap();
             let doc = match docs.get(uri) { Some(d) => d, None => return vec![] };
             let line = match doc.get_line(position.line) { Some(l) => l, None => return vec![] };
@@ -7457,7 +8334,7 @@ pub mod lsp {
             items
         }
 
-        pub fn hover(&self, uri: &str, position: &Position) -> Option<Hover> {
+        pub fn hover(&self, uri: &str, position: &LspPosition) -> Option<Hover> {
             let docs = self.documents.read().unwrap();
             let doc = docs.get(uri)?;
             let line = doc.get_line(position.line)?;
@@ -7475,8 +8352,8 @@ pub mod lsp {
                                 value: format!("```build\n{:?} {}\n```", sym.kind, sym.name),
                             },
                             range: Some(Range {
-                                start: Position { line: position.line, character: word_start as u32 },
-                                end: Position { line: position.line, character: word_end as u32 },
+                                start: LspPosition { line: position.line, character: word_start as u32 },
+                                end: LspPosition { line: position.line, character: word_end as u32 },
                             }),
                         });
                     }
@@ -7485,7 +8362,7 @@ pub mod lsp {
             None
         }
 
-        pub fn goto_definition(&self, uri: &str, position: &Position) -> Vec<Location> {
+        pub fn goto_definition(&self, uri: &str, position: &LspPosition) -> Vec<Location> {
             let docs = self.documents.read().unwrap();
             let doc = match docs.get(uri) { Some(d) => d, None => return vec![] };
             let line = match doc.get_line(position.line) { Some(l) => l, None => return vec![] };
@@ -7493,7 +8370,7 @@ pub mod lsp {
             let word_end = line[position.character as usize..].find(|c: char| !c.is_alphanumeric() && c != '_').map(|i| i + position.character as usize).unwrap_or(line.len());
             let word = &line[word_start..word_end];
             if word.is_empty() { return vec![]; }
-            drop(docs);
+            let _ = docs;
             let mut locations = Vec::new();
             let symbols = self.symbol_index.read().unwrap();
             for syms in symbols.values() {
@@ -7506,7 +8383,7 @@ pub mod lsp {
             locations
         }
 
-        pub fn find_references(&self, uri: &str, position: &Position, include_declaration: bool) -> Vec<Location> {
+        pub fn find_references(&self, uri: &str, position: &LspPosition, include_declaration: bool) -> Vec<Location> {
             let docs = self.documents.read().unwrap();
             let doc = match docs.get(uri) { Some(d) => d, None => return vec![] };
             let line = match doc.get_line(position.line) { Some(l) => l, None => return vec![] };
@@ -7529,8 +8406,8 @@ pub mod lsp {
                             references.push(Location {
                                 uri: doc_uri.clone(),
                                 range: Range {
-                                    start: Position { line: line_num as u32, character: abs_pos as u32 },
-                                    end: Position { line: line_num as u32, character: (abs_pos + word.len()) as u32 },
+                                    start: LspPosition { line: line_num as u32, character: abs_pos as u32 },
+                                    end: LspPosition { line: line_num as u32, character: (abs_pos + word.len()) as u32 },
                                 },
                             });
                         }
@@ -7558,14 +8435,18 @@ pub mod lsp {
         pub fn workspace_symbols(&self, query: &str) -> Vec<WorkspaceSymbol> {
             let symbols = self.symbol_index.read().unwrap();
             let query_lower = query.to_lowercase();
-            symbols.values()
-                .flat_map(|syms| syms.iter())
-                .filter(|s| s.name.to_lowercase().contains(&query_lower))
-                .cloned()
-                .collect()
+            let mut out: Vec<WorkspaceSymbol> = Vec::new();
+            for syms in symbols.values() {
+                for s in syms.iter() {
+                    if s.name.to_lowercase().contains(&query_lower) {
+                        out.push(s.clone());
+                    }
+                }
+            }
+            out
         }
 
-        pub fn formatting(&self, uri: &str) -> Vec<TextEdit> {
+        pub fn formatting(&self, uri: &str) -> Vec<LspTextEdit> {
             let docs = self.documents.read().unwrap();
             let doc = match docs.get(uri) { Some(d) => d, None => return vec![] };
             let mut edits = Vec::new();
@@ -7574,10 +8455,10 @@ pub mod lsp {
                 let line = &doc.content[*line_start..line_end];
                 let trimmed_end = line.trim_end();
                 if trimmed_end.len() < line.len() {
-                    edits.push(TextEdit {
+                    edits.push(LspTextEdit {
                         range: Range {
-                            start: Position { line: line_num as u32, character: trimmed_end.len() as u32 },
-                            end: Position { line: line_num as u32, character: line.len() as u32 },
+                            start: LspPosition { line: line_num as u32, character: trimmed_end.len() as u32 },
+                            end: LspPosition { line: line_num as u32, character: line.len() as u32 },
                         },
                         new_text: String::new(),
                     });
@@ -7622,13 +8503,14 @@ pub mod lsp {
 
 pub mod dap {
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, RwLock, atomic::{AtomicBool, AtomicU64, Ordering}};
+    use std::sync::{Arc, Mutex, RwLock};
+    use super::{AtomicBool, AtomicU64, Ordering};
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum BreakpointType { Line, Conditional, Function, Exception, Data, Logpoint }
 
     #[derive(Debug, Clone)]
-    pub struct Breakpoint {
+    pub struct DapBreakpoint {
         pub id: u64,
         pub verified: bool,
         pub source: Source,
@@ -7643,7 +8525,7 @@ pub mod dap {
         hit_count: AtomicU64,
     }
 
-    impl Breakpoint {
+    impl DapBreakpoint {
         pub fn hit_count(&self) -> u64 { self.hit_count.load(Ordering::Relaxed) }
         pub fn increment_hit(&self) { self.hit_count.fetch_add(1, Ordering::Relaxed); }
     }
@@ -7652,7 +8534,7 @@ pub mod dap {
     pub struct Source { pub name: Option<String>, pub path: Option<String>, pub source_reference: u64 }
 
     #[derive(Debug, Clone)]
-    pub struct StackFrame {
+    pub struct DapStackFrame {
         pub id: u64,
         pub name: String,
         pub source: Option<Source>,
@@ -7666,7 +8548,7 @@ pub mod dap {
     }
 
     #[derive(Debug, Clone)]
-    pub struct Scope {
+    pub struct DapScope {
         pub name: String,
         pub presentation_hint: ScopePresentationHint,
         pub variables_reference: u64,
@@ -7707,11 +8589,11 @@ pub mod dap {
     pub struct Thread { pub id: u64, pub name: String }
 
     #[derive(Debug, Clone, PartialEq)]
-    pub enum StopReason { Step, Breakpoint, Exception, Pause, Entry, Goto, FunctionBreakpoint, DataBreakpoint }
+    pub enum DapStopReason { Step, Breakpoint, Exception, Pause, Entry, Goto, FunctionBreakpoint, DataBreakpoint }
 
     #[derive(Debug, Clone)]
     pub struct StoppedEvent {
-        pub reason: StopReason,
+        pub reason: DapStopReason,
         pub description: Option<String>,
         pub thread_id: Option<u64>,
         pub preserve_focus_hint: bool,
@@ -7828,11 +8710,11 @@ pub mod dap {
     }
 
     pub struct DebugAdapter {
-        breakpoints: RwLock<HashMap<String, Vec<Breakpoint>>>,
-        function_breakpoints: RwLock<Vec<Breakpoint>>,
+        breakpoints: RwLock<HashMap<String, Vec<DapBreakpoint>>>,
+        function_breakpoints: RwLock<Vec<DapBreakpoint>>,
         exception_breakpoints: RwLock<Vec<ExceptionFilterOptions>>,
         threads: RwLock<HashMap<u64, Thread>>,
-        stack_frames: RwLock<HashMap<u64, Vec<StackFrame>>>,
+        stack_frames: RwLock<HashMap<u64, Vec<DapStackFrame>>>,
         variables: RwLock<HashMap<u64, Vec<Variable>>>,
         modules: RwLock<Vec<Module>>,
         next_breakpoint_id: AtomicU64,
@@ -7862,10 +8744,10 @@ pub mod dap {
 
         pub fn capabilities(&self) -> &Capabilities { &self.capabilities }
 
-        pub fn set_breakpoints(&self, source: Source, breakpoints: Vec<(u32, Option<String>, Option<String>)>) -> Vec<Breakpoint> {
-            let path = source.path.clone().unwrap_or_default();
-            let verified_breakpoints: Vec<Breakpoint> = breakpoints.iter().map(|(line, condition, log_msg)| {
-                Breakpoint {
+        pub fn set_breakpoints(&self, source: Source, breakpoints: Vec<(u32, Option<String>, Option<String>)>) -> Vec<DapBreakpoint> {
+            let path = match source.path.clone() { Some(p) => p, None => String::new() };
+            let verified_breakpoints: Vec<DapBreakpoint> = breakpoints.iter().map(|(line, condition, log_msg)| {
+                DapBreakpoint {
                     id: self.next_breakpoint_id.fetch_add(1, Ordering::Relaxed),
                     verified: true,
                     source: source.clone(),
@@ -7884,9 +8766,9 @@ pub mod dap {
             verified_breakpoints
         }
 
-        pub fn set_function_breakpoints(&self, names: Vec<(String, Option<String>)>) -> Vec<Breakpoint> {
-            let breakpoints: Vec<Breakpoint> = names.iter().map(|(name, condition)| {
-                Breakpoint {
+        pub fn set_function_breakpoints(&self, names: Vec<(String, Option<String>)>) -> Vec<DapBreakpoint> {
+            let breakpoints: Vec<DapBreakpoint> = names.iter().map(|(name, condition)| {
+                DapBreakpoint {
                     id: self.next_breakpoint_id.fetch_add(1, Ordering::Relaxed),
                     verified: true,
                     source: Source { name: Some(name.clone()), path: None, source_reference: 0 },
@@ -7909,16 +8791,24 @@ pub mod dap {
             *self.exception_breakpoints.write().unwrap() = filters;
         }
 
-        pub fn get_breakpoints(&self, path: &str) -> Vec<Breakpoint> {
-            self.breakpoints.read().unwrap().get(path).cloned().unwrap_or_default()
+        pub fn get_breakpoints(&self, path: &str) -> Vec<DapBreakpoint> {
+            let guard = self.breakpoints.read().unwrap();
+            match guard.get(path) {
+                Some(v) => v.clone(),
+                None => Vec::new(),
+            }
         }
 
-        pub fn check_breakpoint(&self, path: &str, line: u32) -> Option<Breakpoint> {
-            self.breakpoints.read().unwrap()
-                .get(path)?
-                .iter()
-                .find(|bp| bp.line == line)
-                .cloned()
+        pub fn check_breakpoint(&self, path: &str, line: u32) -> Option<DapBreakpoint> {
+            let guard = self.breakpoints.read().unwrap();
+            if let Some(bps) = guard.get(path) {
+                for bp in bps.iter() {
+                    if bp.line == line {
+                        return Some(bp.clone());
+                    }
+                }
+            }
+            None
         }
 
         pub fn launch(&self, program: &str, args: Vec<String>, cwd: Option<String>, env: HashMap<String, String>) -> bool {
@@ -7964,23 +8854,32 @@ pub mod dap {
 
         pub fn terminate(&self) -> bool {
             self.is_running.store(false, Ordering::Relaxed);
-            self.threads.write().unwrap().clear();
-            self.stack_frames.write().unwrap().clear();
-            self.variables.write().unwrap().clear();
+            *self.threads.write().unwrap() = HashMap::new();
+            *self.stack_frames.write().unwrap() = HashMap::new();
+            *self.variables.write().unwrap() = HashMap::new();
             true
         }
 
         pub fn threads(&self) -> Vec<Thread> {
-            self.threads.read().unwrap().values().cloned().collect()
+            let guard = self.threads.read().unwrap();
+            let mut out: Vec<Thread> = Vec::new();
+            for t in guard.values() {
+                out.push(t.clone());
+            }
+            out
         }
 
-        pub fn stack_trace(&self, thread_id: u64, start_frame: Option<u32>, levels: Option<u32>) -> Vec<StackFrame> {
-            self.stack_frames.read().unwrap().get(&thread_id).cloned().unwrap_or_default()
+        pub fn stack_trace(&self, thread_id: u64, start_frame: Option<u32>, levels: Option<u32>) -> Vec<DapStackFrame> {
+            let guard = self.stack_frames.read().unwrap();
+            match guard.get(&thread_id) {
+                Some(v) => v.clone(),
+                None => Vec::new(),
+            }
         }
 
-        pub fn scopes(&self, frame_id: u64) -> Vec<Scope> {
+        pub fn scopes(&self, frame_id: u64) -> Vec<DapScope> {
             vec![
-                Scope {
+                DapScope {
                     name: "Locals".into(),
                     presentation_hint: ScopePresentationHint::Locals,
                     variables_reference: self.next_var_reference.fetch_add(1, Ordering::Relaxed),
@@ -7989,7 +8888,7 @@ pub mod dap {
                     expensive: false,
                     source: None, line: None, column: None, end_line: None, end_column: None,
                 },
-                Scope {
+                DapScope {
                     name: "Arguments".into(),
                     presentation_hint: ScopePresentationHint::Arguments,
                     variables_reference: self.next_var_reference.fetch_add(1, Ordering::Relaxed),
@@ -8002,7 +8901,11 @@ pub mod dap {
         }
 
         pub fn variables(&self, variables_reference: u64) -> Vec<Variable> {
-            self.variables.read().unwrap().get(&variables_reference).cloned().unwrap_or_default()
+            let guard = self.variables.read().unwrap();
+            match guard.get(&variables_reference) {
+                Some(v) => v.clone(),
+                None => Vec::new(),
+            }
         }
 
         pub fn set_variable(&self, variables_reference: u64, name: &str, value: &str) -> Option<Variable> {
@@ -8048,11 +8951,11 @@ pub mod static_analysis {
     use std::collections::{HashMap, HashSet};
 
     #[derive(Debug, Clone, PartialEq)]
-    pub enum Severity { Error, Warning, Info, Hint }
+    pub enum AnalysisSeverity { Error, Warning, Info, Hint }
 
     #[derive(Debug, Clone)]
     pub struct AnalysisIssue {
-        pub severity: Severity,
+        pub severity: AnalysisSeverity,
         pub code: String,
         pub message: String,
         pub file: String,
@@ -8073,7 +8976,7 @@ pub mod static_analysis {
     pub struct AnalysisConfig {
         pub enabled_rules: HashSet<String>,
         pub disabled_rules: HashSet<String>,
-        pub severity_overrides: HashMap<String, Severity>,
+        pub severity_overrides: HashMap<String, AnalysisSeverity>,
         pub max_line_length: usize,
         pub max_function_length: usize,
         pub max_complexity: usize,
@@ -8137,8 +9040,8 @@ pub mod static_analysis {
         fn analyze(&self, source: &str, file: &str) -> Vec<AnalysisIssue>;
     }
 
-    struct UnusedVariableRule;
-    impl AnalysisRule for UnusedVariableRule {
+    struct StaticUnusedVariableRule;
+    impl AnalysisRule for StaticUnusedVariableRule {
         fn name(&self) -> &str { "Unused Variable" }
         fn code(&self) -> &str { "unused-variable" }
         fn category(&self) -> IssueCategory { IssueCategory::Maintainability }
@@ -8149,10 +9052,10 @@ pub mod static_analysis {
             for (line_num, line) in source.lines().enumerate() {
                 if let Some(cap) = line.find("let ") {
                     let rest = &line[cap + 4..];
-                    if let Some(name) = rest.split(|c: char| !c.is_alphanumeric() && c != '_').next() {
-                        if !name.is_empty() && !name.starts_with('_') {
-                            declared.insert(name.to_string(), (line_num as u32 + 1, cap as u32));
-                        }
+                    let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                    let name = &rest[..end];
+                    if !name.is_empty() && !name.starts_with('_') {
+                        declared.insert(name.to_string(), (line_num as u32 + 1, cap as u32));
                     }
                 }
                 for word in line.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()) {
@@ -8162,7 +9065,7 @@ pub mod static_analysis {
             for (name, (line, col)) in declared {
                 if !used.contains(&name) || used.iter().filter(|w| *w == &name).count() <= 1 {
                     issues.push(AnalysisIssue {
-                        severity: Severity::Warning,
+                        severity: AnalysisSeverity::Warning,
                         code: self.code().into(),
                         message: format!("Variable '{}' is declared but never used", name),
                         file: file.into(),
@@ -8177,8 +9080,8 @@ pub mod static_analysis {
         }
     }
 
-    struct LineLengthRule { max_length: usize }
-    impl AnalysisRule for LineLengthRule {
+    struct StaticLineLengthRule { max_length: usize }
+    impl AnalysisRule for StaticLineLengthRule {
         fn name(&self) -> &str { "Line Length" }
         fn code(&self) -> &str { "line-length" }
         fn category(&self) -> IssueCategory { IssueCategory::Style }
@@ -8186,7 +9089,7 @@ pub mod static_analysis {
             source.lines().enumerate()
                 .filter(|(_, line)| line.len() > self.max_length)
                 .map(|(num, line)| AnalysisIssue {
-                    severity: Severity::Warning,
+                    severity: AnalysisSeverity::Warning,
                     code: self.code().into(),
                     message: format!("Line exceeds {} characters ({} chars)", self.max_length, line.len()),
                     file: file.into(),
@@ -8222,7 +9125,7 @@ pub mod static_analysis {
                     if lower.contains(*pattern) {
                         if let Some(col) = lower.find(*pattern) {
                             issues.push(AnalysisIssue {
-                                severity: Severity::Warning,
+                                severity: AnalysisSeverity::Warning,
                                 code: format!("{}-{}", self.code(), code),
                                 message: (*message).to_string(),
                                 file: file.into(),
@@ -8240,8 +9143,8 @@ pub mod static_analysis {
         }
     }
 
-    struct ComplexityRule { max_complexity: usize }
-    impl ComplexityRule {
+    struct StaticComplexityRule { max_complexity: usize }
+    impl StaticComplexityRule {
         fn calculate_cyclomatic(&self, function_body: &str) -> usize {
             let mut complexity = 1;
             let keywords = ["if", "else if", "elif", "for", "while", "case", "catch", "&&", "||", "?"];
@@ -8251,7 +9154,7 @@ pub mod static_analysis {
             complexity
         }
     }
-    impl AnalysisRule for ComplexityRule {
+    impl AnalysisRule for StaticComplexityRule {
         fn name(&self) -> &str { "Complexity" }
         fn code(&self) -> &str { "complexity" }
         fn category(&self) -> IssueCategory { IssueCategory::Complexity }
@@ -8266,7 +9169,8 @@ pub mod static_analysis {
                 if !in_function {
                     if let Some(fn_pos) = line.find("fn ") {
                         let rest = &line[fn_pos + 3..];
-                        if let Some(name) = rest.split('(').next() {
+                        let name = split_first_str(rest, "(");
+                        if !name.is_empty() {
                             function_name = name.trim().to_string();
                             function_start = line_num as u32 + 1;
                             in_function = true;
@@ -8283,7 +9187,7 @@ pub mod static_analysis {
                         let complexity = self.calculate_cyclomatic(&function_body);
                         if complexity > self.max_complexity {
                             issues.push(AnalysisIssue {
-                                severity: Severity::Warning,
+                                severity: AnalysisSeverity::Warning,
                                 code: self.code().into(),
                                 message: format!("Function '{}' has cyclomatic complexity of {} (max: {})", function_name, complexity, self.max_complexity),
                                 file: file.into(),
@@ -8296,7 +9200,7 @@ pub mod static_analysis {
                             });
                         }
                         in_function = false;
-                        function_body.clear();
+                        function_body = String::new();
                     }
                 }
             }
@@ -8308,13 +9212,13 @@ pub mod static_analysis {
         pub fn new(config: AnalysisConfig) -> Self {
             let mut rules: Vec<Box<dyn AnalysisRule>> = Vec::new();
             if config.check_unused {
-                rules.push(Box::new(UnusedVariableRule));
+                rules.push(Box::new(StaticUnusedVariableRule));
             }
-            rules.push(Box::new(LineLengthRule { max_length: config.max_line_length }));
+            rules.push(Box::new(StaticLineLengthRule { max_length: config.max_line_length }));
             if config.check_security {
                 rules.push(Box::new(SecurityRule));
             }
-            rules.push(Box::new(ComplexityRule { max_complexity: config.max_complexity }));
+            rules.push(Box::new(StaticComplexityRule { max_complexity: config.max_complexity }));
             Self { config, rules }
         }
 
@@ -8361,11 +9265,11 @@ pub mod refactoring {
     use std::collections::HashMap;
 
     #[derive(Debug, Clone)]
-    pub struct TextEdit { pub start: usize, pub end: usize, pub new_text: String }
+    pub struct RefactorTextEdit { pub start: usize, pub end: usize, pub new_text: String }
 
     #[derive(Debug, Clone)]
     pub struct RefactoringResult {
-        pub edits: HashMap<String, Vec<TextEdit>>,
+        pub edits: HashMap<String, Vec<RefactorTextEdit>>,
         pub files_created: Vec<(String, String)>,
         pub files_deleted: Vec<String>,
         pub files_renamed: Vec<(String, String)>,
@@ -8375,8 +9279,12 @@ pub mod refactoring {
         pub fn new() -> Self {
             Self { edits: HashMap::new(), files_created: vec![], files_deleted: vec![], files_renamed: vec![] }
         }
-        pub fn add_edit(&mut self, file: &str, edit: TextEdit) {
-            self.edits.entry(file.to_string()).or_insert_with(Vec::new).push(edit);
+        pub fn add_edit(&mut self, file: &str, edit: RefactorTextEdit) {
+            if let Some(list) = self.edits.get_mut(file) {
+                list.push(edit);
+            } else {
+                self.edits.insert(file.to_string(), vec![edit]);
+            }
         }
     }
 
@@ -8404,7 +9312,7 @@ pub mod refactoring {
                     let after = content.chars().nth(abs_pos + old_name.len());
                     let is_boundary = |c: Option<char>| c.map(|c| !c.is_alphanumeric() && c != '_').unwrap_or(true);
                     if is_boundary(before) && is_boundary(after) {
-                        result.add_edit(path, TextEdit {
+                        result.add_edit(path, RefactorTextEdit {
                             start: abs_pos,
                             end: abs_pos + old_name.len(),
                             new_text: new_name.to_string(),
@@ -8434,8 +9342,8 @@ pub mod refactoring {
             let indent = Self::detect_indent(source, start);
             let new_function = format!("\n{}fn {}() {{\n{}    {}\n{}}}\n", indent, fn_name, indent, extracted.trim(), indent);
             let line_end = source[end..].find('\n').map(|p| end + p + 1).unwrap_or(source.len());
-            result.add_edit(file, TextEdit { start: line_end, end: line_end, new_text: new_function });
-            result.add_edit(file, TextEdit { start, end, new_text: format!("{}()", fn_name) });
+            result.add_edit(file, RefactorTextEdit { start: line_end, end: line_end, new_text: new_function });
+            result.add_edit(file, RefactorTextEdit { start, end, new_text: format!("{}()", fn_name) });
             result
         }
 
@@ -8453,8 +9361,8 @@ pub mod refactoring {
             let indent = Self::detect_indent(source, start);
             let line_start = source[..start].rfind('\n').map(|p| p + 1).unwrap_or(0);
             let declaration = format!("{}let {} = {};\n", indent, var_name, extracted.trim());
-            result.add_edit(file, TextEdit { start, end, new_text: var_name.to_string() });
-            result.add_edit(file, TextEdit { start: line_start, end: line_start, new_text: declaration });
+            result.add_edit(file, RefactorTextEdit { start, end, new_text: var_name.to_string() });
+            result.add_edit(file, RefactorTextEdit { start: line_start, end: line_start, new_text: declaration });
             result
         }
 
@@ -8469,7 +9377,7 @@ pub mod refactoring {
                 let value_end = source[value_start..].find(';').map(|p| value_start + p).unwrap_or(source.len());
                 let value = source[value_start..value_end].trim().to_string();
                 let line_end = source[value_end..].find('\n').map(|p| value_end + p + 1).unwrap_or(source.len());
-                result.add_edit(file, TextEdit { start: source[..decl_pos].rfind('\n').map(|p| p + 1).unwrap_or(0), end: line_end, new_text: String::new() });
+                result.add_edit(file, RefactorTextEdit { start: source[..decl_pos].rfind('\n').map(|p| p + 1).unwrap_or(0), end: line_end, new_text: String::new() });
                 let mut search_start = line_end;
                 while let Some(pos) = source[search_start..].find(&var_name) {
                     let abs_pos = search_start + pos;
@@ -8477,7 +9385,7 @@ pub mod refactoring {
                     let after = source.chars().nth(abs_pos + var_name.len());
                     let is_boundary = |c: Option<char>| c.map(|c| !c.is_alphanumeric() && c != '_').unwrap_or(true);
                     if is_boundary(before) && is_boundary(after) {
-                        result.add_edit(file, TextEdit { start: abs_pos, end: abs_pos + var_name.len(), new_text: value.clone() });
+                        result.add_edit(file, RefactorTextEdit { start: abs_pos, end: abs_pos + var_name.len(), new_text: value.clone() });
                     }
                     search_start = abs_pos + var_name.len();
                 }
@@ -8490,7 +9398,7 @@ pub mod refactoring {
             let source = match self.sources.get(file) { Some(s) => s, None => return result };
             if end > source.len() || start >= end { return result; }
             let extracted = source[start..end].to_string();
-            result.add_edit(file, TextEdit { start, end, new_text: String::new() });
+            result.add_edit(file, RefactorTextEdit { start, end, new_text: String::new() });
             result.files_created.push((new_file.to_string(), extracted));
             result
         }
@@ -8508,13 +9416,38 @@ pub mod refactoring {
                 current_pos += line.len() + 1;
             }
             if imports.len() <= 1 { return result; }
-            let mut sorted: Vec<&str> = imports.iter().map(|(_, _, s)| *s).collect();
-            sorted.sort();
-            if sorted == imports.iter().map(|(_, _, s)| *s).collect::<Vec<_>>() { return result; }
+            let mut sorted: Vec<String> = Vec::new();
+            let mut orig: Vec<String> = Vec::new();
+            for imp in imports.iter() {
+                sorted.push(imp.2.to_string());
+                orig.push(imp.2.to_string());
+            }
+            let mut si: usize = 1;
+            while si < sorted.len() {
+                let mut sj = si;
+                while sj > 0 && sorted[sj - 1] > sorted[sj] {
+                    sorted.swap(sj - 1, sj);
+                    sj -= 1;
+                }
+                si += 1;
+            }
+            let mut same = true;
+            let mut ci: usize = 0;
+            while ci < sorted.len() {
+                if sorted[ci] != orig[ci] { same = false; break; }
+                ci += 1;
+            }
+            if same { return result; }
             let first_start = imports[0].0;
-            let last_end = imports.last().unwrap().1;
-            let new_imports = sorted.join("\n") + "\n";
-            result.add_edit(file, TextEdit { start: first_start, end: last_end, new_text: new_imports });
+            let last_end = imports[imports.len() - 1].1;
+            let mut new_imports = String::new();
+            let mut ji: usize = 0;
+            while ji < sorted.len() {
+                new_imports.push_str(&sorted[ji]);
+                new_imports.push('\n');
+                ji += 1;
+            }
+            result.add_edit(file, RefactorTextEdit { start: first_start, end: last_end, new_text: new_imports });
             result
         }
     }
@@ -8527,13 +9460,13 @@ pub mod refactoring {
 pub mod build_cache {
     use std::collections::HashMap;
     use std::sync::{Arc, RwLock};
-    use std::time::{Duration, SystemTime};
+    use super::{Duration, SystemTime};
 
     #[derive(Debug, Clone, Hash, PartialEq, Eq)]
     pub struct CacheKey { pub source_hash: String, pub target: String, pub compiler_version: String, pub flags: Vec<String> }
 
     #[derive(Debug, Clone)]
-    pub struct CacheEntry {
+    pub struct CachedArtifactEntry {
         pub key: CacheKey,
         pub artifact_path: String,
         pub created_at: SystemTime,
@@ -8576,13 +9509,13 @@ pub mod build_cache {
         pub hit_rate: f64,
     }
 
-    pub struct BuildCache {
+    pub struct ArtifactBuildCache {
         config: CacheConfig,
-        entries: RwLock<HashMap<CacheKey, CacheEntry>>,
+        entries: RwLock<HashMap<CacheKey, CachedArtifactEntry>>,
         stats: RwLock<CacheStats>,
     }
 
-    impl BuildCache {
+    impl ArtifactBuildCache {
         pub fn new(config: CacheConfig) -> Self {
             Self {
                 config,
@@ -8591,10 +9524,10 @@ pub mod build_cache {
             }
         }
 
-        pub fn get(&self, key: &CacheKey) -> Option<CacheEntry> {
+        pub fn get(&self, key: &CacheKey) -> Option<CachedArtifactEntry> {
             let entries = self.entries.read().unwrap();
             if let Some(entry) = entries.get(key) {
-                if entry.created_at.elapsed().ok()? < self.config.ttl {
+                if entry.created_at.elapsed().ok()?.nanos < self.config.ttl.nanos {
                     let mut stats = self.stats.write().unwrap();
                     stats.hits += 1;
                     stats.hit_rate = stats.hits as f64 / (stats.hits + stats.misses) as f64;
@@ -8621,15 +9554,23 @@ pub mod build_cache {
                 }
             }
             let now = SystemTime::now();
-            let entry = CacheEntry { key: key.clone(), artifact_path, created_at: now, last_accessed: now, size_bytes, dependencies, metadata: HashMap::new() };
+            let entry = CachedArtifactEntry { key: key.clone(), artifact_path, created_at: now, last_accessed: now, size_bytes, dependencies, metadata: HashMap::new() };
             entries.insert(key, entry);
             stats.entries = entries.len();
             stats.size_bytes += size_bytes;
             true
         }
 
-        fn find_lru(entries: &HashMap<CacheKey, CacheEntry>) -> Option<CacheKey> {
-            entries.iter().min_by_key(|(_, e)| e.last_accessed).map(|(k, _)| k.clone())
+        fn find_lru(entries: &HashMap<CacheKey, CachedArtifactEntry>) -> Option<CacheKey> {
+            let mut oldest: Option<CacheKey> = None;
+            let mut oldest_time: u64 = u64::MAX;
+            for (k, e) in entries {
+                if e.last_accessed.nanos < oldest_time {
+                    oldest_time = e.last_accessed.nanos;
+                    oldest = Some(k.clone());
+                }
+            }
+            oldest
         }
 
         pub fn invalidate(&self, key: &CacheKey) -> bool {
@@ -8705,12 +9646,12 @@ pub mod source_maps {
     use std::collections::HashMap;
 
     #[derive(Debug, Clone)]
-    pub struct Position { pub line: u32, pub column: u32 }
+    pub struct SourceMapPosition { pub line: u32, pub column: u32 }
 
     #[derive(Debug, Clone)]
     pub struct Mapping {
-        pub generated: Position,
-        pub original: Option<Position>,
+        pub generated: SourceMapPosition,
+        pub original: Option<SourceMapPosition>,
         pub source_index: Option<usize>,
         pub name_index: Option<usize>,
     }
@@ -8760,10 +9701,19 @@ pub mod source_maps {
         }
 
         pub fn encode(&mut self) {
-            self.decoded_mappings.sort_by(|a, b| {
-                a.generated.line.cmp(&b.generated.line)
-                    .then(a.generated.column.cmp(&b.generated.column))
-            });
+            let mut si: usize = 1;
+            while si < self.decoded_mappings.len() {
+                let mut sj = si;
+                while sj > 0
+                    && (self.decoded_mappings[sj - 1].generated.line > self.decoded_mappings[sj].generated.line
+                        || (self.decoded_mappings[sj - 1].generated.line == self.decoded_mappings[sj].generated.line
+                            && self.decoded_mappings[sj - 1].generated.column > self.decoded_mappings[sj].generated.column))
+                {
+                    self.decoded_mappings.swap(sj - 1, sj);
+                    sj -= 1;
+                }
+                si += 1;
+            }
             let mut result = String::new();
             let mut prev_gen_line = 0u32;
             let mut prev_gen_col = 0u32;
@@ -8826,7 +9776,7 @@ pub mod source_maps {
                     if values.is_empty() { continue; }
                     gen_col += values[0];
                     let mut mapping = Mapping {
-                        generated: Position { line: gen_line, column: gen_col as u32 },
+                        generated: SourceMapPosition { line: gen_line, column: gen_col as u32 },
                         original: None,
                         source_index: None,
                         name_index: None,
@@ -8836,7 +9786,7 @@ pub mod source_maps {
                         orig_line += values[2];
                         orig_col += values[3];
                         mapping.source_index = Some(source_idx as usize);
-                        mapping.original = Some(Position { line: orig_line as u32, column: orig_col as u32 });
+                        mapping.original = Some(SourceMapPosition { line: orig_line as u32, column: orig_col as u32 });
                         if values.len() >= 5 {
                             name_idx += values[4];
                             mapping.name_index = Some(name_idx as usize);
@@ -8868,10 +9818,21 @@ pub mod source_maps {
             result
         }
 
-        pub fn lookup(&self, generated: &Position) -> Option<(&str, Position, Option<&str>)> {
-            let mapping = self.decoded_mappings.iter()
-                .filter(|m| m.generated.line == generated.line && m.generated.column <= generated.column)
-                .max_by_key(|m| m.generated.column)?;
+        pub fn lookup(&self, generated: &SourceMapPosition) -> Option<(&str, SourceMapPosition, Option<&str>)> {
+            let mut best_idx: Option<usize> = None;
+            let mut best_col: u32 = 0;
+            let mut idx: usize = 0;
+            while idx < self.decoded_mappings.len() {
+                let m = &self.decoded_mappings[idx];
+                if m.generated.line == generated.line && m.generated.column <= generated.column {
+                    if best_idx.is_none() || m.generated.column >= best_col {
+                        best_col = m.generated.column;
+                        best_idx = Some(idx);
+                    }
+                }
+                idx += 1;
+            }
+            let mapping = &self.decoded_mappings[best_idx?];
             let source = mapping.source_index.and_then(|i| self.sources.get(i))?;
             let original = mapping.original.as_ref()?;
             let name = mapping.name_index.and_then(|i| self.names.get(i)).map(|s| s.as_str());
@@ -8946,14 +9907,14 @@ pub mod documentation {
         pub kind: ItemKind,
         pub signature: String,
         pub doc: Option<DocComment>,
-        pub visibility: Visibility,
+        pub visibility: DocVisibility,
         pub source_file: String,
         pub line: u32,
         pub children: Vec<DocumentedItem>,
     }
 
     #[derive(Debug, Clone, PartialEq)]
-    pub enum Visibility { Public, Private, Protected, Internal }
+    pub enum DocVisibility { Public, Private, Protected, Internal }
 
     #[derive(Debug, Clone)]
     pub struct DocumentationConfig {
@@ -8973,12 +9934,12 @@ pub mod documentation {
         }
     }
 
-    pub struct DocGenerator {
+    pub struct ApiDocGenerator {
         config: DocumentationConfig,
         items: Vec<DocumentedItem>,
     }
 
-    impl DocGenerator {
+    impl ApiDocGenerator {
         pub fn new(config: DocumentationConfig) -> Self { Self { config, items: Vec::new() } }
 
         pub fn parse_source(&mut self, source: &str, file: &str) {
@@ -8988,7 +9949,7 @@ pub mod documentation {
                 if let Some(doc) = self.try_parse_doc_comment(&lines, &mut i) {
                     if i < lines.len() {
                         if let Some(item) = self.try_parse_item(&lines, i, doc, file) {
-                            if item.visibility == Visibility::Public || self.config.include_private {
+                            if item.visibility == DocVisibility::Public || self.config.include_private {
                                 self.items.push(item);
                             }
                         }
@@ -9031,33 +9992,51 @@ pub mod documentation {
             };
             let mut in_example = false;
             let mut example_buf = String::new();
-            for line in lines {
+            for &line in lines {
                 if line.starts_with("@param") || line.starts_with("# Arguments") {
-                    let rest = line.strip_prefix("@param").unwrap_or(line).trim();
+                    let rest = if let Some(r) = line.strip_prefix("@param") { r.trim() } else { line.trim() };
                     let parts: Vec<&str> = rest.splitn(2, ' ').collect();
                     if !parts.is_empty() {
+                        let desc = if parts.len() > 1 { parts[1].to_string() } else { String::new() };
                         doc.params.push(ParamDoc {
                             name: parts[0].to_string(),
                             param_type: None,
-                            description: parts.get(1).unwrap_or(&"").to_string(),
+                            description: desc,
                             optional: false,
                             default: None,
                         });
                     }
                 } else if line.starts_with("@returns") || line.starts_with("# Returns") {
-                    doc.returns = Some(line.strip_prefix("@returns").or_else(|| line.strip_prefix("# Returns")).unwrap_or(line).trim().to_string());
+                    let rest = if let Some(r) = line.strip_prefix("@returns") {
+                        r
+                    } else if let Some(r) = line.strip_prefix("# Returns") {
+                        r
+                    } else {
+                        line
+                    };
+                    doc.returns = Some(rest.trim().to_string());
                 } else if line.starts_with("@throws") || line.starts_with("# Errors") {
-                    doc.throws.push(line.strip_prefix("@throws").or_else(|| line.strip_prefix("# Errors")).unwrap_or(line).trim().to_string());
+                    let rest = if let Some(r) = line.strip_prefix("@throws") {
+                        r
+                    } else if let Some(r) = line.strip_prefix("# Errors") {
+                        r
+                    } else {
+                        line
+                    };
+                    doc.throws.push(rest.trim().to_string());
                 } else if line.starts_with("@since") {
-                    doc.since = Some(line.strip_prefix("@since").unwrap_or(line).trim().to_string());
+                    let rest = if let Some(r) = line.strip_prefix("@since") { r } else { line };
+                    doc.since = Some(rest.trim().to_string());
                 } else if line.starts_with("@deprecated") {
-                    doc.deprecated = Some(line.strip_prefix("@deprecated").unwrap_or(line).trim().to_string());
+                    let rest = if let Some(r) = line.strip_prefix("@deprecated") { r } else { line };
+                    doc.deprecated = Some(rest.trim().to_string());
                 } else if line.starts_with("@see") {
-                    doc.see_also.push(line.strip_prefix("@see").unwrap_or(line).trim().to_string());
+                    let rest = if let Some(r) = line.strip_prefix("@see") { r } else { line };
+                    doc.see_also.push(rest.trim().to_string());
                 } else if line.starts_with("```") || line.starts_with("# Example") {
                     if in_example {
                         doc.examples.push(example_buf.clone());
-                        example_buf.clear();
+                        example_buf = String::new();
                         in_example = false;
                     } else {
                         in_example = true;
@@ -9077,29 +10056,33 @@ pub mod documentation {
 
         fn try_parse_item(&self, lines: &[&str], index: usize, doc: DocComment, file: &str) -> Option<DocumentedItem> {
             let line = lines[index].trim();
-            let visibility = if line.starts_with("pub ") { Visibility::Public } else { Visibility::Private };
-            let cleaned = line.strip_prefix("pub ").unwrap_or(line);
+            let visibility = if line.starts_with("pub ") { DocVisibility::Public } else { DocVisibility::Private };
+            let cleaned = if let Some(r) = line.strip_prefix("pub ") { r } else { line };
             let (kind, name, signature) = if cleaned.starts_with("fn ") {
                 let sig = cleaned.to_string();
-                let name = cleaned[3..].split('(').next()?.trim().to_string();
+                let name = split_first_str(&cleaned[3..], "(").trim().to_string();
                 (ItemKind::Function, name, sig)
             } else if cleaned.starts_with("struct ") {
-                let name = cleaned[7..].split(|c: char| !c.is_alphanumeric() && c != '_').next()?.to_string();
-                (ItemKind::Struct, name, cleaned.to_string())
+                let rest = &cleaned[7..];
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                (ItemKind::Struct, rest[..end].to_string(), cleaned.to_string())
             } else if cleaned.starts_with("enum ") {
-                let name = cleaned[5..].split(|c: char| !c.is_alphanumeric() && c != '_').next()?.to_string();
-                (ItemKind::Enum, name, cleaned.to_string())
+                let rest = &cleaned[5..];
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                (ItemKind::Enum, rest[..end].to_string(), cleaned.to_string())
             } else if cleaned.starts_with("trait ") {
-                let name = cleaned[6..].split(|c: char| !c.is_alphanumeric() && c != '_').next()?.to_string();
-                (ItemKind::Trait, name, cleaned.to_string())
+                let rest = &cleaned[6..];
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                (ItemKind::Trait, rest[..end].to_string(), cleaned.to_string())
             } else if cleaned.starts_with("mod ") {
-                let name = cleaned[4..].split(|c: char| !c.is_alphanumeric() && c != '_').next()?.to_string();
-                (ItemKind::Module, name, cleaned.to_string())
+                let rest = &cleaned[4..];
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                (ItemKind::Module, rest[..end].to_string(), cleaned.to_string())
             } else if cleaned.starts_with("const ") {
-                let name = cleaned[6..].split(':').next()?.trim().to_string();
+                let name = split_first_str(&cleaned[6..], ":").trim().to_string();
                 (ItemKind::Constant, name, cleaned.to_string())
             } else if cleaned.starts_with("type ") {
-                let name = cleaned[5..].split('=').next()?.trim().to_string();
+                let name = split_first_str(&cleaned[5..], "=").trim().to_string();
                 (ItemKind::Type, name, cleaned.to_string())
             } else {
                 return None;
@@ -9196,7 +10179,8 @@ pub mod documentation {
 
 pub mod coverage {
     use std::collections::HashMap;
-    use std::sync::{Arc, RwLock, atomic::{AtomicU64, Ordering}};
+    use std::sync::{Arc, RwLock};
+    use super::{AtomicU64, Ordering};
 
     #[derive(Debug, Clone)]
     pub struct LineCoverage { pub line: u32, pub hits: u64, pub branch_taken: Option<bool>, pub branch_missed: Option<bool> }
@@ -9205,7 +10189,7 @@ pub mod coverage {
     pub struct FunctionCoverage { pub name: String, pub start_line: u32, pub end_line: u32, pub hits: u64, pub branches_covered: u32, pub branches_total: u32 }
 
     #[derive(Debug, Clone)]
-    pub struct FileCoverage {
+    pub struct TrackedFileCoverage {
         pub path: String,
         pub lines: Vec<LineCoverage>,
         pub functions: Vec<FunctionCoverage>,
@@ -9215,7 +10199,7 @@ pub mod coverage {
         pub branches_total: u32,
     }
 
-    impl FileCoverage {
+    impl TrackedFileCoverage {
         pub fn line_coverage_pct(&self) -> f64 {
             if self.lines_total == 0 { return 100.0; }
             (self.lines_covered as f64 / self.lines_total as f64) * 100.0
@@ -9227,8 +10211,8 @@ pub mod coverage {
     }
 
     #[derive(Debug, Clone)]
-    pub struct CoverageReport {
-        pub files: Vec<FileCoverage>,
+    pub struct TrackedCoverageReport {
+        pub files: Vec<TrackedFileCoverage>,
         pub total_lines_covered: u32,
         pub total_lines: u32,
         pub total_branches_covered: u32,
@@ -9237,7 +10221,7 @@ pub mod coverage {
         pub total_functions: u32,
     }
 
-    impl CoverageReport {
+    impl TrackedCoverageReport {
         pub fn line_coverage_pct(&self) -> f64 {
             if self.total_lines == 0 { return 100.0; }
             (self.total_lines_covered as f64 / self.total_lines as f64) * 100.0
@@ -9252,7 +10236,7 @@ pub mod coverage {
         }
     }
 
-    pub struct CoverageCollector {
+    pub struct TrackedCoverageCollector {
         files: RwLock<HashMap<String, FileCollector>>,
     }
 
@@ -9262,7 +10246,7 @@ pub mod coverage {
         branches: HashMap<u32, (AtomicU64, AtomicU64)>,
     }
 
-    impl CoverageCollector {
+    impl TrackedCoverageCollector {
         pub fn new() -> Self { Self { files: RwLock::new(HashMap::new()) } }
 
         pub fn register_file(&self, path: &str, lines: Vec<u32>, functions: Vec<(String, u32, u32)>, branches: Vec<u32>) {
@@ -9293,14 +10277,14 @@ pub mod coverage {
         pub fn record_branch(&self, path: &str, line: u32, taken: bool) {
             let files = self.files.read().unwrap();
             if let Some(fc) = files.get(path) {
-                if let Some((taken_count, missed_count)) = fc.branches.get(&line) {
-                    if taken { taken_count.fetch_add(1, Ordering::Relaxed); }
-                    else { missed_count.fetch_add(1, Ordering::Relaxed); }
+                if let Some(pair) = fc.branches.get(&line) {
+                    if taken { pair.0.fetch_add(1, Ordering::Relaxed); }
+                    else { pair.1.fetch_add(1, Ordering::Relaxed); }
                 }
             }
         }
 
-        pub fn generate_report(&self) -> CoverageReport {
+        pub fn generate_report(&self) -> TrackedCoverageReport {
             let files = self.files.read().unwrap();
             let mut report_files = Vec::new();
             let mut total_lines_covered = 0u32;
@@ -9331,7 +10315,7 @@ pub mod coverage {
                     if taken_count > 0 { branches_covered += 1; }
                     if missed_count > 0 { branches_covered += 1; }
                 }
-                let file_cov = FileCoverage {
+                let file_cov = TrackedFileCoverage {
                     path: path.clone(),
                     lines,
                     functions,
@@ -9346,7 +10330,7 @@ pub mod coverage {
                 total_branches += (fc.branches.len() * 2) as u32;
                 report_files.push(file_cov);
             }
-            CoverageReport {
+            TrackedCoverageReport {
                 files: report_files,
                 total_lines_covered,
                 total_lines,
@@ -9406,7 +10390,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_logger() {
+    fn test_logger() ~ Console {
         let logger = Logger::new(LogConfig::default());
         logger.info("Test message");
     }

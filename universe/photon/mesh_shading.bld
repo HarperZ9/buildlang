@@ -13,7 +13,104 @@
 // =============================================================================
 
 use core::mem;
-use crate::photon::{RenderContext, Pipeline, Buffer, Shader};
+use core::math::{Vec2, Vec3, Vec4, Mat3, Mat3x3, Mat4, Mat4x4};
+
+struct BufferUsage;
+impl BufferUsage {
+    const STORAGE: u32 = 1;
+    const INDIRECT: u32 = 2;
+}
+
+struct RenderTarget {
+    id: u32,
+}
+
+struct RenderContext {
+    mesh_shading_supported: bool,
+}
+
+impl RenderContext {
+    fn begin_render_pass(&self, _target: &RenderTarget) {}
+    fn end_render_pass(&self) {}
+    fn supports_mesh_shading(&self) -> bool {
+        self.mesh_shading_supported
+    }
+    fn draw_indexed(
+        &self,
+        _vertex_count: u32,
+        _index_count: u32,
+        _first_index: u32,
+        _vertex_offset: i32,
+        _instance_count: u32,
+    ) {}
+}
+
+struct Buffer<T> {
+    usage: u32,
+    count: usize,
+    data: Vec<T>,
+}
+
+impl<T> Buffer<T> {
+    fn new(_ctx: &RenderContext, usage: u32) -> Self {
+        Self {
+            usage,
+            count: 0,
+            data: Vec::new(),
+        }
+    }
+
+    fn upload(&mut self, _ctx: &RenderContext, slice: &[T]) {
+        self.count = slice.len();
+    }
+}
+
+struct Pipeline {
+    id: u32,
+}
+
+struct Shader {
+    id: u32,
+}
+
+impl Mat4 {
+    fn to_mat3(self) -> Mat3 {
+        Mat3 {
+            x_axis: self.x_axis.xyz(),
+            y_axis: self.y_axis.xyz(),
+            z_axis: self.z_axis.xyz(),
+        }
+    }
+}
+
+impl Vec2 {
+    fn cross_2d(self, o: Vec2) -> f32 {
+        self.x * o.y - self.y * o.x
+    }
+}
+
+struct Camera {
+    position: Vec3,
+    viewport_size: Vec2,
+    fov: f32,
+    view: Mat4,
+    proj: Mat4,
+    planes: [Vec4; 6],
+}
+
+impl Camera {
+    fn frustum_planes(&self) -> [Vec4; 6] {
+        self.planes
+    }
+
+    fn view_projection(&self) -> Mat4 {
+        self.proj.mul_mat4(self.view)
+    }
+
+    fn view_matrix(&self) -> Mat4 {
+        self.view
+    }
+}
 use crate::photon::gpu_driven::{MeshletMesh, Meshlet, IndirectDrawBuffer};
 
 // =============================================================================
@@ -351,11 +448,12 @@ impl MeshletGenerator {
                 used,
             );
 
-            if best_idx.is_none() {
-                break;
-            }
+            let best = match best_idx {
+                Some(b) => b,
+                None => break,
+            };
 
-            let tri_idx = candidate_queue.swap_remove(best_idx.unwrap());
+            let tri_idx = candidate_queue.swap_remove(best);
 
             if used[tri_idx] {
                 continue;
@@ -478,6 +576,7 @@ impl MeshletGenerator {
             meshlet,
             meshlet_vertices,
             center,
+            radius,
         );
 
         MeshletCullData {
@@ -501,6 +600,7 @@ impl MeshletGenerator {
         meshlet: &Meshlet,
         vertices: &[MeshletVertexData],
         center: Vec3<f32>,
+        radius: f32,
     ) -> (Vec3<f32>, f32, Vec3<f32>) {
         let start = meshlet.vertex_offset as usize;
 
@@ -748,11 +848,17 @@ impl MeshletLODGenerator {
         for _ in 0..10 {
             // Assign meshlets to nearest center
             for (i, c) in cull_data.iter().enumerate() {
-                let (nearest, _) = centers.iter()
-                    .enumerate()
-                    .map(|(j, center)| (j, (c.center - *center).length_squared()))
-                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-                    .unwrap();
+                let mut nearest: usize = 0;
+                let mut best_dist = f32::MAX;
+                let mut j: usize = 0;
+                while j < centers.len() {
+                    let d = (c.center - centers[j]).length_squared();
+                    if d < best_dist {
+                        best_dist = d;
+                        nearest = j;
+                    }
+                    j += 1;
+                }
                 assignments[i] = nearest;
             }
 
@@ -855,7 +961,7 @@ impl TaskShaderModule {
         meshlets: &[Meshlet],
         cull_data: &[MeshletCullData],
         lod_groups: &[MeshletLODGroup],
-        world_matrix: &Mat4x4<f32>,
+        world_matrix: &Mat4,
         start_meshlet: u32,
         count: u32,
     ) -> TaskPayload {
@@ -864,8 +970,8 @@ impl TaskShaderModule {
             visible_meshlet_count: 0,
             instance_index: 0,
             material_index: 0,
-            visible_meshlets: [0; MAX_MESHLETS_PER_TASK_GROUP as usize],
-            lod_blend_factors: [0.0; MAX_MESHLETS_PER_TASK_GROUP as usize],
+            visible_meshlets: [0; MAX_MESHLETS_PER_TASK_GROUP],
+            lod_blend_factors: [0.0; MAX_MESHLETS_PER_TASK_GROUP],
             culling_mask: 0,
             lod_selection: 0,
             _padding: [0; 2],
@@ -880,8 +986,8 @@ impl TaskShaderModule {
             let cull = &cull_data[meshlet_idx as usize];
 
             // Transform bounding sphere to world space
-            let world_center = world_matrix.transform_point(cull.center);
-            let world_radius = cull.radius * world_matrix.max_scale();
+            let world_center = (*world_matrix).transform_point(cull.center);
+            let world_radius = cull.radius * (*world_matrix).max_scale();
 
             // Frustum culling
             if !self.frustum_cull(world_center, world_radius) {
@@ -889,7 +995,7 @@ impl TaskShaderModule {
             }
 
             // Backface cone culling
-            let world_cone_axis = world_matrix.transform_vector(cull.cone_axis).normalize();
+            let world_cone_axis = (*world_matrix).transform_vector(cull.cone_axis).normalize();
             if !self.cone_cull(world_center, world_cone_axis, cull.cone_cutoff) {
                 continue;
             }
@@ -969,8 +1075,12 @@ impl TaskShaderModule {
         }
 
         // Return lowest LOD
-        let last = lod_groups.last().unwrap();
-        (last.lod_level, 1.0)
+        if lod_groups.len() > 0 {
+            let last = &lod_groups[lod_groups.len() - 1];
+            (last.lod_level, 1.0)
+        } else {
+            (0, 1.0)
+        }
     }
 }
 
@@ -1003,9 +1113,9 @@ struct MeshShaderPrimitive {
 /// Mesh shader module
 struct MeshShaderModule {
     /// View-projection matrix
-    view_proj: Mat4x4<f32>,
+    view_proj: Mat4,
     /// View matrix
-    view: Mat4x4<f32>,
+    view: Mat4,
     /// Camera position
     camera_pos: Vec3<f32>,
     /// Enable per-primitive culling
@@ -1034,8 +1144,8 @@ impl MeshShaderModule {
         meshlet: &Meshlet,
         vertices: &[MeshletVertexData],
         primitives: &[MeshletPrimitive],
-        world_matrix: &Mat4x4<f32>,
-        normal_matrix: &Mat3x3<f32>,
+        world_matrix: &Mat4,
+        normal_matrix: &Mat3,
     ) -> (Vec<MeshShaderVertex>, Vec<[u32; 3]>) {
         let mut out_vertices = Vec::with_capacity(meshlet.vertex_count as usize);
         let mut out_indices = Vec::new();
@@ -1044,14 +1154,14 @@ impl MeshShaderModule {
         for i in 0..meshlet.vertex_count {
             let v = &vertices[(meshlet.vertex_offset + i) as usize];
 
-            let world_pos = world_matrix.transform_point(v.position);
-            let clip_pos = self.view_proj * Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
+            let world_pos = (*world_matrix).transform_point(v.position);
+            let clip_pos = self.view_proj.mul_vec4(Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0));
 
             let normal = decode_octahedral_normal(v.normal);
-            let world_normal = (normal_matrix * normal).normalize();
+            let world_normal = (*normal_matrix).mul_vec3(normal).normalize();
 
             let (tangent, sign) = decode_tangent(v.tangent);
-            let world_tangent = (normal_matrix * tangent).normalize();
+            let world_tangent = (*normal_matrix).mul_vec3(tangent).normalize();
 
             let uv = decode_uv(v.uv);
 
@@ -1474,8 +1584,8 @@ impl MeshPipelineStats {
 /// Mesh instance data
 struct MeshInstance {
     mesh_index: usize,
-    world_matrix: Mat4x4<f32>,
-    normal_matrix: Mat3x3<f32>,
+    world_matrix: Mat4,
+    normal_matrix: Mat3,
     material_index: u32,
     flags: u32,
 }
@@ -1507,7 +1617,7 @@ impl MeshShadingScene {
     fn add_instance(
         &mut self,
         mesh_index: usize,
-        world_matrix: Mat4x4<f32>,
+        world_matrix: Mat4,
         material_index: u32,
     ) {
         let normal_matrix = world_matrix.inverse().transpose().to_mat3();
@@ -1817,7 +1927,8 @@ impl SpatialHash {
 
             // Frustum test cell
             let mut visible = true;
-            for plane in frustum {
+            for pi in 0..6 {
+                let plane = frustum[pi];
                 let dist = plane.x * cell_center.x
                     + plane.y * cell_center.y
                     + plane.z * cell_center.z

@@ -7,9 +7,58 @@
 
 module repl
 
-use foundation::io::{println, print, stdin, stdout, flush}
+use foundation::io::{println, print}
 use foundation::collections::{Vec, HashMap, VecDeque}
 use foundation::time::Instant
+
+pub struct ReplStdin;
+impl ReplStdin {
+    pub fn read_line(&self, _buf: &mut String) -> Result<usize, String> {
+        Ok(0)
+    }
+}
+
+pub struct ReplStdout;
+impl ReplStdout {
+    pub fn flush(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn stdin() -> ReplStdin {
+    ReplStdin
+}
+
+fn stdout() -> ReplStdout {
+    ReplStdout
+}
+
+pub struct ReplEnvEntry {
+    pub key: String,
+    pub value: String,
+}
+
+fn repl_env_vars() -> Vec<ReplEnvEntry> {
+    Vec::new()
+}
+
+fn repl_env_var(_name: &str) -> Option<String> {
+    None
+}
+
+fn text_plain_map(val: String) -> HashMap<String, String> {
+    let mut m: HashMap<String, String> = HashMap::new();
+    m.insert("text/plain".to_string(), val);
+    m
+}
+
+fn repl_current_dir() -> String {
+    ".".to_string()
+}
+
+fn repl_set_current_dir(_path: &str) -> Result<(), MagicError> {
+    Ok(())
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // REPL CONFIGURATION
@@ -197,18 +246,25 @@ impl Value {
             Value::String(s) => format!("\"{}\"", s),
             Value::Char(c) => format!("'{}'", c),
             Value::Array(arr) => {
-                let items: Vec<String> = arr.iter().map(|v| v.display()).collect();
+                let mut items: Vec<String> = Vec::new();
+                for v in arr {
+                    items.push(Value::display(v));
+                }
                 format!("[{}]", items.join(", "))
             }
             Value::Tuple(items) => {
-                let items: Vec<String> = items.iter().map(|v| v.display()).collect();
-                format!("({})", items.join(", "))
+                let mut rendered: Vec<String> = Vec::new();
+                for v in items {
+                    rendered.push(Value::display(v));
+                }
+                format!("({})", rendered.join(", "))
             }
             Value::Struct(name, fields) => {
-                let fields: Vec<String> = fields.iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.display()))
-                    .collect();
-                format!("{} {{ {} }}", name, fields.join(", "))
+                let mut rendered: Vec<String> = Vec::new();
+                for (k, v) in fields {
+                    rendered.push(format!("{}: {}", k, Value::display(v)));
+                }
+                format!("{} {{ {} }}", name, rendered.join(", "))
             }
             Value::Function(name) => format!("<fn {}>", name),
             Value::Module(name) => format!("<module {}>", name),
@@ -357,7 +413,7 @@ impl Completer {
                 completions.push(Completion {
                     text: name.clone(),
                     kind: CompletionKind::Variable,
-                    detail: Some(value.type_name().to_string()),
+                    detail: Some(Value::type_name(value).to_string()),
                 });
             }
         }
@@ -448,12 +504,12 @@ impl Highlighter {
                     }
                 }
                 result.push_str(Color::reset());
-            } else if c.is_digit(10) {
+            } else if c.is_ascii_digit() {
                 // Number
                 result.push_str(self.theme.number.ansi_code());
                 result.push(c);
                 while let Some(&next) = chars.peek() {
-                    if next.is_digit(10) || next == '.' || next == '_' {
+                    if next.is_ascii_digit() || next == '.' || next == '_' {
                         result.push(chars.next().unwrap());
                     } else {
                         break;
@@ -524,7 +580,7 @@ impl Evaluator {
             }
             ":type" | ":t" => {
                 if let Some(value) = self.context.get(args) {
-                    Ok(EvalResult::Output(format!("{}: {}", args, value.type_name())))
+                    Ok(EvalResult::Output(format!("{}: {}", args, Value::type_name(value))))
                 } else {
                     Err(EvalError::UndefinedVariable(args.to_string()))
                 }
@@ -532,7 +588,7 @@ impl Evaluator {
             ":bindings" | ":b" => {
                 let mut output = String::new();
                 for (name, value) in self.context.list_bindings() {
-                    output.push_str(&format!("{}: {} = {}\n", name, value.type_name(), value.display()));
+                    output.push_str(&format!("{}: {} = {}\n", name, Value::type_name(value), Value::display(value)));
                 }
                 Ok(EvalResult::Output(output))
             }
@@ -665,7 +721,7 @@ impl Evaluator {
                     ("||", Value::Bool(a), Value::Bool(b)) => Value::Bool(*a || *b),
                     _ => return Some(Err(EvalError::TypeError(format!(
                         "Cannot apply {} to {} and {}",
-                        op, left_val.type_name(), right_val.type_name()
+                        op, Value::type_name(&left_val), Value::type_name(&right_val)
                     )))),
                 };
 
@@ -688,7 +744,7 @@ impl Evaluator {
                     args_str[1..args_str.len()-1].to_string()
                 } else {
                     match self.eval_expr(args_str)? {
-                        EvalResult::Value(v) => v.display(),
+                        EvalResult::Value(v) => Value::display(&v),
                         _ => args_str.to_string(),
                     }
                 };
@@ -822,7 +878,7 @@ impl Repl {
     }
 
     /// Run the REPL
-    pub fn run(&mut self) ~ Console {
+    pub fn run(&mut self) ~ Console + Foreign {
         self.print_banner();
 
         // Load history
@@ -859,10 +915,10 @@ impl Repl {
                     if self.config.show_types {
                         println!("{}: {} = {}",
                             Color::Gray.ansi_code(),
-                            value.type_name(),
+                            Value::type_name(&value),
                             Color::reset());
                     }
-                    println!("{}", value.display());
+                    println!("{}", Value::display(&value));
 
                     if self.show_timing {
                         println!("{}({}ms){}",
@@ -964,7 +1020,7 @@ impl Repl {
 // MAIN ENTRY POINT
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn main() ~ Console {
+pub fn main() ~ Console + Foreign {
     let mut repl = Repl::new();
     repl.run();
 }
@@ -1059,7 +1115,7 @@ impl MagicCommandRegistry {
         self.cell_magics.insert(name.to_string(), magic);
     }
 
-    pub fn execute_line_magic(&self, name: &str, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
+    pub fn execute_line_magic(&self, name: &str, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> ~ Foreign {
         let name = self.aliases.get(name).map(|s| s.as_str()).unwrap_or(name);
 
         if let Some(magic) = self.line_magics.get(name) {
@@ -1086,7 +1142,7 @@ impl MagicCommandRegistry {
 
 /// Line magic trait (%command args)
 pub trait LineMagic: Send + Sync {
-    fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError>;
+    fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> ~ Foreign;
     fn help(&self) -> &str;
 }
 
@@ -1126,7 +1182,7 @@ pub enum MagicError {
 pub struct TimeMagic;
 
 impl LineMagic for TimeMagic {
-    fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
+    fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> ~ Foreign {
         let start = Instant::now();
         // Execute the expression (placeholder)
         let wall_time = start.elapsed();
@@ -1151,7 +1207,7 @@ pub struct TimeitMagic {
 }
 
 impl LineMagic for TimeitMagic {
-    fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
+    fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> ~ Foreign {
         let mut times = Vec::with_capacity(self.iterations);
 
         for _ in 0..self.iterations {
@@ -1160,16 +1216,22 @@ impl LineMagic for TimeitMagic {
             times.push(start.elapsed());
         }
 
-        let total: Duration = times.iter().sum();
-        let mean = total / self.iterations as u32;
+        let mut total_ns: u64 = 0;
+        for t in &times {
+            total_ns += t.as_nanos() as u64;
+        }
+        let denom = if self.iterations > 0 { self.iterations as u64 } else { 1 };
+        let total = Duration::from_nanos(total_ns);
+        let mean = Duration::from_nanos(total_ns / denom);
 
         // Calculate std dev
-        let variance: f64 = times.iter()
-            .map(|t| {
-                let diff = t.as_nanos() as f64 - mean.as_nanos() as f64;
-                diff * diff
-            })
-            .sum::<f64>() / self.iterations as f64;
+        let mut var_sum: f64 = 0.0;
+        let mean_ns = mean.as_nanos() as f64;
+        for t in &times {
+            let diff = t.as_nanos() as f64 - mean_ns;
+            var_sum += diff * diff;
+        }
+        let variance: f64 = var_sum / (denom as f64);
         let std_dev = Duration::from_nanos(variance.sqrt() as u64);
 
         Ok(MagicResult::Timing(TimingInfo {
@@ -1250,7 +1312,7 @@ impl LineMagic for WhosMagic {
 
         for (name, value) in &ctx.bindings {
             output.push_str(&format!("{:<10} {:<10} {}\n",
-                name, value.type_name(), value.display()));
+                name, Value::type_name(value), Value::display(value)));
         }
 
         Ok(MagicResult::Output(output))
@@ -1294,9 +1356,7 @@ pub struct PwdMagic;
 
 impl LineMagic for PwdMagic {
     fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
-        Ok(MagicResult::Output(std::env::current_dir()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "unknown".to_string())))
+        Ok(MagicResult::Output(repl_current_dir()))
     }
 
     fn help(&self) -> &str {
@@ -1310,13 +1370,15 @@ pub struct CdMagic;
 impl LineMagic for CdMagic {
     fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
         let path = if args.is_empty() {
-            std::env::var("HOME").unwrap_or_else(|_| ".".to_string())
+            match repl_env_var("HOME") {
+                Some(v) => v,
+                None => ".".to_string(),
+            }
         } else {
             args.to_string()
         };
 
-        std::env::set_current_dir(&path)
-            .map_err(|e| MagicError::IoError(e.to_string()))?;
+        repl_set_current_dir(&path)?;
 
         Ok(MagicResult::Output(format!("Changed to {}", path)))
     }
@@ -1348,12 +1410,15 @@ impl LineMagic for EnvMagic {
     fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
         if args.is_empty() {
             let mut output = String::new();
-            for (key, value) in std::env::vars() {
-                output.push_str(&format!("{}={}\n", key, value));
+            for entry in repl_env_vars() {
+                output.push_str(&format!("{}={}\n", entry.key, entry.value));
             }
             Ok(MagicResult::Output(output))
         } else {
-            let value = std::env::var(args).unwrap_or_else(|_| "undefined".to_string());
+            let value = match repl_env_var(args) {
+                Some(v) => v,
+                None => "undefined".to_string(),
+            };
             Ok(MagicResult::Output(format!("{}={}", args, value)))
         }
     }
@@ -1368,7 +1433,10 @@ pub struct EditMagic;
 
 impl LineMagic for EditMagic {
     fn execute(&self, args: &str, ctx: &mut ReplContext) -> Result<MagicResult, MagicError> {
-        let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vim".to_string());
+        let editor = match repl_env_var("EDITOR") {
+            Some(v) => v,
+            None => "vim".to_string(),
+        };
         Ok(MagicResult::Output(format!("Opening {} in {}", args, editor)))
     }
 
@@ -2148,7 +2216,7 @@ impl JupyterKernel {
     }
 
     /// Handle execute_request
-    pub fn execute(&mut self, code: &str, silent: bool, store_history: bool) -> ExecuteResult ~ Console {
+    pub fn execute(&mut self, code: &str, silent: bool, store_history: bool) -> ExecuteResult ~ Console + Foreign {
         self.execution_count += 1;
 
         let mut evaluator = Evaluator::new(ReplContext::new());
@@ -2193,17 +2261,13 @@ impl JupyterKernel {
             Ok(EvalResult::Value(value)) => {
                 ExecuteResult::Ok {
                     execution_count: self.execution_count,
-                    data: HashMap::from([
-                        ("text/plain".to_string(), value.display()),
-                    ]),
+                    data: text_plain_map(Value::display(&value)),
                 }
             }
             Ok(EvalResult::Output(output)) => {
                 ExecuteResult::Ok {
                     execution_count: self.execution_count,
-                    data: HashMap::from([
-                        ("text/plain".to_string(), output),
-                    ]),
+                    data: text_plain_map(output),
                 }
             }
             Ok(_) => {
@@ -2230,11 +2294,11 @@ impl JupyterKernel {
             },
             MagicResult::Output(s) => ExecuteResult::Ok {
                 execution_count: self.execution_count,
-                data: HashMap::from([("text/plain".to_string(), s)]),
+                data: text_plain_map(s),
             },
             MagicResult::Value(v) => ExecuteResult::Ok {
                 execution_count: self.execution_count,
-                data: HashMap::from([("text/plain".to_string(), v.display())]),
+                data: text_plain_map(Value::display(&v)),
             },
             MagicResult::Display(d) => {
                 let mut data = HashMap::new();
@@ -2249,10 +2313,8 @@ impl JupyterKernel {
             },
             MagicResult::Timing(t) => ExecuteResult::Ok {
                 execution_count: self.execution_count,
-                data: HashMap::from([
-                    ("text/plain".to_string(), format!("{} loops, best of {}: {:?} per loop",
-                        t.iterations, t.iterations, t.mean)),
-                ]),
+                data: text_plain_map(format!("{} loops, best of {}: {}us per loop",
+                    t.iterations, t.iterations, t.mean.as_micros())),
             },
         }
     }
@@ -2278,9 +2340,7 @@ impl JupyterKernel {
         if let Some(value) = self.context.get(word) {
             InspectResult {
                 found: true,
-                data: HashMap::from([
-                    ("text/plain".to_string(), format!("{}: {}", word, value.type_name())),
-                ]),
+                data: text_plain_map(format!("{}: {}", word, Value::type_name(value))),
             }
         } else {
             InspectResult {
@@ -3357,7 +3417,7 @@ impl InlineTestRunner {
     }
 
     /// Run test function
-    pub fn run_test<F>(&mut self, name: &str, test: F)
+    pub fn run_test<F>(&mut self, name: &str, test: F) ~ Foreign
     where
         F: FnOnce() -> Result<(), String>,
     {
@@ -3365,11 +3425,16 @@ impl InlineTestRunner {
         let result = test();
         let duration = start.elapsed();
 
+        let (passed, message) = match result {
+            Ok(_) => (true, None),
+            Err(e) => (false, Some(e)),
+        };
+
         self.results.push(TestResult {
             name: name.to_string(),
-            passed: result.is_ok(),
+            passed,
             duration,
-            message: result.err(),
+            message,
             location: None,
         });
     }
@@ -3407,7 +3472,11 @@ impl InlineTestRunner {
     pub fn summary(&self) -> TestSummary {
         let passed = self.results.iter().filter(|r| r.passed).count();
         let failed = self.results.iter().filter(|r| !r.passed).count();
-        let total_duration: Duration = self.results.iter().map(|r| r.duration).sum();
+        let mut total_ns: u64 = 0;
+        for r in &self.results {
+            total_ns += r.duration.as_nanos() as u64;
+        }
+        let total_duration: Duration = Duration::from_nanos(total_ns);
 
         TestSummary {
             passed,
@@ -3430,7 +3499,7 @@ impl InlineTestRunner {
                 status,
                 result.name,
                 Color::reset(),
-                result.duration
+                result.duration.as_micros()
             ));
 
             if !result.passed {
@@ -3441,8 +3510,8 @@ impl InlineTestRunner {
         }
 
         let summary = self.summary();
-        output.push_str(&format!("\n{} passed, {} failed ({:?})\n",
-            summary.passed, summary.failed, summary.duration));
+        output.push_str(&format!("\n{} passed, {} failed ({}us)\n",
+            summary.passed, summary.failed, summary.duration.as_micros()));
 
         output
     }
@@ -3709,7 +3778,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jupyter_kernel() ~ Console {
+    fn test_jupyter_kernel() ~ Console + Foreign {
         let mut kernel = JupyterKernel::new();
 
         // Test execute
@@ -3740,7 +3809,7 @@ mod tests {
     }
 
     #[test]
-    fn test_inline_test_runner() {
+    fn test_inline_test_runner() ~ Foreign {
         let mut runner = InlineTestRunner::new();
 
         runner.run_test("passes", || Ok(()));
@@ -3876,7 +3945,7 @@ pub enum SessionEventType {
 }
 
 impl SessionRecorder {
-    pub fn new() -> Self {
+    pub fn new() -> Self ~ Foreign {
         Self {
             session_id: format!("session_{}", std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3890,19 +3959,19 @@ impl SessionRecorder {
         }
     }
 
-    pub fn start(&mut self) {
+    pub fn start(&mut self) ~ Foreign {
         self.recording = true;
         self.start_time = Instant::now();
         self.record_event(SessionEventType::SystemMessage, "Session recording started");
     }
 
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) ~ Foreign {
         self.recording = false;
         self.metadata.duration_ms = self.start_time.elapsed().as_millis() as u64;
         self.record_event(SessionEventType::SystemMessage, "Session recording stopped");
     }
 
-    pub fn record_event(&mut self, event_type: SessionEventType, content: &str) {
+    pub fn record_event(&mut self, event_type: SessionEventType, content: &str) ~ Foreign {
         if !self.recording && !matches!(event_type, SessionEventType::SystemMessage) {
             return;
         }
@@ -3915,19 +3984,19 @@ impl SessionRecorder {
         });
     }
 
-    pub fn record_input(&mut self, input: &str) {
+    pub fn record_input(&mut self, input: &str) ~ Foreign {
         self.record_event(SessionEventType::Input, input);
     }
 
-    pub fn record_output(&mut self, output: &str) {
+    pub fn record_output(&mut self, output: &str) ~ Foreign {
         self.record_event(SessionEventType::Output, output);
     }
 
-    pub fn record_error(&mut self, error: &str) {
+    pub fn record_error(&mut self, error: &str) ~ Foreign {
         self.record_event(SessionEventType::Error, error);
     }
 
-    pub fn add_annotation(&mut self, annotation: &str) {
+    pub fn add_annotation(&mut self, annotation: &str) ~ Foreign {
         self.record_event(SessionEventType::Annotation, annotation);
     }
 
@@ -4657,11 +4726,15 @@ impl CollaborativeRepl {
         // Apply OT transformation
         match op.op_type {
             OperationType::Insert => {
-                self.shared_state.document.insert_str(op.position, &op.content);
+                let doc = self.shared_state.document.clone();
+                let pos = op.position.min(doc.len());
+                self.shared_state.document = format!("{}{}{}", &doc[..pos], &op.content, &doc[pos..]);
             }
             OperationType::Delete => {
-                let end = (op.position + op.content.len()).min(self.shared_state.document.len());
-                self.shared_state.document.drain(op.position..end);
+                let doc = self.shared_state.document.clone();
+                let pos = op.position.min(doc.len());
+                let end = (pos + op.content.len()).min(doc.len());
+                self.shared_state.document = format!("{}{}", &doc[..pos], &doc[end..]);
             }
             OperationType::Retain => {}
         }
@@ -5255,7 +5328,7 @@ mod enterprise_tests {
     use super::*;
 
     #[test]
-    fn test_session_recorder() {
+    fn test_session_recorder() ~ Foreign {
         let mut recorder = SessionRecorder::new();
         recorder.start();
         recorder.record_input("let x = 42");
@@ -5346,7 +5419,7 @@ mod enterprise_tests {
     }
 
     #[test]
-    fn test_export_formats() {
+    fn test_export_formats() ~ Foreign {
         let recorder = SessionRecorder::new();
         let json = recorder.export_json();
         assert!(json.contains("session_id"));

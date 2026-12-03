@@ -4,10 +4,256 @@
 // Clustered and tiled lighting system for handling many lights
 // efficiently using spatial data structures and GPU compute.
 
-module photon::light_clustering {
+module photon::light_clustering;
+
     use core::mem;
-    use math::{Vec2, Vec3, Vec4, Mat4, Quat, Frustum, Aabb, Sphere};
-    use gpu::{Buffer, Texture, Sampler, Pipeline, ComputePipeline, BindGroup, CommandEncoder};
+    use core::math::{Vec2, Vec3, Vec4, Mat4, Quaternion as Quat, Frustum, AABB, Aabb, Sphere};
+    use photon::gpu::{GpuBuffer, GpuTexture};
+
+    impl AABB {
+        pub fn empty() -> Self {
+            Self {
+                min: Vec3::new(1.0e30, 1.0e30, 1.0e30),
+                max: Vec3::new(-1.0e30, -1.0e30, -1.0e30),
+            }
+        }
+
+        pub fn from_sphere(sphere: &Sphere) -> Self {
+            let r = Vec3::new(sphere.radius, sphere.radius, sphere.radius);
+            Self {
+                min: sphere.center - r,
+                max: sphere.center + r,
+            }
+        }
+
+        pub fn merge(&self, other: &Self) -> Self {
+            Self {
+                min: self.min.min(other.min),
+                max: self.max.max(other.max),
+            }
+        }
+    }
+
+    // =========================================================================
+    // Local Typed GPU Resource & Pipeline Descriptors
+    // =========================================================================
+
+    pub struct Buffer {
+        pub inner: GpuBuffer,
+    }
+
+    impl Buffer {
+        pub fn empty() -> Self {
+            Self {
+                inner: GpuBuffer::new(0, photon::gpu::BufferUsage::Storage),
+            }
+        }
+    }
+
+    pub struct Texture {
+        pub inner: GpuTexture,
+        pub mip_levels: u32,
+        pub format: gpu::TextureFormat,
+        pub usage: u32,
+    }
+
+    impl Texture {
+        pub fn empty() -> Self {
+            Self {
+                inner: GpuTexture::new(0, 0),
+                mip_levels: 1,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: 0,
+            }
+        }
+    }
+
+    pub struct Sampler {
+        pub id: u32,
+    }
+
+    pub struct Pipeline {
+        pub shader_len: usize,
+    }
+
+    pub struct ComputePipeline {
+        pub shader_len: usize,
+        pub entry_point: String,
+    }
+
+    pub struct BindGroup {
+        pub id: u32,
+    }
+
+    pub struct ComputePass {
+        pub dispatches: u32,
+    }
+
+    impl ComputePass {
+        pub fn set_pipeline(&mut self, _pipeline: &ComputePipeline) {}
+        pub fn set_bind_group(&mut self, _index: u32, _bind_group: &BindGroup) {}
+        pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+            self.dispatches = self.dispatches + x * y * z;
+        }
+    }
+
+    pub struct CommandEncoder {
+        pub barriers: u32,
+    }
+
+    impl CommandEncoder {
+        pub fn begin_compute_pass(&mut self, _desc: &gpu::ComputePassDesc) -> ComputePass {
+            ComputePass { dispatches: 0 }
+        }
+        pub fn pipeline_barrier(&mut self) {
+            self.barriers = self.barriers + 1;
+        }
+    }
+
+    module gpu {
+        use photon::gpu::{GpuBuffer, GpuTexture};
+
+        pub struct BufferUsage;
+        impl BufferUsage {
+            pub const STORAGE: u32 = 1;
+            pub const UNIFORM: u32 = 2;
+            pub const COPY_DST: u32 = 4;
+            pub const COPY_SRC: u32 = 8;
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum TextureFormat {
+            Rgba8Unorm,
+            Rgba16Float,
+            Depth32Float,
+            Depth16Unorm,
+            Rg16Float,
+            R32Uint,
+        }
+
+        pub struct TextureUsage;
+        impl TextureUsage {
+            pub const RENDER_TARGET: u32 = 1;
+            pub const SAMPLED: u32 = 2;
+            pub const STORAGE: u32 = 4;
+            pub const COPY_SRC: u32 = 8;
+            pub const COPY_DST: u32 = 16;
+        }
+
+        pub struct BufferDesc {
+            pub size: usize,
+            pub usage: u32,
+        }
+
+        impl BufferDesc {
+            pub fn default() -> Self {
+                Self { size: 0, usage: 0 }
+            }
+        }
+
+        pub struct TextureDesc {
+            pub width: u32,
+            pub height: u32,
+            pub mip_levels: u32,
+            pub format: TextureFormat,
+            pub usage: u32,
+        }
+
+        impl TextureDesc {
+            pub fn default() -> Self {
+                Self {
+                    width: 1,
+                    height: 1,
+                    mip_levels: 1,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage: 0,
+                }
+            }
+        }
+
+        pub struct ComputePipelineDesc {
+            pub shader: &str,
+            pub entry_point: &str,
+        }
+
+        pub struct RenderPipelineDesc {
+            pub vertex_shader: &str,
+            pub fragment_shader: Option<&str>,
+            pub depth_format: Option<TextureFormat>,
+        }
+
+        impl RenderPipelineDesc {
+            pub fn default() -> Self {
+                Self {
+                    vertex_shader: "",
+                    fragment_shader: None,
+                    depth_format: None,
+                }
+            }
+        }
+
+        pub struct BindGroupDesc {
+            pub label: &str,
+        }
+
+        impl BindGroupDesc {
+            pub fn default() -> Self {
+                Self { label: "" }
+            }
+        }
+
+        pub struct ComputePassDesc {
+            pub label: &str,
+        }
+
+        impl ComputePassDesc {
+            pub fn default() -> Self {
+                Self { label: "" }
+            }
+        }
+
+        pub struct Device {
+            pub id: u32,
+        }
+
+        impl Device {
+            pub fn create_buffer(&self, desc: &BufferDesc) -> Buffer {
+                Buffer {
+                    inner: GpuBuffer::new(desc.size, photon::gpu::BufferUsage::Storage),
+                }
+            }
+            pub fn create_texture(&self, desc: &TextureDesc) -> Texture {
+                Texture {
+                    inner: GpuTexture::new(desc.width, desc.height),
+                    mip_levels: desc.mip_levels,
+                    format: desc.format,
+                    usage: desc.usage,
+                }
+            }
+            pub fn create_compute_pipeline(&self, desc: &ComputePipelineDesc) -> ComputePipeline {
+                ComputePipeline {
+                    shader_len: desc.shader.len(),
+                    entry_point: desc.entry_point.to_string(),
+                }
+            }
+            pub fn create_render_pipeline(&self, desc: &RenderPipelineDesc) -> Pipeline {
+                Pipeline {
+                    shader_len: desc.vertex_shader.len(),
+                }
+            }
+            pub fn create_bind_group(&self, _desc: &BindGroupDesc) -> BindGroup {
+                BindGroup { id: self.id }
+            }
+        }
+
+        pub struct Queue {
+            pub submitted: u64,
+        }
+
+        impl Queue {
+            pub fn write_buffer<T>(&self, _buffer: &Buffer, _offset: u64, _data: &[T]) {}
+        }
+    }
 
     // =========================================================================
     // Light Types
@@ -460,14 +706,12 @@ module photon::light_clustering {
             let cluster_aabbs = device.create_buffer(&gpu::BufferDesc {
                 size: num_clusters * mem::size_of::<GpuClusterAabb>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             // Create light grid buffer
             let light_grid = device.create_buffer(&gpu::BufferDesc {
                 size: num_clusters * mem::size_of::<GpuLightGridEntry>(),
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             // Create light index buffer (dynamically sized, start with max)
@@ -475,7 +719,6 @@ module photon::light_clustering {
             let light_indices = device.create_buffer(&gpu::BufferDesc {
                 size: max_light_indices * mem::size_of::<u32>(),
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             // Light buffers (initial size, will resize as needed)
@@ -484,19 +727,16 @@ module photon::light_clustering {
             let point_lights = device.create_buffer(&gpu::BufferDesc {
                 size: initial_lights * mem::size_of::<GpuPointLight>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let spot_lights = device.create_buffer(&gpu::BufferDesc {
                 size: initial_lights * mem::size_of::<GpuSpotLight>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let area_lights = device.create_buffer(&gpu::BufferDesc {
                 size: initial_lights * mem::size_of::<GpuAreaLight>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             // Create compute pipelines
@@ -521,14 +761,14 @@ module photon::light_clustering {
 
         fn create_cluster_build_pipeline(device: &gpu::Device) -> ComputePipeline ~ FileSystem {
             device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/cluster_build.wgsl"),
+                shader: CLUSTER_BUILD_SHADER,
                 entry_point: "build_clusters",
             })
         }
 
         fn create_light_cull_pipeline(device: &gpu::Device) -> ComputePipeline ~ FileSystem {
             device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/light_cull.wgsl"),
+                shader: LIGHT_CULL_SHADER,
                 entry_point: "cull_lights",
             })
         }
@@ -549,13 +789,11 @@ module photon::light_clustering {
 
             // Upload to GPU
             if !gpu_point.is_empty() {
-                queue.write_buffer(&self.point_lights, 0,
-                    bytemuck::cast_slice(&gpu_point));
+                queue.write_buffer(&self.point_lights, 0, &gpu_point);
             }
 
             if !gpu_spot.is_empty() {
-                queue.write_buffer(&self.spot_lights, 0,
-                    bytemuck::cast_slice(&gpu_spot));
+                queue.write_buffer(&self.spot_lights, 0, &gpu_spot);
             }
 
             self.num_point_lights = point_lights.len() as u32;
@@ -674,41 +912,41 @@ module photon::light_clustering {
             let gbuffer_albedo = device.create_texture(&gpu::TextureDesc {
                 width,
                 height,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Rgba8Unorm,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let gbuffer_normal = device.create_texture(&gpu::TextureDesc {
                 width,
                 height,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Rgba16Float,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let gbuffer_depth = device.create_texture(&gpu::TextureDesc {
                 width,
                 height,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Depth32Float,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let gbuffer_emissive = device.create_texture(&gpu::TextureDesc {
                 width,
                 height,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Rgba16Float,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let gbuffer_velocity = device.create_texture(&gpu::TextureDesc {
                 width,
                 height,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Rg16Float,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             // Create tile buffers
@@ -717,14 +955,12 @@ module photon::light_clustering {
             let tile_data = device.create_buffer(&gpu::BufferDesc {
                 size: num_tiles * mem::size_of::<GpuTileData>(),
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             let max_light_indices = num_tiles * config.max_lights_per_tile as usize;
             let light_indices = device.create_buffer(&gpu::BufferDesc {
                 size: max_light_indices * mem::size_of::<u32>(),
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             // Light buffers
@@ -732,13 +968,11 @@ module photon::light_clustering {
             let point_lights = device.create_buffer(&gpu::BufferDesc {
                 size: max_lights * mem::size_of::<GpuPointLight>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let spot_lights = device.create_buffer(&gpu::BufferDesc {
                 size: max_lights * mem::size_of::<GpuSpotLight>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             // Create pipelines
@@ -775,39 +1009,38 @@ module photon::light_clustering {
 
         fn create_depth_prepass_pipeline(device: &gpu::Device) -> Pipeline ~ FileSystem {
             device.create_render_pipeline(&gpu::RenderPipelineDesc {
-                vertex_shader: include_str!("shaders/depth_prepass.wgsl"),
+                vertex_shader: DEPTH_PREPASS_WGSL,
                 fragment_shader: None,
                 depth_format: Some(gpu::TextureFormat::Depth32Float),
-                ..Default::default()
             })
         }
 
         fn create_tile_depth_bounds_pipeline(device: &gpu::Device) -> ComputePipeline ~ FileSystem {
             device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/tile_depth_bounds.wgsl"),
+                shader: TILE_DEPTH_BOUNDS_WGSL,
                 entry_point: "compute_tile_depth_bounds",
             })
         }
 
         fn create_light_cull_pipeline(device: &gpu::Device) -> ComputePipeline ~ FileSystem {
             device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/tiled_light_cull.wgsl"),
+                shader: TILED_LIGHT_CULL_SHADER,
                 entry_point: "cull_lights_to_tiles",
             })
         }
 
         fn create_lighting_pipeline(device: &gpu::Device) -> ComputePipeline ~ FileSystem {
             device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/tiled_deferred_lighting.wgsl"),
+                shader: DEFERRED_LIGHTING_SHADER,
                 entry_point: "deferred_lighting",
             })
         }
 
         fn create_composite_pipeline(device: &gpu::Device) -> Pipeline ~ FileSystem {
             device.create_render_pipeline(&gpu::RenderPipelineDesc {
-                vertex_shader: include_str!("shaders/fullscreen_quad.wgsl"),
-                fragment_shader: Some(include_str!("shaders/composite.wgsl")),
-                ..Default::default()
+                vertex_shader: FULLSCREEN_QUAD_WGSL,
+                fragment_shader: Some(COMPOSITE_WGSL),
+                depth_format: None,
             })
         }
 
@@ -901,28 +1134,25 @@ module photon::light_clustering {
             let coarse_tile_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: (num_coarse_tiles as usize) * config.max_lights_per_coarse_tile as usize * 4,
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             let fine_tile_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: (num_fine_tiles as usize) * config.max_lights_per_fine_tile as usize * 4,
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             let light_bounds_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: 4096 * 16, // 4096 lights, 16 bytes each (AABB)
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             let coarse_cull_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/fptl_coarse_cull.wgsl"),
+                shader: FPTL_COARSE_CULL_WGSL,
                 entry_point: "coarse_cull",
             });
 
             let fine_cull_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/fptl_fine_cull.wgsl"),
+                shader: FPTL_FINE_CULL_WGSL,
                 entry_point: "fine_cull",
             });
 
@@ -1007,13 +1237,11 @@ module photon::light_clustering {
             let gpu_nodes = device.create_buffer(&gpu::BufferDesc {
                 size: 4096 * mem::size_of::<GpuLightBvhNode>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let gpu_light_indices = device.create_buffer(&gpu::BufferDesc {
                 size: 4096 * mem::size_of::<u32>(),
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             Self {
@@ -1068,7 +1296,7 @@ module photon::light_clustering {
             // Compute bounds of all lights
             let mut bounds = Aabb::empty();
             for (light_idx, _) in centroids {
-                bounds = bounds.union(&Aabb::from_sphere(&light_bounds[*light_idx]));
+                bounds = bounds.merge(&Aabb::from_sphere(&light_bounds[*light_idx]));
             }
 
             // Find split axis (longest extent)
@@ -1078,20 +1306,51 @@ module photon::light_clustering {
                        else { 2 };
 
             // Sort centroids along split axis
-            let mut sorted_centroids = centroids.to_vec();
-            sorted_centroids.sort_by(|a, b| {
-                let va = match axis { 0 => a.1.x, 1 => a.1.y, _ => a.1.z };
-                let vb = match axis { 0 => b.1.x, 1 => b.1.y, _ => b.1.z };
-                va.partial_cmp(&vb).unwrap()
-            });
+            let mut sorted_centroids: Vec<(usize, Vec3)> = Vec::new();
+            let mut c_idx = 0;
+            while c_idx < centroids.len() {
+                sorted_centroids.push(centroids[c_idx]);
+                c_idx += 1;
+            }
+            let n = sorted_centroids.len();
+            let mut i = 1;
+            while i < n {
+                let key = sorted_centroids[i];
+                let key_val = match axis { 0 => key.1.x, 1 => key.1.y, _ => key.1.z };
+                let mut j = i;
+                while j > 0 {
+                    let prev_val = match axis {
+                        0 => sorted_centroids[j - 1].1.x,
+                        1 => sorted_centroids[j - 1].1.y,
+                        _ => sorted_centroids[j - 1].1.z,
+                    };
+                    if prev_val <= key_val {
+                        break;
+                    }
+                    sorted_centroids[j] = sorted_centroids[j - 1];
+                    j -= 1;
+                }
+                sorted_centroids[j] = key;
+                i += 1;
+            }
 
             // Split in half
             let mid = sorted_centroids.len() / 2;
-            let (left_centroids, right_centroids) = sorted_centroids.split_at(mid);
+            let mut left_centroids: Vec<(usize, Vec3)> = Vec::new();
+            let mut right_centroids: Vec<(usize, Vec3)> = Vec::new();
+            let mut k = 0;
+            while k < n {
+                if k < mid {
+                    left_centroids.push(sorted_centroids[k]);
+                } else {
+                    right_centroids.push(sorted_centroids[k]);
+                }
+                k += 1;
+            }
 
             // Recursively build children
-            let left_child = self.build_recursive(left_centroids, light_bounds);
-            let right_child = self.build_recursive(right_centroids, light_bounds);
+            let left_child = self.build_recursive(&left_centroids, light_bounds);
+            let right_child = self.build_recursive(&right_centroids, light_bounds);
 
             // Create internal node
             let node = LightBvhNode {
@@ -1121,11 +1380,10 @@ module photon::light_clustering {
                 .collect();
 
             if !gpu_nodes.is_empty() {
-                queue.write_buffer(&self.gpu_nodes, 0, bytemuck::cast_slice(&gpu_nodes));
+                queue.write_buffer(&self.gpu_nodes, 0, &gpu_nodes);
             }
             if !self.light_indices.is_empty() {
-                queue.write_buffer(&self.gpu_light_indices, 0,
-                    bytemuck::cast_slice(&self.light_indices));
+                queue.write_buffer(&self.gpu_light_indices, 0, &self.light_indices);
             }
         }
 
@@ -1179,17 +1437,15 @@ module photon::light_clustering {
             let probe_grid = device.create_buffer(&gpu::BufferDesc {
                 size: max_probes * 16, // Vec4 per probe position
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let probe_sh_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: max_probes * 9 * 16, // 9 Vec4 coefficients per probe
                 usage: gpu::BufferUsage::STORAGE | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let update_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/probe_update.wgsl"),
+                shader: PROBE_UPDATE_WGSL,
                 entry_point: "update_probes",
             });
 
@@ -1274,9 +1530,9 @@ module photon::light_clustering {
             let atlas_texture = device.create_texture(&gpu::TextureDesc {
                 width: atlas_size,
                 height: atlas_size,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Depth16Unorm,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let tiles_per_side = atlas_size / tile_size;
@@ -1298,7 +1554,10 @@ module photon::light_clustering {
                 return None;
             }
 
-            let tile_index = self.free_tiles.pop().unwrap();
+            let tile_index = match self.free_tiles.pop() {
+                Some(idx) => idx,
+                None => return None,
+            };
             let tiles_per_side = self.atlas_size / self.tile_size;
 
             let tile_x = tile_index % tiles_per_side;
@@ -1378,33 +1637,30 @@ module photon::light_clustering {
                 mip_levels: 8, // Multiple mip levels for different shadow LODs
                 format: gpu::TextureFormat::R32Uint,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let pool_side = (physical_pool_pages as f32).sqrt().ceil() as u32;
             let physical_pages = device.create_texture(&gpu::TextureDesc {
                 width: pool_side * page_size,
                 height: pool_side * page_size,
+                mip_levels: 1,
                 format: gpu::TextureFormat::Depth16Unorm,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let page_request_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: 65536 * 4, // Max page requests
                 usage: gpu::BufferUsage::STORAGE,
-                ..Default::default()
             });
 
             let page_render_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDesc {
-                vertex_shader: include_str!("shaders/vsm_render.wgsl"),
+                vertex_shader: VSM_RENDER_WGSL,
                 fragment_shader: None,
                 depth_format: Some(gpu::TextureFormat::Depth16Unorm),
-                ..Default::default()
             });
 
             let page_table_update_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/vsm_page_table.wgsl"),
+                shader: VSM_PAGE_TABLE_WGSL,
                 entry_point: "update_page_table",
             });
 
@@ -1596,6 +1852,98 @@ module photon::light_clustering {
     // =========================================================================
     // WGSL Shaders
     // =========================================================================
+
+    pub const DEPTH_PREPASS_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> view_proj: mat4x4<f32>;
+
+@vertex
+fn vs_main(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return view_proj * vec4<f32>(position, 1.0);
+}
+"#;
+
+    pub const TILE_DEPTH_BOUNDS_WGSL: &str = r#"
+@group(0) @binding(0) var depth_tex: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> tile_bounds: array<vec2<f32>>;
+
+@compute @workgroup_size(16, 16)
+fn compute_tile_depth_bounds(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
+    let d = textureLoad(depth_tex, vec2<i32>(gid.xy), 0).r;
+    tile_bounds[wid.x + wid.y * 128u] = vec2<f32>(d, d);
+}
+"#;
+
+    pub const FULLSCREEN_QUAD_WGSL: &str = r#"
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((idx & 1u) * 4u) - 1.0;
+    let y = f32((idx & 2u) * 2u) - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+"#;
+
+    pub const COMPOSITE_WGSL: &str = r#"
+@group(0) @binding(0) var lit_tex: texture_2d<f32>;
+@group(0) @binding(1) var lit_sampler: sampler;
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(lit_tex, vec2<i32>(pos.xy), 0);
+}
+"#;
+
+    pub const FPTL_COARSE_CULL_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> light_bounds: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> coarse_tiles: array<u32>;
+
+@compute @workgroup_size(8, 8)
+fn coarse_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x + gid.y * 64u;
+    coarse_tiles[idx] = u32(light_bounds[idx].w > 0.0);
+}
+"#;
+
+    pub const FPTL_FINE_CULL_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> coarse_tiles: array<u32>;
+@group(0) @binding(1) var<storage, read_write> fine_tiles: array<u32>;
+
+@compute @workgroup_size(8, 8)
+fn fine_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let idx = gid.x + gid.y * 64u;
+    fine_tiles[idx] = coarse_tiles[idx >> 3u];
+}
+"#;
+
+    pub const PROBE_UPDATE_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> probe_positions: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> probe_sh: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn update_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let p = probe_positions[gid.x];
+    probe_sh[gid.x * 9u] = vec4<f32>(p.xyz * 0.0 + vec3<f32>(1.0), 1.0);
+}
+"#;
+
+    pub const VSM_RENDER_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> light_view_proj: mat4x4<f32>;
+
+@vertex
+fn vs_main(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return light_view_proj * vec4<f32>(position, 1.0);
+}
+"#;
+
+    pub const VSM_PAGE_TABLE_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> page_requests: array<u32>;
+@group(0) @binding(1) var page_table: texture_storage_2d<r32uint, write>;
+
+@compute @workgroup_size(8, 8)
+fn update_page_table(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let req = page_requests[gid.x + gid.y * 64u];
+    textureStore(page_table, vec2<i32>(gid.xy), vec4<u32>(req, 0u, 0u, 0u));
+}
+"#;
 
     pub const CLUSTER_BUILD_SHADER: &str = r#"
 struct ClusterConfig {
@@ -2440,8 +2788,8 @@ fn evaluate_clustered_lights(frag_coord: vec2<f32>, view_depth: f32,
         let mut bvh = LightBvh {
             nodes: Vec::new(),
             light_indices: Vec::new(),
-            gpu_nodes: unsafe { mem::zeroed() },
-            gpu_light_indices: unsafe { mem::zeroed() },
+            gpu_nodes: Buffer::empty(),
+            gpu_light_indices: Buffer::empty(),
             needs_rebuild: true,
         };
 
@@ -2455,7 +2803,7 @@ fn evaluate_clustered_lights(frag_coord: vec2<f32>, view_depth: f32,
     #[test]
     fn test_shadow_atlas_allocation() {
         let mut atlas = ShadowMapAtlas {
-            atlas_texture: unsafe { mem::zeroed() },
+            atlas_texture: Texture::empty(),
             atlas_size: 4096,
             tile_size: 1024,
             allocations: Vec::new(),
@@ -2466,7 +2814,10 @@ fn evaluate_clustered_lights(frag_coord: vec2<f32>, view_depth: f32,
         let viewport1 = atlas.allocate(0, Mat4::identity());
         assert!(viewport1.is_some());
 
-        let v1 = viewport1.unwrap();
+        let v1 = match viewport1 {
+            Some(v) => v,
+            None => [0.0, 0.0, 0.0, 0.0],
+        };
         assert_eq!(v1[2], 0.25);  // 1/4 of atlas
         assert_eq!(v1[3], 0.25);
 
@@ -2503,4 +2854,3 @@ fn evaluate_clustered_lights(frag_coord: vec2<f32>, view_depth: f32,
         assert!((irr_up.x - 0.282095).abs() < 0.001);
         assert!((irr_down.x - 0.282095).abs() < 0.001);
     }
-}

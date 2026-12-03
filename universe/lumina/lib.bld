@@ -23,7 +23,85 @@
 module build_visual_systems
 
 use std::math::{sqrt, sin, cos, tan, exp, log, pow, abs, min, max, clamp, PI}
-use titan_color::{RGB, Vec3, Mat4}
+use spectrum::RGB
+
+/// 3D vector for visual effects math
+#[derive(Debug, Clone, Copy)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub fn new(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+    pub fn zero() -> Vec3 { Vec3::new(0.0, 0.0, 0.0) }
+    pub fn one() -> Vec3 { Vec3::new(1.0, 1.0, 1.0) }
+
+    pub fn dot(&self, other: &Vec3) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    pub fn cross(&self, other: &Vec3) -> Vec3 {
+        Vec3::new(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x,
+        )
+    }
+
+    pub fn length(&self) -> f32 {
+        sqrt(self.dot(self))
+    }
+
+    pub fn normalize(&self) -> Vec3 {
+        let len = self.length();
+        if len > 0.0 {
+            Vec3::new(self.x / len, self.y / len, self.z / len)
+        } else {
+            *self
+        }
+    }
+
+    pub fn add(&self, other: &Vec3) -> Vec3 {
+        Vec3::new(self.x + other.x, self.y + other.y, self.z + other.z)
+    }
+
+    pub fn sub(&self, other: &Vec3) -> Vec3 {
+        Vec3::new(self.x - other.x, self.y - other.y, self.z - other.z)
+    }
+
+    pub fn scale(&self, s: f32) -> Vec3 {
+        Vec3::new(self.x * s, self.y * s, self.z * s)
+    }
+
+    pub fn neg(&self) -> Vec3 {
+        Vec3::new(-self.x, -self.y, -self.z)
+    }
+}
+
+/// 4x4 Matrix for camera and projection transforms
+#[derive(Debug, Clone, Copy)]
+pub struct Mat4 {
+    pub m: [[f32; 4]; 4],
+}
+
+impl Mat4 {
+    pub fn new(m: [[f32; 4]; 4]) -> Mat4 {
+        Mat4 { m }
+    }
+
+    pub fn identity() -> Mat4 {
+        Mat4 {
+            m: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // COMMON TYPES
@@ -161,6 +239,33 @@ pub struct PostProcessContext {
     pub fov: f32,
     pub view_matrix: Mat4,
     pub projection_matrix: Mat4,
+}
+
+impl PostProcessContext {
+    /// Deterministic per-frame pseudo-random jitter value in [0, 1)
+    pub fn frame_random(&self) -> f32 {
+        let seed = self.frame_count * 747796405u32 + 2891336453u32;
+        ((seed >> 16) & 0xFFFF) as f32 / 65536.0
+    }
+}
+
+/// Render context for screen-space raymarching and volumetric effects
+pub struct RenderContext {
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub time: f32,
+    pub frame_count: u32,
+    pub camera_position: Vec3,
+    pub view_matrix: Mat4,
+    pub projection_matrix: Mat4,
+}
+
+impl RenderContext {
+    /// Deterministic per-frame pseudo-random jitter value in [0, 1)
+    pub fn frame_random(&self) -> f32 {
+        let seed = self.frame_count * 747796405u32 + 2891336453u32;
+        ((seed >> 16) & 0xFFFF) as f32 / 65536.0
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -958,6 +1063,8 @@ pub struct PostProcessPipeline {
     pub film_grain: FilmGrain,
     pub vignette: Vignette,
     pub sharpening: CAS,
+    pub taa: TAA,
+    pub tonemapper: Tonemapper,
 }
 
 impl PostProcessPipeline {
@@ -972,6 +1079,8 @@ impl PostProcessPipeline {
             film_grain: FilmGrain::new(),
             vignette: Vignette::new(),
             sharpening: CAS::new(),
+            taa: TAA::new(),
+            tonemapper: Tonemapper::new(),
         }
     }
     
@@ -8257,7 +8366,7 @@ pub mod ssr {
 
         fn write_depth(&self, tex: &mut Texture2D, x: u32, y: u32, val: f32) {
             let idx = ((y * tex.width + x) * 4) as usize;
-            let bits = f32::to_bits(val);
+            let bits = val.to_bits();
             tex.data[idx] = (bits & 0xFF) as u8;
             tex.data[idx + 1] = ((bits >> 8) & 0xFF) as u8;
             tex.data[idx + 2] = ((bits >> 16) & 0xFF) as u8;
@@ -9140,14 +9249,14 @@ pub mod lut {
                 if line.starts_with("LUT_3D_SIZE") {
                     let parts: Vec<&str> = line.split_whitespace().collect();
                     if parts.len() >= 2 {
-                        size = parts[1].parse().map_err(|_| "Invalid size")?;
+                        size = parts[1].parse::<u32>().map_err(|_| "Invalid size")?;
                     }
                 } else if !line.starts_with("TITLE") && !line.starts_with("DOMAIN") {
                     let parts: Vec<&str> = line.split_whitespace().collect();
                     if parts.len() >= 3 {
-                        let r: f32 = parts[0].parse().map_err(|_| "Invalid R")?;
-                        let g: f32 = parts[1].parse().map_err(|_| "Invalid G")?;
-                        let b: f32 = parts[2].parse().map_err(|_| "Invalid B")?;
+                        let r: f32 = parts[0].parse::<f32>().map_err(|_| "Invalid R")?;
+                        let g: f32 = parts[1].parse::<f32>().map_err(|_| "Invalid G")?;
+                        let b: f32 = parts[2].parse::<f32>().map_err(|_| "Invalid B")?;
                         lut_data.push(RGB::new(r, g, b));
                     }
                 }
@@ -9201,34 +9310,39 @@ pub mod lut {
 
         /// Create contrast adjustment LUT
         pub fn contrast(size: u32, amount: f32) -> LutLUT3D {
-            let mut lut = LutLUT3D::identity(size);
-            for color in &mut lut.data {
+            let mut lut = lut::LutLUT3D::identity(size);
+            for i in 0..lut.data.len() {
+                let mut color = lut.data[i];
                 color.r = ((color.r - 0.5) * amount + 0.5).clamp(0.0, 1.0);
                 color.g = ((color.g - 0.5) * amount + 0.5).clamp(0.0, 1.0);
                 color.b = ((color.b - 0.5) * amount + 0.5).clamp(0.0, 1.0);
+                lut.data[i] = color;
             }
             lut
         }
 
         /// Create saturation adjustment LUT
         pub fn saturation(size: u32, amount: f32) -> LutLUT3D {
-            let mut lut = LutLUT3D::identity(size);
-            for color in &mut lut.data {
+            let mut lut = lut::LutLUT3D::identity(size);
+            for i in 0..lut.data.len() {
+                let mut color = lut.data[i];
                 let luma = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
                 color.r = luma + (color.r - luma) * amount;
                 color.g = luma + (color.g - luma) * amount;
                 color.b = luma + (color.b - luma) * amount;
+                lut.data[i] = color;
             }
             lut
         }
 
         /// Create temperature adjustment LUT (kelvin shift)
         pub fn temperature(size: u32, kelvin_shift: f32) -> LutLUT3D {
-            let mut lut = LutLUT3D::identity(size);
+            let mut lut = lut::LutLUT3D::identity(size);
             let warm = kelvin_shift > 0.0;
             let amount = kelvin_shift.abs() / 100.0;
 
-            for color in &mut lut.data {
+            for i in 0..lut.data.len() {
+                let mut color = lut.data[i];
                 if warm {
                     color.r = (color.r + amount * 0.3).clamp(0.0, 1.0);
                     color.b = (color.b - amount * 0.3).clamp(0.0, 1.0);
@@ -9236,14 +9350,16 @@ pub mod lut {
                     color.r = (color.r - amount * 0.3).clamp(0.0, 1.0);
                     color.b = (color.b + amount * 0.3).clamp(0.0, 1.0);
                 }
+                lut.data[i] = color;
             }
             lut
         }
 
         /// Create lift/gamma/gain LUT
         pub fn lift_gamma_gain(size: u32, lift: RGB, gamma: RGB, gain: RGB) -> LutLUT3D {
-            let mut lut = LutLUT3D::identity(size);
-            for color in &mut lut.data {
+            let mut lut = lut::LutLUT3D::identity(size);
+            for i in 0..lut.data.len() {
+                let mut color = lut.data[i];
                 // Apply lift (shadows)
                 color.r = color.r * (1.0 - lift.r) + lift.r;
                 color.g = color.g * (1.0 - lift.g) + lift.g;
@@ -9262,14 +9378,16 @@ pub mod lut {
                 color.r = color.r.clamp(0.0, 1.0);
                 color.g = color.g.clamp(0.0, 1.0);
                 color.b = color.b.clamp(0.0, 1.0);
+                lut.data[i] = color;
             }
             lut
         }
 
         /// Create S-curve contrast LUT
         pub fn s_curve(size: u32, amount: f32) -> LutLUT3D {
-            let mut lut = LutLUT3D::identity(size);
-            for color in &mut lut.data {
+            let mut lut = lut::LutLUT3D::identity(size);
+            for i in 0..lut.data.len() {
+                let mut color = lut.data[i];
                 let apply_s = |x: f32| -> f32 {
                     let t = x * 2.0 - 1.0;
                     let s = t * amount;
@@ -9278,14 +9396,16 @@ pub mod lut {
                 color.r = apply_s(color.r).clamp(0.0, 1.0);
                 color.g = apply_s(color.g).clamp(0.0, 1.0);
                 color.b = apply_s(color.b).clamp(0.0, 1.0);
+                lut.data[i] = color;
             }
             lut
         }
 
         /// Create bleach bypass / desaturation LUT
         pub fn bleach_bypass(size: u32, amount: f32) -> LutLUT3D {
-            let mut lut = LutLUT3D::identity(size);
-            for color in &mut lut.data {
+            let mut lut = lut::LutLUT3D::identity(size);
+            for i in 0..lut.data.len() {
+                let mut color = lut.data[i];
                 let luma = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
                 // Blend with luminance (desaturate)
                 let desat_r = color.r + (luma - color.r) * amount * 0.5;
@@ -9295,6 +9415,7 @@ pub mod lut {
                 color.r = ((desat_r - 0.5) * (1.0 + amount * 0.5) + 0.5).clamp(0.0, 1.0);
                 color.g = ((desat_g - 0.5) * (1.0 + amount * 0.5) + 0.5).clamp(0.0, 1.0);
                 color.b = ((desat_b - 0.5) * (1.0 + amount * 0.5) + 0.5).clamp(0.0, 1.0);
+                lut.data[i] = color;
             }
             lut
         }

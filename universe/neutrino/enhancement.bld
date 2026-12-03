@@ -5,7 +5,7 @@
 // detail enhancement, color correction, and frame generation.
 // ============================================================================
 
-use lib::{Tensor, Shape, DataType, Layer, Conv2d, Linear, BatchNorm2d, LayerNorm};
+use lib::{Tensor, Shape, DataType, Device, Layer, Conv2d, Linear, BatchNorm2d, LayerNorm};
 use lib::{ReLU, LeakyReLU, GELU, SiLU, Sigmoid, Tanh, PReLU};
 use lib::{PixelShuffle, Upsample, Sequential, ResidualBlock};
 use lib::{MSELoss, L1Loss, PerceptualLoss, SSIMLoss};
@@ -91,17 +91,17 @@ pub struct InverseToneMapping {
 
 impl InverseToneMapping {
     pub fn new(num_features: usize, num_blocks: usize) -> Self {
-        let feature_extract = Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let feature_extract = Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         let mut res_blocks = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
-            res_blocks.push(ResidualBlock::new(num_features, num_features));
+            res_blocks.push(ResidualBlock::new(num_features, num_features, 1, Device::Cpu));
         }
 
-        let highlight_head = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
-        let base_head = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
-        let fusion = Conv2d::new(num_features * 2, num_features, (1, 1), (1, 1), (0, 0), (1, 1), 1, true);
-        let output = Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let highlight_head = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
+        let base_head = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
+        let fusion = Conv2d::new(num_features * 2, num_features, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu);
+        let output = Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             feature_extract,
@@ -148,8 +148,9 @@ impl InverseToneMapping {
         // Simple expansion: apply inverse gamma and scale
         let shape = sdr.shape();
         let mut expanded = Tensor::zeros(
-            &[shape.dim(0), shape.dim(1), shape.dim(2), shape.dim(3)],
+            Shape::d4(shape.dim(0), shape.dim(1), shape.dim(2), shape.dim(3)),
             sdr.dtype(),
+            Device::Cpu,
         );
 
         for b in 0..shape.dim(0) {
@@ -196,10 +197,10 @@ struct AttentionFusion {
 impl AttentionFusion {
     pub fn new(channels: usize) -> Self {
         Self {
-            query_conv: Conv2d::new(channels, channels / 8, (1, 1), (1, 1), (0, 0), (1, 1), 1, true),
-            key_conv: Conv2d::new(channels, channels / 8, (1, 1), (1, 1), (0, 0), (1, 1), 1, true),
-            value_conv: Conv2d::new(channels, channels, (1, 1), (1, 1), (0, 0), (1, 1), 1, true),
-            output_conv: Conv2d::new(channels, channels, (1, 1), (1, 1), (0, 0), (1, 1), 1, true),
+            query_conv: Conv2d::new(channels, channels / 8, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu),
+            key_conv: Conv2d::new(channels, channels / 8, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu),
+            value_conv: Conv2d::new(channels, channels, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu),
+            output_conv: Conv2d::new(channels, channels, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -237,10 +238,10 @@ struct HDRDecoder {
 impl HDRDecoder {
     pub fn new(in_channels: usize) -> Self {
         Self {
-            conv1: Conv2d::new(in_channels, 128, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(128, 64, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv3: Conv2d::new(64, 32, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(32, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(in_channels, 128, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(128, 64, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv3: Conv2d::new(64, 32, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(32, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -262,7 +263,7 @@ impl MultiExposureFusion {
     pub fn new(num_exposures: usize, num_features: usize) -> Self {
         let mut encoders = Vec::with_capacity(num_exposures);
         for _ in 0..num_exposures {
-            encoders.push(Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true));
+            encoders.push(Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu));
         }
 
         Self {
@@ -323,14 +324,14 @@ struct ScaleEncoder {
 impl ScaleEncoder {
     pub fn new(in_channels: usize, out_channels: usize, downsample: bool) -> Self {
         let ds = if downsample {
-            Some(Conv2d::new(out_channels, out_channels, (3, 3), (2, 2), (1, 1), (1, 1), 1, true))
+            Some(Conv2d::new(out_channels, out_channels, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu))
         } else {
             None
         };
 
         Self {
-            conv1: Conv2d::new(in_channels, out_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(out_channels, out_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(in_channels, out_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(out_channels, out_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
             downsample: ds,
         }
     }
@@ -382,7 +383,7 @@ impl ConvTranspose2d {
         let width = shape.dim(3) * self.stride.1;
 
         // Simple nearest neighbor upsample for placeholder
-        let mut output = Tensor::zeros(&[batch, self.out_channels, height, width], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, self.out_channels, height, width), input.dtype(), Device::Cpu);
 
         for b in 0..batch {
             for c in 0..self.out_channels.min(channels) {
@@ -408,7 +409,7 @@ impl CrossScaleFusion {
 
         for _ in 0..(num_scales - 1) {
             up_convs.push(ConvTranspose2d::new(num_features, num_features, (4, 4), (2, 2)));
-            fusion_convs.push(Conv2d::new(num_features * 2, num_features, (1, 1), (1, 1), (0, 0), (1, 1), 1, true));
+            fusion_convs.push(Conv2d::new(num_features * 2, num_features, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu));
         }
 
         Self { up_convs, fusion_convs }
@@ -446,9 +447,9 @@ impl DetailEnhancer {
             num_features,
             scale_encoders,
             fusion: CrossScaleFusion::new(num_scales, num_features),
-            detail_head: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            structure_head: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            detail_head: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            structure_head: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -533,7 +534,7 @@ impl LaplacianPyramid {
         let height = shape.dim(2) / 2;
         let width = shape.dim(3) / 2;
 
-        let mut output = Tensor::zeros(&[batch, channels, height, width], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, channels, height, width), input.dtype(), Device::Cpu);
 
         for b in 0..batch {
             for c in 0..channels {
@@ -558,7 +559,7 @@ impl LaplacianPyramid {
         let batch = shape.dim(0);
         let channels = shape.dim(1);
 
-        let mut output = Tensor::zeros(&[batch, channels, target_h, target_w], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, channels, target_h, target_w), input.dtype(), Device::Cpu);
 
         let scale_y = target_h as f32 / shape.dim(2) as f32;
         let scale_x = target_w as f32 / shape.dim(3) as f32;
@@ -608,10 +609,10 @@ struct IlluminationNet {
 impl IlluminationNet {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv3: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 1, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv3: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 1, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -636,14 +637,14 @@ impl ReflectanceNet {
     pub fn new(num_features: usize) -> Self {
         Self {
             encoder: vec![
-                Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features * 2, num_features * 4, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
+                Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features * 2, num_features * 4, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
             ],
             decoder: vec![
-                Conv2d::new(num_features * 4, num_features * 2, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features * 2, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+                Conv2d::new(num_features * 4, num_features * 2, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features * 2, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
             ],
         }
     }
@@ -685,7 +686,7 @@ fn upsample_nearest(input: &Tensor, target_h: usize, target_w: usize) -> Tensor 
     let src_h = shape.dim(2);
     let src_w = shape.dim(3);
 
-    let mut output = Tensor::zeros(&[batch, channels, target_h, target_w], input.dtype());
+    let mut output = Tensor::zeros(Shape::d4(batch, channels, target_h, target_w), input.dtype(), Device::Cpu);
 
     for b in 0..batch {
         for c in 0..channels {
@@ -713,10 +714,10 @@ struct NoiseNet {
 impl NoiseNet {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv3: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv3: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -740,9 +741,9 @@ struct FusionNet {
 impl FusionNet {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(7, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true), // input + illum + reflect
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(7, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu), // input + illum + reflect
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -795,8 +796,9 @@ impl LowLightEnhancer {
         let gamma = 0.4f32;
         let shape = illum.shape();
         let mut adjusted = Tensor::zeros(
-            &[shape.dim(0), 3, shape.dim(2), shape.dim(3)],
+            Shape::d4(shape.dim(0), 3, shape.dim(2), shape.dim(3)),
             illum.dtype(),
+            Device::Cpu,
         );
 
         for b in 0..shape.dim(0) {
@@ -864,7 +866,7 @@ impl GlobalAvgPool {
         let height = shape.dim(2);
         let width = shape.dim(3);
 
-        let mut output = Tensor::zeros(&[batch, channels], input.dtype());
+        let mut output = Tensor::zeros(Shape::d2(batch, channels), input.dtype(), Device::Cpu);
 
         for b in 0..batch {
             for c in 0..channels {
@@ -885,11 +887,11 @@ impl GlobalAvgPool {
 impl ColorEncoder {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(3, num_features, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
-            conv3: Conv2d::new(num_features * 2, num_features * 4, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(3, num_features, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv3: Conv2d::new(num_features * 2, num_features * 4, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
             global_pool: GlobalAvgPool,
-            fc: Linear::new(num_features * 4, 256, true),
+            fc: Linear::new(num_features * 4, 256, true, Device::Cpu),
         }
     }
 
@@ -915,10 +917,10 @@ struct ColorTransformHead {
 impl ColorTransformHead {
     pub fn new() -> Self {
         Self {
-            fc1: Linear::new(256, 128, true),
-            fc2: Linear::new(128, 64, true),
+            fc1: Linear::new(256, 128, true, Device::Cpu),
+            fc2: Linear::new(128, 64, true, Device::Cpu),
             // Output: 3x4 color matrix (12 params)
-            fc3: Linear::new(64, 12, true),
+            fc3: Linear::new(64, 12, true, Device::Cpu),
         }
     }
 
@@ -940,9 +942,9 @@ struct LocalAdjustment {
 impl LocalAdjustment {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(3, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -987,7 +989,7 @@ impl ColorCorrector {
         let height = shape.dim(2);
         let width = shape.dim(3);
 
-        let mut output = Tensor::zeros(&[batch, 3, height, width], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, 3, height, width), input.dtype(), Device::Cpu);
 
         for b in 0..batch {
             // Extract 3x4 matrix for this batch
@@ -1045,15 +1047,15 @@ impl FlowNet {
     pub fn new(num_features: usize) -> Self {
         Self {
             encoder: vec![
-                Conv2d::new(6, num_features, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features * 2, num_features * 4, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
+                Conv2d::new(6, num_features, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features * 2, num_features * 4, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
             ],
             decoder: vec![
-                Conv2d::new(num_features * 4, num_features * 2, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-                Conv2d::new(num_features * 2, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+                Conv2d::new(num_features * 4, num_features * 2, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+                Conv2d::new(num_features * 2, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
             ],
-            flow_head: Conv2d::new(num_features, 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true), // 2 flows
+            flow_head: Conv2d::new(num_features, 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu), // 2 flows
         }
     }
 
@@ -1102,7 +1104,7 @@ impl Warper {
         let height = shape.dim(2);
         let width = shape.dim(3);
 
-        let mut warped = Tensor::zeros(&[batch, channels, height, width], image.dtype());
+        let mut warped = Tensor::zeros(Shape::d4(batch, channels, height, width), image.dtype(), Device::Cpu);
 
         for b in 0..batch {
             for c in 0..channels {
@@ -1161,10 +1163,10 @@ struct SynthesisNet {
 impl SynthesisNet {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(9, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv3: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(9, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv3: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -1190,9 +1192,9 @@ struct OcclusionNet {
 impl OcclusionNet {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(6, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            output: Conv2d::new(num_features, 1, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(6, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            output: Conv2d::new(num_features, 1, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         }
     }
 
@@ -1276,8 +1278,9 @@ fn scale_flow(flow: &Tensor, scale: f32) -> Tensor {
 fn blend_with_occlusion(img0: &Tensor, img1: &Tensor, occlusion: &Tensor) -> Tensor {
     let shape = img0.shape();
     let mut blended = Tensor::zeros(
-        &[shape.dim(0), shape.dim(1), shape.dim(2), shape.dim(3)],
+        Shape::d4(shape.dim(0), shape.dim(1), shape.dim(2), shape.dim(3)),
         img0.dtype(),
+        Device::Cpu,
     );
 
     for b in 0..shape.dim(0) {
@@ -1318,10 +1321,10 @@ struct QFEstimator {
 impl QFEstimator {
     pub fn new(num_features: usize) -> Self {
         Self {
-            conv1: Conv2d::new(3, num_features, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(3, num_features, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features * 2, (3, 3), (2, 2), (1, 1), (1, 1), 1, true, Device::Cpu),
             pool: GlobalAvgPool,
-            fc: Linear::new(num_features * 2, 1, true),
+            fc: Linear::new(num_features * 2, 1, true, Device::Cpu),
         }
     }
 
@@ -1346,20 +1349,20 @@ struct RemovalNet {
 impl RemovalNet {
     pub fn new(num_features: usize, num_blocks: usize) -> Self {
         let encoder = vec![
-            Conv2d::new(4, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true), // +1 for QF
-            Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            Conv2d::new(4, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu), // +1 for QF
+            Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         ];
 
         let mut blocks = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
-            blocks.push(ResidualBlock::new(num_features, num_features));
+            blocks.push(ResidualBlock::new(num_features, num_features, 1, Device::Cpu));
         }
 
         let decoder = vec![
-            Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
         ];
 
-        let output = Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let output = Conv2d::new(num_features, 3, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self { encoder, blocks, decoder, output }
     }
@@ -1400,7 +1403,7 @@ fn expand_to_spatial(tensor: &Tensor, height: usize, width: usize) -> Tensor {
     let shape = tensor.shape();
     let batch = shape.dim(0);
 
-    let mut expanded = Tensor::zeros(&[batch, 1, height, width], tensor.dtype());
+    let mut expanded = Tensor::zeros(Shape::d4(batch, 1, height, width), tensor.dtype(), Device::Cpu);
 
     for b in 0..batch {
         let val = tensor.get_f32(&[b, 0]);
@@ -1434,7 +1437,7 @@ impl ArtifactRemover {
         let shape = input.shape();
         let batch = shape.dim(0);
 
-        let mut qf_tensor = Tensor::zeros(&[batch, 1], input.dtype());
+        let mut qf_tensor = Tensor::zeros(Shape::d2(batch, 1), input.dtype(), Device::Cpu);
         for b in 0..batch {
             qf_tensor.set_f32(&[b, 0], qf);
         }
@@ -1623,8 +1626,9 @@ impl NeuralEnhancer {
 fn blend_tensors(a: &Tensor, b: &Tensor, factor: f32) -> Tensor {
     let shape = a.shape();
     let mut result = Tensor::zeros(
-        &[shape.dim(0), shape.dim(1), shape.dim(2), shape.dim(3)],
+        Shape::d4(shape.dim(0), shape.dim(1), shape.dim(2), shape.dim(3)),
         a.dtype(),
+        Device::Cpu,
     );
 
     for batch in 0..shape.dim(0) {

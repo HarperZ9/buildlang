@@ -8,9 +8,111 @@ module photon::lod_streaming;
 
 use photon::gpu::{GpuBuffer, GpuTexture};
 use core::math::{Vec3, Vec4, Mat4, AABB, Sphere, Frustum};
-use core::io::{FileStream, CompressedReader};
-use photon::mesh::{Mesh, MeshLod, SubMesh, VertexBuffer, IndexBuffer};
-use photon::texture::{Texture, TextureFormat, MipLevel};
+
+pub struct TextureFormat;
+impl TextureFormat {
+    pub const RGBA8_SRGB: u32 = 1;
+    pub const RG16_SNORM: u32 = 2;
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const RENDER_TARGET: u32 = 1;
+    pub const SHADER_READ: u32 = 2;
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const COPY_SRC: u32 = 1;
+    pub const MAP_WRITE: u32 = 2;
+}
+
+pub struct TextureDescriptor {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub usage: u32,
+}
+
+pub struct BufferDescriptor {
+    pub size: u64,
+    pub usage: u32,
+}
+
+pub struct RenderPipeline {
+    pub id: u32,
+}
+
+impl RenderPipeline {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+}
+
+pub struct GpuDevice {
+    pub id: u32,
+}
+
+impl GpuDevice {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+
+    pub fn create_texture(&self, desc: &TextureDescriptor) -> GpuTexture {
+        GpuTexture::new(desc.width, desc.height)
+    }
+
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> GpuBuffer {
+        GpuBuffer::new(desc.size as usize, photon::gpu::BufferUsage::Storage)
+    }
+}
+
+pub struct CommandBuffer {
+    pub id: u32,
+}
+
+pub struct BinaryHeap<T> {
+    items: Vec<T>,
+}
+
+impl<T> BinaryHeap<T> {
+    pub fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    pub fn push(&mut self, item: T) {
+        self.items.push(item);
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        self.items.pop()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl AABB {
+    fn union(&self, other: &AABB) -> AABB {
+        AABB {
+            min: Vec3::new(
+                self.min.x.min(other.min.x),
+                self.min.y.min(other.min.y),
+                self.min.z.min(other.min.z),
+            ),
+            max: Vec3::new(
+                self.max.x.max(other.max.x),
+                self.max.y.max(other.max.y),
+                self.max.z.max(other.max.z),
+            ),
+        }
+    }
+}
 
 // ============================================================================
 // LOD CORE TYPES
@@ -320,8 +422,13 @@ impl HlodTree {
         self.max_depth = self.max_depth.max(depth);
 
         // Calculate bounds
-        let bounds = objects.iter()
-            .fold(AABB::EMPTY, |acc, obj| acc.union(&obj.bounds));
+        let mut bounds = AABB::new(
+            Vec3::new(1.0e30, 1.0e30, 1.0e30),
+            Vec3::new(-1.0e30, -1.0e30, -1.0e30),
+        );
+        for obj in objects {
+            bounds = bounds.union(&obj.bounds);
+        }
 
         let node_idx = self.nodes.len() as u32;
 
@@ -444,7 +551,9 @@ impl HlodTree {
 
         if node.children.is_empty() {
             // Leaf node - render objects
-            result.visible_objects.extend(node.objects.iter().cloned());
+            for obj_handle in &node.objects {
+                result.visible_objects.push(*obj_handle);
+            }
         } else if normalized_size < node.merge_screen_size && node.merged_mesh.is_some() {
             // Use merged mesh
             result.merged_meshes.push(node.merged_mesh.clone().unwrap());
@@ -541,8 +650,6 @@ struct ImpostorAtlas {
     capture_pipeline: RenderPipeline,
 }
 
-use photon::gpu::RenderPipeline;
-
 impl ImpostorAtlas {
     fn new(device: &GpuDevice, atlas_size: u32, entry_size: u32) -> Self {
         let entries_per_side = atlas_size / entry_size;
@@ -552,7 +659,6 @@ impl ImpostorAtlas {
             height: atlas_size,
             format: TextureFormat::RGBA8_SRGB,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-            ..Default::default()
         });
 
         let normal_atlas = device.create_texture(&TextureDescriptor {
@@ -560,7 +666,6 @@ impl ImpostorAtlas {
             height: atlas_size,
             format: TextureFormat::RG16_SNORM,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-            ..Default::default()
         });
 
         let mut free_slots = Vec::new();
@@ -737,7 +842,6 @@ struct Object {
     bounding_sphere: Sphere,
 }
 
-use photon::gpu::CommandBuffer;
 
 /// Impostor rendering shader
 fn generate_impostor_shader() -> String {
@@ -939,7 +1043,7 @@ struct StreamingManager {
     stats: StreamingStats,
 }
 
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 impl PartialEq for StreamRequest {
     fn eq(&self, other: &Self) -> bool {
@@ -951,14 +1055,26 @@ impl Eq for StreamRequest {}
 
 impl PartialOrd for StreamRequest {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
+        if other.priority.0 < self.priority.0 {
+            Some(std::cmp::Ordering::Less)
+        } else if other.priority.0 > self.priority.0 {
+            Some(std::cmp::Ordering::Greater)
+        } else {
+            Some(std::cmp::Ordering::Equal)
+        }
     }
 }
 
 impl Ord for StreamRequest {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // Lower priority value = higher priority
-        other.priority.cmp(&self.priority)
+        if other.priority.0 < self.priority.0 {
+            std::cmp::Ordering::Less
+        } else if other.priority.0 > self.priority.0 {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
     }
 }
 
@@ -999,6 +1115,18 @@ struct StreamingStats {
     average_latency_ms: f32,
 }
 
+impl StreamingStats {
+    fn default() -> Self {
+        Self {
+            bytes_streamed: 0,
+            assets_loaded: 0,
+            assets_evicted: 0,
+            cache_hit_rate: 0.0,
+            average_latency_ms: 0.0,
+        }
+    }
+}
+
 impl StreamingManager {
     fn new(device: &GpuDevice, budget: StreamingBudget) -> Self {
         let staging_size = 64 * 1024 * 1024; // 64 MB staging
@@ -1006,7 +1134,6 @@ impl StreamingManager {
         let staging_buffer = device.create_buffer(&BufferDescriptor {
             size: staging_size,
             usage: BufferUsage::COPY_SRC | BufferUsage::MAP_WRITE,
-            ..Default::default()
         });
 
         Self {
@@ -1066,19 +1193,22 @@ impl StreamingManager {
     }
 
     fn poll_io_completions(&mut self, cmd: &mut CommandBuffer) {
-        let mut completed = Vec::new();
+        let mut remaining = Vec::new();
+        let mut completed_ios = Vec::new();
 
-        for (i, io) in self.active_io.iter().enumerate() {
+        while let Some(io) = self.active_io.pop() {
             // Check if IO is complete
             // In practice, this would poll async file operations
             if io.bytes_read >= io.total_bytes {
-                completed.push(i);
+                completed_ios.push(io);
+            } else {
+                remaining.push(io);
             }
         }
 
-        // Process completions in reverse to maintain indices
-        for i in completed.into_iter().rev() {
-            let io = self.active_io.remove(i);
+        self.active_io = remaining;
+
+        for io in completed_ios {
             self.finalize_load(cmd, io);
         }
     }
@@ -1128,10 +1258,12 @@ impl StreamingManager {
 
     fn find_lru_asset(&self, current_frame: u32) -> Option<AssetId> {
         // In practice, track last-used frame per asset
-        self.residency.iter()
-            .filter(|(_, state)| matches!(state, ResidencyState::FullyResident))
-            .map(|(id, _)| *id)
-            .next()
+        for (id, state) in &self.residency {
+            if matches!(state, ResidencyState::FullyResident) {
+                return Some(*id);
+            }
+        }
+        None
     }
 
     fn evict_asset(&mut self, asset_id: AssetId) {
@@ -1163,7 +1295,7 @@ impl StreamingManager {
 /// Predictive prefetch system
 struct PredictivePrefetcher {
     /// Movement history for prediction
-    movement_history: VecDeque<MovementSample>,
+    movement_history: Vec<MovementSample>,
     /// Predicted future positions
     predicted_positions: Vec<Vec3>,
     /// Prediction horizon in seconds
@@ -1173,8 +1305,6 @@ struct PredictivePrefetcher {
     /// Spatial hash for nearby assets
     spatial_hash: SpatialHash,
 }
-
-use std::collections::VecDeque;
 
 struct MovementSample {
     position: Vec3,
@@ -1205,7 +1335,13 @@ impl SpatialHash {
 
     fn insert(&mut self, pos: Vec3, asset_id: AssetId) {
         let coords = self.cell_coords(pos);
-        self.cells.entry(coords).or_default().push(asset_id);
+        if let Some(list) = self.cells.get_mut(&coords) {
+            list.push(asset_id);
+        } else {
+            let mut list = Vec::new();
+            list.push(asset_id);
+            self.cells.insert(coords, list);
+        }
     }
 
     fn query_radius(&self, pos: Vec3, radius: f32) -> Vec<AssetId> {
@@ -1218,7 +1354,9 @@ impl SpatialHash {
                 for dz in -cells_radius..=cells_radius {
                     let coords = (center.0 + dx, center.1 + dy, center.2 + dz);
                     if let Some(assets) = self.cells.get(&coords) {
-                        results.extend(assets.iter().cloned());
+                        for a in assets {
+                            results.push(*a);
+                        }
                     }
                 }
             }
@@ -1231,7 +1369,7 @@ impl SpatialHash {
 impl PredictivePrefetcher {
     fn new(prediction_horizon: f32) -> Self {
         Self {
-            movement_history: VecDeque::with_capacity(60),
+            movement_history: Vec::with_capacity(60),
             predicted_positions: Vec::new(),
             prediction_horizon,
             min_confidence: 0.7,
@@ -1241,7 +1379,7 @@ impl PredictivePrefetcher {
 
     /// Record player position for prediction
     fn record_position(&mut self, position: Vec3, velocity: Vec3, timestamp: f32) {
-        self.movement_history.push_back(MovementSample {
+        self.movement_history.push(MovementSample {
             position,
             velocity,
             timestamp,
@@ -1249,7 +1387,12 @@ impl PredictivePrefetcher {
 
         // Keep last 60 samples (~1 second at 60fps)
         while self.movement_history.len() > 60 {
-            self.movement_history.pop_front();
+            let mut i: usize = 0;
+            while i + 1 < self.movement_history.len() {
+                self.movement_history[i] = self.movement_history[i + 1];
+                i += 1;
+            }
+            self.movement_history.pop();
         }
     }
 
@@ -1260,7 +1403,8 @@ impl PredictivePrefetcher {
             return;
         }
 
-        let latest = self.movement_history.back().unwrap();
+        let latest = &self.movement_history[self.movement_history.len() - 1];
+        let latest_pos = latest.position;
         let avg_velocity = self.calculate_average_velocity();
 
         // Predict positions at intervals
@@ -1268,7 +1412,7 @@ impl PredictivePrefetcher {
         let intervals = 5;
         for i in 1..=intervals {
             let t = (i as f32 / intervals as f32) * self.prediction_horizon;
-            let predicted_pos = latest.position + avg_velocity * t;
+            let predicted_pos = latest_pos + avg_velocity * t;
             self.predicted_positions.push(predicted_pos);
         }
 
@@ -1281,7 +1425,7 @@ impl PredictivePrefetcher {
                     asset_id,
                     StreamPriority::PREFETCH,
                     0,
-                    (*predicted_pos - latest.position).length(),
+                    (*predicted_pos - latest_pos).length(),
                     frame
                 );
             }
@@ -1293,9 +1437,10 @@ impl PredictivePrefetcher {
             return Vec3::ZERO;
         }
 
-        let sum: Vec3 = self.movement_history.iter()
-            .map(|s| s.velocity)
-            .fold(Vec3::ZERO, |a, b| a + b);
+        let mut sum = Vec3::ZERO;
+        for s in &self.movement_history {
+            sum = sum + s.velocity;
+        }
 
         sum / self.movement_history.len() as f32
     }

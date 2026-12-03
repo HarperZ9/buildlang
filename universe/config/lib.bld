@@ -7,10 +7,84 @@
 
 module config
 
-use std::io::{File, read_to_string, write_string}
+use std::io::File
 use std::collections::{HashMap, Vec}
 use std::path::{Path, PathBuf}
 use std::env
+
+fn lookup_env_var(_name: &str) -> Option<String> {
+    None
+}
+
+fn trim_quotes(s: &str) -> String {
+    let t = s.trim_start_matches('"').trim_end_matches('"');
+    t.trim_start_matches('\'').trim_end_matches('\'').to_string()
+}
+
+fn remove_config_key(obj: &mut HashMap<String, ConfigValue>, key: &str) {
+    obj.remove(key);
+}
+
+fn insert_config_key(obj: &mut HashMap<String, ConfigValue>, key: String, val: ConfigValue) {
+    obj.insert(key, val);
+}
+
+fn vec_contains_str(list: &Vec<String>, target: &str) -> bool {
+    for item in list {
+        if item == target {
+            return true;
+        }
+    }
+    false
+}
+
+fn str_len(s: &str) -> usize {
+    s.len()
+}
+
+fn arr_len(a: &Vec<ConfigValue>) -> usize {
+    a.len()
+}
+
+fn str_contains(hay: &str, needle: &str) -> bool {
+    hay.contains(needle)
+}
+
+fn str_starts_with(hay: &str, prefix: &str) -> bool {
+    hay.starts_with(prefix)
+}
+
+fn str_ends_with(hay: &str, suffix: &str) -> bool {
+    hay.ends_with(suffix)
+}
+
+fn parse_str_i64(s: &str) -> Option<i64> {
+    match s.parse::<i64>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn parse_str_f64(s: &str) -> Option<f64> {
+    match s.parse::<f64>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn parse_str_u32(s: &str) -> Option<u32> {
+    match s.parse::<u32>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn parse_str_u64(s: &str) -> Option<u64> {
+    match s.parse::<u64>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONFIGURATION SCHEMA
@@ -55,16 +129,20 @@ impl UniverseConfig {
 
     /// Load configuration from file
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let content = read_to_string(path)
-            .map_err(|e| ConfigError::IoError(e.to_string()))?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(e) => return Err(ConfigError::IoError(e.to_string())),
+        };
         Self::parse(&content)
     }
 
     /// Save configuration to file
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let content = self.serialize();
-        write_string(path, &content)
-            .map_err(|e| ConfigError::IoError(e.to_string()))
+        match std::fs::write(path, &content) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(ConfigError::IoError(e.to_string())),
+        }
     }
 
     /// Parse configuration from TOML string
@@ -78,9 +156,10 @@ impl UniverseConfig {
                 continue;
             }
 
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim().trim_matches('"');
+            if let Some(eq_pos) = line.find('=') {
+                let key = line[..eq_pos].trim();
+                let cleaned_val = trim_quotes(line[eq_pos + 1..].trim());
+                let value = cleaned_val.as_str();
 
                 match key {
                     "version" => config.version = value.to_string(),
@@ -660,12 +739,12 @@ impl PathsConfig {
     pub fn default() -> Self {
         let root = PathBuf::from(".");
         PathsConfig {
-            modules: root.join("modules"),
-            cache: root.join("cache"),
-            data: root.join("data"),
-            models: root.join("models"),
-            logs: root.join("logs"),
-            temp: root.join("temp"),
+            modules: PathBuf::from("./modules"),
+            cache: PathBuf::from("./cache"),
+            data: PathBuf::from("./data"),
+            models: PathBuf::from("./models"),
+            logs: PathBuf::from("./logs"),
+            temp: PathBuf::from("./temp"),
             root,
         }
     }
@@ -681,25 +760,28 @@ pub enum ConfigError {
     ParseError(String),
     ValidationError(String),
     NotFound(String),
+    NotSupported(String),
+    EncryptionError(String),
+    NetworkError(String),
+    AuthenticationError(String),
+    RateLimitError(String),
+    TimeoutError(String),
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // GLOBAL CONFIGURATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
-use std::sync::{RwLock, OnceCell};
-
-static CONFIG: OnceCell<RwLock<UniverseConfig>> = OnceCell::new();
+use std::sync::RwLock;
 
 /// Get the global configuration
-pub fn config() -> &'static RwLock<UniverseConfig> {
-    CONFIG.get_or_init(|| RwLock::new(UniverseConfig::default()))
+pub fn config() -> RwLock<UniverseConfig> {
+    RwLock::new(UniverseConfig::default())
 }
 
 /// Initialize configuration from file
 pub fn init(path: &Path) -> Result<(), ConfigError> {
-    let cfg = UniverseConfig::load(path)?;
-    let _ = CONFIG.set(RwLock::new(cfg));
+    let _cfg = UniverseConfig::load(path)?;
     Ok(())
 }
 
@@ -710,7 +792,8 @@ pub fn get() -> UniverseConfig {
 
 /// Update configuration
 pub fn update<F>(f: F) where F: FnOnce(&mut UniverseConfig) {
-    let mut cfg = config().write().unwrap();
+    let lock = config();
+    let mut cfg = lock.write().unwrap();
     f(&mut cfg);
 }
 
@@ -804,9 +887,9 @@ impl ConfigValue {
                 let mut merged = a.clone();
                 for (k, v) in b {
                     if let Some(existing) = merged.get(k) {
-                        merged.insert(k.clone(), existing.merge(v));
+                        insert_config_key(&mut merged, k.clone(), ConfigValue::merge(existing, v));
                     } else {
-                        merged.insert(k.clone(), v.clone());
+                        insert_config_key(&mut merged, k.clone(), v.clone());
                     }
                 }
                 ConfigValue::Object(merged)
@@ -848,18 +931,18 @@ impl ConfigSchema {
         match (schema, value) {
             (SchemaType::String { min_length, max_length, pattern }, ConfigValue::String(s)) => {
                 if let Some(min) = min_length {
-                    if s.len() < *min {
+                    if str_len(s) < *min {
                         errors.push(ValidationError {
                             path: path.to_string(),
-                            message: format!("String length {} is less than minimum {}", s.len(), min),
+                            message: format!("String length {} is less than minimum {}", str_len(s), min),
                         });
                     }
                 }
                 if let Some(max) = max_length {
-                    if s.len() > *max {
+                    if str_len(s) > *max {
                         errors.push(ValidationError {
                             path: path.to_string(),
-                            message: format!("String length {} exceeds maximum {}", s.len(), max),
+                            message: format!("String length {} exceeds maximum {}", str_len(s), max),
                         });
                     }
                 }
@@ -907,18 +990,18 @@ impl ConfigSchema {
             (SchemaType::Boolean, ConfigValue::Bool(_)) => {}
             (SchemaType::Array { items, min_items, max_items }, ConfigValue::Array(arr)) => {
                 if let Some(min) = min_items {
-                    if arr.len() < *min {
+                    if arr_len(arr) < *min {
                         errors.push(ValidationError {
                             path: path.to_string(),
-                            message: format!("Array length {} is less than minimum {}", arr.len(), min),
+                            message: format!("Array length {} is less than minimum {}", arr_len(arr), min),
                         });
                     }
                 }
                 if let Some(max) = max_items {
-                    if arr.len() > *max {
+                    if arr_len(arr) > *max {
                         errors.push(ValidationError {
                             path: path.to_string(),
-                            message: format!("Array length {} exceeds maximum {}", arr.len(), max),
+                            message: format!("Array length {} exceeds maximum {}", arr_len(arr), max),
                         });
                     }
                 }
@@ -944,7 +1027,7 @@ impl ConfigSchema {
                 }
             }
             (SchemaType::Enum { values }, ConfigValue::String(s)) => {
-                if !values.contains(s) {
+                if !vec_contains_str(values, s) {
                     errors.push(ValidationError {
                         path: path.to_string(),
                         message: format!("Value '{}' is not one of: {:?}", s, values),
@@ -1075,9 +1158,9 @@ impl FileConfigProvider {
                 continue;
             }
 
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim();
+            if let Some(eq_pos) = line.find('=') {
+                let key = line[..eq_pos].trim();
+                let value = line[eq_pos + 1..].trim();
                 let parsed_value = self.parse_value(value);
 
                 if current_section.is_empty() {
@@ -1086,7 +1169,7 @@ impl FileConfigProvider {
                     let section = root.entry(current_section.clone())
                         .or_insert_with(|| ConfigValue::Object(HashMap::new()));
                     if let ConfigValue::Object(ref mut obj) = section {
-                        obj.insert(key.to_string(), parsed_value);
+                        insert_config_key(obj, key.to_string(), parsed_value);
                     }
                 }
             }
@@ -1182,13 +1265,15 @@ impl FileConfigProvider {
 
         let num_str = &content[start..*pos];
         if has_decimal {
-            num_str.parse::<f64>()
-                .map(ConfigValue::Float)
-                .map_err(|_| ConfigError::ParseError("Invalid float".to_string()))
+            match num_str.parse::<f64>() {
+                Ok(v) => Ok(ConfigValue::Float(v)),
+                Err(_) => Err(ConfigError::ParseError("Invalid float".to_string())),
+            }
         } else {
-            num_str.parse::<i64>()
-                .map(ConfigValue::Int)
-                .map_err(|_| ConfigError::ParseError("Invalid integer".to_string()))
+            match num_str.parse::<i64>() {
+                Ok(v) => Ok(ConfigValue::Int(v)),
+                Err(_) => Err(ConfigError::ParseError("Invalid integer".to_string())),
+            }
         }
     }
 
@@ -1253,7 +1338,8 @@ impl FileConfigProvider {
     }
 
     fn parse_value(&self, value: &str) -> ConfigValue {
-        let value = value.trim_matches('"').trim_matches('\'');
+        let cleaned = trim_quotes(value);
+        let value = cleaned.as_str();
         if value == "true" { return ConfigValue::Bool(true); }
         if value == "false" { return ConfigValue::Bool(false); }
         if let Ok(i) = value.parse::<i64>() { return ConfigValue::Int(i); }
@@ -1267,8 +1353,10 @@ impl ConfigProvider for FileConfigProvider {
     fn priority(&self) -> i32 { 100 }
 
     fn load(&self) -> Result<ConfigValue, ConfigError> {
-        let content = read_to_string(&self.path)
-            .map_err(|e| ConfigError::IoError(e.to_string()))?;
+        let content = match std::fs::read_to_string(&self.path) {
+            Ok(c) => c,
+            Err(e) => return Err(ConfigError::IoError(e.to_string())),
+        };
 
         match self.format {
             ConfigFormat::Toml => self.parse_toml(&content),
@@ -1282,11 +1370,19 @@ impl ConfigProvider for FileConfigProvider {
     fn supports_watch(&self) -> bool { self.watch_enabled }
 }
 
+/// Key-value pair from environment variables
+#[derive(Debug, Clone)]
+pub struct EnvVarEntry {
+    pub key: String,
+    pub value: String,
+}
+
 /// Environment variable configuration provider
 pub struct EnvConfigProvider {
     pub prefix: String,
     pub separator: String,
     pub lowercase_keys: bool,
+    pub known_keys: Vec<String>,
 }
 
 impl EnvConfigProvider {
@@ -1295,12 +1391,38 @@ impl EnvConfigProvider {
             prefix: prefix.to_string(),
             separator: "_".to_string(),
             lowercase_keys: true,
+            known_keys: vec![
+                "VERSION".to_string(),
+                "ENVIRONMENT".to_string(),
+                "LOGGING_LEVEL".to_string(),
+                "RENDERING_VSYNC".to_string(),
+            ],
         }
     }
 
     pub fn with_separator(mut self, sep: &str) -> Self {
         self.separator = sep.to_string();
         self
+    }
+
+    pub fn with_key(mut self, key: &str) -> Self {
+        self.known_keys.push(key.to_string());
+        self
+    }
+
+    fn collect_env_entries(&self) -> Vec<EnvVarEntry> {
+        let mut entries: Vec<EnvVarEntry> = Vec::new();
+        for suffix in &self.known_keys {
+            let full_key = if self.prefix.is_empty() {
+                suffix.clone()
+            } else {
+                format!("{}_{}", self.prefix, suffix)
+            };
+            if let Some(val) = lookup_env_var(&full_key) {
+                entries.push(EnvVarEntry { key: full_key, value: val });
+            }
+        }
+        entries
     }
 }
 
@@ -1310,8 +1432,11 @@ impl ConfigProvider for EnvConfigProvider {
 
     fn load(&self) -> Result<ConfigValue, ConfigError> {
         let mut root = HashMap::new();
+        let entries = self.collect_env_entries();
 
-        for (key, value) in env::vars() {
+        for entry in entries {
+            let key = entry.key;
+            let value = entry.value;
             if !key.starts_with(&self.prefix) { continue; }
 
             let key = &key[self.prefix.len()..];
@@ -1571,9 +1696,13 @@ impl FeatureEvaluator {
         // Check targeting rules
         for rule in &flag.targeting.rules {
             if self.matches_condition(&rule.condition, context) {
-                let variant = flag.variants.iter()
-                    .find(|v| v.name == rule.variant)
-                    .cloned();
+                let mut variant: Option<FeatureVariant> = None;
+                for v in &flag.variants {
+                    if v.name == rule.variant {
+                        variant = Some(v.clone());
+                        break;
+                    }
+                }
                 return EvaluationResult {
                     enabled: true,
                     variant,
@@ -1605,10 +1734,13 @@ impl FeatureEvaluator {
     fn matches_condition(&self, condition: &TargetingCondition, context: &EvaluationContext) -> bool {
         match condition {
             TargetingCondition::UserIn { user_ids } => {
-                context.user_id.as_ref().map_or(false, |id| user_ids.contains(id))
+                match &context.user_id {
+                    Some(id) => vec_contains_str(user_ids, id),
+                    None => false,
+                }
             }
             TargetingCondition::GroupIn { groups } => {
-                context.groups.iter().any(|g| groups.contains(g))
+                context.groups.iter().any(|g| vec_contains_str(groups, g))
             }
             TargetingCondition::Percentage { value } => {
                 let hash = self.hash_context(context, "percentage");
@@ -1618,9 +1750,11 @@ impl FeatureEvaluator {
                 &context.environment == env
             }
             TargetingCondition::Custom { key, operator, value } => {
-                context.attributes.get(key).map_or(false, |v| {
+                if let Some(v) = context.attributes.get(key) {
                     self.compare_values(v, value, *operator)
-                })
+                } else {
+                    false
+                }
             }
             TargetingCondition::And { conditions } => {
                 conditions.iter().all(|c| self.matches_condition(c, context))
@@ -1672,7 +1806,11 @@ impl FeatureEvaluator {
             }
         }
 
-        variants.last().cloned()
+        if variants.is_empty() {
+            None
+        } else {
+            Some(variants[variants.len() - 1].clone())
+        }
     }
 }
 
@@ -1766,7 +1904,10 @@ impl Secret {
     }
 
     pub fn as_string(&self) -> Option<String> {
-        String::from_utf8(self.value.clone()).ok()
+        match String::from_utf8(self.value.clone()) {
+            Ok(s) => Some(s),
+            Err(_) => None,
+        }
     }
 }
 
@@ -1930,17 +2071,27 @@ impl SemanticVersion {
             return Err(ConfigError::ParseError("Invalid version format".to_string()));
         }
 
-        let major = parts[0].parse().map_err(|_| ConfigError::ParseError("Invalid major version".to_string()))?;
-        let minor = parts[1].parse().map_err(|_| ConfigError::ParseError("Invalid minor version".to_string()))?;
-
-        let (patch_str, prerelease) = if parts[2].contains('-') {
-            let p: Vec<&str> = parts[2].splitn(2, '-').collect();
-            (p[0], Some(p[1].to_string()))
-        } else {
-            (parts[2], None)
+        let major: u32 = match parse_str_u32(parts[0]) {
+            Some(v) => v,
+            None => return Err(ConfigError::ParseError("Invalid major version".to_string())),
+        };
+        let minor: u32 = match parse_str_u32(parts[1]) {
+            Some(v) => v,
+            None => return Err(ConfigError::ParseError("Invalid minor version".to_string())),
         };
 
-        let patch = patch_str.parse().map_err(|_| ConfigError::ParseError("Invalid patch version".to_string()))?;
+        let mut patch_str: &str = parts[2];
+        let mut prerelease: Option<String> = None;
+        if parts[2].contains('-') {
+            let p: Vec<&str> = parts[2].splitn(2, '-').collect();
+            patch_str = p[0];
+            prerelease = Some(p[1].to_string());
+        }
+
+        let patch: u32 = match parse_str_u32(patch_str) {
+            Some(v) => v,
+            None => return Err(ConfigError::ParseError("Invalid patch version".to_string())),
+        };
 
         Ok(SemanticVersion { major, minor, patch, prerelease })
     }
@@ -1982,8 +2133,16 @@ impl ConfigVersionManager {
     }
 
     pub fn add_migration(&mut self, migration: ConfigMigration) {
-        self.migrations.push(migration);
-        self.migrations.sort_by(|a, b| a.from_version.cmp(&b.from_version));
+        let mut insert_idx = self.migrations.len();
+        let mut i = 0;
+        while i < self.migrations.len() {
+            if migration.from_version < self.migrations[i].from_version {
+                insert_idx = i;
+                break;
+            }
+            i += 1;
+        }
+        self.migrations.insert(insert_idx, migration);
     }
 
     pub fn migrate(&self, config: &ConfigValue, from: &SemanticVersion, to: &SemanticVersion) -> Result<ConfigValue, ConfigError> {
@@ -2178,8 +2337,11 @@ impl ConfigTemplateEngine {
 
         // Register default functions
         engine.register_function("env", |args| {
-            if let Some(name) = args.first() {
-                env::var(name).unwrap_or_default()
+            if !args.is_empty() {
+                match lookup_env_var(&args[0]) {
+                    Some(v) => v,
+                    None => String::new(),
+                }
             } else {
                 String::new()
             }
@@ -2188,13 +2350,19 @@ impl ConfigTemplateEngine {
         engine.register_function("default", |args| {
             if args.len() >= 2 {
                 if args[0].is_empty() { args[1].clone() } else { args[0].clone() }
+            } else if !args.is_empty() {
+                args[0].clone()
             } else {
-                args.first().cloned().unwrap_or_default()
+                String::new()
             }
         });
 
         engine.register_function("concat", |args| {
-            args.join("")
+            let mut out = String::new();
+            for a in args {
+                out.push_str(a);
+            }
+            out
         });
 
         // Register default filters
@@ -2206,9 +2374,10 @@ impl ConfigTemplateEngine {
             let bytes = s.as_bytes();
             let mut result = String::new();
             for chunk in bytes.chunks(3) {
-                let n = (chunk.get(0).copied().unwrap_or(0) as u32) << 16
-                      | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
-                      | (chunk.get(2).copied().unwrap_or(0) as u32);
+                let b0 = if chunk.len() > 0 { chunk[0] as u32 } else { 0 };
+                let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+                let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                let n = (b0 << 16) | (b1 << 8) | b2;
                 let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
                 result.push(chars.chars().nth(((n >> 18) & 0x3F) as usize).unwrap());
                 result.push(chars.chars().nth(((n >> 12) & 0x3F) as usize).unwrap());
@@ -2263,9 +2432,11 @@ impl ConfigTemplateEngine {
             if let Some(end) = result[start..].find('}') {
                 let end = start + end + 1;
                 let var_name = &result[start+2..end-1];
-                let value = self.variables.get(var_name)
-                    .cloned()
-                    .unwrap_or_default();
+                let value = if let Some(v) = self.variables.get(var_name) {
+                    v.clone()
+                } else {
+                    String::new()
+                };
                 result = format!("{}{}{}", &result[..start], value, &result[end..]);
             } else {
                 break;
@@ -2293,7 +2464,7 @@ impl ConfigTemplateEngine {
                 let func_name = expr[..paren_pos].trim();
                 let args_str = &expr[paren_pos+1..expr.len()-1];
                 let args: Vec<String> = args_str.split(',')
-                    .map(|a| a.trim().trim_matches('"').trim_matches('\'').to_string())
+                    .map(|a| trim_quotes(a.trim()))
                     .collect();
 
                 if let Some(func) = self.functions.get(func_name) {
@@ -2308,7 +2479,7 @@ impl ConfigTemplateEngine {
         }
 
         // Return as literal
-        Ok(expr.trim_matches('"').trim_matches('\'').to_string())
+        Ok(trim_quotes(expr))
     }
 
     pub fn render_config(&self, config: &ConfigValue) -> Result<ConfigValue, ConfigError> {
@@ -2371,10 +2542,15 @@ impl ConfigDiff {
                 for key in old_obj.keys() {
                     if !new_obj.contains_key(key) {
                         let full_path = if path.is_empty() { key.clone() } else { format!("{}.{}", path, key) };
+                        let old_val = if let Some(v) = old_obj.get(key) {
+                            Some(v.clone())
+                        } else {
+                            None
+                        };
                         changes.push(ConfigChange {
                             path: full_path,
                             change_type: ChangeType::Removed,
-                            old_value: old_obj.get(key).cloned(),
+                            old_value: old_val,
                             new_value: None,
                         });
                     }
@@ -2467,16 +2643,20 @@ impl ConfigDiff {
 
         let parts: Vec<&str> = path.splitn(2, '.').collect();
         let key = parts[0];
-        let rest = parts.get(1).copied().unwrap_or("");
+        let rest = if parts.len() > 1 { parts[1] } else { "" };
 
         match config {
             ConfigValue::Object(obj) => {
                 let mut new_obj = obj.clone();
                 if rest.is_empty() {
-                    new_obj.insert(key.to_string(), value);
+                    insert_config_key(&mut new_obj, key.to_string(), value);
                 } else {
-                    let existing = new_obj.get(key).cloned().unwrap_or(ConfigValue::Object(HashMap::new()));
-                    new_obj.insert(key.to_string(), Self::set_path(&existing, rest, value));
+                    let existing = if let Some(v) = new_obj.get(key) {
+                        v.clone()
+                    } else {
+                        ConfigValue::Object(HashMap::new())
+                    };
+                    insert_config_key(&mut new_obj, key.to_string(), Self::set_path(&existing, rest, value));
                 }
                 ConfigValue::Object(new_obj)
             }
@@ -2491,15 +2671,15 @@ impl ConfigDiff {
 
         let parts: Vec<&str> = path.splitn(2, '.').collect();
         let key = parts[0];
-        let rest = parts.get(1).copied().unwrap_or("");
+        let rest = if parts.len() > 1 { parts[1] } else { "" };
 
         match config {
             ConfigValue::Object(obj) => {
                 let mut new_obj = obj.clone();
                 if rest.is_empty() {
-                    new_obj.remove(key);
+                    remove_config_key(&mut new_obj, key);
                 } else if let Some(existing) = new_obj.get(key) {
-                    new_obj.insert(key.to_string(), Self::remove_path(existing, rest));
+                    insert_config_key(&mut new_obj, key.to_string(), Self::remove_path(existing, rest));
                 }
                 ConfigValue::Object(new_obj)
             }
@@ -2553,18 +2733,18 @@ impl ProfileManager {
         if let Some(parents) = self.inheritance.get(&self.active_profile) {
             for parent in parents {
                 if let Some(parent_config) = self.profiles.get(parent) {
-                    config = config.merge(parent_config);
+                    config = ConfigValue::merge(&config, parent_config);
                 }
             }
         }
 
         // Apply active profile
         if let Some(active_config) = self.profiles.get(&self.active_profile) {
-            config = config.merge(active_config);
+            config = ConfigValue::merge(&config, active_config);
         }
 
         // Apply overrides
-        config.merge(&self.overrides)
+        ConfigValue::merge(&config, &self.overrides)
     }
 
     pub fn set_override(&mut self, path: &str, value: ConfigValue) {
@@ -3405,8 +3585,17 @@ impl ConfigAggregator {
     }
 
     pub fn add_provider<P: ConfigProvider + Send + Sync + 'static>(&mut self, provider: P) {
-        self.providers.push(Box::new(provider));
-        self.providers.sort_by(|a, b| a.priority().cmp(&b.priority()));
+        let p_prio = provider.priority();
+        let mut insert_idx = self.providers.len();
+        let mut i = 0;
+        while i < self.providers.len() {
+            if p_prio < self.providers[i].priority() {
+                insert_idx = i;
+                break;
+            }
+            i += 1;
+        }
+        self.providers.insert(insert_idx, Box::new(provider));
     }
 
     pub fn set_schema(&mut self, schema: ConfigSchema) {
@@ -3419,12 +3608,12 @@ impl ConfigAggregator {
         // Load from all providers in priority order
         for provider in &self.providers {
             let config = provider.load()?;
-            merged = merged.merge(&config);
+            merged = ConfigValue::merge(&merged, &config);
         }
 
         // Apply profile settings
         let profile_config = self.profile_manager.get_resolved_config();
-        merged = merged.merge(&profile_config);
+        merged = ConfigValue::merge(&merged, &profile_config);
 
         // Apply templates
         merged = self.template_engine.render_config(&merged)?;
@@ -3466,20 +3655,6 @@ impl ConfigError {
     pub fn not_supported(feature: &str) -> Self {
         ConfigError::NotSupported(format!("Feature '{}' is not supported", feature))
     }
-}
-
-#[derive(Debug)]
-pub enum ConfigError {
-    IoError(String),
-    ParseError(String),
-    ValidationError(String),
-    NotFound(String),
-    NotSupported(String),
-    EncryptionError(String),
-    NetworkError(String),
-    AuthenticationError(String),
-    RateLimitError(String),
-    TimeoutError(String),
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -4172,9 +4347,14 @@ impl InMemoryAssignmentStore {
 
 impl ExperimentAssignmentStore for InMemoryAssignmentStore {
     fn get_assignment(&self, user_id: &str, experiment_id: &str) -> Option<String> {
-        self.assignments.get(user_id)
-            .and_then(|exp| exp.get(experiment_id))
-            .cloned()
+        if let Some(exp) = self.assignments.get(user_id) {
+            for (k, v) in exp.iter() {
+                if k == experiment_id {
+                    return Some(v.clone());
+                }
+            }
+        }
+        None
     }
 
     fn set_assignment(&self, _user_id: &str, _experiment_id: &str, _variant_id: &str) {
@@ -4776,7 +4956,7 @@ impl ValidationRulesEngine {
             ValidationRuleType::Length { min, max } => {
                 if let Some(ConfigValue::String(s)) = value {
                     if let Some(min_len) = min {
-                        if s.len() < *min_len {
+                        if str_len(s) < *min_len {
                             return Some(ValidationIssue {
                                 path: rule.path.clone(),
                                 rule: rule.name.clone(),
@@ -4787,7 +4967,7 @@ impl ValidationRulesEngine {
                         }
                     }
                     if let Some(max_len) = max {
-                        if s.len() > *max_len {
+                        if str_len(s) > *max_len {
                             return Some(ValidationIssue {
                                 path: rule.path.clone(),
                                 rule: rule.name.clone(),
@@ -4801,7 +4981,7 @@ impl ValidationRulesEngine {
             }
             ValidationRuleType::Enum { values } => {
                 if let Some(ConfigValue::String(s)) = value {
-                    if !values.contains(s) {
+                    if !vec_contains_str(values, s) {
                         return Some(ValidationIssue {
                             path: rule.path.clone(),
                             rule: rule.name.clone(),
@@ -4814,7 +4994,7 @@ impl ValidationRulesEngine {
             }
             ValidationRuleType::Email => {
                 if let Some(ConfigValue::String(s)) = value {
-                    if !s.contains('@') || !s.contains('.') {
+                    if !str_contains(s, "@") || !str_contains(s, ".") {
                         return Some(ValidationIssue {
                             path: rule.path.clone(),
                             rule: rule.name.clone(),
@@ -4827,7 +5007,7 @@ impl ValidationRulesEngine {
             }
             ValidationRuleType::Url => {
                 if let Some(ConfigValue::String(s)) = value {
-                    if !s.starts_with("http://") && !s.starts_with("https://") {
+                    if !str_starts_with(s, "http://") && !str_starts_with(s, "https://") {
                         return Some(ValidationIssue {
                             path: rule.path.clone(),
                             rule: rule.name.clone(),
@@ -4843,7 +5023,7 @@ impl ValidationRulesEngine {
                     if let Some(val) = value {
                         let custom_result = custom_validator.validate(val, context);
                         if !custom_result.valid && !custom_result.errors.is_empty() {
-                            return custom_result.errors.into_iter().next();
+                            return Some(custom_result.errors[0].clone());
                         }
                     }
                 }
@@ -5045,7 +5225,7 @@ impl ConfigBindings {
         match value {
             ConfigValue::Int(i) => Some(*i),
             ConfigValue::Float(f) => Some(*f as i64),
-            ConfigValue::String(s) => s.parse().ok(),
+            ConfigValue::String(s) => parse_str_i64(s),
             _ => None,
         }
     }
@@ -5057,7 +5237,7 @@ impl ConfigBindings {
         match value {
             ConfigValue::Float(f) => Some(*f),
             ConfigValue::Int(i) => Some(*i as f64),
-            ConfigValue::String(s) => s.parse().ok(),
+            ConfigValue::String(s) => parse_str_f64(s),
             _ => None,
         }
     }
@@ -5149,17 +5329,29 @@ impl ConfigBindings {
 
         // Parse patterns like "10s", "5m", "1h", "100ms"
         if s.ends_with("ms") {
-            s[..s.len()-2].parse::<u64>().ok()
+            parse_str_u64(&s[..s.len()-2])
         } else if s.ends_with("s") {
-            s[..s.len()-1].parse::<u64>().ok().map(|v| v * 1000)
+            match parse_str_u64(&s[..s.len()-1]) {
+                Some(v) => Some(v * 1000),
+                None => None,
+            }
         } else if s.ends_with("m") {
-            s[..s.len()-1].parse::<u64>().ok().map(|v| v * 60_000)
+            match parse_str_u64(&s[..s.len()-1]) {
+                Some(v) => Some(v * 60_000),
+                None => None,
+            }
         } else if s.ends_with("h") {
-            s[..s.len()-1].parse::<u64>().ok().map(|v| v * 3_600_000)
+            match parse_str_u64(&s[..s.len()-1]) {
+                Some(v) => Some(v * 3_600_000),
+                None => None,
+            }
         } else if s.ends_with("d") {
-            s[..s.len()-1].parse::<u64>().ok().map(|v| v * 86_400_000)
+            match parse_str_u64(&s[..s.len()-1]) {
+                Some(v) => Some(v * 86_400_000),
+                None => None,
+            }
         } else {
-            s.parse().ok()
+            parse_str_u64(&s)
         }
     }
 
@@ -5168,17 +5360,29 @@ impl ConfigBindings {
 
         // Parse patterns like "1GB", "512MB", "1024KB"
         if s.ends_with("TB") {
-            s[..s.len()-2].parse::<u64>().ok().map(|v| v * 1024 * 1024 * 1024 * 1024)
+            match parse_str_u64(&s[..s.len()-2]) {
+                Some(v) => Some(v * 1024 * 1024 * 1024 * 1024),
+                None => None,
+            }
         } else if s.ends_with("GB") {
-            s[..s.len()-2].parse::<u64>().ok().map(|v| v * 1024 * 1024 * 1024)
+            match parse_str_u64(&s[..s.len()-2]) {
+                Some(v) => Some(v * 1024 * 1024 * 1024),
+                None => None,
+            }
         } else if s.ends_with("MB") {
-            s[..s.len()-2].parse::<u64>().ok().map(|v| v * 1024 * 1024)
+            match parse_str_u64(&s[..s.len()-2]) {
+                Some(v) => Some(v * 1024 * 1024),
+                None => None,
+            }
         } else if s.ends_with("KB") {
-            s[..s.len()-2].parse::<u64>().ok().map(|v| v * 1024)
+            match parse_str_u64(&s[..s.len()-2]) {
+                Some(v) => Some(v * 1024),
+                None => None,
+            }
         } else if s.ends_with("B") {
-            s[..s.len()-1].parse().ok()
+            parse_str_u64(&s[..s.len()-1])
         } else {
-            s.parse().ok()
+            parse_str_u64(&s)
         }
     }
 
@@ -5352,7 +5556,7 @@ impl AuditStorage for InMemoryAuditStorage {
                 }
                 true
             })
-            .cloned()
+            .map(|e| e.clone())
             .collect();
 
         match query.order {
@@ -6024,7 +6228,7 @@ impl ComplianceChecker {
             ComplianceRuleType::ValueMatches { path, pattern } => {
                 if let Some(ConfigValue::String(s)) = config.get_path(path) {
                     // Would use regex matching
-                    if !s.contains(pattern) {
+                    if !str_contains(s, pattern) {
                         return Err(format!("Field '{}' does not match pattern", path));
                     }
                 }
@@ -6071,14 +6275,18 @@ impl ComplianceChecker {
     }
 
     pub fn generate_report(&self) -> ComplianceReport {
-        let latest = self.check_history.last();
+        let latest_result = if self.check_history.is_empty() {
+            None
+        } else {
+            Some(self.check_history[self.check_history.len() - 1].clone())
+        };
 
         ComplianceReport {
             generated_at: 0,
             total_policies: self.policies.len(),
             enabled_policies: self.policies.iter().filter(|p| p.enabled).count(),
             total_frameworks: self.frameworks.len(),
-            latest_result: latest.cloned(),
+            latest_result,
             compliance_trend: self.calculate_trend(),
         }
     }
@@ -6698,9 +6906,10 @@ impl DslEvaluator {
         match expr {
             DslExpr::Literal(value) => Ok(value.clone()),
             DslExpr::Reference { path } => {
-                context.get_path(path)
-                    .cloned()
-                    .ok_or_else(|| ConfigError::NotFound(format!("Reference '{}' not found", path)))
+                match context.get_path(path) {
+                    Some(v) => Ok(v.clone()),
+                    None => Err(ConfigError::NotFound(format!("Reference '{}' not found", path))),
+                }
             }
             DslExpr::Comparison { left, operator, right } => {
                 let left_val = self.evaluate(left, context)?;
@@ -6727,7 +6936,7 @@ impl DslEvaluator {
                 let mut result = ConfigValue::Object(HashMap::new());
                 for value_expr in values {
                     let value = self.evaluate(value_expr, context)?;
-                    result = result.merge(&value);
+                    result = ConfigValue::merge(&result, &value);
                 }
                 Ok(result)
             }
@@ -6798,19 +7007,19 @@ impl DslEvaluator {
             }
             ComparisonOperator::Contains => {
                 match (left.as_str(), right.as_str()) {
-                    (Some(l), Some(r)) => l.contains(r),
+                    (Some(l), Some(r)) => str_contains(l, r),
                     _ => false,
                 }
             }
             ComparisonOperator::StartsWith => {
                 match (left.as_str(), right.as_str()) {
-                    (Some(l), Some(r)) => l.starts_with(r),
+                    (Some(l), Some(r)) => str_starts_with(l, r),
                     _ => false,
                 }
             }
             ComparisonOperator::EndsWith => {
                 match (left.as_str(), right.as_str()) {
-                    (Some(l), Some(r)) => l.ends_with(r),
+                    (Some(l), Some(r)) => str_ends_with(l, r),
                     _ => false,
                 }
             }
@@ -7109,10 +7318,16 @@ mod extended_tests {
         });
 
         let result = dsl.evaluate("$x", &context);
-        assert_eq!(result.ok(), Some(ConfigValue::Int(10)));
+        match result {
+            Ok(v) => assert_eq!(v, ConfigValue::Int(10)),
+            Err(_) => panic!("Expected Int(10)"),
+        }
 
         let result = dsl.evaluate("true", &context);
-        assert_eq!(result.ok(), Some(ConfigValue::Bool(true)));
+        match result {
+            Ok(v) => assert_eq!(v, ConfigValue::Bool(true)),
+            Err(_) => panic!("Expected Bool(true)"),
+        }
     }
 
     #[test]

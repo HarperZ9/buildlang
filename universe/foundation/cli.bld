@@ -141,7 +141,7 @@ impl ArgParser {
                                 }
                                 args[i].clone()
                             } else {
-                                chars[j+1..].iter().collect()
+                                arg[j+2..].to_string()
                             };
                             matches.insert(&def.name, value);
                             break;
@@ -517,12 +517,47 @@ pub struct Terminal {
     height: usize,
 }
 
+extern "C" {
+    fn build_cli_isatty(fd: i32) -> bool;
+    fn build_cli_terminal_width() -> Option<usize>;
+    fn build_cli_terminal_height() -> Option<usize>;
+    fn build_cli_read_password() -> Option<String>;
+    fn build_cli_flush_stdout() -> i32;
+    fn build_cli_read_line(out: &mut String) -> usize;
+}
+
+mod intrinsics {
+    use super::*;
+    pub fn isatty(fd: i32) -> bool ~ Foreign { build_cli_isatty(fd) }
+    pub fn terminal_width() -> Option<usize> ~ Foreign { build_cli_terminal_width() }
+    pub fn terminal_height() -> Option<usize> ~ Foreign { build_cli_terminal_height() }
+    pub fn read_password() -> Option<String> ~ Foreign { build_cli_read_password() }
+}
+
+fn repeat_str(s: &str, count: usize) -> String {
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < count {
+        out.push_str(s);
+        i += 1;
+    }
+    out
+}
+
 impl Terminal {
-    pub fn new() -> Self {
+    pub fn new() -> Self ~ Foreign {
+        let width = match intrinsics::terminal_width() {
+            Some(w) => w,
+            None => 80,
+        };
+        let height = match intrinsics::terminal_height() {
+            Some(h) => h,
+            None => 24,
+        };
         Terminal {
             is_tty: intrinsics::isatty(1),
-            width: intrinsics::terminal_width().unwrap_or(80),
-            height: intrinsics::terminal_height().unwrap_or(24),
+            width,
+            height,
         }
     }
 
@@ -575,21 +610,21 @@ impl ProgressBar {
     pub fn fill(mut self: Self, c: char) -> Self { self.fill_char = c; self }
     pub fn empty(mut self: Self, c: char) -> Self { self.empty_char = c; self }
 
-    pub fn set(self: &mut Self, current: u64) ~ Console {
+    pub fn set(self: &mut Self, current: u64) ~ Console + Foreign {
         self.current = current.min(self.total);
         self.draw();
     }
 
-    pub fn inc(self: &mut Self, delta: u64) ~ Console {
+    pub fn inc(self: &mut Self, delta: u64) ~ Console + Foreign {
         self.set(self.current + delta);
     }
 
-    pub fn finish(self: &mut Self) ~ Console {
+    pub fn finish(self: &mut Self) ~ Console + Foreign {
         self.set(self.total);
         println!();
     }
 
-    fn draw(self: &Self) ~ Console {
+    fn draw(self: &Self) ~ Console + Foreign {
         let progress = self.current as f64 / self.total as f64;
         let filled = (progress * self.width as f64) as usize;
         let empty = self.width - filled;
@@ -609,7 +644,7 @@ impl ProgressBar {
         }
 
         print!("{}", line);
-        let _ = std::io::stdout().flush();
+        let _ = build_cli_flush_stdout();
     }
 }
 
@@ -646,10 +681,10 @@ impl Spinner {
         self.message = m.to_string(); self
     }
 
-    pub fn tick(self: &mut Self) ~ Console {
+    pub fn tick(self: &mut Self) ~ Console + Foreign {
         self.current = (self.current + 1) % self.frames.len();
         print!("\r{} {}", self.frames[self.current], self.message);
-        let _ = std::io::stdout().flush();
+        let _ = build_cli_flush_stdout();
     }
 
     pub fn finish(self: &mut Self, message: &str) ~ Console {
@@ -711,7 +746,7 @@ impl Table {
         // Top border
         result.push_str(tl);
         for (i, &w) in self.column_widths.iter().enumerate() {
-            result.push_str(&h.repeat(w + 2));
+            result.push_str(&repeat_str(h, w + 2));
             if i < self.column_widths.len() - 1 { result.push_str(tt); }
         }
         result.push_str(tr);
@@ -729,7 +764,7 @@ impl Table {
         // Header separator
         result.push_str(lt);
         for (i, &w) in self.column_widths.iter().enumerate() {
-            result.push_str(&h.repeat(w + 2));
+            result.push_str(&repeat_str(h, w + 2));
             if i < self.column_widths.len() - 1 { result.push_str(c); }
         }
         result.push_str(rt);
@@ -739,7 +774,7 @@ impl Table {
         for row in &self.rows {
             result.push_str(v);
             for (i, cell) in row.iter().enumerate() {
-                let w = self.column_widths.get(i).copied().unwrap_or(0);
+                let w = if i < self.column_widths.len() { self.column_widths[i] } else { 0 };
                 result.push_str(&format!(" {:<w$} ", cell, w = w));
                 result.push_str(v);
             }
@@ -749,7 +784,7 @@ impl Table {
         // Bottom border
         result.push_str(bl);
         for (i, &w) in self.column_widths.iter().enumerate() {
-            result.push_str(&h.repeat(w + 2));
+            result.push_str(&repeat_str(h, w + 2));
             if i < self.column_widths.len() - 1 { result.push_str(bt); }
         }
         result.push_str(br);
@@ -768,17 +803,17 @@ impl Table {
 // ============================================================================
 
 /// Read a line from stdin
-pub fn prompt(message: &str) -> String ~ Console {
+pub fn prompt(message: &str) -> String ~ Console + Foreign {
     print!("{}", message);
-    let _ = std::io::stdout().flush();
+    let _ = build_cli_flush_stdout();
 
     let mut input = String::new();
-    let _ = std::io::stdin().read_line(&mut input);
+    let _ = build_cli_read_line(&mut input);
     input.trim().to_string()
 }
 
 /// Ask a yes/no question
-pub fn confirm(message: &str, default: bool) -> bool ~ Console {
+pub fn confirm(message: &str, default: bool) -> bool ~ Console + Foreign {
     let suffix = if default { " [Y/n]: " } else { " [y/N]: " };
     let input = prompt(&format!("{}{}", message, suffix)).to_lowercase();
 
@@ -791,7 +826,7 @@ pub fn confirm(message: &str, default: bool) -> bool ~ Console {
 }
 
 /// Select from a list of options
-pub fn select(message: &str, options: &[&str]) -> Option<usize> ~ Console {
+pub fn select(message: &str, options: &[&str]) -> Option<usize> ~ Console + Foreign {
     println!("{}", message);
     for (i, option) in options.iter().enumerate() {
         println!("  {}. {}", i + 1, option);
@@ -802,10 +837,13 @@ pub fn select(message: &str, options: &[&str]) -> Option<usize> ~ Console {
 }
 
 /// Prompt for password (hidden input)
-pub fn password(message: &str) -> String ~ Console {
+pub fn password(message: &str) -> String ~ Console + Foreign {
     print!("{}", message);
-    let _ = std::io::stdout().flush();
-    intrinsics::read_password().unwrap_or_default()
+    let _ = build_cli_flush_stdout();
+    match intrinsics::read_password() {
+        Some(p) => p,
+        None => String::new(),
+    }
 }
 
 // ============================================================================

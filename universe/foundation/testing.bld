@@ -87,7 +87,7 @@ impl TestSuite {
         self.after_each = Some(Box::new(f));
     }
 
-    pub fn run(self: &Self) -> Vec<TestOutcome> {
+    pub fn run(self: &Self) -> Vec<TestOutcome> ~ Foreign {
         let mut outcomes = Vec::new();
 
         if let Some(ref before) = self.before_all { before(); }
@@ -173,7 +173,7 @@ impl TestRunner {
     pub fn fail_fast(mut self: Self, f: bool) -> Self { self.fail_fast = f; self }
     pub fn timeout(mut self: Self, t: Duration) -> Self { self.timeout = t; self }
 
-    pub fn run(self: &Self, suites: &[TestSuite]) -> TestReport {
+    pub fn run(self: &Self, suites: &[TestSuite]) -> TestReport ~ Foreign {
         let mut report = TestReport::new();
         let start = Instant::now();
 
@@ -233,7 +233,7 @@ impl TestReport {
         println!("Failed:  {} ", self.failed);
         println!("Skipped: {} ", self.skipped);
         println!("Total:   {} ", self.total());
-        println!("Duration: {:?}", self.duration);
+        println!("Duration: {}ms", self.duration.as_millis());
 
         if !self.failures.is_empty() {
             println!("\n---------- Failures ----------");
@@ -601,23 +601,25 @@ impl PropTest {
     pub fn max_shrinks(mut self: Self, n: usize) -> Self { self.max_shrinks = n; self }
     pub fn seed(mut self: Self, s: u64) -> Self { self.seed = Some(s); self }
 
-    /// Run property test with single argument
-    pub fn for_all<T, F>(self: &Self, property: F) -> PropResult
-    where T: Arbitrary + std::fmt::Debug + Clone, F: Fn(T) -> bool {
+    /// Run property test with single i32 argument
+    pub fn for_all<F>(self: &Self, property: F) -> PropResult
+    where F: Fn(i32) -> bool {
         let mut rng = match self.seed {
             Some(s) => Rng::with_seed(s),
             None => Rng::new(),
         };
 
         for i in 0..self.num_tests {
-            let value = T::arbitrary(&mut rng);
-            if !property(value.clone()) {
-                // Try to shrink
-                let shrunk = self.shrink_value(value.clone(), &property);
+            let value = rng.next_u64() as i32;
+            if !property(value) {
+                let shrunk = self.shrink_i32(value, &property);
                 return PropResult::Failed {
                     test_num: i,
-                    original: format!("{:?}", value),
-                    shrunk: shrunk.map(|v| format!("{:?}", v)),
+                    original: format!("{}", value),
+                    shrunk: match shrunk {
+                        Some(v) => Some(format!("{}", v)),
+                        None => None,
+                    },
                 };
             }
         }
@@ -625,22 +627,34 @@ impl PropTest {
         PropResult::Passed { num_tests: self.num_tests }
     }
 
-    fn shrink_value<T, F>(self: &Self, value: T, property: &F) -> Option<T>
-    where T: Arbitrary + Clone, F: Fn(T) -> bool {
+    fn shrink_i32<F>(self: &Self, value: i32, property: &F) -> Option<i32>
+    where F: Fn(i32) -> bool {
         let mut current = value;
         let mut shrinks = 0;
 
         while shrinks < self.max_shrinks {
-            let candidates = current.shrink();
+            let mut candidates: Vec<i32> = Vec::new();
+            if current != 0 {
+                candidates.push(0);
+                candidates.push(current / 2);
+                if current > 0 {
+                    candidates.push(current - 1);
+                } else {
+                    candidates.push(current + 1);
+                }
+            }
             let mut found_smaller = false;
+            let mut ci: usize = 0;
 
-            for candidate in candidates {
-                if !property(candidate.clone()) {
+            while ci < candidates.len() {
+                let candidate = candidates[ci];
+                if !property(candidate) {
                     current = candidate;
                     found_smaller = true;
                     shrinks += 1;
                     break;
                 }
+                ci += 1;
             }
 
             if !found_smaller { break; }
@@ -688,7 +702,7 @@ impl Benchmark {
     pub fn iterations(mut self: Self, n: usize) -> Self { self.measurement_iterations = n; self }
     pub fn samples(mut self: Self, n: usize) -> Self { self.sample_size = n; self }
 
-    pub fn run<F>(self: &Self, mut f: F) -> BenchmarkResult where F: FnMut() {
+    pub fn run<F>(self: &Self, mut f: F) -> BenchmarkResult ~ Foreign where F: FnMut() {
         // Warmup
         for _ in 0..self.warmup_iterations { f(); }
 
@@ -769,7 +783,7 @@ impl BenchmarkSuite {
         self.benchmarks.push((name.to_string(), Box::new(f)));
     }
 
-    pub fn run(self: &mut Self) -> Vec<BenchmarkResult> ~ Console {
+    pub fn run(self: &mut Self) -> Vec<BenchmarkResult> ~ Console + Foreign {
         println!("\n========== {} ==========", self.name);
         let mut results = Vec::new();
 
@@ -800,8 +814,7 @@ pub struct Rng {
 
 impl Rng {
     pub fn new() -> Self {
-        Rng { state: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 }
+        Rng { state: 0x9E3779B97F4A7C15u64 }
     }
 
     pub fn with_seed(seed: u64) -> Self { Rng { state: seed } }
@@ -867,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn test_benchmark() {
+    fn test_benchmark() ~ Foreign {
         let result = Benchmark::new("addition")
             .warmup(5)
             .iterations(100)

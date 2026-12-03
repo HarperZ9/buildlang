@@ -6,6 +6,170 @@ use std::collections::{HashMap, Vec, VecDeque, BinaryHeap}
 use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
 use std::sync::{Mutex, RwLock, Atomic}
 
+pub struct BufferHandle {
+    pub id: u32,
+    pub size: usize,
+}
+
+pub struct TextureHandle {
+    pub id: u32,
+}
+
+pub struct ComputePipelineHandle {
+    pub id: u32,
+}
+
+impl ComputePipelineHandle {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const COPY_DST: u32 = 2;
+}
+
+pub enum TextureFormat {
+    R8Unorm,
+    Rgba8Unorm,
+    Rg16Float,
+    Rgba16Float,
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const STORAGE: u32 = 1;
+    pub const SAMPLED: u32 = 2;
+}
+
+pub enum TextureDimension {
+    D2,
+    D3,
+}
+
+pub struct BufferDescriptor {
+    pub size: usize,
+    pub usage: u32,
+}
+
+pub struct TextureDescriptor {
+    pub size: (u32, u32, u32),
+    pub format: TextureFormat,
+    pub usage: u32,
+    pub dimension: TextureDimension,
+    pub mip_level_count: u32,
+}
+
+pub struct ComputePipelineDescriptor {
+    pub shader: &str,
+    pub entry_point: &str,
+}
+
+pub struct ViewInfo {
+    pub view_proj: Mat4,
+    pub inv_view_proj: Mat4,
+    pub camera_position: Vec3,
+    pub viewport_size: (u32, u32),
+}
+
+pub struct SsgiUniforms {
+    pub view_proj: Mat4,
+    pub inv_view_proj: Mat4,
+    pub camera_pos: Vec3,
+    pub ray_count: u32,
+    pub max_steps: u32,
+    pub max_distance: f32,
+    pub thickness: f32,
+    pub intensity: f32,
+    pub frame_index: u32,
+}
+
+pub struct TemporalUniforms {
+    pub temporal_weight: f32,
+    pub frame_index: u32,
+}
+
+pub struct MipUniforms {
+    pub src_level: u32,
+}
+
+pub struct RayTracer {
+    pub traced_rays: u32,
+}
+
+impl RayTracer {
+    pub fn trace_rays(&self, _encoder: &mut CommandEncoder, _ray_buffer: &BufferHandle, _ray_count: u32) {}
+}
+
+pub struct Scene {
+    pub object_count: u32,
+}
+
+pub struct Light {
+    pub position: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+}
+
+pub struct GBuffer {
+    pub depth: TextureHandle,
+    pub normal: TextureHandle,
+    pub albedo: TextureHandle,
+    pub motion: TextureHandle,
+}
+
+pub struct Device {
+    pub id: u32,
+}
+
+impl Device {
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_texture(&self, _desc: &TextureDescriptor) -> TextureHandle {
+        TextureHandle { id: self.id }
+    }
+
+    pub fn create_texture_with_data(&self, _desc: &TextureDescriptor, _data: &[u8]) -> TextureHandle {
+        TextureHandle { id: self.id }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ComputePipelineHandle {
+        ComputePipelineHandle { id: desc.shader.len() as u32 }
+    }
+}
+
+pub struct ComputePass {
+    pub dispatched: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline(&mut self, _pipeline: &ComputePipelineHandle) {}
+    pub fn set_texture(&mut self, _slot: u32, _texture: &TextureHandle) {}
+    pub fn set_storage_texture(&mut self, _slot: u32, _texture: &TextureHandle) {}
+    pub fn set_storage_texture_mip(&mut self, _slot: u32, _texture: &TextureHandle, _mip: u32) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+}
+
+pub struct CommandEncoder {
+    pub pass_count: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self, _label: &str) -> ComputePass {
+        self.pass_count = self.pass_count + 1;
+        ComputePass { dispatched: 0 }
+    }
+
+    pub fn clear_texture(&mut self, _texture: &TextureHandle, _color: Vec4) {}
+}
+
 // ============================================================================
 // SPHERICAL HARMONICS
 // ============================================================================
@@ -706,6 +870,7 @@ impl RadianceCache {
 // ============================================================================
 
 /// SSGI quality levels
+#[derive(Clone, Copy)]
 enum SsgiQuality {
     Low,      // 1/4 resolution, 4 rays
     Medium,   // 1/2 resolution, 8 rays
@@ -734,6 +899,7 @@ impl SsgiQuality {
 }
 
 /// Screen-space global illumination configuration
+#[derive(Clone, Copy)]
 struct SsgiConfig {
     quality: SsgiQuality,
     max_steps: u32,
@@ -781,34 +947,33 @@ impl SsgiRenderer {
             size: (scaled_width, scaled_height, 1),
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         });
 
         let history_texture = device.create_texture(&TextureDescriptor {
             size: (width, height, 1),
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         });
 
         let noise_texture = Self::create_blue_noise_texture(device, 64);
 
         let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/ssgi.wgsl"),
+            shader: INDIRECT_LIGHTING_WGSL,
             entry_point: "ssgi_main",
-            ..Default::default()
         });
 
         let temporal_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/ssgi.wgsl"),
+            shader: INDIRECT_LIGHTING_WGSL,
             entry_point: "ssgi_temporal",
-            ..Default::default()
         });
 
         let upsample_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/ssgi.wgsl"),
+            shader: INDIRECT_LIGHTING_WGSL,
             entry_point: "ssgi_upsample",
-            ..Default::default()
         });
 
         Self {
@@ -846,7 +1011,8 @@ impl SsgiRenderer {
             size: (size, size, 1),
             format: TextureFormat::R8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         }, &data)
     }
 
@@ -1081,7 +1247,8 @@ impl DdgiVolume {
             size: (atlas_width, atlas_height, 1),
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         });
 
         let vis_atlas_width = probes_per_row * visibility_resolution;
@@ -1091,14 +1258,14 @@ impl DdgiVolume {
             size: (vis_atlas_width, vis_atlas_height, 1),
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         });
 
         let rays_per_probe = 256;
         let ray_data_buffer = device.create_buffer(&BufferDescriptor {
             size: (total_probes * rays_per_probe * 16) as usize, // Vec4 per ray
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         Self {
@@ -1295,13 +1462,11 @@ impl SurfelGI {
         let surfel_buffer = device.create_buffer(&BufferDescriptor {
             size: max_surfels * std::mem::size_of::<GpuSurfel>(),
             usage: BufferUsage::STORAGE | BufferUsage::COPY_DST,
-            ..Default::default()
         });
 
         let indirect_buffer = device.create_buffer(&BufferDescriptor {
             size: max_surfels * 16, // Vec4 per surfel for indirect
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         Self {
@@ -1480,7 +1645,7 @@ impl VoxelGI {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
             dimension: TextureDimension::D3,
-            ..Default::default()
+            mip_level_count: 1,
         });
 
         let radiance_texture = device.create_texture(&TextureDescriptor {
@@ -1489,7 +1654,6 @@ impl VoxelGI {
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
             dimension: TextureDimension::D3,
             mip_level_count: (resolution as f32).log2() as u32,
-            ..Default::default()
         });
 
         let opacity_texture = device.create_texture(&TextureDescriptor {
@@ -1498,7 +1662,6 @@ impl VoxelGI {
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
             dimension: TextureDimension::D3,
             mip_level_count: (resolution as f32).log2() as u32,
-            ..Default::default()
         });
 
         let mut clipmaps = Vec::with_capacity(clipmap_levels as usize);
@@ -1509,7 +1672,7 @@ impl VoxelGI {
                 format: TextureFormat::Rgba16Float,
                 usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
                 dimension: TextureDimension::D3,
-                ..Default::default()
+                mip_level_count: 1,
             }));
         }
 
@@ -1799,14 +1962,16 @@ impl IndirectLightingManager {
             size: (1920, 1080, 1),
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         });
 
         let history_texture = device.create_texture(&TextureDescriptor {
             size: (1920, 1080, 1),
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
         });
 
         Self {

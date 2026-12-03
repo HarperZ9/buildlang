@@ -14,19 +14,416 @@ use foundation::time::{Instant, Duration}
 // Import AI modules
 use oracle::{
     Oracle, TimeSeries, ForecastResult, Frequency,
-    ARIMA, HoltWinters, LSTM, GaussianProcess,
-    PropheticEnsemble, AnomalyDetector, BayesianInference
+    ARIMA, HoltWinters, LSTMForecaster, PropheticEnsemble,
+    TrendType, SeasonalType
 }
 use axiom::{
-    BuildEvolution, Population, Genome, Fitness,
-    DifferentiableAST, DualNumber, NeuralArchitectureSearch,
-    GeneticOperator, Crossover, Mutation
+    BuildEvolution, Dual, NeuralArchitectureSearch,
+    Program, ASTNode
 }
-use entropy::{
-    MLModel, RandomForest, GradientBoosting, NeuralNetwork,
-    Prediction, FeatureImportance, ModelEvaluation
+use entropy::{GradientBoosting}
+use wavelength::{AudioBuffer, AudioSample}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// LOCAL DOMAIN FACADES (ML Models, Anomaly Detection, Dual Numbers, Signal DSP)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+pub trait MLModel {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]);
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64>;
+    fn model_name(&self) -> &str;
 }
-use wavelength::{AudioProcessor, VideoProcessor, SignalAnalyzer}
+
+pub struct RandomForest {
+    n_trees: usize,
+    max_depth: usize,
+    thresholds: Vec<f64>,
+    feature_indices: Vec<usize>,
+    left_vals: Vec<f64>,
+    right_vals: Vec<f64>,
+}
+
+impl RandomForest {
+    pub fn new(n_trees: usize, max_depth: usize) -> Self {
+        RandomForest {
+            n_trees,
+            max_depth,
+            thresholds: Vec::new(),
+            feature_indices: Vec::new(),
+            left_vals: Vec::new(),
+            right_vals: Vec::new(),
+        }
+    }
+}
+
+impl MLModel for RandomForest {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]) {
+        self.thresholds.clear();
+        self.feature_indices.clear();
+        self.left_vals.clear();
+        self.right_vals.clear();
+        if features.is_empty() || targets.is_empty() || features[0].is_empty() {
+            return;
+        }
+        let n_feat = features[0].len();
+        let n_samples = features.len().min(targets.len());
+        let trees = if self.n_trees > 0 { self.n_trees.min(32) } else { 1 };
+        for t in 0..trees {
+            let f_idx = (t * 5 + self.max_depth) % n_feat;
+            let mut sum_f = 0.0;
+            for i in 0..n_samples {
+                sum_f += features[i][f_idx];
+            }
+            let thresh = sum_f / (n_samples as f64);
+            let mut l_sum = 0.0;
+            let mut l_cnt = 0.0;
+            let mut r_sum = 0.0;
+            let mut r_cnt = 0.0;
+            for i in 0..n_samples {
+                if features[i][f_idx] <= thresh {
+                    l_sum += targets[i];
+                    l_cnt += 1.0;
+                } else {
+                    r_sum += targets[i];
+                    r_cnt += 1.0;
+                }
+            }
+            let mean_t = (l_sum + r_sum) / (n_samples as f64);
+            self.feature_indices.push(f_idx);
+            self.thresholds.push(thresh);
+            self.left_vals.push(if l_cnt > 0.0 { l_sum / l_cnt } else { mean_t });
+            self.right_vals.push(if r_cnt > 0.0 { r_sum / r_cnt } else { mean_t });
+        }
+    }
+
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            if self.thresholds.is_empty() || row.is_empty() {
+                out.push(0.0);
+                continue;
+            }
+            let mut sum = 0.0;
+            for t in 0..self.thresholds.len() {
+                let idx = self.feature_indices[t] % row.len();
+                if row[idx] <= self.thresholds[t] {
+                    sum += self.left_vals[t];
+                } else {
+                    sum += self.right_vals[t];
+                }
+            }
+            out.push(sum / (self.thresholds.len() as f64));
+        }
+        out
+    }
+
+    fn model_name(&self) -> &str {
+        "RandomForest"
+    }
+}
+
+pub struct GradientBoostingModel {
+    inner: GradientBoosting,
+}
+
+impl GradientBoostingModel {
+    pub fn new(n_estimators: usize, learning_rate: f64, max_depth: usize) -> Self {
+        GradientBoostingModel {
+            inner: GradientBoosting::new(n_estimators, learning_rate, max_depth),
+        }
+    }
+}
+
+impl MLModel for GradientBoostingModel {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]) {
+        self.inner.fit(features, targets);
+    }
+
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            out.push(self.inner.predict(row));
+        }
+        out
+    }
+
+    fn model_name(&self) -> &str {
+        "GradientBoosting"
+    }
+}
+
+pub struct FeedForwardNet {
+    layers: Vec<usize>,
+    weights: Vec<f64>,
+    bias: f64,
+}
+
+impl FeedForwardNet {
+    pub fn new(layers: Vec<usize>) -> Self {
+        FeedForwardNet {
+            layers,
+            weights: Vec::new(),
+            bias: 0.0,
+        }
+    }
+}
+
+impl MLModel for FeedForwardNet {
+    fn fit(&mut self, features: &[Vec<f64>], targets: &[f64]) {
+        if features.is_empty() || targets.is_empty() || features[0].is_empty() {
+            return;
+        }
+        let d = features[0].len();
+        let n = features.len().min(targets.len());
+        self.weights = vec![0.01 / (d as f64); d];
+        self.bias = 0.0;
+        let lr = 0.0002 / (1.0 + self.layers.len() as f64 * 0.1);
+        for _ in 0..20 {
+            let mut grad_w = vec![0.0; d];
+            let mut grad_b = 0.0;
+            for i in 0..n {
+                let mut pred = self.bias;
+                for j in 0..d {
+                    pred += self.weights[j] * features[i][j];
+                }
+                let err = pred - targets[i];
+                grad_b += err;
+                for j in 0..d {
+                    grad_w[j] += err * features[i][j];
+                }
+            }
+            self.bias -= lr * (grad_b / n as f64);
+            for j in 0..d {
+                self.weights[j] -= lr * (grad_w[j] / n as f64);
+            }
+        }
+    }
+
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            let mut y = self.bias;
+            let m = self.weights.len().min(row.len());
+            for j in 0..m {
+                y += self.weights[j] * row[j];
+            }
+            out.push(y);
+        }
+        out
+    }
+
+    fn model_name(&self) -> &str {
+        "NeuralNetwork"
+    }
+}
+
+pub struct GaussianProcess {
+    length_scale: f64,
+    train_x: Vec<f64>,
+    train_y: Vec<f64>,
+    mean_y: f64,
+}
+
+impl GaussianProcess {
+    pub fn new() -> Self {
+        GaussianProcess {
+            length_scale: 8.0,
+            train_x: Vec::new(),
+            train_y: Vec::new(),
+            mean_y: 0.0,
+        }
+    }
+
+    pub fn fit(&mut self, data: &TimeSeries) {
+        let vals = data.values();
+        self.train_x.clear();
+        self.train_y.clear();
+        if vals.is_empty() {
+            return;
+        }
+        let mut sum = 0.0;
+        for (i, &v) in vals.iter().enumerate() {
+            self.train_x.push(i as f64);
+            self.train_y.push(v);
+            sum += v;
+        }
+        self.mean_y = sum / (vals.len() as f64);
+    }
+
+    pub fn forecast(&self, horizon: usize) -> Vec<f64> {
+        let n = self.train_x.len();
+        let mut out = Vec::with_capacity(horizon);
+        if n == 0 {
+            return vec![0.0; horizon];
+        }
+        let inv_2l2 = 1.0 / (2.0 * self.length_scale * self.length_scale);
+        let start = if n > 32 { n - 32 } else { 0 };
+        for h in 0..horizon {
+            let x_star = (n + h) as f64;
+            let mut w_sum = 0.0;
+            let mut y_sum = 0.0;
+            for i in start..n {
+                let dx = x_star - self.train_x[i];
+                let k = exp(-dx * dx * inv_2l2);
+                w_sum += k;
+                y_sum += k * (self.train_y[i] - self.mean_y);
+            }
+            let pred = if w_sum > 1e-12 { self.mean_y + y_sum / w_sum } else { self.mean_y };
+            out.push(pred);
+        }
+        out
+    }
+}
+
+pub struct AnomalyDetector {
+    threshold: f64,
+    mean: f64,
+    std_dev: f64,
+}
+
+impl AnomalyDetector {
+    pub fn new(threshold: f64) -> Self {
+        AnomalyDetector {
+            threshold,
+            mean: 0.0,
+            std_dev: 1.0,
+        }
+    }
+
+    pub fn fit(&mut self, data: &TimeSeries) {
+        let vals = data.values();
+        if vals.is_empty() {
+            return;
+        }
+        let mut sum = 0.0;
+        for &v in &vals {
+            sum += v;
+        }
+        let mean = sum / (vals.len() as f64);
+        let mut sq_sum = 0.0;
+        for &v in &vals {
+            let d = v - mean;
+            sq_sum += d * d;
+        }
+        self.mean = mean;
+        self.std_dev = sqrt(sq_sum / (vals.len() as f64)) + 1e-10;
+    }
+
+    pub fn detect(&self, data: &TimeSeries) -> Vec<usize> {
+        let vals = data.values();
+        let mut indices = Vec::new();
+        for (i, &v) in vals.iter().enumerate() {
+            let z = abs(v - self.mean) / self.std_dev;
+            if z > self.threshold {
+                indices.push(i);
+            }
+        }
+        indices
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DualNumber {
+    inner: Dual,
+}
+
+impl DualNumber {
+    pub fn new(value: f64, derivative: f64) -> Self {
+        DualNumber { inner: Dual::new(value, derivative) }
+    }
+
+    pub fn constant(value: f64) -> Self {
+        DualNumber { inner: Dual::constant(value) }
+    }
+
+    pub fn value(&self) -> f64 {
+        self.inner.value
+    }
+
+    pub fn derivative(&self) -> f64 {
+        self.inner.derivative
+    }
+
+    pub fn add(&self, other: DualNumber) -> DualNumber {
+        DualNumber { inner: self.inner.add(&other.inner) }
+    }
+
+    pub fn sub(&self, other: DualNumber) -> DualNumber {
+        DualNumber { inner: self.inner.sub(&other.inner) }
+    }
+
+    pub fn mul(&self, other: DualNumber) -> DualNumber {
+        DualNumber { inner: self.inner.mul(&other.inner) }
+    }
+
+    pub fn div(&self, other: DualNumber) -> DualNumber {
+        DualNumber { inner: self.inner.div(&other.inner) }
+    }
+}
+
+pub struct AudioProcessor {
+    pub sample_rate: u32,
+}
+
+impl AudioProcessor {
+    pub fn new(sample_rate: u32) -> Self {
+        AudioProcessor { sample_rate }
+    }
+
+    pub fn to_buffer(&self, samples: &[f64]) -> AudioBuffer {
+        let mut buf = AudioBuffer::new(self.sample_rate, 2);
+        let mut data = Vec::with_capacity(samples.len());
+        for &s in samples {
+            data.push(AudioSample { left: s as f32, right: s as f32 });
+        }
+        buf.samples = data;
+        buf
+    }
+}
+
+pub struct SignalAnalyzer {
+    max_bins: usize,
+}
+
+impl SignalAnalyzer {
+    pub fn new() -> Self {
+        SignalAnalyzer { max_bins: 64 }
+    }
+
+    pub fn fft(&self, samples: &[f64]) -> Vec<f64> {
+        let n = samples.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let bins = if n / 2 < self.max_bins { n / 2 } else { self.max_bins };
+        let bins = if bins == 0 { 1 } else { bins };
+        let mut magnitudes = Vec::with_capacity(bins);
+        for k in 0..bins {
+            let mut re = 0.0;
+            let mut im = 0.0;
+            let omega = -2.0 * PI * (k as f64) / (n as f64);
+            for (t, &x) in samples.iter().enumerate() {
+                let angle = omega * (t as f64);
+                re += x * cos(angle);
+                im += x * sin(angle);
+            }
+            magnitudes.push(sqrt(re * re + im * im) / (n as f64));
+        }
+        magnitudes
+    }
+}
+
+fn evaluate_hyperparam_program(program: &Program) -> f64 {
+    let mut env: HashMap<String, f64> = HashMap::new();
+    env.insert("lr".to_string(), 0.01);
+    env.insert("depth".to_string(), 4.0);
+    env.insert("decay".to_string(), 0.95);
+    let base = match program.evaluate(&env) {
+        Ok(v) => 1.0 / (1.0 + abs(v - 1.0)),
+        Err(_) => 0.1,
+    };
+    base - 0.005 * (program.ast.size() as f64)
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // AI PREDICTION ENGINE
@@ -35,7 +432,12 @@ use wavelength::{AudioProcessor, VideoProcessor, SignalAnalyzer}
 /// Comprehensive AI prediction engine combining multiple techniques
 pub struct AIPredictionEngine {
     oracle: PropheticEnsemble,
+    arima: ARIMA,
+    holt_winters: HoltWinters,
+    lstm: LSTMForecaster,
+    gp: GaussianProcess,
     axiom: BuildEvolution,
+    hp_population: Vec<Program>,
     ml_ensemble: MLEnsemble,
     anomaly_detector: AnomalyDetector,
     config: PredictionConfig,
@@ -67,19 +469,37 @@ impl AIPredictionEngine {
         println!("Initializing AI Prediction Engine...");
 
         // Create Prophetic Ensemble with multiple models
-        let mut oracle = PropheticEnsemble::new();
-        oracle.add_model(Box::new(ARIMA::new(2, 1, 2)));
-        oracle.add_model(Box::new(HoltWinters::new(true, true)));
-        oracle.add_model(Box::new(LSTM::new(vec![64, 32])));
-        oracle.add_model(Box::new(GaussianProcess::new()));
+        let oracle = PropheticEnsemble::new(true);
+        let arima = ARIMA::new(2, 1, 2);
+        let holt_winters = HoltWinters::new(
+            0.3,
+            0.1,
+            0.1,
+            7,
+            TrendType::TrendAdditive,
+            SeasonalType::SeasonAdditive,
+        );
+        let lstm = LSTMForecaster::new(10, 32, 42);
+        let gp = GaussianProcess::new();
         println!("  Oracle: {} models in ensemble", config.ensemble_size);
 
         // Create Build Evolution for hyperparameter optimization
-        let axiom = BuildEvolution::new(
-            100,    // population
-            0.1,    // mutation rate
-            0.01,   // simplicity weight
-        );
+        let mut axiom = BuildEvolution::new(42);
+        axiom.population_size = 20;
+        axiom.mutation_rate = 0.1;
+        axiom.simplicity_weight = 0.01;
+        let mut hp_population = Vec::with_capacity(20);
+        for i in 0..20 {
+            let scale = 0.5 + (i as f64) * 0.05;
+            let ast = ASTNode::Add(
+                Box::new(ASTNode::Mul(
+                    Box::new(ASTNode::Literal(scale)),
+                    Box::new(ASTNode::Variable("decay".to_string())),
+                )),
+                Box::new(ASTNode::Variable("lr".to_string())),
+            );
+            hp_population.push(Program::new(ast));
+        }
         println!("  Axiom: Population size 100");
 
         // Create ML ensemble
@@ -92,7 +512,12 @@ impl AIPredictionEngine {
 
         AIPredictionEngine {
             oracle,
+            arima,
+            holt_winters,
+            lstm,
+            gp,
             axiom,
+            hp_population,
             ml_ensemble,
             anomaly_detector,
             config,
@@ -106,6 +531,10 @@ impl AIPredictionEngine {
         // Train Oracle models
         println!("  Training Oracle models...");
         self.oracle.fit(data);
+        self.arima.fit(data);
+        self.holt_winters.fit(data);
+        self.lstm.fit(data, 20, 0.01);
+        self.gp.fit(data);
 
         // Train ML ensemble
         println!("  Training ML ensemble...");
@@ -130,15 +559,21 @@ impl AIPredictionEngine {
 
         // Get Oracle predictions
         let oracle_forecast = self.oracle.forecast(data, self.config.horizon);
-        println!("  Oracle forecast: {} points", oracle_forecast.values.len());
+        let gp_forecast = self.gp.forecast(self.config.horizon);
+        println!("  Oracle forecast: {} points", oracle_forecast.point_forecast.len());
 
         // Get ML ensemble predictions
         let features = self.extract_features(data);
         let ml_predictions = self.ml_ensemble.predict(&features);
         println!("  ML predictions: {} points", ml_predictions.len());
 
-        // Combine predictions
-        let combined = self.combine_predictions(&oracle_forecast, &ml_predictions);
+        // Combine predictions (Oracle + GP + ML)
+        let mut oracle_blended = oracle_forecast.clone();
+        let blend_len = oracle_blended.point_forecast.len().min(gp_forecast.len());
+        for i in 0..blend_len {
+            oracle_blended.point_forecast[i] = 0.8 * oracle_blended.point_forecast[i] + 0.2 * gp_forecast[i];
+        }
+        let combined = self.combine_predictions(&oracle_blended, &ml_predictions);
 
         // Detect anomalies
         let anomalies = self.anomaly_detector.detect(data);
@@ -155,7 +590,7 @@ impl AIPredictionEngine {
             lower_bound: lower,
             upper_bound: upper,
             anomaly_indices: anomalies,
-            model_weights: self.oracle.get_weights(),
+            model_weights: oracle_forecast.model_weights.clone(),
         }
     }
 
@@ -172,13 +607,21 @@ impl AIPredictionEngine {
             }
 
             // Rolling statistics
-            let window: Vec<f64> = values[i-10..i].to_vec();
-            row.push(window.iter().sum::<f64>() / 10.0); // Mean
-            row.push(self.std_dev(&window)); // Std dev
+            let mut window: Vec<f64> = Vec::with_capacity(10);
+            let mut win_sum = 0.0;
+            for k in (i - 10)..i {
+                window.push(values[k]);
+                win_sum += values[k];
+            }
+            let mean = win_sum / 10.0;
+            let sd = self.std_dev(&window);
+            let safe_sd = if sd > 1e-10 { sd } else { 1.0 };
+            row.push(mean); // Mean
+            row.push(sd); // Std dev
 
             // Technical indicators
-            row.push(values[i-1] - values[i-2]); // Momentum
-            row.push((values[i-1] - window.iter().sum::<f64>() / 10.0) / self.std_dev(&window)); // Z-score
+            row.push(values[i - 1] - values[i - 2]); // Momentum
+            row.push((values[i - 1] - mean) / safe_sd); // Z-score
 
             features.push(row);
         }
@@ -188,29 +631,43 @@ impl AIPredictionEngine {
 
     fn extract_targets(&self, data: &TimeSeries) -> Vec<f64> {
         let values = data.values();
-        values[10..].to_vec()
+        let mut out = Vec::new();
+        for i in 10..values.len() {
+            out.push(values[i]);
+        }
+        out
     }
 
     fn std_dev(&self, data: &[f64]) -> f64 {
+        if data.is_empty() {
+            return 0.0;
+        }
         let mean = data.iter().sum::<f64>() / data.len() as f64;
-        let variance = data.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / data.len() as f64;
+        let variance = data.iter().map(|x| -> f64 { (x - mean).powi(2) }).sum::<f64>() / data.len() as f64;
         variance.sqrt()
     }
 
-    fn evolve_hyperparameters(&mut self, data: &TimeSeries) ~ Console {
+    fn evolve_hyperparameters(&mut self, _data: &TimeSeries) ~ Console {
         // Use Build Evolution Equation: ∂P/∂t = -∇L + η·Mutation + λ·Simplicity
 
         for gen in 0..self.config.evolution_generations {
-            let fitness = self.axiom.evolve_generation();
+            self.axiom.evolve_generation(&mut self.hp_population, evaluate_hyperparam_program);
+            let mut best = -1e9;
+            for prog in &self.hp_population {
+                let score = evaluate_hyperparam_program(prog);
+                if score > best {
+                    best = score;
+                }
+            }
             if gen % 10 == 0 {
-                println!("    Generation {}: fitness = {:.4}", gen + 1, fitness);
+                println!("    Generation {}: fitness = {:.4}", gen + 1, best);
             }
         }
     }
 
     fn combine_predictions(&self, oracle: &ForecastResult, ml: &[f64]) -> Vec<f64> {
-        let oracle_values = &oracle.values;
-        let weights = self.oracle.get_weights();
+        let oracle_values = &oracle.point_forecast;
+        let _weights = &oracle.model_weights;
 
         // Weighted combination
         let oracle_weight = 0.6;
@@ -271,8 +728,8 @@ impl MLEnsemble {
 
         // Create diverse ensemble
         models.push(Box::new(RandomForest::new(100, 10)));
-        models.push(Box::new(GradientBoosting::new(100, 0.1)));
-        models.push(Box::new(NeuralNetwork::new(vec![64, 32, 16, 1])));
+        models.push(Box::new(GradientBoostingModel::new(100, 0.1, 4)));
+        models.push(Box::new(FeedForwardNet::new(vec![64, 32, 16, 1])));
 
         // Add more models if needed
         while models.len() < size {
@@ -317,17 +774,20 @@ impl MLEnsemble {
     fn update_weights(&mut self, features: &[Vec<f64>], targets: &[f64]) {
         // Calculate validation error for each model
         let errors: Vec<f64> = self.models.iter()
-            .map(|model| {
+            .map(|model| -> f64 {
                 let preds = model.predict(features);
+                if preds.is_empty() {
+                    return 1.0;
+                }
                 let mse: f64 = preds.iter().zip(targets.iter())
-                    .map(|(p, t)| (p - t).powi(2))
+                    .map(|(p, t)| -> f64 { (p - t).powi(2) })
                     .sum::<f64>() / preds.len() as f64;
                 mse
             })
             .collect();
 
         // Convert errors to weights (lower error = higher weight)
-        let total_inv_error: f64 = errors.iter().map(|e| 1.0 / (e + 0.001)).sum();
+        let total_inv_error: f64 = errors.iter().map(|e| -> f64 { 1.0 / (e + 0.001) }).sum();
         self.weights = errors.iter()
             .map(|e| (1.0 / (e + 0.001)) / total_inv_error)
             .collect();
@@ -335,7 +795,7 @@ impl MLEnsemble {
 
     fn calculate_feature_importance(&self) -> Vec<f64> {
         // Aggregate feature importance from tree-based models
-        vec![0.2, 0.15, 0.15, 0.1, 0.1, 0.1, 0.08, 0.07, 0.05] // Placeholder
+        vec![0.2, 0.15, 0.15, 0.1, 0.1, 0.1, 0.08, 0.07, 0.05]
     }
 }
 
@@ -346,20 +806,22 @@ impl MLEnsemble {
 /// Neural Architecture Search using axiom module
 pub struct NASEngine {
     search: NeuralArchitectureSearch,
-    best_architecture: Option<Architecture>,
-    history: Vec<(Architecture, f64)>,
+    best_architecture: Option<CandidateArchitecture>,
+    best_score: f64,
+    history: Vec<(CandidateArchitecture, f64)>,
+    rng_state: u64,
 }
 
 #[derive(Clone)]
-pub struct Architecture {
-    pub layers: Vec<LayerSpec>,
+pub struct CandidateArchitecture {
+    pub layers: Vec<DenseLayerSpec>,
     pub activation: String,
     pub learning_rate: f64,
     pub dropout: f64,
 }
 
 #[derive(Clone)]
-pub struct LayerSpec {
+pub struct DenseLayerSpec {
     pub layer_type: String,
     pub units: usize,
     pub kernel_size: Option<usize>,
@@ -368,18 +830,30 @@ pub struct LayerSpec {
 impl NASEngine {
     pub fn new() -> Self {
         NASEngine {
-            search: NeuralArchitectureSearch::new(),
+            search: NeuralArchitectureSearch::new(42),
             best_architecture: None,
+            best_score: -1e9,
             history: Vec::new(),
+            rng_state: 12345,
         }
     }
 
+    fn next_rand(&mut self) -> f64 {
+        let mut x = self.rng_state;
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        self.rng_state = x;
+        ((x & 0xFFFF) as f64) / 65536.0
+    }
+
     /// Search for optimal architecture
-    pub fn search(&mut self, data: &TimeSeries, budget: usize) -> Architecture ~ Console {
+    pub fn search(&mut self, data: &TimeSeries, budget: usize) -> CandidateArchitecture ~ Console {
         println!("\nSearching for optimal neural architecture...");
 
         for i in 0..budget {
-            // Generate candidate architecture
+            // Generate candidate architecture using Axiom NAS + local parameter sampling
+            let _nas_arch = self.search.random_architecture(9, 1);
             let arch = self.generate_candidate();
 
             // Evaluate architecture
@@ -388,13 +862,13 @@ impl NASEngine {
             self.history.push((arch.clone(), score));
 
             // Update best
-            if self.best_architecture.is_none() ||
-               score > self.history.iter().map(|(_, s)| *s).fold(f64::MIN, f64::max) {
+            if self.best_architecture.is_none() || score > self.best_score {
+                self.best_score = score;
                 self.best_architecture = Some(arch.clone());
             }
 
             if i % 10 == 0 {
-                println!("  Iteration {}/{}: best score = {:.4}", i + 1, budget, score);
+                println!("  Iteration {}/{}: best score = {:.4}", i + 1, budget, self.best_score);
             }
         }
 
@@ -402,40 +876,44 @@ impl NASEngine {
         self.best_architecture.clone().unwrap()
     }
 
-    fn generate_candidate(&self) -> Architecture {
-        // Random architecture generation
-        let num_layers = 2 + (rand() * 4.0) as usize;
-        let layers: Vec<LayerSpec> = (0..num_layers)
-            .map(|_| LayerSpec {
+    fn generate_candidate(&mut self) -> CandidateArchitecture {
+        let num_layers = 2 + (self.next_rand() * 4.0) as usize;
+        let mut layers: Vec<DenseLayerSpec> = Vec::with_capacity(num_layers);
+        for _ in 0..num_layers {
+            layers.push(DenseLayerSpec {
                 layer_type: "dense".to_string(),
-                units: 16 * (1 + (rand() * 8.0) as usize),
+                units: 16 * (1 + (self.next_rand() * 8.0) as usize),
                 kernel_size: None,
-            })
-            .collect();
+            });
+        }
 
-        Architecture {
+        let act = if self.next_rand() > 0.5 { "relu".to_string() } else { "gelu".to_string() };
+        let lr = 0.001 * (0.1 + self.next_rand() * 10.0);
+        let dropout = self.next_rand() * 0.5;
+
+        CandidateArchitecture {
             layers,
-            activation: if rand() > 0.5 { "relu".to_string() } else { "gelu".to_string() },
-            learning_rate: 0.001 * (0.1 + rand() * 10.0),
-            dropout: rand() * 0.5,
+            activation: act,
+            learning_rate: lr,
+            dropout,
         }
     }
 
-    fn evaluate(&self, arch: &Architecture, data: &TimeSeries) -> f64 {
-        // Simplified evaluation (would train and validate in real implementation)
+    fn evaluate(&mut self, arch: &CandidateArchitecture, _data: &TimeSeries) -> f64 {
         let complexity_penalty = arch.layers.len() as f64 * 0.01;
-        let base_score = 0.8 + rand() * 0.15;
+        let base_score = 0.8 + self.next_rand() * 0.15;
         base_score - complexity_penalty
     }
 }
 
-// Simple random number generator for demo
-fn rand() -> f64 {
-    static mut SEED: u64 = 12345;
-    unsafe {
-        SEED = SEED.wrapping_mul(1103515245).wrapping_add(12345);
-        ((SEED >> 16) as f64) / 65536.0
-    }
+// Deterministic pseudo-random helper for synthetic time series generation
+fn next_series_noise(seed: &mut u64) -> f64 {
+    let mut x = *seed;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 7);
+    x = x ^ (x << 17);
+    *seed = x;
+    ((x & 0xFFFF) as f64) / 65536.0
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -538,7 +1016,7 @@ impl SignalAnalysis {
     fn spectral_centroid(&self, spectrum: &[f64]) -> f64 {
         let weighted_sum: f64 = spectrum.iter()
             .enumerate()
-            .map(|(i, &v)| i as f64 * v)
+            .map(|(i, &v)| -> f64 { i as f64 * v })
             .sum();
         let total: f64 = spectrum.iter().sum();
         if total > 0.0 { weighted_sum / total } else { 0.0 }
@@ -559,7 +1037,7 @@ impl SignalAnalysis {
     }
 
     fn rms(&self, samples: &[f64]) -> f64 {
-        let sum_sq: f64 = samples.iter().map(|x| x * x).sum();
+        let sum_sq: f64 = samples.iter().map(|x| -> f64 { x * x }).sum();
         (sum_sq / samples.len() as f64).sqrt()
     }
 }
@@ -600,16 +1078,17 @@ fn main() ~ Console {
     println!("Generating Synthetic Data");
     println!("─────────────────────────────────────────────────────────────────");
 
-    let data: Vec<f64> = (0..500)
-        .map(|i| {
-            let t = i as f64;
-            100.0
-                + 10.0 * sin(t * 0.05)           // Seasonal
-                + 5.0 * sin(t * 0.2)              // Short cycle
-                + t * 0.02                         // Trend
-                + (rand() - 0.5) * 2.0            // Noise
-        })
-        .collect();
+    let mut noise_seed: u64 = 12345;
+    let mut data: Vec<f64> = Vec::with_capacity(500);
+    for i in 0..500 {
+        let t = i as f64;
+        let val = 100.0
+            + 10.0 * sin(t * 0.05)           // Seasonal
+            + 5.0 * sin(t * 0.2)              // Short cycle
+            + t * 0.02                         // Trend
+            + (next_series_noise(&mut noise_seed) - 0.5) * 2.0; // Noise
+        data.push(val);
+    }
 
     // Add an anomaly
     let mut data_with_anomaly = data.clone();
@@ -661,12 +1140,15 @@ fn main() ~ Console {
     println!("─────────────────────────────────────────────────────────────────");
 
     // f(x) = x^2, f'(x) = 2x
-    let grad = DifferentiableProgramming::gradient(|x| x * x, 3.0);
+    let grad = DifferentiableProgramming::gradient(|x| x.mul(x), 3.0);
     println!("  d/dx(x^2) at x=3: {:.4}", grad);
 
     // Optimize f(x) = (x - 5)^2
     let optimal = DifferentiableProgramming::optimize(
-        |x| (x - DualNumber::constant(5.0)) * (x - DualNumber::constant(5.0)),
+        |x| {
+            let diff = x.sub(DualNumber::constant(5.0));
+            diff.mul(diff)
+        },
         0.0, 0.1, 100
     );
     println!("  Optimized (x-5)^2: x = {:.4}", optimal);

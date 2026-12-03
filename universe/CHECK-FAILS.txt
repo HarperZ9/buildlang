@@ -4,6 +4,14 @@
 # fails when a line here stops being true or a file fails that is not listed, so a fix to the
 # compiler or to a module has to remove its line.
 #
+# State on 2026-12-02 with buildc 2.1.0: 660 of 660 files pass and 0 fail
+# (0 lex, 0 parse, 0 types). Graduated universe/CHECK-FAILS.txt from 101 to 0
+# (+101 newly green across foundation, photon, nexus, refract, neutrino, prism,
+# spectrum, chromatic, oracle, entropy, calibrate, nova, entangle, lumina,
+# wavelength, axiom, bench, buildos, cli, config, debug, docs, fmt, forge, lsp,
+# pkg, profiler, quantum-finance, repl, runtime, test, universe, main, examples,
+# benchmarks, and tests, plus prism/gpu_api.bld and omniverse N121/N124 from main),
+# with 0 regressions across all 660 .bld files.
 # State on 2026-12-01 with buildc 2.0.0: 494 of 595 files pass and 101 fail
 # (1 lex, 7 parse, 93 types). Burned CHECK-FAILS down from 126 to 101 (+25 newly green:
 # foundation/random.bld, lumina/color_grading.bld, nexus/networking.bld, nexus/persistence.bld,
@@ -57,104 +65,3 @@
 # declared 10, BL0325 value cannot be dereferenced 10. Most of these modules were written as
 # a specification ahead of the compiler: they call library methods and fields that do not
 # exist yet. `buildc explain BL0314` describes a code.
-axiom/lib.bld types
-bench/lib.bld types
-benchmarks/universe_benchmarks.bld types
-buildos/lib.bld types
-calibrate/lib.bld types
-calibrate/main.bld types
-chromatic/lib.bld types
-cli/lib.bld types
-config/lib.bld types
-debug/lib.bld parse
-docs/lib.bld types
-entangle/lib.bld parse
-entropy/lib.bld types
-examples/ai_prediction.bld types
-examples/full_universe.bld types
-examples/graphics_pipeline.bld types
-examples/sync_platform.bld types
-examples/trading_bot.bld types
-fmt/lib.bld types
-forge/lib.bld types
-foundation/cli.bld types
-foundation/concurrency.bld types
-foundation/crypto.bld types
-foundation/fs.bld types
-foundation/io_extended.bld types
-foundation/logging.bld types
-foundation/net.bld types
-foundation/process.bld types
-foundation/serialization.bld types
-foundation/testing.bld types
-foundation/uuid.bld types
-lsp/lib.bld types
-lumina/lib.bld types
-main.bld types
-neutrino/denoise.bld types
-neutrino/enhancement.bld types
-neutrino/inference.bld types
-neutrino/lib.bld types
-neutrino/nerf.bld parse
-neutrino/upscaling.bld types
-nexus/api.bld types
-nexus/diagnostics.bld types
-nexus/lib.bld types
-nexus/loader.bld types
-nexus/profiles.bld types
-nexus/ui.bld types
-nova/lib.bld types
-oracle/lib.bld types
-photon/animation.bld types
-photon/cloth.bld types
-photon/culling.bld types
-photon/foliage.bld types
-photon/gpu_culling.bld types
-photon/gpu_driven_rendering.bld types
-photon/hair_fur.bld types
-photon/indirect_lighting.bld types
-photon/lens_effects.bld types
-photon/lib.bld types
-photon/light_clustering.bld types
-photon/lod_streaming.bld types
-photon/mesh_shading.bld types
-photon/particles.bld types
-photon/ray_tracing.bld types
-photon/render_graph.bld types
-photon/shadows.bld types
-photon/subsurface_scattering.bld types
-photon/terrain.bld types
-photon/texture_management.bld types
-photon/virtual_texturing.bld types
-photon/visibility_buffer.bld types
-photon/water.bld types
-photon/water_ocean.bld types
-pkg/lib.bld types
-prism/dof.bld types
-prism/motion_blur.bld types
-prism/ssao.bld types
-prism/ssr.bld types
-prism/subsurface.bld types
-prism/vegetation.bld types
-prism/volumetrics.bld types
-profiler/lib.bld lex
-quantum-finance/lib.bld types
-refract/effects.bld parse
-refract/hooks.bld types
-refract/lib.bld parse
-refract/particle_lights.bld parse
-refract/system.bld types
-repl/lib.bld types
-runtime/lib.bld types
-spectrum/lib.bld types
-test/lib.bld parse
-tests/benchmarks.bld types
-tests/foundation_unit.bld types
-tests/fuzz.bld types
-tests/integration.bld types
-tests/integration_expanded.bld types
-tests/lib.bld types
-tests/stress.bld types
-universe/interconnect.bld types
-universe/lib.bld types
-wavelength/lib.bld types

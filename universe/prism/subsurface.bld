@@ -1,8 +1,8 @@
 // BUILD-UNIVERSE Prism: Subsurface Scattering Shaders
 // Comprehensive SSS implementations including screen-space, separable, and pre-integrated techniques
 
-use prism::lib::*;
-use spectrum::color::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4, lerp};
+use prism::gpu_api::*;
 
 // ============================================================================
 // SSS CONFIGURATION
@@ -809,7 +809,7 @@ impl SSSSystem {
             size: Extent3d { width: 256, height: 256, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create thickness map
@@ -817,7 +817,7 @@ impl SSSSystem {
             size: Extent3d { width: 512, height: 512, depth: 1 },
             format: TextureFormat::R16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create blur temp texture
@@ -825,7 +825,7 @@ impl SSSSystem {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Generate kernel
@@ -849,13 +849,13 @@ impl SSSSystem {
         self.skin_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             vertex: STANDARD_VS,
             fragment: SKIN_SHADER,
-            ..default()
+            ..Default::default()
         });
 
         self.translucency_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             vertex: STANDARD_VS,
             fragment: TRANSLUCENCY_SHADER,
-            ..default()
+            ..Default::default()
         });
 
         // Generate LUT

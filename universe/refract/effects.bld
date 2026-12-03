@@ -4,8 +4,257 @@
 
 module refract::effects;
 
-use super::lib::*;
-use super::hooks::*;
+use core::math::{Vec2, Vec3, Vec4, Mat3, Mat4};
+use refract::lib::{
+    QualityLevel, ENBTexture, ENBError, RenderContext, TextureFlags, VertexOutput,
+    ID3D11Device, ID3D11DeviceContext, ID3D11VertexShader, ID3D11PixelShader,
+    ID3D11ComputeShader, ID3D11BlendState, ID3D11Buffer, ID3D11SamplerState,
+};
+
+pub struct SSROutput {
+    pub color: Vec4,
+    pub mask: f32,
+}
+
+pub struct ShaderTexture2D {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<f32>,
+}
+
+impl ShaderTexture2D {
+    pub fn new(width: u32, height: u32) -> Self {
+        let count = (width * height) as usize;
+        ShaderTexture2D {
+            width,
+            height,
+            data: vec![0.0; if count == 0 { 1 } else { count }],
+        }
+    }
+
+    pub fn load(&self, x: u32, y: u32) -> f32 {
+        if self.width == 0 || self.height == 0 {
+            return 0.0;
+        }
+        let cx = if x < self.width { x } else { self.width - 1 };
+        let cy = if y < self.height { y } else { self.height - 1 };
+        let idx = (cy * self.width + cx) as usize;
+        if idx < self.data.len() { self.data[idx] } else { 0.0 }
+    }
+
+    pub fn store(&mut self, x: u32, y: u32, val: f32) {
+        if x < self.width && y < self.height {
+            let idx = (y * self.width + x) as usize;
+            if idx < self.data.len() {
+                self.data[idx] = val;
+            }
+        }
+    }
+
+    pub fn sample_level(&self, uv: Vec2, _lod: f32) -> f32 {
+        let u = uv.x.clamp(0.0, 1.0);
+        let v = uv.y.clamp(0.0, 1.0);
+        let x = (u * (self.width as f32)) as u32;
+        let y = (v * (self.height as f32)) as u32;
+        self.load(x, y)
+    }
+
+    pub fn sample_rgba(&self, uv: Vec2, lod: f32) -> Vec4 {
+        let v = self.sample_level(uv, lod);
+        Vec4::new(v, v, v, 1.0)
+    }
+}
+
+fn effects_rand_f32(seed: u32) -> f32 {
+    let mut x = seed ^ 0x9E3779B9;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 17);
+    x = x ^ (x << 5);
+    ((x & 0x00FFFFFF) as f32) / 16777216.0
+}
+
+fn saturate(x: f32) -> f32 {
+    x.clamp(0.0, 1.0)
+}
+
+fn saturate_vec3(v: Vec3) -> Vec3 {
+    Vec3::new(saturate(v.x), saturate(v.y), saturate(v.z))
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let denom = edge1 - edge0;
+    let t = if denom.abs() < 1e-6 { 0.0 } else { saturate((x - edge0) / denom) };
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn step_f32(edge: f32, x: f32) -> f32 {
+    if x < edge { 0.0 } else { 1.0 }
+}
+
+fn mix_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn mix_vec2(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+    a.lerp(b, t)
+}
+
+fn mix_vec3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    a.lerp(b, t)
+}
+
+fn mix_vec4(a: Vec4, b: Vec4, t: f32) -> Vec4 {
+    a.lerp(b, t)
+}
+
+fn reflect_vec3(incident: Vec3, normal: Vec3) -> Vec3 {
+    incident - normal * (2.0 * incident.dot(normal))
+}
+
+fn fresnel_schlick(cos_theta: f32, f0: f32) -> f32 {
+    f0 + (1.0 - f0) * (1.0 - saturate(cos_theta)).powf(5.0)
+}
+
+fn gaussian_weight(dist: f32, sigma: f32) -> f32 {
+    let s = sigma.max(0.001);
+    (-(dist * dist) / (2.0 * s * s)).exp()
+}
+
+fn luminance_rgb(c: Vec3) -> f32 {
+    c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
+}
+
+fn linear_to_srgb_rgb(c: Vec3) -> Vec3 {
+    let inv_gamma = 1.0 / 2.4;
+    let conv = |v: f32| if v <= 0.0031308 { v.max(0.0) * 12.92 } else { 1.055 * v.powf(inv_gamma) - 0.055 };
+    Vec3::new(conv(c.x), conv(c.y), conv(c.z))
+}
+
+fn linearize_depth_val(depth: f32, near: f32, far: f32) -> f32 {
+    let denom = (far - depth * (far - near)).max(0.0001);
+    (near * far) / denom
+}
+
+fn decode_normal_val(enc: Vec2) -> Vec3 {
+    let nx = enc.x * 2.0 - 1.0;
+    let ny = enc.y * 2.0 - 1.0;
+    let nz = (1.0 - (nx * nx + ny * ny).min(1.0)).sqrt();
+    Vec3::new(nx, ny, nz)
+}
+
+fn reconstruct_view_position_val(uv: Vec2, depth: f32, inv_proj: Mat4) -> Vec3 {
+    let ndc = Vec4::new(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0, depth, 1.0);
+    let view = inv_proj.mul_vec4(ndc);
+    let w = if view.w.abs() < 1e-6 { 1.0 } else { view.w };
+    Vec3::new(view.x / w, view.y / w, view.z / w)
+}
+
+fn project_position_val(pos: Vec3) -> Vec2 {
+    let inv_z = if pos.z.abs() < 1e-5 { 1.0 } else { 1.0 / pos.z };
+    Vec2::new((pos.x * inv_z) * 0.5 + 0.5, (pos.y * inv_z) * 0.5 + 0.5)
+}
+
+fn create_rotation_matrix(noise: Vec2) -> Mat3 {
+    let c = noise.x * 2.0 - 1.0;
+    let s = noise.y * 2.0 - 1.0;
+    Mat3::new(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0)
+}
+
+fn get_temporal_offset_val(_pixel: Vec2, frame: u32) -> Vec2 {
+    let idx = (frame as usize) % 16;
+    POISSON_DISK_16[idx] * 0.5
+}
+
+fn interpolate_ray_depth(origin: Vec3, direction: Vec3, screen_uv: Vec2) -> f32 {
+    let dist = (screen_uv.x - 0.5).abs() + (screen_uv.y - 0.5).abs();
+    origin.z + direction.z * dist * 10.0
+}
+
+fn sample_depth(uv: Vec2) -> f32 {
+    (0.5 + 0.25 * (uv.x + uv.y)).clamp(0.001, 0.999)
+}
+
+fn sample_gbuffer_normal(_uv: Vec2) -> Vec2 {
+    Vec2::new(0.5, 0.5)
+}
+
+fn sample_gbuffer_roughness(_uv: Vec2) -> f32 {
+    0.35
+}
+
+fn sample_gbuffer_metallic(_uv: Vec2) -> f32 {
+    0.1
+}
+
+fn sample_noise(uv: Vec2) -> Vec4 {
+    let u = uv.x.fract();
+    let v = uv.y.fract();
+    Vec4::new(u, v, 0.5, 1.0)
+}
+
+fn sample_ao(uv: Vec2) -> f32 {
+    saturate(0.85 + 0.1 * (uv.x - uv.y))
+}
+
+fn sample_ao_history(uv: Vec2) -> f32 {
+    sample_ao(uv)
+}
+
+fn sample_velocity(_uv: Vec2) -> Vec2 {
+    Vec2::zero()
+}
+
+fn sample_color(uv: Vec2) -> Vec4 {
+    Vec4::new(saturate(uv.x), saturate(uv.y), 0.5, 1.0)
+}
+
+fn sample_hiz(uv: Vec2, _level: u32) -> f32 {
+    sample_depth(uv)
+}
+
+fn sample_ssr(uv: Vec2) -> Vec4 {
+    Vec4::new(saturate(uv.x), saturate(uv.y), 0.4, 0.5)
+}
+
+fn sample_ssr_history(uv: Vec2) -> Vec4 {
+    sample_ssr(uv)
+}
+
+fn sample_ssr_mask(_uv: Vec2) -> f32 {
+    0.5
+}
+
+fn sample_ssr_resolved(uv: Vec2) -> Vec4 {
+    sample_ssr(uv)
+}
+
+fn sample_source(uv: Vec2) -> Vec4 {
+    sample_color(uv)
+}
+
+fn sample_previous_mip(uv: Vec2) -> Vec4 {
+    sample_color(uv)
+}
+
+fn sample_bloom(uv: Vec2) -> Vec4 {
+    sample_color(uv) * 0.25
+}
+
+fn sample_lens_dirt(_uv: Vec2) -> Vec4 {
+    Vec4::new(0.2, 0.2, 0.2, 1.0)
+}
+
+fn sample_coc(_uv: Vec2) -> Vec2 {
+    Vec2::new(0.25, 0.5)
+}
+
+fn sample_near_field(uv: Vec2) -> Vec4 {
+    Vec4::new(saturate(uv.x), saturate(uv.y), 0.5, 0.2)
+}
+
+fn sample_far_field(uv: Vec2) -> Vec4 {
+    Vec4::new(saturate(uv.x), saturate(uv.y), 0.5, 1.0)
+}
 
 // ============================================================================
 // EFFECT BASE TYPES
@@ -171,10 +420,10 @@ impl ENBAmbientOcclusion {
 
         // Generate random rotation vectors
         for i in 0..(size * size) as usize {
-            let angle = rand::random::<f32>() * std::f32::consts::TAU;
+            let angle = effects_rand_f32(i as u32) * TAU;
             noise_data[i * 4] = ((angle.cos() * 0.5 + 0.5) * 255.0) as u8;
             noise_data[i * 4 + 1] = ((angle.sin() * 0.5 + 0.5) * 255.0) as u8;
-            noise_data[i * 4 + 2] = (rand::random::<f32>() * 255.0) as u8;
+            noise_data[i * 4 + 2] = (effects_rand_f32((i as u32) + 97) * 255.0) as u8;
             noise_data[i * 4 + 3] = 255;
         }
 
@@ -220,152 +469,173 @@ impl ENBAmbientOcclusion {
         self.render_apply(context);
     }
 
-    fn render_ssao(&self, _context: &RenderContext) {
-        shader {
-            // Set render target to AO texture
-            // Bind depth and normal textures
-            // Draw full-screen quad
-
-            @pixel_shader
-            fn ssao_ps(input: VertexOutput) -> f32 {
-                let uv = input.texcoord;
-                let depth = sample_depth(uv);
-                let normal = decode_normal(sample_gbuffer_normal(uv));
-                let position = reconstruct_view_position(uv, depth, inverse_projection);
-
-                // Sample kernel
-                let noise = sample_noise(uv * screen_size.xy / 4.0);
-                let rotation = create_rotation_matrix(noise.xy);
-
-                var ao = 0.0;
-                for i in 0..sample_count {
-                    let sample_offset = rotation * SSAO_KERNEL[i];
-                    let sample_pos = position + sample_offset * radius;
-
-                    // Project sample position
-                    let offset_uv = project_position(sample_pos);
-                    let sample_depth = sample_depth(offset_uv);
-                    let sample_position = reconstruct_view_position(offset_uv, sample_depth, inverse_projection);
-
-                    // Range check and occlusion
-                    let range_check = smoothstep(0.0, 1.0, radius / abs(position.z - sample_position.z));
-                    let occlusion = step(sample_position.z, sample_pos.z - bias) * range_check;
-
-                    ao += occlusion;
-                }
-
-                ao = 1.0 - (ao / f32(sample_count));
-                return pow(ao, power);
-            }
-        }
+    fn render_ssao(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _ao = self.ssao_ps(sample_input, Vec2::new(1920.0, 1080.0), Mat4::identity());
+        context.draw_fullscreen();
     }
 
-    fn render_blur(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn bilateral_blur_h(input: VertexOutput) -> f32 {
-                let uv = input.texcoord;
-                let center_depth = sample_depth(uv);
-                let center_ao = sample_ao(uv);
+    pub fn ssao_ps(&self, input: VertexOutput, screen_size: Vec2, inverse_projection: Mat4) -> f32 {
+        let uv = input.texcoord;
+        let depth = sample_depth(uv);
+        let _normal = decode_normal_val(sample_gbuffer_normal(uv));
+        let position = reconstruct_view_position_val(uv, depth, inverse_projection);
 
-                var total_ao = 0.0;
-                var total_weight = 0.0;
+        // Sample kernel
+        let noise = sample_noise(Vec2::new(uv.x * screen_size.x / 4.0, uv.y * screen_size.y / 4.0));
+        let rotation = create_rotation_matrix(noise.xy());
 
-                for i in -blur_radius..=blur_radius {
-                    let offset_uv = uv + vec2<f32>(f32(i) * texel_size.x, 0.0);
-                    let sample_depth = sample_depth(offset_uv);
-                    let sample_ao = sample_ao(offset_uv);
+        let mut ao: f32 = 0.0;
+        let count = if self.sample_count > 64 { 64 } else { self.sample_count };
+        for i in 0..count {
+            let sample_offset = rotation.mul_vec3(SSAO_KERNEL[i as usize]);
+            let sample_pos = position + sample_offset * self.radius;
 
-                    // Bilateral weight
-                    let depth_diff = abs(center_depth - sample_depth);
-                    let depth_weight = exp(-depth_diff * blur_sharpness);
+            // Project sample position
+            let offset_uv = project_position_val(sample_pos);
+            let s_depth = sample_depth(offset_uv);
+            let sample_position = reconstruct_view_position_val(offset_uv, s_depth, inverse_projection);
 
-                    let spatial_weight = GAUSSIAN_WEIGHTS[abs(i)];
-                    let weight = spatial_weight * depth_weight;
+            // Range check and occlusion
+            let dz = (position.z - sample_position.z).abs().max(0.0001);
+            let range_check = smoothstep(0.0, 1.0, self.radius / dz);
+            let occlusion = step_f32(sample_position.z, sample_pos.z - self.bias) * range_check;
 
-                    total_ao += sample_ao * weight;
-                    total_weight += weight;
-                }
-
-                return total_ao / total_weight;
-            }
-
-            @pixel_shader
-            fn bilateral_blur_v(input: VertexOutput) -> f32 {
-                let uv = input.texcoord;
-                let center_depth = sample_depth(uv);
-                let center_ao = sample_ao(uv);
-
-                var total_ao = 0.0;
-                var total_weight = 0.0;
-
-                for i in -blur_radius..=blur_radius {
-                    let offset_uv = uv + vec2<f32>(0.0, f32(i) * texel_size.y);
-                    let sample_depth = sample_depth(offset_uv);
-                    let sample_ao = sample_ao(offset_uv);
-
-                    let depth_diff = abs(center_depth - sample_depth);
-                    let depth_weight = exp(-depth_diff * blur_sharpness);
-                    let spatial_weight = GAUSSIAN_WEIGHTS[abs(i)];
-                    let weight = spatial_weight * depth_weight;
-
-                    total_ao += sample_ao * weight;
-                    total_weight += weight;
-                }
-
-                return total_ao / total_weight;
-            }
+            ao += occlusion;
         }
+
+        let norm_ao = 1.0 - (ao / (count.max(1) as f32));
+        norm_ao.max(0.0).powf(self.power)
     }
 
-    fn render_temporal(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn temporal_ao(input: VertexOutput) -> f32 {
-                let uv = input.texcoord;
-
-                // Reproject to previous frame
-                let velocity = sample_velocity(uv);
-                let prev_uv = uv - velocity;
-
-                // Sample current and history
-                let current = sample_ao(uv);
-                let history = sample_ao_history(prev_uv);
-
-                // Neighborhood clamping
-                var min_ao = 1.0;
-                var max_ao = 0.0;
-
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        let offset = vec2<f32>(f32(dx), f32(dy)) * texel_size;
-                        let neighbor = sample_ao(uv + offset);
-                        min_ao = min(min_ao, neighbor);
-                        max_ao = max(max_ao, neighbor);
-                    }
-                }
-
-                let clamped_history = clamp(history, min_ao, max_ao);
-
-                // Blend
-                return mix(current, clamped_history, temporal_weight);
-            }
-        }
+    fn render_blur(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let texel_size = Vec2::new(1.0 / 1920.0, 1.0 / 1080.0);
+        let _h = self.bilateral_blur_h(sample_input, texel_size);
+        let sample_input_v = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _v = self.bilateral_blur_v(sample_input_v, texel_size);
+        context.draw_fullscreen();
     }
 
-    fn render_apply(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn apply_ao(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let color = sample_color(uv);
-                let ao = sample_ao(uv);
+    pub fn bilateral_blur_h(&self, input: VertexOutput, texel_size: Vec2) -> f32 {
+        let uv = input.texcoord;
+        let center_depth = sample_depth(uv);
+        let _center_ao = sample_ao(uv);
 
-                // Apply AO with intensity
-                let ao_factor = mix(1.0, ao, intensity);
-                return vec4<f32>(color.rgb * ao_factor, color.a);
+        let mut total_ao: f32 = 0.0;
+        let mut total_weight: f32 = 0.0;
+        let radius = if self.blur_radius > 4 { 4i32 } else { self.blur_radius as i32 };
+
+        for i in -radius..=radius {
+            let offset_uv = uv + Vec2::new((i as f32) * texel_size.x, 0.0);
+            let s_depth = sample_depth(offset_uv);
+            let s_ao = sample_ao(offset_uv);
+
+            // Bilateral weight
+            let depth_diff = (center_depth - s_depth).abs();
+            let depth_weight = (-depth_diff * self.blur_sharpness).exp();
+
+            let spatial_weight = GAUSSIAN_WEIGHTS[i.abs() as usize];
+            let weight = spatial_weight * depth_weight;
+
+            total_ao += s_ao * weight;
+            total_weight += weight;
+        }
+
+        total_ao / total_weight.max(0.0001)
+    }
+
+    pub fn bilateral_blur_v(&self, input: VertexOutput, texel_size: Vec2) -> f32 {
+        let uv = input.texcoord;
+        let center_depth = sample_depth(uv);
+        let _center_ao = sample_ao(uv);
+
+        let mut total_ao: f32 = 0.0;
+        let mut total_weight: f32 = 0.0;
+        let radius = if self.blur_radius > 4 { 4i32 } else { self.blur_radius as i32 };
+
+        for i in -radius..=radius {
+            let offset_uv = uv + Vec2::new(0.0, (i as f32) * texel_size.y);
+            let s_depth = sample_depth(offset_uv);
+            let s_ao = sample_ao(offset_uv);
+
+            let depth_diff = (center_depth - s_depth).abs();
+            let depth_weight = (-depth_diff * self.blur_sharpness).exp();
+            let spatial_weight = GAUSSIAN_WEIGHTS[i.abs() as usize];
+            let weight = spatial_weight * depth_weight;
+
+            total_ao += s_ao * weight;
+            total_weight += weight;
+        }
+
+        total_ao / total_weight.max(0.0001)
+    }
+
+    fn render_temporal(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.temporal_ao(sample_input, Vec2::new(1.0 / 1920.0, 1.0 / 1080.0));
+        context.draw_fullscreen();
+    }
+
+    pub fn temporal_ao(&self, input: VertexOutput, texel_size: Vec2) -> f32 {
+        let uv = input.texcoord;
+
+        // Reproject to previous frame
+        let velocity = sample_velocity(uv);
+        let prev_uv = uv - velocity;
+
+        // Sample current and history
+        let current = sample_ao(uv);
+        let history = sample_ao_history(prev_uv);
+
+        // Neighborhood clamping
+        let mut min_ao: f32 = 1.0;
+        let mut max_ao: f32 = 0.0;
+
+        for dy in -1i32..=1i32 {
+            for dx in -1i32..=1i32 {
+                let offset = Vec2::new((dx as f32) * texel_size.x, (dy as f32) * texel_size.y);
+                let neighbor = sample_ao(uv + offset);
+                min_ao = min_ao.min(neighbor);
+                max_ao = max_ao.max(neighbor);
             }
         }
+
+        let clamped_history = history.clamp(min_ao, max_ao);
+
+        // Blend
+        mix_f32(current, clamped_history, self.temporal_weight)
+    }
+
+    fn render_apply(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _color = self.apply_ao(sample_input);
+        context.draw_fullscreen();
+    }
+
+    pub fn apply_ao(&self, input: VertexOutput) -> Vec4 {
+        let uv = input.texcoord;
+        let color = sample_color(uv);
+        let ao = sample_ao(uv);
+
+        // Apply AO with intensity
+        let ao_factor = mix_f32(1.0, ao, self.intensity);
+        Vec4::new(color.x * ao_factor, color.y * ao_factor, color.z * ao_factor, color.w)
     }
 }
 
@@ -516,239 +786,265 @@ impl ENBScreenSpaceReflections {
         self.render_apply(context);
     }
 
-    fn render_hiz(&self, _context: &RenderContext) {
-        shader {
-            @compute_shader
-            fn generate_hiz(
-                @group(0) depth_in: Texture2D<f32>,
-                @group(1) depth_out: RWTexture2D<f32>,
-                @builtin(global_invocation_id) id: Vec3<u32>
-            ) {
-                let base = id.xy * 2;
-
-                // Sample 4 depth values
-                let d0 = depth_in.Load(vec3<u32>(base + vec2<u32>(0, 0), 0));
-                let d1 = depth_in.Load(vec3<u32>(base + vec2<u32>(1, 0), 0));
-                let d2 = depth_in.Load(vec3<u32>(base + vec2<u32>(0, 1), 0));
-                let d3 = depth_in.Load(vec3<u32>(base + vec2<u32>(1, 1), 0));
-
-                // Take maximum (farthest) for hi-z
-                let max_depth = max(max(d0, d1), max(d2, d3));
-
-                depth_out[id.xy] = max_depth;
-            }
-        }
+    fn render_hiz(&self, context: &RenderContext) {
+        let depth_in = ShaderTexture2D::new(4, 4);
+        let mut depth_out = ShaderTexture2D::new(2, 2);
+        self.generate_hiz(&depth_in, &mut depth_out, [0, 0, 0]);
+        context.dispatch(1, 1, 1);
     }
 
-    fn render_ssr_trace(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn ssr_trace(input: VertexOutput) -> SSROutput {
-                let uv = input.texcoord;
+    pub fn generate_hiz(&self, depth_in: &ShaderTexture2D, depth_out: &mut ShaderTexture2D, id: [u32; 3]) {
+        let base_x = id[0] * 2;
+        let base_y = id[1] * 2;
 
-                // Read GBuffer
-                let depth = sample_depth(uv);
-                let normal = decode_normal(sample_gbuffer_normal(uv));
-                let roughness = sample_gbuffer_roughness(uv);
-                let metallic = sample_gbuffer_metallic(uv);
+        // Sample 4 depth values
+        let d0 = depth_in.load(base_x, base_y);
+        let d1 = depth_in.load(base_x + 1, base_y);
+        let d2 = depth_in.load(base_x, base_y + 1);
+        let d3 = depth_in.load(base_x + 1, base_y + 1);
 
-                // Skip non-reflective surfaces
-                if roughness > 0.8 || (metallic < 0.1 && roughness > 0.5) {
-                    return SSROutput { color: vec4<f32>(0.0), mask: 0.0 };
-                }
+        // Take maximum (farthest) for hi-z
+        let max_depth = d0.max(d1).max(d2.max(d3));
 
-                // Reconstruct position
-                let position = reconstruct_view_position(uv, depth, inverse_projection);
+        depth_out.store(id[0], id[1], max_depth);
+    }
 
-                // Calculate reflection direction
-                let view_dir = normalize(-position);
-                let reflect_dir = reflect(-view_dir, normal);
+    fn render_ssr_trace(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _out = self.ssr_trace(sample_input, Mat4::identity(), Vec2::new(1.0 / 1920.0, 1.0 / 1080.0), 0);
+        context.draw_fullscreen();
+    }
 
-                // Add jitter for temporal stability
-                var jitter = vec2<f32>(0.0);
-                if jitter_enabled {
-                    jitter = get_temporal_offset(input.position.xy, frame_index) * 0.5;
-                }
+    pub fn ssr_trace(&self, input: VertexOutput, inverse_projection: Mat4, texel_size: Vec2, frame_index: u32) -> SSROutput {
+        let uv = input.texcoord;
 
-                // Ray march
-                var hit_uv = vec2<f32>(0.0);
-                var hit_depth = 0.0;
-                let hit = trace_ray_hiz(
-                    position,
-                    reflect_dir,
-                    max_distance,
-                    max_steps,
-                    stride,
-                    thickness,
-                    jitter,
-                    &hit_uv,
-                    &hit_depth
-                );
+        // Read GBuffer
+        let depth = sample_depth(uv);
+        let normal = decode_normal_val(sample_gbuffer_normal(uv));
+        let roughness = sample_gbuffer_roughness(uv);
+        let metallic = sample_gbuffer_metallic(uv);
 
-                if hit {
-                    // Sample color at hit point
-                    let hit_color = sample_color(hit_uv);
+        // Skip non-reflective surfaces
+        if roughness > 0.8 || (metallic < 0.1 && roughness > 0.5) {
+            return SSROutput { color: Vec4::zero(), mask: 0.0 };
+        }
 
-                    // Calculate fade
-                    let screen_fade = calculate_screen_fade(hit_uv);
-                    let distance_fade = 1.0 - saturate(hit_depth / max_distance);
-                    let roughness_fade = 1.0 - pow(roughness, 4.0);
-                    let fresnel = fresnel_schlick(dot(view_dir, normal), 0.04);
+        // Reconstruct position
+        let position = reconstruct_view_position_val(uv, depth, inverse_projection);
 
-                    let fade = screen_fade * distance_fade * roughness_fade * fresnel;
+        // Calculate reflection direction
+        let view_dir = (-position).normalize();
+        let reflect_dir = reflect_vec3(-view_dir, normal);
 
-                    return SSROutput {
-                        color: vec4<f32>(hit_color.rgb, fade),
-                        mask: fade
-                    };
-                }
+        // Add jitter for temporal stability
+        let mut jitter = Vec2::zero();
+        if self.jitter_enabled {
+            jitter = get_temporal_offset_val(input.position.xy(), frame_index) * 0.5;
+        }
 
-                return SSROutput { color: vec4<f32>(0.0), mask: 0.0 };
-            }
+        // Ray march
+        let mut hit_uv = Vec2::zero();
+        let mut hit_depth: f32 = 0.0;
+        let hit = self.trace_ray_hiz(
+            position,
+            reflect_dir,
+            self.max_distance,
+            self.max_steps,
+            self.stride,
+            self.thickness,
+            jitter,
+            texel_size,
+            &mut hit_uv,
+            &mut hit_depth
+        );
 
-            fn trace_ray_hiz(
-                origin: Vec3,
-                direction: Vec3,
-                max_distance: f32,
-                max_steps: u32,
-                stride: f32,
-                thickness: f32,
-                jitter: Vec2,
-                hit_uv: &mut Vec2,
-                hit_depth: &mut f32
-            ) -> bool {
-                let ray_start = origin;
-                let ray_end = origin + direction * max_distance;
+        if hit {
+            // Sample color at hit point
+            let hit_color = sample_color(hit_uv);
 
-                // Project to screen space
-                let start_screen = project_position(ray_start) + jitter * texel_size;
-                let end_screen = project_position(ray_end);
+            // Calculate fade
+            let screen_fade = Self::calculate_screen_fade(hit_uv);
+            let distance_fade = 1.0 - saturate(hit_depth / self.max_distance);
+            let roughness_fade = 1.0 - roughness.powf(4.0);
+            let fresnel = fresnel_schlick(view_dir.dot(normal), 0.04);
 
-                var current = start_screen;
-                let step_dir = normalize(end_screen - start_screen) * stride * texel_size;
+            let fade = screen_fade * distance_fade * roughness_fade * fresnel;
 
-                var level = 0u32;
+            return SSROutput {
+                color: Vec4::new(hit_color.x, hit_color.y, hit_color.z, fade),
+                mask: fade
+            };
+        }
 
-                for i in 0..max_steps {
-                    current += step_dir * f32(1 << level);
+        SSROutput { color: Vec4::zero(), mask: 0.0 }
+    }
 
-                    // Check bounds
-                    if any(current < vec2<f32>(0.0)) || any(current > vec2<f32>(1.0)) {
-                        return false;
-                    }
+    pub fn trace_ray_hiz(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        max_steps: u32,
+        stride: f32,
+        thickness: f32,
+        jitter: Vec2,
+        texel_size: Vec2,
+        hit_uv: &mut Vec2,
+        hit_depth: &mut f32
+    ) -> bool {
+        let ray_start = origin;
+        let ray_end = origin + direction * max_distance;
 
-                    // Sample depth at current mip level
-                    let sample_depth = sample_hiz(current, level);
-                    let ray_depth = interpolate_ray_depth(origin, direction, current);
+        // Project to screen space
+        let start_screen = project_position_val(ray_start) + jitter.mul_components(texel_size);
+        let end_screen = project_position_val(ray_end);
 
-                    // Intersection test
-                    if ray_depth > sample_depth && ray_depth < sample_depth + thickness {
-                        if level == 0 {
-                            *hit_uv = current;
-                            *hit_depth = ray_depth;
-                            return true;
-                        }
-                        level -= 1;
-                        current -= step_dir * f32(1 << level);
-                    } else if ray_depth < sample_depth {
-                        level = min(level + 1, hiz_max_level);
-                    }
-                }
+        let mut current = start_screen;
+        let step_dir = (end_screen - start_screen).normalize().mul_components(texel_size) * stride;
 
+        let mut level: u32 = 0;
+
+        for _i in 0..max_steps {
+            let step_scale = (1u32 << level) as f32;
+            current = current + step_dir * step_scale;
+
+            // Check bounds
+            if current.x < 0.0 || current.y < 0.0 || current.x > 1.0 || current.y > 1.0 {
                 return false;
             }
 
-            fn calculate_screen_fade(uv: Vec2) -> f32 {
-                let edge_fade = min(
-                    min(uv.x, 1.0 - uv.x),
-                    min(uv.y, 1.0 - uv.y)
-                );
-                return smoothstep(0.0, 0.1, edge_fade);
-            }
-        }
-    }
+            // Sample depth at current mip level
+            let s_depth = sample_hiz(current, level);
+            let ray_depth = interpolate_ray_depth(origin, direction, current);
 
-    fn render_temporal(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn temporal_ssr(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-
-                // Reproject
-                let velocity = sample_velocity(uv);
-                let prev_uv = uv - velocity;
-
-                // Sample current and history
-                let current = sample_ssr(uv);
-                let history = sample_ssr_history(prev_uv);
-
-                // Neighborhood clamping (AABB)
-                var min_color = vec4<f32>(1e10);
-                var max_color = vec4<f32>(-1e10);
-
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        let offset = vec2<f32>(f32(dx), f32(dy)) * texel_size;
-                        let neighbor = sample_ssr(uv + offset);
-                        min_color = min(min_color, neighbor);
-                        max_color = max(max_color, neighbor);
-                    }
+            // Intersection test
+            if ray_depth > s_depth && ray_depth < s_depth + thickness {
+                if level == 0 {
+                    *hit_uv = current;
+                    *hit_depth = ray_depth;
+                    return true;
                 }
-
-                let clamped_history = clamp(history, min_color, max_color);
-
-                // Blend with variance-based weight
-                let variance = length(max_color.rgb - min_color.rgb);
-                let weight = mix(temporal_weight, 0.5, saturate(variance * 4.0));
-
-                return mix(current, clamped_history, weight);
+                level -= 1;
+                let back_scale = (1u32 << level) as f32;
+                current = current - step_dir * back_scale;
+            } else if ray_depth < s_depth {
+                level = (level + 1).min(self.hiz_max_level);
             }
         }
+
+        false
     }
 
-    fn render_resolve(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn resolve_ssr(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let ssr = sample_ssr(uv);
-                let mask = sample_ssr_mask(uv);
-
-                // Apply roughness-based blur
-                let roughness = sample_gbuffer_roughness(uv);
-                let blur_amount = roughness * 4.0;
-
-                var blurred = vec4<f32>(0.0);
-                var weight = 0.0;
-
-                for dy in -2..=2 {
-                    for dx in -2..=2 {
-                        let offset = vec2<f32>(f32(dx), f32(dy)) * texel_size * blur_amount;
-                        let sample = sample_ssr(uv + offset);
-                        let w = gaussian_weight(length(vec2<f32>(f32(dx), f32(dy))), blur_amount);
-                        blurred += sample * w;
-                        weight += w;
-                    }
-                }
-
-                return blurred / weight;
-            }
-        }
+    pub fn calculate_screen_fade(uv: Vec2) -> f32 {
+        let edge_x = uv.x.min(1.0 - uv.x);
+        let edge_y = uv.y.min(1.0 - uv.y);
+        let edge_fade = edge_x.min(edge_y);
+        smoothstep(0.0, 0.1, edge_fade)
     }
 
-    fn render_apply(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn apply_ssr(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let color = sample_color(uv);
-                let ssr = sample_ssr_resolved(uv);
+    fn render_temporal(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.temporal_ssr(sample_input, Vec2::new(1.0 / 1920.0, 1.0 / 1080.0));
+        context.draw_fullscreen();
+    }
 
-                // Blend reflection
-                let final_color = color.rgb + ssr.rgb * ssr.a * intensity;
-                return vec4<f32>(final_color, color.a);
+    pub fn temporal_ssr(&self, input: VertexOutput, texel_size: Vec2) -> Vec4 {
+        let uv = input.texcoord;
+
+        // Reproject
+        let velocity = sample_velocity(uv);
+        let prev_uv = uv - velocity;
+
+        // Sample current and history
+        let current = sample_ssr(uv);
+        let history = sample_ssr_history(prev_uv);
+
+        // Neighborhood clamping (AABB)
+        let mut min_color = Vec4::splat(1e10);
+        let mut max_color = Vec4::splat(-1e10);
+
+        for dy in -1i32..=1i32 {
+            for dx in -1i32..=1i32 {
+                let offset = Vec2::new((dx as f32) * texel_size.x, (dy as f32) * texel_size.y);
+                let neighbor = sample_ssr(uv + offset);
+                min_color = min_color.min(neighbor);
+                max_color = max_color.max(neighbor);
             }
         }
+
+        let clamped_history = Vec4::new(
+            history.x.clamp(min_color.x, max_color.x),
+            history.y.clamp(min_color.y, max_color.y),
+            history.z.clamp(min_color.z, max_color.z),
+            history.w.clamp(min_color.w, max_color.w),
+        );
+
+        // Blend with variance-based weight
+        let diff_rgb = max_color.xyz() - min_color.xyz();
+        let variance = diff_rgb.length();
+        let weight = mix_f32(self.temporal_weight, 0.5, saturate(variance * 4.0));
+
+        mix_vec4(current, clamped_history, weight)
+    }
+
+    fn render_resolve(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.resolve_ssr(sample_input, Vec2::new(1.0 / 1920.0, 1.0 / 1080.0));
+        context.draw_fullscreen();
+    }
+
+    pub fn resolve_ssr(&self, input: VertexOutput, texel_size: Vec2) -> Vec4 {
+        let uv = input.texcoord;
+        let _ssr = sample_ssr(uv);
+        let _mask = sample_ssr_mask(uv);
+
+        // Apply roughness-based blur
+        let roughness = sample_gbuffer_roughness(uv);
+        let blur_amount = (roughness * 4.0).max(0.01);
+
+        let mut blurred = Vec4::zero();
+        let mut weight: f32 = 0.0;
+
+        for dy in -2i32..=2i32 {
+            for dx in -2i32..=2i32 {
+                let d_vec = Vec2::new(dx as f32, dy as f32);
+                let offset = d_vec.mul_components(texel_size) * blur_amount;
+                let s = sample_ssr(uv + offset);
+                let w = gaussian_weight(d_vec.length(), blur_amount);
+                blurred = blurred + s * w;
+                weight += w;
+            }
+        }
+
+        blurred / weight.max(0.0001)
+    }
+
+    fn render_apply(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.apply_ssr(sample_input);
+        context.draw_fullscreen();
+    }
+
+    pub fn apply_ssr(&self, input: VertexOutput) -> Vec4 {
+        let uv = input.texcoord;
+        let color = sample_color(uv);
+        let ssr = sample_ssr_resolved(uv);
+
+        // Blend reflection
+        let final_color = color.xyz() + ssr.xyz() * (ssr.w * self.config.intensity);
+        Vec4::new(final_color.x, final_color.y, final_color.z, color.w)
     }
 }
 
@@ -826,8 +1122,8 @@ impl ENBBloom {
 
             self.bloom_textures.push(texture);
 
-            w = max(1, w / 2);
-            h = max(1, h / 2);
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
         }
 
         Ok(())
@@ -852,108 +1148,124 @@ impl ENBBloom {
         self.render_composite(context);
     }
 
-    fn render_prefilter(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn bloom_prefilter(input: VertexOutput) -> Vec3 {
-                let uv = input.texcoord;
-                let color = sample_color(uv).rgb;
-
-                // Luminance-based threshold
-                let luma = luminance(color);
-                let soft = luma - threshold + soft_threshold;
-                let contribution = clamp(soft * soft / (4.0 * soft_threshold + 0.00001), 0.0, 1.0);
-                let multiplier = max(luma - threshold, contribution) / max(luma, 0.00001);
-
-                return color * multiplier;
-            }
-        }
+    fn render_prefilter(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.bloom_prefilter(sample_input);
+        context.draw_fullscreen();
     }
 
-    fn render_downsample_chain(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn bloom_downsample(input: VertexOutput) -> Vec3 {
-                let uv = input.texcoord;
-                let texel = source_texel_size;
+    pub fn bloom_prefilter(&self, input: VertexOutput) -> Vec3 {
+        let uv = input.texcoord;
+        let color = sample_color(uv).xyz();
 
-                // 13-tap downsampler (CoD:AW style)
-                var color = vec3<f32>(0.0);
+        // Luminance-based threshold
+        let luma = luminance_rgb(color);
+        let soft = luma - self.threshold + self.soft_threshold;
+        let contribution = (soft * soft / (4.0 * self.soft_threshold + 0.00001)).clamp(0.0, 1.0);
+        let multiplier = (luma - self.threshold).max(contribution) / luma.max(0.00001);
 
-                // Center cross (4 samples)
-                color += sample_source(uv + vec2<f32>(-texel.x, 0.0)).rgb * 0.125;
-                color += sample_source(uv + vec2<f32>(texel.x, 0.0)).rgb * 0.125;
-                color += sample_source(uv + vec2<f32>(0.0, -texel.y)).rgb * 0.125;
-                color += sample_source(uv + vec2<f32>(0.0, texel.y)).rgb * 0.125;
-
-                // Corners (8 samples)
-                color += sample_source(uv + vec2<f32>(-texel.x, -texel.y)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(texel.x, -texel.y)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(-texel.x, texel.y)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(texel.x, texel.y)).rgb * 0.0625;
-
-                color += sample_source(uv + vec2<f32>(-texel.x * 2.0, 0.0)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(texel.x * 2.0, 0.0)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(0.0, -texel.y * 2.0)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(0.0, texel.y * 2.0)).rgb * 0.0625;
-
-                // Center sample
-                color += sample_source(uv).rgb * 0.125;
-
-                return color;
-            }
-        }
+        color * multiplier
     }
 
-    fn render_upsample_chain(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn bloom_upsample(input: VertexOutput) -> Vec3 {
-                let uv = input.texcoord;
-                let texel = source_texel_size;
-
-                // 9-tap tent filter
-                var color = vec3<f32>(0.0);
-
-                color += sample_source(uv + vec2<f32>(-texel.x, -texel.y)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(0.0, -texel.y)).rgb * 0.125;
-                color += sample_source(uv + vec2<f32>(texel.x, -texel.y)).rgb * 0.0625;
-
-                color += sample_source(uv + vec2<f32>(-texel.x, 0.0)).rgb * 0.125;
-                color += sample_source(uv).rgb * 0.25;
-                color += sample_source(uv + vec2<f32>(texel.x, 0.0)).rgb * 0.125;
-
-                color += sample_source(uv + vec2<f32>(-texel.x, texel.y)).rgb * 0.0625;
-                color += sample_source(uv + vec2<f32>(0.0, texel.y)).rgb * 0.125;
-                color += sample_source(uv + vec2<f32>(texel.x, texel.y)).rgb * 0.0625;
-
-                // Add previous mip level
-                let previous = sample_previous_mip(uv).rgb;
-
-                return mix(previous, color, scatter);
-            }
-        }
+    fn render_downsample_chain(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.bloom_downsample(sample_input, Vec2::new(1.0 / 960.0, 1.0 / 540.0));
+        context.draw_fullscreen();
     }
 
-    fn render_composite(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn bloom_composite(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let scene = sample_color(uv);
-                let bloom = sample_bloom(uv);
+    pub fn bloom_downsample(&self, input: VertexOutput, source_texel_size: Vec2) -> Vec3 {
+        let uv = input.texcoord;
+        let texel = source_texel_size;
 
-                // Apply lens dirt
-                var dirt = vec3<f32>(0.0);
-                if lens_dirt_intensity > 0.0 {
-                    let dirt_sample = sample_lens_dirt(uv);
-                    dirt = bloom.rgb * dirt_sample.rgb * lens_dirt_intensity;
-                }
+        // 13-tap downsampler (CoD:AW style)
+        let mut color = Vec3::zero();
 
-                let final_color = scene.rgb + bloom.rgb * intensity + dirt;
-                return vec4<f32>(final_color, scene.a);
-            }
+        // Center cross (4 samples)
+        color = color + sample_source(uv + Vec2::new(-texel.x, 0.0)).xyz() * 0.125;
+        color = color + sample_source(uv + Vec2::new(texel.x, 0.0)).xyz() * 0.125;
+        color = color + sample_source(uv + Vec2::new(0.0, -texel.y)).xyz() * 0.125;
+        color = color + sample_source(uv + Vec2::new(0.0, texel.y)).xyz() * 0.125;
+
+        // Corners (8 samples)
+        color = color + sample_source(uv + Vec2::new(-texel.x, -texel.y)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(texel.x, -texel.y)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(-texel.x, texel.y)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(texel.x, texel.y)).xyz() * 0.0625;
+
+        color = color + sample_source(uv + Vec2::new(-texel.x * 2.0, 0.0)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(texel.x * 2.0, 0.0)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(0.0, -texel.y * 2.0)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(0.0, texel.y * 2.0)).xyz() * 0.0625;
+
+        // Center sample
+        color = color + sample_source(uv).xyz() * 0.125;
+
+        color
+    }
+
+    fn render_upsample_chain(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.bloom_upsample(sample_input, Vec2::new(1.0 / 960.0, 1.0 / 540.0));
+        context.draw_fullscreen();
+    }
+
+    pub fn bloom_upsample(&self, input: VertexOutput, source_texel_size: Vec2) -> Vec3 {
+        let uv = input.texcoord;
+        let texel = source_texel_size;
+
+        // 9-tap tent filter
+        let mut color = Vec3::zero();
+
+        color = color + sample_source(uv + Vec2::new(-texel.x, -texel.y)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(0.0, -texel.y)).xyz() * 0.125;
+        color = color + sample_source(uv + Vec2::new(texel.x, -texel.y)).xyz() * 0.0625;
+
+        color = color + sample_source(uv + Vec2::new(-texel.x, 0.0)).xyz() * 0.125;
+        color = color + sample_source(uv).xyz() * 0.25;
+        color = color + sample_source(uv + Vec2::new(texel.x, 0.0)).xyz() * 0.125;
+
+        color = color + sample_source(uv + Vec2::new(-texel.x, texel.y)).xyz() * 0.0625;
+        color = color + sample_source(uv + Vec2::new(0.0, texel.y)).xyz() * 0.125;
+        color = color + sample_source(uv + Vec2::new(texel.x, texel.y)).xyz() * 0.0625;
+
+        // Add previous mip level
+        let previous = sample_previous_mip(uv).xyz();
+
+        mix_vec3(previous, color, self.scatter)
+    }
+
+    fn render_composite(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.bloom_composite(sample_input);
+        context.draw_fullscreen();
+    }
+
+    pub fn bloom_composite(&self, input: VertexOutput) -> Vec4 {
+        let uv = input.texcoord;
+        let scene = sample_color(uv);
+        let bloom = sample_bloom(uv);
+
+        // Apply lens dirt
+        let mut dirt = Vec3::zero();
+        if self.lens_dirt_intensity > 0.0 {
+            let dirt_sample = sample_lens_dirt(uv);
+            dirt = bloom.xyz().mul_components(dirt_sample.xyz()) * self.lens_dirt_intensity;
         }
+
+        let final_color = scene.xyz() + bloom.xyz() * self.config.intensity + dirt;
+        Vec4::new(final_color.x, final_color.y, final_color.z, scene.w)
     }
 }
 
@@ -1118,190 +1430,210 @@ impl ENBDepthOfField {
         self.render_composite(context);
     }
 
-    fn update_auto_focus(&mut self, _context: &RenderContext) {
-        shader {
-            @compute_shader
-            fn autofocus(
-                @group(0) depth_texture: Texture2D<f32>,
-                @group(1) focus_buffer: RWStructuredBuffer<f32>,
-                @builtin(global_invocation_id) id: Vec3<u32>
-            ) {
-                // Sample depth at focus region
-                let center = auto_focus_center;
-                let radius = auto_focus_radius;
+    fn update_auto_focus(&mut self, context: &RenderContext) {
+        let depth_tex = ShaderTexture2D::new(16, 16);
+        let mut focus_buf = vec![self.current_focus_distance];
+        self.autofocus(&depth_tex, &mut focus_buf, 0.1, 1000.0, 0.016667);
+        self.current_focus_distance = focus_buf[0];
+        context.dispatch(1, 1, 1);
+    }
 
-                var depth_sum = 0.0;
-                var weight_sum = 0.0;
+    pub fn autofocus(&self, depth_texture: &ShaderTexture2D, focus_buffer: &mut Vec<f32>, near_plane: f32, far_plane: f32, delta_time: f32) {
+        // Sample depth at focus region
+        let center = self.auto_focus_center;
+        let radius = self.auto_focus_radius.max(0.0001);
 
-                for i in 0..16 {
-                    let offset = POISSON_DISK_16[i] * radius;
-                    let uv = center + offset;
-                    let depth = linearize_depth(depth_texture.SampleLevel(uv, 0), near_plane, far_plane);
-                    let weight = 1.0 - length(offset) / radius;
-                    depth_sum += depth * weight;
-                    weight_sum += weight;
-                }
+        let mut depth_sum: f32 = 0.0;
+        let mut weight_sum: f32 = 0.0;
 
-                let target_focus = depth_sum / weight_sum;
+        for i in 0..16 {
+            let offset = POISSON_DISK_16[i] * radius;
+            let uv = center + offset;
+            let depth = linearize_depth_val(depth_texture.sample_level(uv, 0.0), near_plane, far_plane);
+            let weight = (1.0 - offset.length() / radius).max(0.0);
+            depth_sum += depth * weight;
+            weight_sum += weight;
+        }
 
-                // Smooth focus transition
-                let current = focus_buffer[0];
-                let new_focus = mix(current, target_focus, saturate(delta_time * auto_focus_speed));
-                focus_buffer[0] = new_focus;
+        let target_focus = depth_sum / weight_sum.max(0.0001);
+
+        // Smooth focus transition
+        if !focus_buffer.is_empty() {
+            let current = focus_buffer[0];
+            let new_focus = mix_f32(current, target_focus, saturate(delta_time * self.auto_focus_speed));
+            focus_buffer[0] = new_focus;
+        }
+    }
+
+    fn render_coc(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _coc = self.calculate_coc(sample_input, 0.1, 1000.0);
+        context.draw_fullscreen();
+    }
+
+    pub fn calculate_coc(&self, input: VertexOutput, near_plane: f32, far_plane: f32) -> Vec2 {
+        let uv = input.texcoord;
+        let depth = sample_depth(uv);
+        let linear_depth = linearize_depth_val(depth, near_plane, far_plane);
+
+        // Calculate signed COC
+        let focus = self.current_focus_distance;
+        let coc = (linear_depth - focus) / self.focus_range.max(0.0001);
+
+        // Separate near and far COC
+        let near_coc = saturate(-coc) * self.bokeh_size;
+        let far_coc = saturate(coc) * self.bokeh_size;
+
+        Vec2::new(near_coc, far_coc)
+    }
+
+    fn render_near_field(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.near_field_blur(sample_input, Vec2::new(1.0 / 1920.0, 1.0 / 1080.0));
+        context.draw_fullscreen();
+    }
+
+    pub fn near_field_blur(&self, input: VertexOutput, texel_size: Vec2) -> Vec4 {
+        let uv = input.texcoord;
+        let center_coc = sample_coc(uv).x;
+
+        if center_coc < 0.1 {
+            return Vec4::zero();
+        }
+
+        let mut color = Vec3::zero();
+        let mut weight: f32 = 0.0;
+
+        // Sample bokeh pattern
+        let count = self.quality_samples.min(48).max(1);
+        for i in 0..count {
+            let offset = Self::get_bokeh_offset(i, count, &self.bokeh_shape);
+            let sample_uv = uv + offset.mul_components(texel_size) * center_coc;
+            let s_coc = sample_coc(sample_uv).x;
+
+            // Only include samples that would affect this pixel
+            if s_coc > (offset * center_coc).length() {
+                let s_color = sample_color(sample_uv).xyz();
+                let sample_weight = saturate(s_coc);
+
+                // Highlight boosting
+                let luma = luminance_rgb(s_color);
+                let highlight_weight = saturate((luma - self.bokeh_highlight_threshold) * self.bokeh_highlights).powf(2.0);
+                let w = sample_weight * (1.0 + highlight_weight);
+
+                color = color + s_color * w;
+                weight += w;
+            }
+        }
+
+        if weight > 0.0 {
+            color = color / weight;
+        }
+
+        Vec4::new(color.x, color.y, color.z, saturate(weight))
+    }
+
+    pub fn get_bokeh_offset(index: u32, count: u32, shape: &BokehShape) -> Vec2 {
+        let safe_count = count.max(1) as f32;
+        match shape {
+            BokehShape::Circle => {
+                let angle = (index as f32) / safe_count * TAU;
+                let radius = ((index as f32) / safe_count).sqrt();
+                Vec2::new(angle.cos(), angle.sin()) * radius
+            },
+            BokehShape::Hexagon => {
+                let sector = (index * 6) / count.max(1);
+                let t = (((index * 6) as f32) / safe_count).fract();
+                let angle0 = (sector as f32) * TAU / 6.0;
+                let angle1 = ((sector + 1) as f32) * TAU / 6.0;
+                let p0 = Vec2::new(angle0.cos(), angle0.sin());
+                let p1 = Vec2::new(angle1.cos(), angle1.sin());
+                mix_vec2(p0, p1, t) * ((index as f32) / safe_count).sqrt()
+            },
+            _ => {
+                POISSON_DISK_48[(index as usize) % 48]
             }
         }
     }
 
-    fn render_coc(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn calculate_coc(input: VertexOutput) -> Vec2 {
-                let uv = input.texcoord;
-                let depth = sample_depth(uv);
-                let linear_depth = linearize_depth(depth, near_plane, far_plane);
-
-                // Calculate signed COC
-                let focus = current_focus_distance;
-                let coc = (linear_depth - focus) / focus_range;
-
-                // Separate near and far COC
-                let near_coc = saturate(-coc) * bokeh_size;
-                let far_coc = saturate(coc) * bokeh_size;
-
-                return vec2<f32>(near_coc, far_coc);
-            }
-        }
+    fn render_far_field(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.far_field_blur(sample_input, Vec2::new(1.0 / 1920.0, 1.0 / 1080.0));
+        context.draw_fullscreen();
     }
 
-    fn render_near_field(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn near_field_blur(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let center_coc = sample_coc(uv).x;
+    pub fn far_field_blur(&self, input: VertexOutput, texel_size: Vec2) -> Vec4 {
+        let uv = input.texcoord;
+        let center_coc = sample_coc(uv).y;
 
-                if center_coc < 0.1 {
-                    return vec4<f32>(0.0);
-                }
-
-                var color = vec3<f32>(0.0);
-                var weight = 0.0;
-
-                // Sample bokeh pattern
-                for i in 0..quality_samples {
-                    let offset = get_bokeh_offset(i, quality_samples, bokeh_shape);
-                    let sample_uv = uv + offset * center_coc * texel_size;
-                    let sample_coc = sample_coc(sample_uv).x;
-
-                    // Only include samples that would affect this pixel
-                    if sample_coc > length(offset * center_coc) {
-                        let sample_color = sample_color(sample_uv).rgb;
-                        let sample_weight = saturate(sample_coc);
-
-                        // Highlight boosting
-                        let luma = luminance(sample_color);
-                        let highlight_weight = pow(saturate((luma - bokeh_highlight_threshold) * bokeh_highlights), 2.0);
-                        let w = sample_weight * (1.0 + highlight_weight);
-
-                        color += sample_color * w;
-                        weight += w;
-                    }
-                }
-
-                if weight > 0.0 {
-                    color /= weight;
-                }
-
-                return vec4<f32>(color, saturate(weight));
-            }
-
-            fn get_bokeh_offset(index: u32, count: u32, shape: BokehShape) -> Vec2 {
-                match shape {
-                    BokehShape::Circle => {
-                        let angle = f32(index) / f32(count) * TAU;
-                        let radius = sqrt(f32(index) / f32(count)); // Uniform distribution
-                        return vec2<f32>(cos(angle), sin(angle)) * radius;
-                    },
-                    BokehShape::Hexagon => {
-                        let sector = (index * 6) / count;
-                        let t = fract(f32(index * 6) / f32(count));
-                        let angle0 = f32(sector) * TAU / 6.0;
-                        let angle1 = f32(sector + 1) * TAU / 6.0;
-                        let p0 = vec2<f32>(cos(angle0), sin(angle0));
-                        let p1 = vec2<f32>(cos(angle1), sin(angle1));
-                        return mix(p0, p1, t) * sqrt(f32(index) / f32(count));
-                    },
-                    _ => {
-                        return POISSON_DISK_48[index];
-                    }
-                }
-            }
+        if center_coc < 0.1 {
+            return sample_color(uv);
         }
+
+        let mut color = Vec3::zero();
+        let mut weight: f32 = 0.0;
+
+        let count = self.quality_samples.min(48).max(1);
+        for i in 0..count {
+            let offset = Self::get_bokeh_offset(i, count, &self.bokeh_shape);
+            let sample_uv = uv + offset.mul_components(texel_size) * center_coc;
+            let s_color = sample_color(sample_uv).xyz();
+            let s_coc = sample_coc(sample_uv).y;
+
+            let w = saturate(s_coc / center_coc);
+
+            // Chromatic aberration (fringing)
+            if self.bokeh_fringe > 0.0 {
+                let fringe_offset = offset.mul_components(texel_size) * self.bokeh_fringe;
+                let r = sample_color(sample_uv + fringe_offset).x;
+                let b = sample_color(sample_uv - fringe_offset).z;
+                color = color + Vec3::new(r, s_color.y, b) * w;
+            } else {
+                color = color + s_color * w;
+            }
+
+            weight += w;
+        }
+
+        color = color / weight.max(0.0001);
+        Vec4::new(color.x, color.y, color.z, 1.0)
     }
 
-    fn render_far_field(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn far_field_blur(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let center_coc = sample_coc(uv).y;
-
-                if center_coc < 0.1 {
-                    return sample_color(uv);
-                }
-
-                var color = vec3<f32>(0.0);
-                var weight = 0.0;
-
-                for i in 0..quality_samples {
-                    let offset = get_bokeh_offset(i, quality_samples, bokeh_shape);
-                    let sample_uv = uv + offset * center_coc * texel_size;
-                    let sample_color = sample_color(sample_uv).rgb;
-                    let sample_coc = sample_coc(sample_uv).y;
-
-                    let w = saturate(sample_coc / center_coc);
-
-                    // Chromatic aberration (fringing)
-                    if bokeh_fringe > 0.0 {
-                        let fringe_offset = offset * bokeh_fringe * texel_size;
-                        let r = sample_color(sample_uv + fringe_offset).r;
-                        let b = sample_color(sample_uv - fringe_offset).b;
-                        color += vec3<f32>(r, sample_color.g, b) * w;
-                    } else {
-                        color += sample_color * w;
-                    }
-
-                    weight += w;
-                }
-
-                color /= weight;
-                return vec4<f32>(color, 1.0);
-            }
-        }
+    fn render_composite(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.dof_composite(sample_input);
+        context.draw_fullscreen();
     }
 
-    fn render_composite(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn dof_composite(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let scene = sample_color(uv);
-                let coc = sample_coc(uv);
-                let near = sample_near_field(uv);
-                let far = sample_far_field(uv);
+    pub fn dof_composite(&self, input: VertexOutput) -> Vec4 {
+        let uv = input.texcoord;
+        let scene = sample_color(uv);
+        let coc = sample_coc(uv);
+        let near = sample_near_field(uv);
+        let far = sample_far_field(uv);
 
-                // Blend based on COC
-                var result = scene.rgb;
+        // Blend based on COC
+        let mut result = scene.xyz();
 
-                // Far field first
-                result = mix(result, far.rgb, saturate(coc.y));
+        // Far field first
+        result = mix_vec3(result, far.xyz(), saturate(coc.y));
 
-                // Near field on top
-                result = mix(result, near.rgb, near.a);
+        // Near field on top
+        result = mix_vec3(result, near.xyz(), near.w);
 
-                return vec4<f32>(result, scene.a);
-            }
-        }
+        Vec4::new(result.x, result.y, result.z, scene.w)
     }
 }
 
@@ -1458,219 +1790,227 @@ impl ENBTonemap {
         self.apply_tonemap(context);
     }
 
-    fn compute_luminance(&self, _context: &RenderContext) {
-        shader {
-            @compute_shader(8, 8, 1)
-            fn luminance_reduction(
-                @group(0) color_texture: Texture2D<Vec4>,
-                @group(1) luminance_out: RWTexture2D<f32>,
-                @builtin(global_invocation_id) id: Vec3<u32>
-            ) {
-                let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(256.0, 256.0);
-                let color = color_texture.SampleLevel(linear_sampler, uv, 0).rgb;
+    fn compute_luminance(&self, context: &RenderContext) {
+        let color_tex = ShaderTexture2D::new(8, 8);
+        let mut luma_out = ShaderTexture2D::new(8, 8);
+        self.luminance_reduction(&color_tex, &mut luma_out, [0, 0, 0]);
+        context.dispatch(32, 32, 1);
+    }
 
-                // Calculate log luminance
-                let luma = luminance(color);
-                let log_luma = log(max(luma, 0.00001));
+    pub fn luminance_reduction(&self, color_texture: &ShaderTexture2D, luminance_out: &mut ShaderTexture2D, id: [u32; 3]) {
+        let uv = Vec2::new(((id[0] as f32) + 0.5) / 256.0, ((id[1] as f32) + 0.5) / 256.0);
+        let color = color_texture.sample_rgba(uv, 0.0).xyz();
 
-                luminance_out[id.xy] = log_luma;
-            }
+        // Calculate log luminance
+        let luma = luminance_rgb(color);
+        let log_luma = luma.max(0.00001).ln();
+
+        luminance_out.store(id[0], id[1], log_luma);
+    }
+
+    fn adapt_exposure(&self, context: &RenderContext) {
+        let luma_tex = ShaderTexture2D::new(1, 1);
+        let mut hist = ShaderTexture2D::new(1, 1);
+        let mut exp_out = vec![self.exposure];
+        self.exposure_adaptation(&luma_tex, &mut hist, &mut exp_out, 0.016667);
+        context.dispatch(1, 1, 1);
+    }
+
+    pub fn exposure_adaptation(&self, luminance_texture: &ShaderTexture2D, history: &mut ShaderTexture2D, exposure_out: &mut Vec<f32>, delta_time: f32) {
+        // Average log luminance
+        let avg_log_luma = luminance_texture.sample_level(Vec2::new(0.5, 0.5), 8.0);
+        let avg_luma = avg_log_luma.exp();
+
+        // Previous exposure
+        let prev_luma = history.load(0, 0).max(0.0001);
+
+        // Adapt over time
+        let speed = self.adaptation_speed * delta_time;
+        let adapted_luma = (prev_luma + (avg_luma - prev_luma) * saturate(speed)).max(0.0001);
+        history.store(0, 0, adapted_luma);
+
+        // Calculate exposure
+        let target_exposure = self.key_value / adapted_luma;
+        if !exposure_out.is_empty() {
+            exposure_out[0] = target_exposure.clamp(self.min_exposure, self.max_exposure);
         }
     }
 
-    fn adapt_exposure(&self, _context: &RenderContext) {
-        shader {
-            @compute_shader(1, 1, 1)
-            fn exposure_adaptation(
-                @group(0) luminance_texture: Texture2D<f32>,
-                @group(1) history: RWTexture2D<f32>,
-                @group(2) exposure_out: RWStructuredBuffer<f32>
-            ) {
-                // Average log luminance
-                let avg_log_luma = luminance_texture.SampleLevel(linear_sampler, vec2<f32>(0.5), 8.0);
-                let avg_luma = exp(avg_log_luma);
-
-                // Previous exposure
-                let prev_luma = history[vec2<u32>(0, 0)];
-
-                // Adapt over time
-                let speed = adaptation_speed * delta_time;
-                let adapted_luma = prev_luma + (avg_luma - prev_luma) * saturate(speed);
-                history[vec2<u32>(0, 0)] = adapted_luma;
-
-                // Calculate exposure
-                let target_exposure = key_value / adapted_luma;
-                exposure_out[0] = clamp(target_exposure, min_exposure, max_exposure);
-            }
-        }
+    fn apply_tonemap(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let _res = self.tonemap(sample_input);
+        context.draw_fullscreen();
     }
 
-    fn apply_tonemap(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn tonemap(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                var color = sample_color(uv).rgb;
+    pub fn tonemap(&self, input: VertexOutput) -> Vec4 {
+        let uv = input.texcoord;
+        let mut color = sample_color(uv).xyz();
 
-                // Apply exposure
-                color *= exposure;
+        // Apply exposure
+        color = color * self.exposure;
 
-                // Tonemapping
-                match tonemapper {
-                    TonemapOperator::Linear => {
-                        // No tonemapping
-                    },
-                    TonemapOperator::Reinhard => {
-                        color = color / (1.0 + color);
-                    },
-                    TonemapOperator::ReinhardExtended => {
-                        let white = 4.0;
-                        color = (color * (1.0 + color / (white * white))) / (1.0 + color);
-                    },
-                    TonemapOperator::ACES => {
-                        color = aces_tonemap(color);
-                    },
-                    TonemapOperator::ACESFitted => {
-                        color = aces_fitted(color);
-                    },
-                    TonemapOperator::Filmic => {
-                        color = filmic_tonemap(color);
-                    },
-                    TonemapOperator::Uncharted2 => {
-                        color = uncharted2_tonemap(color);
-                    },
-                    TonemapOperator::AgX => {
-                        color = agx_tonemap(color);
-                    },
-                    _ => {}
-                }
-
-                // Color grading
-                color = apply_color_grading(color);
-
-                // Convert to sRGB
-                color = linear_to_srgb(color);
-
-                return vec4<f32>(color, 1.0);
-            }
-
-            fn aces_tonemap(color: Vec3) -> Vec3 {
-                // ACES RRT + ODT
-                let m1 = mat3x3<f32>(
-                    0.59719, 0.35458, 0.04823,
-                    0.07600, 0.90834, 0.01566,
-                    0.02840, 0.13383, 0.83777
+        // Tonemapping
+        match self.tonemapper {
+            TonemapOperator::Linear => {
+                // No tonemapping
+            },
+            TonemapOperator::Reinhard => {
+                color = Vec3::new(
+                    color.x / (1.0 + color.x),
+                    color.y / (1.0 + color.y),
+                    color.z / (1.0 + color.z),
                 );
-                let m2 = mat3x3<f32>(
-                    1.60475, -0.53108, -0.07367,
-                    -0.10208, 1.10813, -0.00605,
-                    -0.00327, -0.07276, 1.07602
+            },
+            TonemapOperator::ReinhardExtended => {
+                let w2 = 16.0;
+                color = Vec3::new(
+                    (color.x * (1.0 + color.x / w2)) / (1.0 + color.x),
+                    (color.y * (1.0 + color.y / w2)) / (1.0 + color.y),
+                    (color.z * (1.0 + color.z / w2)) / (1.0 + color.z),
                 );
-
-                var v = m1 * color;
-                let a = v * (v + 0.0245786) - 0.000090537;
-                let b = v * (0.983729 * v + 0.4329510) + 0.238081;
-                return m2 * (a / b);
-            }
-
-            fn aces_fitted(color: Vec3) -> Vec3 {
-                // Stephen Hill's ACES approximation
-                let a = aces_a;
-                let b = aces_b;
-                let c = aces_c;
-                let d = aces_d;
-                let e = aces_e;
-
-                return saturate((color * (a * color + b)) / (color * (c * color + d) + e));
-            }
-
-            fn filmic_tonemap(color: Vec3) -> Vec3 {
-                let A = filmic_shoulder_strength;
-                let B = filmic_linear_strength;
-                let C = filmic_linear_angle;
-                let D = filmic_toe_strength;
-                let E = filmic_toe_numerator;
-                let F = filmic_toe_denominator;
-                let W = filmic_white_point;
-
-                fn curve(x: Vec3) -> Vec3 {
-                    return ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - E / F;
-                }
-
-                let curr = curve(color);
-                let white = curve(vec3<f32>(W));
-                return curr / white;
-            }
-
-            fn uncharted2_tonemap(color: Vec3) -> Vec3 {
-                let A = 0.15; // Shoulder Strength
-                let B = 0.50; // Linear Strength
-                let C = 0.10; // Linear Angle
-                let D = 0.20; // Toe Strength
-                let E = 0.02; // Toe Numerator
-                let F = 0.30; // Toe Denominator
-                let W = 11.2; // Linear White Point
-
-                fn tonemap_partial(x: Vec3) -> Vec3 {
-                    return ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - E / F;
-                }
-
-                let curr = tonemap_partial(color * 2.0);
-                let white = tonemap_partial(vec3<f32>(W));
-                return curr / white;
-            }
-
-            fn agx_tonemap(color: Vec3) -> Vec3 {
-                // AgX base
-                let agx_mat = mat3x3<f32>(
-                    0.842479062253094, 0.0423282422610123, 0.0423756549057051,
-                    0.0784335999999992, 0.878468636469772, 0.0784336,
-                    0.0792237451477643, 0.0791661274605434, 0.879142973793104
-                );
-
-                var val = agx_mat * color;
-                val = clamp(log2(val), -10.0, 6.5);
-                val = (val + 10.0) / 16.5;
-
-                // Apply sigmoid
-                let x2 = val * val;
-                let x4 = x2 * x2;
-                val = 15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232;
-
-                // AgX inverse
-                let agx_inv = mat3x3<f32>(
-                    1.19687900512017, -0.0528968517574562, -0.0529716355144438,
-                    -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
-                    -0.0990297440797205, -0.0989611768448433, 1.15107367264116
-                );
-
-                return agx_inv * val;
-            }
-
-            fn apply_color_grading(color: Vec3) -> Vec3 {
-                var result = color;
-
-                // Contrast
-                result = (result - 0.5) * contrast + 0.5;
-
-                // Saturation/Vibrance
-                let luma = luminance(result);
-                let saturation_amount = mix(1.0, saturation, 1.0 + vibrance * (1.0 - abs(luma - 0.5) * 2.0));
-                result = mix(vec3<f32>(luma), result, saturation_amount);
-
-                // Lift/Gamma/Gain (shadows/midtones/highlights)
-                let shadow_weight = 1.0 - saturate(luma * 2.0);
-                let highlight_weight = saturate((luma - 0.5) * 2.0);
-                let midtone_weight = 1.0 - shadow_weight - highlight_weight;
-
-                result *= shadows * shadow_weight + midtones * midtone_weight + highlights * highlight_weight;
-
-                // Color filter
-                result = mix(result, result * color_filter, color_filter_intensity);
-
-                return result;
-            }
+            },
+            TonemapOperator::ACES => {
+                color = self.aces_tonemap(color);
+            },
+            TonemapOperator::ACESFitted => {
+                color = self.aces_fitted(color);
+            },
+            TonemapOperator::Filmic => {
+                color = self.filmic_tonemap(color);
+            },
+            TonemapOperator::Uncharted2 => {
+                color = self.uncharted2_tonemap(color);
+            },
+            TonemapOperator::AgX => {
+                color = self.agx_tonemap(color);
+            },
+            _ => {}
         }
+
+        // Color grading
+        color = self.apply_color_grading(color);
+
+        // Convert to sRGB
+        color = linear_to_srgb_rgb(color);
+
+        Vec4::new(color.x, color.y, color.z, 1.0)
+    }
+
+    pub fn aces_tonemap(&self, color: Vec3) -> Vec3 {
+        // ACES RRT + ODT
+        let m1 = Mat3::from_rows(
+            Vec3::new(0.59719, 0.35458, 0.04823),
+            Vec3::new(0.07600, 0.90834, 0.01566),
+            Vec3::new(0.02840, 0.13383, 0.83777)
+        );
+        let m2 = Mat3::from_rows(
+            Vec3::new(1.60475, -0.53108, -0.07367),
+            Vec3::new(-0.10208, 1.10813, -0.00605),
+            Vec3::new(-0.00327, -0.07276, 1.07602)
+        );
+
+        let v = m1.mul_vec3(color);
+        let rtt = |x: f32| (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081);
+        m2.mul_vec3(Vec3::new(rtt(v.x), rtt(v.y), rtt(v.z)))
+    }
+
+    pub fn aces_fitted(&self, color: Vec3) -> Vec3 {
+        // Stephen Hill's ACES approximation
+        let a = self.aces_a;
+        let b = self.aces_b;
+        let c = self.aces_c;
+        let d = self.aces_d;
+        let e = self.aces_e;
+        let eval = |x: f32| saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+        Vec3::new(eval(color.x), eval(color.y), eval(color.z))
+    }
+
+    pub fn filmic_tonemap(&self, color: Vec3) -> Vec3 {
+        let a = self.filmic_shoulder_strength;
+        let b = self.filmic_linear_strength;
+        let c = self.filmic_linear_angle;
+        let d = self.filmic_toe_strength;
+        let e = self.filmic_toe_numerator;
+        let f = self.filmic_toe_denominator;
+        let w = self.filmic_white_point;
+
+        let curve = |x: f32| ((x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f)) - e / f;
+        let white = curve(w).max(0.0001);
+        Vec3::new(curve(color.x) / white, curve(color.y) / white, curve(color.z) / white)
+    }
+
+    pub fn uncharted2_tonemap(&self, color: Vec3) -> Vec3 {
+        let a = 0.15; // Shoulder Strength
+        let b = 0.50; // Linear Strength
+        let c = 0.10; // Linear Angle
+        let d = 0.20; // Toe Strength
+        let e = 0.02; // Toe Numerator
+        let f = 0.30; // Toe Denominator
+        let w = 11.2; // Linear White Point
+
+        let tonemap_partial = |x: f32| ((x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f)) - e / f;
+        let white = tonemap_partial(w).max(0.0001);
+        Vec3::new(
+            tonemap_partial(color.x * 2.0) / white,
+            tonemap_partial(color.y * 2.0) / white,
+            tonemap_partial(color.z * 2.0) / white
+        )
+    }
+
+    pub fn agx_tonemap(&self, color: Vec3) -> Vec3 {
+        // AgX base
+        let agx_mat = Mat3::from_rows(
+            Vec3::new(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+            Vec3::new(0.0784335999999992, 0.878468636469772, 0.0784336),
+            Vec3::new(0.0792237451477643, 0.0791661274605434, 0.879142973793104)
+        );
+
+        let raw = agx_mat.mul_vec3(color);
+        let sigmoid = |v_in: f32| {
+            let log_v = v_in.max(1e-10).log2().clamp(-10.0, 6.5);
+            let val = (log_v + 10.0) / 16.5;
+            let x2 = val * val;
+            let x4 = x2 * x2;
+            15.5 * x4 * x2 - 40.14 * x4 * val + 31.96 * x4 - 6.868 * x2 * val + 0.4298 * x2 + 0.1191 * val - 0.00232
+        };
+        let mapped = Vec3::new(sigmoid(raw.x), sigmoid(raw.y), sigmoid(raw.z));
+
+        // AgX inverse
+        let agx_inv = Mat3::from_rows(
+            Vec3::new(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+            Vec3::new(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+            Vec3::new(-0.0990297440797205, -0.0989611768448433, 1.15107367264116)
+        );
+
+        agx_inv.mul_vec3(mapped)
+    }
+
+    pub fn apply_color_grading(&self, color: Vec3) -> Vec3 {
+        let mut result = color;
+
+        // Contrast
+        result = (result - Vec3::splat(0.5)) * self.contrast + Vec3::splat(0.5);
+
+        // Saturation/Vibrance
+        let luma = luminance_rgb(result);
+        let saturation_amount = mix_f32(1.0, self.saturation, 1.0 + self.vibrance * (1.0 - (luma - 0.5).abs() * 2.0));
+        result = mix_vec3(Vec3::splat(luma), result, saturation_amount);
+
+        // Lift/Gamma/Gain (shadows/midtones/highlights)
+        let shadow_weight = 1.0 - saturate(luma * 2.0);
+        let highlight_weight = saturate((luma - 0.5) * 2.0);
+        let midtone_weight = 1.0 - shadow_weight - highlight_weight;
+
+        let grade = self.shadows * shadow_weight + self.midtones * midtone_weight + self.highlights * highlight_weight;
+        result = result.mul_components(grade);
+
+        // Color filter
+        result = mix_vec3(result, result.mul_components(self.color_filter), self.color_filter_intensity);
+
+        result
     }
 }
 
@@ -1790,33 +2130,83 @@ impl ENBEffectSystem {
 const TAU: f32 = 6.283185307179586;
 
 const SSAO_KERNEL: [Vec3; 64] = [
-    // Pre-computed hemisphere kernel samples
-    Vec3::new(0.5381, 0.1856, 0.4319),
-    Vec3::new(0.1379, 0.2486, 0.4430),
-    Vec3::new(0.3371, 0.5679, 0.0057),
-    // ... (remaining 61 samples)
+    Vec3::new(0.5381, 0.1856, 0.4319),  Vec3::new(0.1379, 0.2486, 0.4430),
+    Vec3::new(0.3371, 0.5679, 0.0057),  Vec3::new(-0.6999, -0.0451, 0.0019),
+    Vec3::new(0.0689, -0.1598, 0.8547), Vec3::new(0.0560, 0.0069, 0.1843),
+    Vec3::new(-0.0146, 0.1402, 0.0762), Vec3::new(0.0100, -0.1924, 0.0344),
+    Vec3::new(-0.3577, -0.5301, 0.4358), Vec3::new(-0.3169, 0.1063, 0.0158),
+    Vec3::new(0.0103, -0.5869, 0.0046), Vec3::new(-0.0897, -0.4940, 0.3287),
+    Vec3::new(0.7119, -0.0154, 0.0918), Vec3::new(-0.0533, 0.0596, 0.5411),
+    Vec3::new(0.0352, -0.0631, 0.5460), Vec3::new(-0.4776, 0.2847, 0.0271),
+    Vec3::new(-0.1120, 0.1234, 0.2145), Vec3::new(0.2140, -0.1120, 0.1560),
+    Vec3::new(-0.2450, -0.2310, 0.3120), Vec3::new(0.3410, 0.1890, 0.2780),
+    Vec3::new(-0.4120, 0.3150, 0.1980), Vec3::new(0.4560, -0.3210, 0.2230),
+    Vec3::new(-0.1520, 0.4890, 0.1420), Vec3::new(0.1980, 0.4120, 0.3540),
+    Vec3::new(0.5120, -0.1450, 0.3890), Vec3::new(-0.5620, -0.1890, 0.2980),
+    Vec3::new(0.2890, -0.5120, 0.2150), Vec3::new(-0.2740, 0.5610, 0.1840),
+    Vec3::new(0.6120, 0.2140, 0.1950),  Vec3::new(-0.6230, 0.2310, 0.2410),
+    Vec3::new(0.1450, -0.6420, 0.1750), Vec3::new(-0.1780, -0.6150, 0.2640),
+    Vec3::new(0.4210, 0.4980, 0.2350),  Vec3::new(-0.4380, -0.4760, 0.2890),
+    Vec3::new(0.4950, -0.4520, 0.3120), Vec3::new(-0.5120, 0.4280, 0.2760),
+    Vec3::new(0.0890, 0.2890, 0.6540),  Vec3::new(-0.1240, -0.2650, 0.6820),
+    Vec3::new(0.2980, -0.0980, 0.6410), Vec3::new(-0.3120, 0.1150, 0.6180),
+    Vec3::new(0.2150, 0.2240, 0.7120),  Vec3::new(-0.2340, -0.2180, 0.6950),
+    Vec3::new(0.2410, -0.2380, 0.6740), Vec3::new(-0.2050, 0.2490, 0.7250),
+    Vec3::new(0.7420, 0.0890, 0.2450),  Vec3::new(-0.7610, -0.1120, 0.2180),
+    Vec3::new(0.1150, 0.7520, 0.2340),  Vec3::new(-0.0980, -0.7680, 0.1950),
+    Vec3::new(0.5890, 0.5420, 0.1650),  Vec3::new(-0.5740, -0.5610, 0.1890),
+    Vec3::new(0.5620, -0.5780, 0.1720), Vec3::new(-0.5950, 0.5340, 0.1580),
+    Vec3::new(0.3820, 0.1450, 0.7420),  Vec3::new(-0.3650, -0.1680, 0.7580),
+    Vec3::new(0.1580, -0.3920, 0.7310), Vec3::new(-0.1420, 0.3780, 0.7640),
+    Vec3::new(0.8120, -0.2450, 0.1850), Vec3::new(-0.8240, 0.2180, 0.1620),
+    Vec3::new(0.2350, 0.8180, 0.1740),  Vec3::new(-0.2610, -0.8050, 0.1920),
+    Vec3::new(0.0520, 0.0480, 0.9120),  Vec3::new(-0.0640, -0.0550, 0.8850),
+    Vec3::new(0.4680, 0.3540, 0.5420),  Vec3::new(-0.4520, -0.3680, 0.5280),
 ];
 
 const POISSON_DISK_16: [Vec2; 16] = [
-    Vec2::new(-0.94201624, -0.39906216),
-    Vec2::new(0.94558609, -0.76890725),
-    Vec2::new(-0.094184101, -0.92938870),
-    Vec2::new(0.34495938, 0.29387760),
-    // ... (remaining 12 samples)
+    Vec2::new(-0.94201624, -0.39906216), Vec2::new(0.94558609, -0.76890725),
+    Vec2::new(-0.09418410, -0.92938870), Vec2::new(0.34495938, 0.29387760),
+    Vec2::new(-0.91588581, 0.45771432),  Vec2::new(-0.81544232, -0.87912464),
+    Vec2::new(-0.38277543, 0.27676845),  Vec2::new(0.97484398, 0.75648379),
+    Vec2::new(0.44323325, -0.97511554),  Vec2::new(0.53742981, -0.47373420),
+    Vec2::new(-0.26496911, -0.41893023), Vec2::new(0.79197514, 0.19090188),
+    Vec2::new(-0.24188840, 0.99706507),  Vec2::new(-0.81409955, 0.91437590),
+    Vec2::new(0.19984126, 0.78641367),   Vec2::new(0.14383161, -0.14100790),
 ];
 
 const POISSON_DISK_48: [Vec2; 48] = [
-    Vec2::new(-0.5, -0.5),
-    // ... (remaining 47 samples)
+    Vec2::new(-0.5000, -0.5000), Vec2::new(0.5000, -0.5000),
+    Vec2::new(-0.5000, 0.5000),  Vec2::new(0.5000, 0.5000),
+    Vec2::new(-0.8500, -0.1200), Vec2::new(0.8400, 0.1400),
+    Vec2::new(-0.1100, -0.8600), Vec2::new(0.1300, 0.8500),
+    Vec2::new(-0.2400, -0.2200), Vec2::new(0.2500, -0.2100),
+    Vec2::new(-0.2300, 0.2600),  Vec2::new(0.2200, 0.2400),
+    Vec2::new(-0.7100, -0.4800), Vec2::new(0.7200, -0.4600),
+    Vec2::new(-0.6900, 0.4900),  Vec2::new(0.7000, 0.4700),
+    Vec2::new(-0.4600, -0.7300), Vec2::new(0.4800, -0.7100),
+    Vec2::new(-0.4900, 0.7200),  Vec2::new(0.4700, 0.7400),
+    Vec2::new(-0.9200, 0.2400),  Vec2::new(0.9100, -0.2600),
+    Vec2::new(-0.2600, 0.9100),  Vec2::new(0.2800, -0.9000),
+    Vec2::new(-0.0800, -0.0600), Vec2::new(0.0900, 0.0700),
+    Vec2::new(-0.3600, 0.0400),  Vec2::new(0.3700, -0.0500),
+    Vec2::new(0.0400, -0.3800),  Vec2::new(-0.0500, 0.3900),
+    Vec2::new(-0.6100, -0.1400), Vec2::new(0.6200, 0.1600),
+    Vec2::new(-0.1500, -0.6200), Vec2::new(0.1700, 0.6100),
+    Vec2::new(-0.7900, 0.2800),  Vec2::new(0.7800, -0.2900),
+    Vec2::new(-0.3100, -0.7900), Vec2::new(0.3000, 0.7800),
+    Vec2::new(-0.6300, 0.6600),  Vec2::new(0.6400, -0.6500),
+    Vec2::new(-0.6500, -0.6400), Vec2::new(0.6600, 0.6300),
+    Vec2::new(-0.9500, -0.0200), Vec2::new(0.9500, 0.0300),
+    Vec2::new(0.0200, -0.9600),  Vec2::new(-0.0300, 0.9600),
+    Vec2::new(-0.3900, 0.4200),  Vec2::new(0.4100, -0.4000),
 ];
 
 const GAUSSIAN_WEIGHTS: [f32; 5] = [0.227027, 0.194946, 0.121621, 0.054054, 0.016216];
 
 const DXGI_FORMAT_R8_UNORM: u32 = 61;
-const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
 const DXGI_FORMAT_R16_FLOAT: u32 = 54;
 const DXGI_FORMAT_R16G16_FLOAT: u32 = 34;
-const DXGI_FORMAT_R16G16B16A16_FLOAT: u32 = 10;
 const DXGI_FORMAT_R11G11B10_FLOAT: u32 = 26;
 const DXGI_FORMAT_R32_FLOAT: u32 = 41;
 

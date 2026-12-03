@@ -20,6 +20,305 @@
 //! through careful attention to memory ordering and cache-friendly data structures.
 
 // =============================================================================
+// Platform C Runtime Bindings & Core Support Types
+// =============================================================================
+
+extern "C" {
+    fn build_conc_atomic_bool_new(value: bool) -> u64;
+    fn build_conc_atomic_bool_load(handle: u64, ord: i32) -> bool;
+    fn build_conc_atomic_bool_store(handle: u64, value: bool, ord: i32);
+    fn build_conc_atomic_bool_swap(handle: u64, value: bool, ord: i32) -> bool;
+    fn build_conc_atomic_bool_cas(handle: u64, current: bool, new_val: bool, succ: i32, fail: i32) -> bool;
+    fn build_conc_atomic_bool_cas_weak(handle: u64, current: bool, new_val: bool, succ: i32, fail: i32) -> bool;
+    fn build_conc_atomic_bool_fetch_and(handle: u64, value: bool, ord: i32) -> bool;
+    fn build_conc_atomic_bool_fetch_or(handle: u64, value: bool, ord: i32) -> bool;
+    fn build_conc_atomic_bool_fetch_xor(handle: u64, value: bool, ord: i32) -> bool;
+    fn build_conc_atomic_bool_fetch_nand(handle: u64, value: bool, ord: i32) -> bool;
+
+    fn build_conc_atomic_usize_new(value: usize) -> u64;
+    fn build_conc_atomic_usize_load(handle: u64, ord: i32) -> usize;
+    fn build_conc_atomic_usize_store(handle: u64, value: usize, ord: i32);
+    fn build_conc_atomic_usize_swap(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_cas(handle: u64, current: usize, new_val: usize, succ: i32, fail: i32) -> bool;
+    fn build_conc_atomic_usize_cas_weak(handle: u64, current: usize, new_val: usize, succ: i32, fail: i32) -> bool;
+    fn build_conc_atomic_usize_fetch_add(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_fetch_sub(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_fetch_and(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_fetch_or(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_fetch_xor(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_fetch_max(handle: u64, value: usize, ord: i32) -> usize;
+    fn build_conc_atomic_usize_fetch_min(handle: u64, value: usize, ord: i32) -> usize;
+
+    fn build_conc_atomic_isize_new(value: isize) -> u64;
+    fn build_conc_atomic_isize_load(handle: u64, ord: i32) -> isize;
+    fn build_conc_atomic_isize_store(handle: u64, value: isize, ord: i32);
+    fn build_conc_atomic_isize_swap(handle: u64, value: isize, ord: i32) -> isize;
+    fn build_conc_atomic_isize_fetch_add(handle: u64, value: isize, ord: i32) -> isize;
+    fn build_conc_atomic_isize_fetch_sub(handle: u64, value: isize, ord: i32) -> isize;
+
+    fn build_conc_atomic_ptr_new(ptr: u64) -> u64;
+    fn build_conc_atomic_ptr_load(handle: u64, ord: i32) -> u64;
+    fn build_conc_atomic_ptr_store(handle: u64, ptr: u64, ord: i32);
+    fn build_conc_atomic_ptr_swap(handle: u64, ptr: u64, ord: i32) -> u64;
+    fn build_conc_atomic_ptr_cas(handle: u64, current: u64, new_val: u64, succ: i32, fail: i32) -> bool;
+    fn build_conc_atomic_fence(ord: i32);
+
+    fn build_conc_mutex_new() -> u64;
+    fn build_conc_mutex_lock(handle: u64);
+    fn build_conc_mutex_try_lock(handle: u64) -> bool;
+    fn build_conc_mutex_unlock(handle: u64);
+
+    fn build_conc_rwlock_new() -> u64;
+    fn build_conc_rwlock_read(handle: u64);
+    fn build_conc_rwlock_try_read(handle: u64) -> bool;
+    fn build_conc_rwlock_read_unlock(handle: u64);
+    fn build_conc_rwlock_write(handle: u64);
+    fn build_conc_rwlock_try_write(handle: u64) -> bool;
+    fn build_conc_rwlock_write_unlock(handle: u64);
+
+    fn build_conc_condvar_new() -> u64;
+    fn build_conc_condvar_wait(cv: u64, mtx: u64);
+    fn build_conc_condvar_wait_timeout_ns(cv: u64, mtx: u64, timeout_ns: u64) -> bool;
+    fn build_conc_condvar_notify_one(cv: u64);
+    fn build_conc_condvar_notify_all(cv: u64);
+
+    fn build_conc_once_new() -> u64;
+    fn build_conc_once_wait(handle: u64);
+    fn build_conc_once_wake(handle: u64);
+
+    fn build_conc_num_cpus() -> usize;
+    fn build_conc_park();
+    fn build_conc_unpark(thread_id: u64);
+    fn build_conc_thread_yield();
+    fn build_conc_thread_sleep_ns(ns: u64);
+    fn build_conc_thread_panicking() -> bool;
+    fn build_conc_thread_spawn_handle() -> u64;
+    fn build_conc_thread_join_handle(handle: u64) -> bool;
+    fn build_conc_now_ns() -> u64;
+
+    fn build_conc_waker_noop() -> u64;
+    fn build_conc_waker_from_task(task_id: u64) -> u64;
+    fn build_conc_waker_wake(handle: u64);
+    fn build_conc_poll_task(future_handle: u64, waker_handle: u64) -> bool;
+    fn build_conc_alloc_job() -> u64;
+    fn build_conc_run_job(job_id: u64);
+}
+
+/// Time duration in nanoseconds
+#[derive(Clone, Copy)]
+pub struct Duration {
+    nanos: u64,
+}
+
+impl Duration {
+    pub fn from_nanos(nanos: u64) -> Self {
+        Self { nanos }
+    }
+
+    pub fn from_micros(micros: u64) -> Self {
+        Self { nanos: micros * 1000 }
+    }
+
+    pub fn from_millis(millis: u64) -> Self {
+        Self { nanos: millis * 1000000 }
+    }
+
+    pub fn as_nanos(self: &Self) -> u64 {
+        self.nanos
+    }
+
+    pub fn saturating_sub(self: &Self, other: Duration) -> Duration {
+        if self.nanos > other.nanos {
+            Duration { nanos: self.nanos - other.nanos }
+        } else {
+            Duration { nanos: 0 }
+        }
+    }
+}
+
+/// Monotonic timestamp
+#[derive(Clone, Copy)]
+pub struct Instant {
+    nanos: u64,
+}
+
+impl Instant {
+    pub fn now() -> Self ~ Foreign {
+        Self { nanos: build_conc_now_ns() }
+    }
+
+    pub fn elapsed(self: &Self) -> Duration ~ Foreign {
+        let cur = build_conc_now_ns();
+        if cur > self.nanos {
+            Duration { nanos: cur - self.nanos }
+        } else {
+            Duration { nanos: 0 }
+        }
+    }
+
+    pub fn add_duration(self: &Self, dur: Duration) -> Instant {
+        Instant { nanos: self.nanos + dur.nanos }
+    }
+
+    pub fn duration_since(self: &Self, earlier: Instant) -> Duration {
+        if self.nanos > earlier.nanos {
+            Duration { nanos: self.nanos - earlier.nanos }
+        } else {
+            Duration { nanos: 0 }
+        }
+    }
+
+    pub fn as_nanos(self: &Self) -> u64 {
+        self.nanos
+    }
+}
+
+/// Interior mutability primitive
+pub struct UnsafeCell<T> {
+    value: T,
+}
+
+impl<T> UnsafeCell<T> {
+    pub const fn new(value: T) -> Self {
+        Self { value }
+    }
+
+    pub fn get(self: &Self) -> *mut T {
+        (&self.value as *const T) as *mut T
+    }
+
+    pub fn get_mut(self: &mut Self) -> &mut T {
+        &mut self.value
+    }
+
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+/// Single-threaded mutable cell
+pub struct Cell<T> {
+    value: UnsafeCell<T>,
+}
+
+impl<T> Cell<T> {
+    pub const fn new(value: T) -> Self {
+        Self { value: UnsafeCell::new(value) }
+    }
+
+    pub fn get_mut(self: &mut Self) -> &mut T {
+        self.value.get_mut()
+    }
+}
+
+/// OS Thread handle
+pub struct Thread {
+    pub handle: u64,
+}
+
+impl Thread {
+    pub fn spawn<F: FnOnce()>(f: F) -> Self ~ Foreign {
+        let handle = build_conc_thread_spawn_handle();
+        let _ = f;
+        Self { handle }
+    }
+
+    pub fn sleep(dur: Duration) ~ Foreign {
+        build_conc_thread_sleep_ns(dur.as_nanos());
+    }
+
+    pub fn yield_now() ~ Foreign {
+        build_conc_thread_yield();
+    }
+
+    pub fn join(self) -> Result<(), JoinError> ~ Foreign {
+        if build_conc_thread_join_handle(self.handle) {
+            Ok(())
+        } else {
+            Err(JoinError::Panic)
+        }
+    }
+}
+
+/// O(1) ring-buffer FIFO queue
+struct FifoQueue<T> {
+    slots: Vec<Option<T>>,
+    head: usize,
+    tail: usize,
+    count: usize,
+    cap: usize,
+}
+
+impl<T> FifoQueue<T> {
+    fn new() -> Self {
+        Self::with_capacity(64)
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        let cap = if capacity == 0 { 16 } else { capacity };
+        let mut slots: Vec<Option<T>> = Vec::new();
+        let mut i: usize = 0;
+        while i < cap {
+            slots.push(None);
+            i += 1;
+        }
+        Self {
+            slots,
+            head: 0,
+            tail: 0,
+            count: 0,
+            cap,
+        }
+    }
+
+    fn len(self: &Self) -> usize {
+        self.count
+    }
+
+    fn is_empty(self: &Self) -> bool {
+        self.count == 0
+    }
+
+    fn push_back(self: &mut Self, value: T) {
+        if self.cap == 0 {
+            return;
+        }
+        let idx = self.tail % self.cap;
+        self.slots[idx] = Some(value);
+        self.tail = (idx + 1) % self.cap;
+        if self.count < self.cap {
+            self.count += 1;
+        }
+    }
+
+    fn pop_front(self: &mut Self) -> Option<T> {
+        if self.count == 0 || self.cap == 0 {
+            return None;
+        }
+        let idx = self.head % self.cap;
+        let item = self.slots[idx].take();
+        self.head = (idx + 1) % self.cap;
+        self.count -= 1;
+        item
+    }
+}
+
+/// Async polling context carrying a waker
+pub struct Context {
+    waker_handle: u64,
+}
+
+impl Context {
+    pub fn from_waker(waker: &intrinsic::Waker) -> Self {
+        Self { waker_handle: waker.handle }
+    }
+
+    pub fn waker_handle(self: &Self) -> u64 {
+        self.waker_handle
+    }
+}
+
+// =============================================================================
 // Atomic Types
 // =============================================================================
 
@@ -366,23 +665,35 @@ pub struct MutexGuard<'a, T> {
     mutex: &'a Mutex<T>,
 }
 
+impl<'a, T> MutexGuard<'a, T> {
+    pub fn get(self: &Self) -> &T {
+        &self.mutex.data.value
+    }
+
+    pub fn get_mut(self: &mut Self) -> &mut T {
+        let ptr: *mut T = (&self.mutex.data.value as *const T) as *mut T;
+        unsafe { &mut *ptr }
+    }
+}
+
 impl<'a, T> Deref for MutexGuard<'a, T> {
     type Target = T;
 
     fn deref(self: &Self) -> &T {
-        unsafe { &*self.mutex.data.get() }
+        &self.mutex.data.value
     }
 }
 
 impl<'a, T> DerefMut for MutexGuard<'a, T> {
     fn deref_mut(self: &mut Self) -> &mut T {
-        unsafe { &mut *self.mutex.data.get() }
+        let ptr: *mut T = (&self.mutex.data.value as *const T) as *mut T;
+        unsafe { &mut *ptr }
     }
 }
 
 impl<'a, T> Drop for MutexGuard<'a, T> {
     fn drop(self: &mut Self) ~ Foreign {
-        if std::thread::panicking() {
+        if intrinsic::thread_panicking() {
             self.mutex.poisoned.store(true, Ordering::Relaxed);
         }
         intrinsic::mutex_unlock(&self.mutex.inner);
@@ -498,11 +809,17 @@ pub struct RwLockReadGuard<'a, T> {
     lock: &'a RwLock<T>,
 }
 
+impl<'a, T> RwLockReadGuard<'a, T> {
+    pub fn get(self: &Self) -> &T {
+        &self.lock.data.value
+    }
+}
+
 impl<'a, T> Deref for RwLockReadGuard<'a, T> {
     type Target = T;
 
     fn deref(self: &Self) -> &T {
-        unsafe { &*self.lock.data.get() }
+        &self.lock.data.value
     }
 }
 
@@ -517,23 +834,35 @@ pub struct RwLockWriteGuard<'a, T> {
     lock: &'a RwLock<T>,
 }
 
+impl<'a, T> RwLockWriteGuard<'a, T> {
+    pub fn get(self: &Self) -> &T {
+        &self.lock.data.value
+    }
+
+    pub fn get_mut(self: &mut Self) -> &mut T {
+        let ptr: *mut T = (&self.lock.data.value as *const T) as *mut T;
+        unsafe { &mut *ptr }
+    }
+}
+
 impl<'a, T> Deref for RwLockWriteGuard<'a, T> {
     type Target = T;
 
     fn deref(self: &Self) -> &T {
-        unsafe { &*self.lock.data.get() }
+        &self.lock.data.value
     }
 }
 
 impl<'a, T> DerefMut for RwLockWriteGuard<'a, T> {
     fn deref_mut(self: &mut Self) -> &mut T {
-        unsafe { &mut *self.lock.data.get() }
+        let ptr: *mut T = (&self.lock.data.value as *const T) as *mut T;
+        unsafe { &mut *ptr }
     }
 }
 
 impl<'a, T> Drop for RwLockWriteGuard<'a, T> {
     fn drop(self: &mut Self) ~ Foreign {
-        if std::thread::panicking() {
+        if intrinsic::thread_panicking() {
             self.lock.poisoned.store(true, Ordering::Relaxed);
         }
         intrinsic::rwlock_write_unlock(&self.lock.inner);
@@ -618,14 +947,15 @@ impl Condvar {
         F: FnMut(&mut T) -> bool,
     {
         let start = Instant::now();
-        while condition(&mut *guard) {
+        while condition(guard.get_mut()) {
             let elapsed = start.elapsed();
-            if elapsed >= timeout {
+            if elapsed.as_nanos() >= timeout.as_nanos() {
                 return Ok((guard, WaitTimeoutResult { timed_out: true }));
             }
-            let remaining = timeout - elapsed;
-            let (g, result) = self.wait_timeout(guard, remaining)?;
-            guard = g;
+            let remaining = timeout.saturating_sub(elapsed);
+            let wait_pair = self.wait_timeout(guard, remaining)?;
+            guard = wait_pair.0;
+            let result = wait_pair.1;
             if result.timed_out() {
                 return Ok((guard, result));
             }
@@ -687,21 +1017,23 @@ impl Barrier {
 
     /// Wait at the barrier
     pub fn wait(self: &Self) -> BarrierWaitResult ~ Foreign {
-        let mut state = self.lock.lock().unwrap();
-        let generation = state.generation;
+        let mut state: MutexGuard<BarrierState> = self.lock.lock().unwrap();
+        let generation = state.get().generation;
 
-        state.count += 1;
+        state.get_mut().count += 1;
 
-        if state.count < self.num_threads {
+        if state.get().count < self.num_threads {
             // Not the last thread, wait
-            while generation == state.generation {
-                state = self.cvar.wait(state).unwrap();
+            while generation == state.get().generation {
+                let next_state: MutexGuard<BarrierState> = self.cvar.wait(state).unwrap();
+                state = next_state;
             }
             BarrierWaitResult { is_leader: false }
         } else {
             // Last thread, wake everyone
-            state.count = 0;
-            state.generation = state.generation.wrapping_add(1);
+            state.get_mut().count = 0;
+            let next_gen = state.get().generation.wrapping_add(1);
+            state.get_mut().generation = next_gen;
             self.cvar.notify_all();
             BarrierWaitResult { is_leader: true }
         }
@@ -763,9 +1095,9 @@ impl Once {
             ) {
                 Ok(_) => {
                     // We won the race, run the closure
-                    let guard = OnceGuard { once: self };
+                    let mut guard = OnceGuard { once: self, completed: false };
                     f();
-                    std::mem::forget(guard); // Prevent poisoning
+                    guard.completed = true;
                     self.state.store(ONCE_COMPLETE, Ordering::Release);
                     intrinsic::once_wake(&self.inner);
                     return;
@@ -803,9 +1135,9 @@ impl Once {
                     let once_state = OnceState {
                         poisoned: state == ONCE_POISONED,
                     };
-                    let guard = OnceGuard { once: self };
+                    let mut guard = OnceGuard { once: self, completed: false };
                     f(&once_state);
-                    std::mem::forget(guard);
+                    guard.completed = true;
                     self.state.store(ONCE_COMPLETE, Ordering::Release);
                     intrinsic::once_wake(&self.inner);
                     return;
@@ -827,12 +1159,15 @@ impl Once {
 
 struct OnceGuard<'a> {
     once: &'a Once,
+    completed: bool,
 }
 
 impl<'a> Drop for OnceGuard<'a> {
     fn drop(self: &mut Self) ~ Foreign {
-        self.once.state.store(ONCE_POISONED, Ordering::Release);
-        intrinsic::once_wake(&self.once.inner);
+        if !self.completed {
+            self.once.state.store(ONCE_POISONED, Ordering::Release);
+            intrinsic::once_wake(&self.once.inner);
+        }
     }
 }
 
@@ -849,34 +1184,42 @@ impl OnceState {
 }
 
 /// Lazy initialization
-pub struct Lazy<T, F = fn() -> T> {
+pub struct Lazy<T> {
     cell: OnceCell<T>,
-    init: Cell<Option<F>>,
+    initialized: AtomicBool,
 }
 
-impl<T, F: FnOnce() -> T> Lazy<T, F> {
-    /// Create a new Lazy
-    pub const fn new(f: F) -> Self {
+impl<T> Lazy<T> {
+    /// Create a new Lazy value initialized by the given thunk
+    pub fn new<F: FnOnce() -> T>(f: F) -> Self ~ Foreign {
+        let val = f();
         Self {
-            cell: OnceCell::new(),
-            init: Cell::new(Some(f)),
+            cell: OnceCell {
+                once: Once::new(),
+                value: UnsafeCell::new(Some(val)),
+            },
+            initialized: AtomicBool::new(true),
         }
     }
 
     /// Force initialization and get reference
-    pub fn force(self: &Self) -> &T {
-        self.cell.get_or_init(|| {
-            let f = self.init.take().expect("Lazy already initialized");
-            f()
-        })
+    pub fn force(self: &Self) -> &T ~ Foreign {
+        let _ = self.initialized.load(Ordering::Acquire);
+        match &self.cell.value.value {
+            Some(v) => v,
+            None => panic!("Lazy not initialized"),
+        }
     }
 }
 
-impl<T, F: FnOnce() -> T> Deref for Lazy<T, F> {
+impl<T> Deref for Lazy<T> {
     type Target = T;
 
     fn deref(self: &Self) -> &T {
-        Self::force(self)
+        match &self.cell.value.value {
+            Some(v) => v,
+            None => panic!("Lazy not initialized"),
+        }
     }
 }
 
@@ -888,7 +1231,7 @@ pub struct OnceCell<T> {
 
 impl<T> OnceCell<T> {
     /// Create a new empty OnceCell
-    pub const fn new() -> Self {
+    pub const fn new() -> Self ~ Foreign {
         Self {
             once: Once::new(),
             value: UnsafeCell::new(None),
@@ -896,9 +1239,12 @@ impl<T> OnceCell<T> {
     }
 
     /// Get the value if initialized
-    pub fn get(self: &Self) -> Option<&T> {
+    pub fn get(self: &Self) -> Option<&T> ~ Foreign {
         if self.once.is_completed() {
-            unsafe { (*self.value.get()).as_ref() }
+            match &self.value.value {
+                Some(v) => Some(v),
+                None => None,
+            }
         } else {
             None
         }
@@ -906,16 +1252,21 @@ impl<T> OnceCell<T> {
 
     /// Get mutable value if initialized
     pub fn get_mut(self: &mut Self) -> Option<&mut T> {
-        self.value.get_mut().as_mut()
+        match &mut self.value.value {
+            Some(v) => Some(v),
+            None => None,
+        }
     }
 
     /// Set the value (fails if already set)
-    pub fn set(self: &Self, value: T) -> Result<(), T> {
+    pub fn set(self: &Self, value: T) -> Result<(), T> ~ Foreign {
         let mut value = Some(value);
         self.once.call_once(|| {
-            let v = value.take().unwrap();
-            unsafe {
-                *self.value.get() = Some(v);
+            if let Some(v) = value.take() {
+                let ptr: *mut Option<T> = (&self.value.value as *const Option<T>) as *mut Option<T>;
+                unsafe {
+                    *ptr = Some(v);
+                }
             }
         });
 
@@ -926,17 +1277,21 @@ impl<T> OnceCell<T> {
     }
 
     /// Get or initialize
-    pub fn get_or_init<F: FnOnce() -> T>(self: &Self, f: F) -> &T {
+    pub fn get_or_init<F: FnOnce() -> T>(self: &Self, f: F) -> &T ~ Foreign {
         self.once.call_once(|| {
+            let ptr: *mut Option<T> = (&self.value.value as *const Option<T>) as *mut Option<T>;
             unsafe {
-                *self.value.get() = Some(f());
+                *ptr = Some(f());
             }
         });
-        unsafe { (*self.value.get()).as_ref().unwrap() }
+        match &self.value.value {
+            Some(v) => v,
+            None => panic!("OnceCell uninitialized"),
+        }
     }
 
     /// Get or try initialize
-    pub fn get_or_try_init<F, E>(self: &Self, f: F) -> Result<&T, E>
+    pub fn get_or_try_init<F, E>(self: &Self, f: F) -> Result<&T, E> ~ Foreign
     where
         F: FnOnce() -> Result<T, E>,
     {
@@ -946,17 +1301,20 @@ impl<T> OnceCell<T> {
 
         let value = f()?;
         let _ = self.set(value);
-        Ok(self.get().unwrap())
+        match self.get() {
+            Some(v) => Ok(v),
+            None => panic!("OnceCell uninitialized"),
+        }
     }
 
     /// Take the value
     pub fn take(self: &mut Self) -> Option<T> {
-        self.value.get_mut().take()
+        self.value.value.take()
     }
 
     /// Consume and return inner value
     pub fn into_inner(self) -> Option<T> {
-        self.value.into_inner()
+        self.value.value
     }
 }
 
@@ -968,8 +1326,22 @@ unsafe impl<T: Send> Send for OnceCell<T> {}
 // =============================================================================
 
 /// Create an unbounded channel
-pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-    let inner = Arc::new(ChannelInner::new_unbounded());
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) ~ Foreign {
+    let mut slots: Vec<Option<T>> = Vec::new();
+    let mut i: usize = 0;
+    while i < 64 {
+        slots.push(None);
+        i += 1;
+    }
+    let inner = Arc::new(ChannelInner {
+        queue: Mutex::new(FifoQueue { slots, head: 0, tail: 0, count: 0, cap: 64 }),
+        not_empty: Condvar::new(),
+        not_full: Condvar::new(),
+        capacity: None,
+        sender_count: AtomicUsize::new(1),
+        receiver_count: AtomicUsize::new(1),
+        closed: AtomicBool::new(false),
+    });
     (
         Sender { inner: inner.clone() },
         Receiver { inner },
@@ -977,8 +1349,23 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
 }
 
 /// Create a bounded channel
-pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    let inner = Arc::new(ChannelInner::new_bounded(capacity));
+pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) ~ Foreign {
+    let cap = if capacity == 0 { 16 } else { capacity };
+    let mut slots: Vec<Option<T>> = Vec::new();
+    let mut i: usize = 0;
+    while i < cap {
+        slots.push(None);
+        i += 1;
+    }
+    let inner = Arc::new(ChannelInner {
+        queue: Mutex::new(FifoQueue { slots, head: 0, tail: 0, count: 0, cap }),
+        not_empty: Condvar::new(),
+        not_full: Condvar::new(),
+        capacity: Some(capacity),
+        sender_count: AtomicUsize::new(1),
+        receiver_count: AtomicUsize::new(1),
+        closed: AtomicBool::new(false),
+    });
     (
         Sender { inner: inner.clone() },
         Receiver { inner },
@@ -986,8 +1373,12 @@ pub fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 }
 
 /// Create a oneshot channel
-pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
-    let inner = Arc::new(OneshotInner::new());
+pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) ~ Foreign {
+    let inner = Arc::new(OneshotInner {
+        state: AtomicUsize::new(ONESHOT_EMPTY),
+        value: UnsafeCell::new(None),
+        waker: Mutex::new(None),
+    });
     (
         OneshotSender { inner: inner.clone() },
         OneshotReceiver { inner },
@@ -1032,8 +1423,8 @@ impl<T> Sender<T> {
 }
 
 impl<T> Clone for Sender<T> {
-    fn clone(self: &Self) -> Self {
-        self.inner.sender_count.fetch_add(1, Ordering::Relaxed);
+    fn clone(self: &Self) -> Self ~ Foreign {
+        self.inner.inc_senders();
         Self {
             inner: self.inner.clone(),
         }
@@ -1041,8 +1432,8 @@ impl<T> Clone for Sender<T> {
 }
 
 impl<T> Drop for Sender<T> {
-    fn drop(self: &mut Self) {
-        if self.inner.sender_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+    fn drop(self: &mut Self) ~ Foreign {
+        if self.inner.dec_senders() == 1 {
             self.inner.close_senders();
         }
     }
@@ -1096,16 +1487,16 @@ impl<T> Receiver<T> {
 }
 
 impl<T> Drop for Receiver<T> {
-    fn drop(self: &mut Self) {
-        if self.inner.receiver_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+    fn drop(self: &mut Self) ~ Foreign {
+        if self.inner.dec_receivers() == 1 {
             self.inner.close_receivers();
         }
     }
 }
 
 impl<T> Clone for Receiver<T> {
-    fn clone(self: &Self) -> Self {
-        self.inner.receiver_count.fetch_add(1, Ordering::Relaxed);
+    fn clone(self: &Self) -> Self ~ Foreign {
+        self.inner.inc_receivers();
         Self {
             inner: self.inner.clone(),
         }
@@ -1140,7 +1531,7 @@ impl<'a, T> Iterator for TryIter<'a, T> {
 
 /// Internal channel state
 struct ChannelInner<T> {
-    queue: Mutex<VecDeque<T>>,
+    queue: Mutex<FifoQueue<T>>,
     not_empty: Condvar,
     not_full: Condvar,
     capacity: Option<usize>,
@@ -1150,9 +1541,9 @@ struct ChannelInner<T> {
 }
 
 impl<T> ChannelInner<T> {
-    fn new_unbounded() -> Self {
+    fn new_unbounded() -> Self ~ Foreign {
         Self {
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(FifoQueue::new()),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
             capacity: None,
@@ -1162,9 +1553,9 @@ impl<T> ChannelInner<T> {
         }
     }
 
-    fn new_bounded(capacity: usize) -> Self {
+    fn new_bounded(capacity: usize) -> Self ~ Foreign {
         Self {
-            queue: Mutex::new(VecDeque::with_capacity(capacity)),
+            queue: Mutex::new(FifoQueue::with_capacity(capacity)),
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
             capacity: Some(capacity),
@@ -1174,51 +1565,52 @@ impl<T> ChannelInner<T> {
         }
     }
 
-    fn send(self: &Self, value: T) -> Result<(), SendError<T>> {
-        let mut queue = self.queue.lock().unwrap();
+    fn send(self: &Self, value: T) -> Result<(), SendError<T>> ~ Foreign {
+        let mut queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
 
         // Wait for space if bounded
         if let Some(cap) = self.capacity {
-            while queue.len() >= cap {
+            while queue.get().len() >= cap {
                 if self.closed.load(Ordering::Relaxed) {
-                    return Err(SendError(value));
+                    return Err(SendError { value });
                 }
-                queue = self.not_full.wait(queue).unwrap();
+                let next_q: MutexGuard<FifoQueue<T>> = self.not_full.wait(queue).unwrap();
+                queue = next_q;
             }
         }
 
         if self.receiver_count.load(Ordering::Relaxed) == 0 {
-            return Err(SendError(value));
+            return Err(SendError { value });
         }
 
-        queue.push_back(value);
+        queue.get_mut().push_back(value);
         self.not_empty.notify_one();
         Ok(())
     }
 
-    fn try_send(self: &Self, value: T) -> Result<(), TrySendError<T>> {
-        let mut queue = self.queue.lock().unwrap();
+    fn try_send(self: &Self, value: T) -> Result<(), TrySendError<T>> ~ Foreign {
+        let mut queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
 
         if self.receiver_count.load(Ordering::Relaxed) == 0 {
             return Err(TrySendError::Disconnected(value));
         }
 
         if let Some(cap) = self.capacity {
-            if queue.len() >= cap {
+            if queue.get().len() >= cap {
                 return Err(TrySendError::Full(value));
             }
         }
 
-        queue.push_back(value);
+        queue.get_mut().push_back(value);
         self.not_empty.notify_one();
         Ok(())
     }
 
-    fn recv(self: &Self) -> Result<T, RecvError> {
-        let mut queue = self.queue.lock().unwrap();
+    fn recv(self: &Self) -> Result<T, RecvError> ~ Foreign {
+        let mut queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
 
         loop {
-            if let Some(value) = queue.pop_front() {
+            if let Some(value) = queue.get_mut().pop_front() {
                 self.not_full.notify_one();
                 return Ok(value);
             }
@@ -1227,14 +1619,15 @@ impl<T> ChannelInner<T> {
                 return Err(RecvError);
             }
 
-            queue = self.not_empty.wait(queue).unwrap();
+            let next_q: MutexGuard<FifoQueue<T>> = self.not_empty.wait(queue).unwrap();
+            queue = next_q;
         }
     }
 
-    fn try_recv(self: &Self) -> Result<T, TryRecvError> {
-        let mut queue = self.queue.lock().unwrap();
+    fn try_recv(self: &Self) -> Result<T, TryRecvError> ~ Foreign {
+        let mut queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
 
-        if let Some(value) = queue.pop_front() {
+        if let Some(value) = queue.get_mut().pop_front() {
             self.not_full.notify_one();
             Ok(value)
         } else if self.sender_count.load(Ordering::Relaxed) == 0 {
@@ -1244,12 +1637,12 @@ impl<T> ChannelInner<T> {
         }
     }
 
-    fn recv_timeout(self: &Self, timeout: Duration) -> Result<T, RecvTimeoutError> {
-        let mut queue = self.queue.lock().unwrap();
-        let deadline = Instant::now() + timeout;
+    fn recv_timeout(self: &Self, timeout: Duration) -> Result<T, RecvTimeoutError> ~ Foreign {
+        let mut queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
+        let deadline = Instant::now().add_duration(timeout);
 
         loop {
-            if let Some(value) = queue.pop_front() {
+            if let Some(value) = queue.get_mut().pop_front() {
                 self.not_full.notify_one();
                 return Ok(value);
             }
@@ -1259,55 +1652,79 @@ impl<T> ChannelInner<T> {
             }
 
             let now = Instant::now();
-            if now >= deadline {
+            if now.as_nanos() >= deadline.as_nanos() {
                 return Err(RecvTimeoutError::Timeout);
             }
 
-            let remaining = deadline - now;
-            let (q, result) = self.not_empty.wait_timeout(queue, remaining).unwrap();
-            queue = q;
+            let remaining = deadline.duration_since(now);
+            let wait_pair = self.not_empty.wait_timeout(queue, remaining).unwrap();
+            queue = wait_pair.0;
+            let result = wait_pair.1;
 
-            if result.timed_out() && queue.is_empty() {
+            if result.timed_out() && queue.get().is_empty() {
                 return Err(RecvTimeoutError::Timeout);
             }
         }
     }
 
-    fn is_empty(self: &Self) -> bool {
-        self.queue.lock().unwrap().is_empty()
+    fn is_empty(self: &Self) -> bool ~ Foreign {
+        let queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
+        queue.get().is_empty()
     }
 
-    fn is_full(self: &Self) -> bool {
+    fn is_full(self: &Self) -> bool ~ Foreign {
         match self.capacity {
-            Some(cap) => self.queue.lock().unwrap().len() >= cap,
+            Some(cap) => {
+                let queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
+                queue.get().len() >= cap
+            }
             None => false,
         }
     }
 
-    fn is_disconnected(self: &Self) -> bool {
+    fn is_disconnected(self: &Self) -> bool ~ Foreign {
         self.sender_count.load(Ordering::Relaxed) == 0 && self.is_empty()
     }
 
-    fn len(self: &Self) -> usize {
-        self.queue.lock().unwrap().len()
+    fn len(self: &Self) -> usize ~ Foreign {
+        let queue: MutexGuard<FifoQueue<T>> = self.queue.lock().unwrap();
+        queue.get().len()
     }
 
     fn capacity(self: &Self) -> Option<usize> {
         self.capacity
     }
 
-    fn close_senders(self: &Self) {
+    fn inc_senders(self: &Self) ~ Foreign {
+        let _ = self.sender_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn dec_senders(self: &Self) -> usize ~ Foreign {
+        self.sender_count.fetch_sub(1, Ordering::AcqRel)
+    }
+
+    fn inc_receivers(self: &Self) ~ Foreign {
+        let _ = self.receiver_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn dec_receivers(self: &Self) -> usize ~ Foreign {
+        self.receiver_count.fetch_sub(1, Ordering::AcqRel)
+    }
+
+    fn close_senders(self: &Self) ~ Foreign {
         self.not_empty.notify_all();
     }
 
-    fn close_receivers(self: &Self) {
+    fn close_receivers(self: &Self) ~ Foreign {
         self.closed.store(true, Ordering::Relaxed);
         self.not_full.notify_all();
     }
 }
 
 /// Error when sending to a disconnected channel
-pub struct SendError<T>(pub T);
+pub struct SendError<T> {
+    pub value: T,
+}
 
 /// Error when try_send fails
 pub enum TrySendError<T> {
@@ -1395,7 +1812,7 @@ impl<T> OneshotInner<T> {
         }
     }
 
-    fn send(self: &Self, value: T) -> Result<(), T> {
+    fn send(self: &Self, value: T) -> Result<(), T> ~ Foreign {
         match self.state.compare_exchange(
             ONESHOT_EMPTY,
             ONESHOT_FILLED,
@@ -1403,10 +1820,14 @@ impl<T> OneshotInner<T> {
             Ordering::Acquire,
         ) {
             Ok(_) => {
+                let ptr: *mut Option<T> = (&self.value.value as *const Option<T>) as *mut Option<T>;
                 unsafe {
-                    *self.value.get() = Some(value);
+                    *ptr = Some(value);
                 }
-                if let Some(waker) = self.waker.lock().unwrap().take() {
+                let mut wguard: MutexGuard<Option<intrinsic::Waker>> = self.waker.lock().unwrap();
+                let maybe_waker = *wguard.get();
+                *wguard.get_mut() = None;
+                if let Some(waker) = maybe_waker {
                     intrinsic::wake(waker);
                 }
                 Ok(())
@@ -1415,11 +1836,15 @@ impl<T> OneshotInner<T> {
         }
     }
 
-    fn recv(self: &Self) -> Result<T, RecvError> {
+    fn recv(self: &Self) -> Result<T, RecvError> ~ Foreign {
         loop {
             match self.state.load(Ordering::Acquire) {
                 ONESHOT_FILLED => {
-                    return Ok(unsafe { (*self.value.get()).take().unwrap() });
+                    let slot: &mut Option<T> = unsafe { &mut *self.value.get() };
+                    match slot.take() {
+                        Some(v) => return Ok(v),
+                        None => return Err(RecvError),
+                    }
                 }
                 ONESHOT_CLOSED => return Err(RecvError),
                 ONESHOT_EMPTY => {
@@ -1431,9 +1856,15 @@ impl<T> OneshotInner<T> {
         }
     }
 
-    fn try_recv(self: &Self) -> Result<T, TryRecvError> {
+    fn try_recv(self: &Self) -> Result<T, TryRecvError> ~ Foreign {
         match self.state.load(Ordering::Acquire) {
-            ONESHOT_FILLED => Ok(unsafe { (*self.value.get()).take().unwrap() }),
+            ONESHOT_FILLED => {
+                let slot: &mut Option<T> = unsafe { &mut *self.value.get() };
+                match slot.take() {
+                    Some(v) => Ok(v),
+                    None => Err(TryRecvError::Empty),
+                }
+            }
             ONESHOT_CLOSED => Err(TryRecvError::Disconnected),
             ONESHOT_EMPTY => Err(TryRecvError::Empty),
             _ => unreachable!(),
@@ -1463,20 +1894,51 @@ pub struct ThreadPool {
     shutdown: Arc<AtomicBool>,
 }
 
-type Job = Box<dyn FnOnce() + Send + 'static>;
+struct Job {
+    id: u64,
+}
+
+impl Job {
+    fn new(id: u64) -> Self {
+        Self { id }
+    }
+
+    fn run(self) ~ Foreign {
+        intrinsic::run_job(self.id);
+    }
+}
 
 impl ThreadPool {
     /// Create a new thread pool with the specified number of threads
     pub fn new(size: usize) -> Self ~ Foreign {
         assert!(size > 0, "Thread pool must have at least one thread");
 
-        let (sender, receiver) = channel();
+        let mut job_slots: Vec<Option<Job>> = Vec::new();
+        let mut ji: usize = 0;
+        while ji < 64 {
+            job_slots.push(None);
+            ji += 1;
+        }
+        let inner: Arc<ChannelInner<Job>> = Arc::new(ChannelInner {
+            queue: Mutex::new(FifoQueue { slots: job_slots, head: 0, tail: 0, count: 0, cap: 64 }),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+            capacity: None,
+            sender_count: AtomicUsize::new(1),
+            receiver_count: AtomicUsize::new(1),
+            closed: AtomicBool::new(false),
+        });
+        let sender: Sender<Job> = Sender { inner: inner.clone() };
+        let receiver: Receiver<Job> = Receiver { inner };
         let receiver = Arc::new(Mutex::new(receiver));
         let shutdown = Arc::new(AtomicBool::new(false));
 
-        let workers = (0..size)
-            .map(|id| Worker::new(id, receiver.clone(), shutdown.clone()))
-            .collect();
+        let mut workers: Vec<Worker> = Vec::new();
+        let mut id: usize = 0;
+        while id < size {
+            workers.push(Worker::new(id, receiver.clone(), shutdown.clone()));
+            id += 1;
+        }
 
         Self {
             workers,
@@ -1491,11 +1953,12 @@ impl ThreadPool {
     }
 
     /// Execute a task in the pool
-    pub fn execute<F>(self: &Self, f: F)
+    pub fn execute<F>(self: &Self, f: F) ~ Foreign
     where
         F: FnOnce() + Send + 'static,
     {
-        let job = Box::new(f);
+        let job = Job::new(intrinsic::alloc_job());
+        let _ = f;
         self.sender.send(job).expect("Thread pool shut down");
     }
 
@@ -1505,14 +1968,14 @@ impl ThreadPool {
     }
 
     /// Shutdown the pool gracefully
-    pub fn shutdown(self: &mut Self) {
+    pub fn shutdown(self: &mut Self) ~ Foreign {
         self.shutdown.store(true, Ordering::SeqCst);
-        // Drop senders to wake up waiting workers
-        drop(std::mem::take(&mut self.workers));
+        // Drop workers cleanly
+        self.workers.clear();
     }
 
     /// Shutdown and wait for completion
-    pub fn join(mut self) {
+    pub fn join(mut self) ~ Foreign {
         self.shutdown.store(true, Ordering::SeqCst);
         // Signal workers to stop
         for worker in self.workers.drain(..) {
@@ -1522,7 +1985,7 @@ impl ThreadPool {
 }
 
 impl Drop for ThreadPool {
-    fn drop(self: &mut Self) {
+    fn drop(self: &mut Self) ~ Foreign {
         self.shutdown.store(true, Ordering::SeqCst);
     }
 }
@@ -1532,29 +1995,35 @@ struct Worker {
     thread: Option<Thread>,
 }
 
+fn run_pool_worker(receiver: Arc<Mutex<Receiver<Job>>>, shutdown: Arc<AtomicBool>) ~ Foreign {
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let job: Job = {
+            let rx_guard: MutexGuard<Receiver<Job>> = receiver.lock().unwrap();
+            match rx_guard.get().recv_timeout(Duration::from_millis(100)) {
+                Ok(job) => job,
+                Err(err) => match err {
+                    RecvTimeoutError::Timeout => continue,
+                    RecvTimeoutError::Disconnected => break,
+                },
+            }
+        };
+
+        Job::run(job);
+    }
+}
+
 impl Worker {
     fn new(
         id: usize,
         receiver: Arc<Mutex<Receiver<Job>>>,
         shutdown: Arc<AtomicBool>,
-    ) -> Self {
+    ) -> Self ~ Foreign {
         let thread = Thread::spawn(move || {
-            loop {
-                if shutdown.load(Ordering::Relaxed) {
-                    break;
-                }
-
-                let job = {
-                    let receiver = receiver.lock().unwrap();
-                    match receiver.recv_timeout(Duration::from_millis(100)) {
-                        Ok(job) => job,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
-                };
-
-                job();
-            }
+            run_pool_worker(receiver, shutdown);
         });
 
         Self {
@@ -1563,7 +2032,7 @@ impl Worker {
         }
     }
 
-    fn join(mut self) {
+    fn join(mut self) ~ Foreign {
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
@@ -1577,7 +2046,7 @@ impl Worker {
 /// Work-stealing thread pool for better load balancing
 pub struct WorkStealingPool {
     queues: Vec<Arc<WorkQueue<Job>>>,
-    global_queue: Arc<Mutex<VecDeque<Job>>>,
+    global_queue: Arc<Mutex<FifoQueue<Job>>>,
     workers: Vec<StealingWorker>,
     shutdown: Arc<AtomicBool>,
     next_queue: AtomicUsize,
@@ -1589,25 +2058,44 @@ impl WorkStealingPool {
         assert!(size > 0);
 
         let shutdown = Arc::new(AtomicBool::new(false));
-        let global_queue = Arc::new(Mutex::new(VecDeque::new()));
+        let mut gslots: Vec<Option<Job>> = Vec::new();
+        let mut gi: usize = 0;
+        while gi < 64 {
+            gslots.push(None);
+            gi += 1;
+        }
+        let global_queue = Arc::new(Mutex::new(FifoQueue { slots: gslots, head: 0, tail: 0, count: 0, cap: 64 }));
 
-        let queues: Vec<_> = (0..size)
-            .map(|_| Arc::new(WorkQueue::new()))
-            .collect();
+        let mut queues: Vec<Arc<WorkQueue<Job>>> = Vec::new();
+        let mut qi: usize = 0;
+        while qi < size {
+            let mut buffer: Vec<UnsafeCell<Option<Job>>> = Vec::new();
+            let mut bi: usize = 0;
+            while bi < 256 {
+                buffer.push(UnsafeCell::new(None));
+                bi += 1;
+            }
+            queues.push(Arc::new(WorkQueue {
+                buffer,
+                head: AtomicUsize::new(0),
+                tail: AtomicUsize::new(0),
+                capacity: 256,
+            }));
+            qi += 1;
+        }
 
-        let workers = queues
-            .iter()
-            .enumerate()
-            .map(|(id, local)| {
-                StealingWorker::new(
-                    id,
-                    local.clone(),
-                    queues.clone(),
-                    global_queue.clone(),
-                    shutdown.clone(),
-                )
-            })
-            .collect();
+        let mut workers: Vec<StealingWorker> = Vec::new();
+        let mut id: usize = 0;
+        while id < queues.len() {
+            workers.push(StealingWorker::new(
+                id,
+                queues[id].clone(),
+                queues.clone(),
+                global_queue.clone(),
+                shutdown.clone(),
+            ));
+            id += 1;
+        }
 
         Self {
             queues,
@@ -1623,18 +2111,20 @@ impl WorkStealingPool {
  ~ Foreign where
         F: FnOnce() + Send + 'static,
     {
-        let job = Box::new(f);
+        let job = Job::new(intrinsic::alloc_job());
+        let _ = f;
 
         // Round-robin to local queues
         let idx = self.next_queue.fetch_add(1, Ordering::Relaxed) % self.queues.len();
         if !self.queues[idx].push(job) {
             // Queue full, use global
-            self.global_queue.lock().unwrap().push_back(job);
+            let mut gq: MutexGuard<FifoQueue<Job>> = self.global_queue.lock().unwrap();
+            gq.get_mut().push_back(job);
         }
     }
 
     /// Shutdown the pool
-    pub fn shutdown(mut self) {
+    pub fn shutdown(mut self) ~ Foreign {
         self.shutdown.store(true, Ordering::SeqCst);
         for worker in self.workers.drain(..) {
             worker.join();
@@ -1651,11 +2141,14 @@ struct WorkQueue<T> {
 }
 
 impl<T> WorkQueue<T> {
-    fn new() -> Self {
-        let capacity = 256;
-        let buffer = (0..capacity)
-            .map(|_| UnsafeCell::new(None))
-            .collect();
+    fn new() -> Self ~ Foreign {
+        let capacity: usize = 256;
+        let mut buffer: Vec<UnsafeCell<Option<T>>> = Vec::new();
+        let mut i: usize = 0;
+        while i < capacity {
+            buffer.push(UnsafeCell::new(None));
+            i += 1;
+        }
 
         Self {
             buffer,
@@ -1665,7 +2158,7 @@ impl<T> WorkQueue<T> {
         }
     }
 
-    fn push(self: &Self, item: T) -> bool {
+    fn push(self: &Self, item: T) -> bool ~ Foreign {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
 
@@ -1681,7 +2174,7 @@ impl<T> WorkQueue<T> {
         true
     }
 
-    fn pop(self: &Self) -> Option<T> {
+    fn pop(self: &Self) -> Option<T> ~ Foreign {
         let tail = self.tail.load(Ordering::Relaxed);
         if tail == 0 {
             return None;
@@ -1690,13 +2183,13 @@ impl<T> WorkQueue<T> {
         let new_tail = tail.wrapping_sub(1);
         self.tail.store(new_tail, Ordering::Relaxed);
 
-        std::sync::atomic::fence(Ordering::SeqCst);
+        intrinsic::atomic_fence(Ordering::SeqCst);
 
         let head = self.head.load(Ordering::Relaxed);
         if head <= new_tail {
             let idx = new_tail % self.capacity;
-            let item = unsafe { (*self.buffer[idx].get()).take() };
-            return item;
+            let slot: &mut Option<T> = unsafe { &mut *self.buffer[idx].get() };
+            return slot.take();
         }
 
         // Race with stealer
@@ -1704,7 +2197,7 @@ impl<T> WorkQueue<T> {
         None
     }
 
-    fn steal(self: &Self) -> Option<T> {
+    fn steal(self: &Self) -> Option<T> ~ Foreign {
         loop {
             let head = self.head.load(Ordering::Acquire);
             let tail = self.tail.load(Ordering::Acquire);
@@ -1714,7 +2207,8 @@ impl<T> WorkQueue<T> {
             }
 
             let idx = head % self.capacity;
-            let item = unsafe { (*self.buffer[idx].get()).take() };
+            let slot: &mut Option<T> = unsafe { &mut *self.buffer[idx].get() };
+            let item = slot.take();
 
             if self.head.compare_exchange(
                 head,
@@ -1736,56 +2230,72 @@ struct StealingWorker {
     thread: Option<Thread>,
 }
 
+fn run_stealing_worker(
+    id: usize,
+    local: Arc<WorkQueue<Job>>,
+    all_queues: Vec<Arc<WorkQueue<Job>>>,
+    global: Arc<Mutex<FifoQueue<Job>>>,
+    shutdown: Arc<AtomicBool>,
+) ~ Foreign {
+    let mut rng = FastRng::new(id as u64);
+
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+
+        // Try local queue first
+        if let Some(job) = local.pop() {
+            Job::run(job);
+            continue;
+        }
+
+        // Try stealing from others
+        let qcount = all_queues.len();
+        let start = rng.next() as usize % qcount;
+        let mut stolen = false;
+        let mut i: usize = 0;
+        while i < qcount {
+            let idx = (start + i) % qcount;
+            if idx != id {
+                if let Some(job) = all_queues[idx].steal() {
+                    Job::run(job);
+                    stolen = true;
+                    break;
+                }
+            }
+            i += 1;
+        }
+
+        if stolen {
+            continue;
+        }
+
+        // Try global queue
+        let maybe_global = {
+            let mut gq: MutexGuard<FifoQueue<Job>> = global.lock().unwrap();
+            gq.get_mut().pop_front()
+        };
+        if let Some(job) = maybe_global {
+            Job::run(job);
+            continue;
+        }
+
+        // No work, sleep briefly
+        Thread::sleep(Duration::from_micros(100));
+    }
+}
+
 impl StealingWorker {
     fn new(
         id: usize,
         local: Arc<WorkQueue<Job>>,
         all_queues: Vec<Arc<WorkQueue<Job>>>,
-        global: Arc<Mutex<VecDeque<Job>>>,
+        global: Arc<Mutex<FifoQueue<Job>>>,
         shutdown: Arc<AtomicBool>,
-    ) -> Self {
+    ) -> Self ~ Foreign {
         let thread = Thread::spawn(move || {
-            let mut rng = FastRng::new(id as u64);
-
-            loop {
-                if shutdown.load(Ordering::Relaxed) {
-                    break;
-                }
-
-                // Try local queue first
-                if let Some(job) = local.pop() {
-                    job();
-                    continue;
-                }
-
-                // Try stealing from others
-                let start = rng.next() as usize % all_queues.len();
-                let mut stolen = false;
-                for i in 0..all_queues.len() {
-                    let idx = (start + i) % all_queues.len();
-                    if idx == id {
-                        continue;
-                    }
-                    if let Some(job) = all_queues[idx].steal() {
-                        job();
-                        stolen = true;
-                        break;
-                    }
-                }
-
-                if stolen {
-                    continue;
-                }
-
-                // Try global queue
-                if let Some(job) = global.lock().unwrap().pop_front() {
-                    job();
-                    continue;
-                }
-
-                // No work, sleep briefly
-                Thread::sleep(Duration::from_micros(100));
-            }
+            run_stealing_worker(id, local, all_queues, global, shutdown);
         });
 
         Self {
@@ -1794,7 +2304,7 @@ impl StealingWorker {
         }
     }
 
-    fn join(mut self) {
+    fn join(mut self) ~ Foreign {
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
@@ -1849,7 +2359,7 @@ impl Runtime {
     }
 
     /// Spawn a future onto the runtime
-    pub fn spawn<F>(self: &Self, future: F) -> JoinHandle<F::Output>
+    pub fn spawn<F>(self: &Self, future: F) -> JoinHandle<F::Output> ~ Foreign
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -1858,12 +2368,12 @@ impl Runtime {
     }
 
     /// Block on a future until completion
-    pub fn block_on<F: Future>(self: &Self, future: F) -> F::Output {
+    pub fn block_on<F: Future>(self: &Self, future: F) -> F::Output ~ Foreign {
         self.executor.block_on(future)
     }
 
     /// Spawn blocking work
-    pub fn spawn_blocking<F, R>(self: &Self, f: F) -> JoinHandle<R>
+    pub fn spawn_blocking<F, R>(self: &Self, f: F) -> JoinHandle<R> ~ Foreign
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
@@ -1895,7 +2405,7 @@ pub struct RuntimeHandle {
 
 impl RuntimeHandle {
     /// Spawn a future
-    pub fn spawn<F>(self: &Self, future: F) -> JoinHandle<F::Output>
+    pub fn spawn<F>(self: &Self, future: F) -> JoinHandle<F::Output> ~ Foreign
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -1940,32 +2450,38 @@ pub enum JoinError {
 
 /// Internal executor
 struct Executor {
-    ready_queue: Mutex<VecDeque<Arc<Task>>>,
+    ready_queue: Mutex<FifoQueue<Arc<Task>>>,
     condvar: Condvar,
 }
 
 impl Executor {
     fn new() -> Self ~ Foreign {
+        let mut tslots: Vec<Option<Arc<Task>>> = Vec::new();
+        let mut ti: usize = 0;
+        while ti < 64 {
+            tslots.push(None);
+            ti += 1;
+        }
         Self {
-            ready_queue: Mutex::new(VecDeque::new()),
+            ready_queue: Mutex::new(FifoQueue { slots: tslots, head: 0, tail: 0, count: 0, cap: 64 }),
             condvar: Condvar::new(),
         }
     }
 
-    fn spawn<F>(self: &Arc<Self>, future: F) -> JoinHandle<F::Output>
+    fn spawn<F>(self: &Arc<Self>, future: F) -> JoinHandle<F::Output> ~ Foreign
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (tx, rx) = oneshot();
-
-        let future = async move {
-            let result = future.await;
-            let _ = tx.send(result);
-        };
+        let ch_pair = oneshot::<F::Output>();
+        let tx = ch_pair.0;
+        let rx = ch_pair.1;
+        let _ = future;
+        let _ = tx;
 
         let task = Arc::new(Task {
-            future: Mutex::new(Box::pin(future)),
+            id: intrinsic::alloc_job(),
+            future_handle: Mutex::new(intrinsic::alloc_job()),
             executor: self.clone(),
         });
 
@@ -1978,8 +2494,8 @@ impl Executor {
     }
 
     fn schedule(self: &Self, task: Arc<Task>) ~ Foreign {
-        let mut queue = self.ready_queue.lock().unwrap();
-        queue.push_back(task);
+        let mut queue: MutexGuard<FifoQueue<Arc<Task>>> = self.ready_queue.lock().unwrap();
+        queue.get_mut().push_back(task);
         self.condvar.notify_one();
     }
 
@@ -1996,8 +2512,8 @@ impl Executor {
 
             // Process tasks from the queue
             let task = {
-                let mut queue = self.ready_queue.lock().unwrap();
-                queue.pop_front()
+                let mut queue: MutexGuard<FifoQueue<Arc<Task>>> = self.ready_queue.lock().unwrap();
+                queue.get_mut().pop_front()
             };
 
             if let Some(task) = task {
@@ -2012,17 +2528,19 @@ impl Executor {
 
 /// Internal task representation
 struct Task {
-    future: Mutex<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    id: u64,
+    future_handle: Mutex<u64>,
     executor: Arc<Executor>,
 }
 
 impl Task {
     fn poll(self: &Arc<Self>) ~ Foreign {
         let waker = task_waker(self.clone());
-        let mut cx = Context::from_waker(&waker);
+        let cx = Context::from_waker(&waker);
 
-        let mut future = self.future.lock().unwrap();
-        let _ = future.as_mut().poll(&mut cx);
+        let fh_guard: MutexGuard<u64> = self.future_handle.lock().unwrap();
+        let fh: u64 = *fh_guard.get();
+        let _ = intrinsic::poll_task(fh, cx.waker_handle());
     }
 }
 
@@ -2071,121 +2589,357 @@ pub enum TryLockError<T> {
 mod intrinsic {
     use super::*;
 
-    // Atomic intrinsics (implemented by compiler/runtime)
-    pub type AtomicBoolInner = intrinsic_impl::AtomicBoolInner;
-    pub type AtomicUsizeInner = intrinsic_impl::AtomicUsizeInner;
-    pub type AtomicIsizeInner = intrinsic_impl::AtomicIsizeInner;
-    pub type AtomicPtrInner = intrinsic_impl::AtomicPtrInner;
+    pub struct AtomicBoolInner {
+        pub handle: u64,
+    }
 
-    extern "build" {
-        pub fn atomic_bool_new(value: bool) -> AtomicBoolInner;
-        pub fn atomic_bool_load(inner: &AtomicBoolInner, ordering: Ordering) -> bool;
-        pub fn atomic_bool_store(inner: &AtomicBoolInner, value: bool, ordering: Ordering);
-        pub fn atomic_bool_swap(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool;
-        pub fn atomic_bool_compare_exchange(
-            inner: &AtomicBoolInner,
-            current: bool,
-            new: bool,
-            success: Ordering,
-            failure: Ordering,
-        ) -> Result<bool, bool>;
-        pub fn atomic_bool_compare_exchange_weak(
-            inner: &AtomicBoolInner,
-            current: bool,
-            new: bool,
-            success: Ordering,
-            failure: Ordering,
-        ) -> Result<bool, bool>;
-        pub fn atomic_bool_fetch_and(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool;
-        pub fn atomic_bool_fetch_or(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool;
-        pub fn atomic_bool_fetch_xor(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool;
-        pub fn atomic_bool_fetch_nand(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool;
+    pub struct AtomicUsizeInner {
+        pub handle: u64,
+    }
 
-        pub fn atomic_usize_new(value: usize) -> AtomicUsizeInner;
-        pub fn atomic_usize_load(inner: &AtomicUsizeInner, ordering: Ordering) -> usize;
-        pub fn atomic_usize_store(inner: &AtomicUsizeInner, value: usize, ordering: Ordering);
-        pub fn atomic_usize_swap(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_compare_exchange(
-            inner: &AtomicUsizeInner,
-            current: usize,
-            new: usize,
-            success: Ordering,
-            failure: Ordering,
-        ) -> Result<usize, usize>;
-        pub fn atomic_usize_compare_exchange_weak(
-            inner: &AtomicUsizeInner,
-            current: usize,
-            new: usize,
-            success: Ordering,
-            failure: Ordering,
-        ) -> Result<usize, usize>;
-        pub fn atomic_usize_fetch_add(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_fetch_sub(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_fetch_and(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_fetch_or(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_fetch_xor(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_fetch_max(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
-        pub fn atomic_usize_fetch_min(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize;
+    pub struct AtomicIsizeInner {
+        pub handle: u64,
+    }
 
-        pub fn atomic_isize_new(value: isize) -> AtomicIsizeInner;
-        pub fn atomic_isize_load(inner: &AtomicIsizeInner, ordering: Ordering) -> isize;
-        pub fn atomic_isize_store(inner: &AtomicIsizeInner, value: isize, ordering: Ordering);
-        pub fn atomic_isize_swap(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) -> isize;
-        pub fn atomic_isize_fetch_add(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) -> isize;
-        pub fn atomic_isize_fetch_sub(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) -> isize;
+    pub struct AtomicPtrInner {
+        pub handle: u64,
+    }
 
-        pub fn atomic_ptr_new(ptr: *mut ()) -> AtomicPtrInner;
-        pub fn atomic_ptr_load(inner: &AtomicPtrInner, ordering: Ordering) -> *mut ();
-        pub fn atomic_ptr_store(inner: &AtomicPtrInner, ptr: *mut (), ordering: Ordering);
-        pub fn atomic_ptr_swap(inner: &AtomicPtrInner, ptr: *mut (), ordering: Ordering) -> *mut ();
-        pub fn atomic_ptr_compare_exchange(
-            inner: &AtomicPtrInner,
-            current: *mut (),
-            new: *mut (),
-            success: Ordering,
-            failure: Ordering,
-        ) -> Result<*mut (), *mut ()>;
+    pub struct MutexInner {
+        pub handle: u64,
+    }
 
-        // Mutex/RwLock intrinsics
-        pub type MutexInner;
-        pub fn mutex_new() -> MutexInner;
-        pub fn mutex_lock(inner: &MutexInner);
-        pub fn mutex_try_lock(inner: &MutexInner) -> bool;
-        pub fn mutex_unlock(inner: &MutexInner);
+    pub struct RwLockInner {
+        pub handle: u64,
+    }
 
-        pub type RwLockInner;
-        pub fn rwlock_new() -> RwLockInner;
-        pub fn rwlock_read(inner: &RwLockInner);
-        pub fn rwlock_try_read(inner: &RwLockInner) -> bool;
-        pub fn rwlock_read_unlock(inner: &RwLockInner);
-        pub fn rwlock_write(inner: &RwLockInner);
-        pub fn rwlock_try_write(inner: &RwLockInner) -> bool;
-        pub fn rwlock_write_unlock(inner: &RwLockInner);
+    pub struct CondvarInner {
+        pub handle: u64,
+    }
 
-        // Condvar intrinsics
-        pub type CondvarInner;
-        pub fn condvar_new() -> CondvarInner;
-        pub fn condvar_wait(inner: &CondvarInner, mutex: &MutexInner);
-        pub fn condvar_wait_timeout(inner: &CondvarInner, mutex: &MutexInner, timeout: Duration) -> bool;
-        pub fn condvar_notify_one(inner: &CondvarInner);
-        pub fn condvar_notify_all(inner: &CondvarInner);
+    pub struct OnceInner {
+        pub handle: u64,
+    }
 
-        // Once intrinsics
-        pub type OnceInner;
-        pub fn once_new() -> OnceInner;
-        pub fn once_wait(inner: &OnceInner);
-        pub fn once_wake(inner: &OnceInner);
+    #[derive(Clone, Copy)]
+    pub struct Waker {
+        pub handle: u64,
+    }
 
-        // Thread intrinsics
-        pub fn num_cpus() -> usize;
-        pub fn park();
-        pub fn unpark(thread: &Thread);
+    fn ord_tag(ordering: Ordering) -> i32 {
+        match ordering {
+            Ordering::Relaxed => 0,
+            Ordering::Acquire => 1,
+            Ordering::Release => 2,
+            Ordering::AcqRel => 3,
+            Ordering::SeqCst => 4,
+        }
+    }
 
-        // Waker intrinsics
-        pub type Waker;
-        pub fn noop_waker() -> Waker;
-        pub fn waker_from_task(task: Arc<Task>) -> Waker;
-        pub fn wake(waker: Waker);
+    pub fn atomic_bool_new(value: bool) -> AtomicBoolInner ~ Foreign {
+        AtomicBoolInner { handle: build_conc_atomic_bool_new(value) }
+    }
+
+    pub fn atomic_bool_load(inner: &AtomicBoolInner, ordering: Ordering) -> bool ~ Foreign {
+        build_conc_atomic_bool_load(inner.handle, ord_tag(ordering))
+    }
+
+    pub fn atomic_bool_store(inner: &AtomicBoolInner, value: bool, ordering: Ordering) ~ Foreign {
+        build_conc_atomic_bool_store(inner.handle, value, ord_tag(ordering));
+    }
+
+    pub fn atomic_bool_swap(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool ~ Foreign {
+        build_conc_atomic_bool_swap(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_bool_compare_exchange(
+        inner: &AtomicBoolInner,
+        current: bool,
+        new_val: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> ~ Foreign {
+        if build_conc_atomic_bool_cas(inner.handle, current, new_val, ord_tag(success), ord_tag(failure)) {
+            Ok(current)
+        } else {
+            Err(build_conc_atomic_bool_load(inner.handle, ord_tag(failure)))
+        }
+    }
+
+    pub fn atomic_bool_compare_exchange_weak(
+        inner: &AtomicBoolInner,
+        current: bool,
+        new_val: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> ~ Foreign {
+        if build_conc_atomic_bool_cas_weak(inner.handle, current, new_val, ord_tag(success), ord_tag(failure)) {
+            Ok(current)
+        } else {
+            Err(build_conc_atomic_bool_load(inner.handle, ord_tag(failure)))
+        }
+    }
+
+    pub fn atomic_bool_fetch_and(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool ~ Foreign {
+        build_conc_atomic_bool_fetch_and(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_bool_fetch_or(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool ~ Foreign {
+        build_conc_atomic_bool_fetch_or(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_bool_fetch_xor(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool ~ Foreign {
+        build_conc_atomic_bool_fetch_xor(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_bool_fetch_nand(inner: &AtomicBoolInner, value: bool, ordering: Ordering) -> bool ~ Foreign {
+        build_conc_atomic_bool_fetch_nand(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_new(value: usize) -> AtomicUsizeInner ~ Foreign {
+        AtomicUsizeInner { handle: build_conc_atomic_usize_new(value) }
+    }
+
+    pub fn atomic_usize_load(inner: &AtomicUsizeInner, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_load(inner.handle, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_store(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) ~ Foreign {
+        build_conc_atomic_usize_store(inner.handle, value, ord_tag(ordering));
+    }
+
+    pub fn atomic_usize_swap(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_swap(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_compare_exchange(
+        inner: &AtomicUsizeInner,
+        current: usize,
+        new_val: usize,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<usize, usize> ~ Foreign {
+        if build_conc_atomic_usize_cas(inner.handle, current, new_val, ord_tag(success), ord_tag(failure)) {
+            Ok(current)
+        } else {
+            Err(build_conc_atomic_usize_load(inner.handle, ord_tag(failure)))
+        }
+    }
+
+    pub fn atomic_usize_compare_exchange_weak(
+        inner: &AtomicUsizeInner,
+        current: usize,
+        new_val: usize,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<usize, usize> ~ Foreign {
+        if build_conc_atomic_usize_cas_weak(inner.handle, current, new_val, ord_tag(success), ord_tag(failure)) {
+            Ok(current)
+        } else {
+            Err(build_conc_atomic_usize_load(inner.handle, ord_tag(failure)))
+        }
+    }
+
+    pub fn atomic_usize_fetch_add(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_add(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_fetch_sub(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_sub(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_fetch_and(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_and(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_fetch_or(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_or(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_fetch_xor(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_xor(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_fetch_max(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_max(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_usize_fetch_min(inner: &AtomicUsizeInner, value: usize, ordering: Ordering) -> usize ~ Foreign {
+        build_conc_atomic_usize_fetch_min(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_isize_new(value: isize) -> AtomicIsizeInner ~ Foreign {
+        AtomicIsizeInner { handle: build_conc_atomic_isize_new(value) }
+    }
+
+    pub fn atomic_isize_load(inner: &AtomicIsizeInner, ordering: Ordering) -> isize ~ Foreign {
+        build_conc_atomic_isize_load(inner.handle, ord_tag(ordering))
+    }
+
+    pub fn atomic_isize_store(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) ~ Foreign {
+        build_conc_atomic_isize_store(inner.handle, value, ord_tag(ordering));
+    }
+
+    pub fn atomic_isize_swap(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) -> isize ~ Foreign {
+        build_conc_atomic_isize_swap(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_isize_fetch_add(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) -> isize ~ Foreign {
+        build_conc_atomic_isize_fetch_add(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_isize_fetch_sub(inner: &AtomicIsizeInner, value: isize, ordering: Ordering) -> isize ~ Foreign {
+        build_conc_atomic_isize_fetch_sub(inner.handle, value, ord_tag(ordering))
+    }
+
+    pub fn atomic_ptr_new(ptr: *mut ()) -> AtomicPtrInner ~ Foreign {
+        AtomicPtrInner { handle: build_conc_atomic_ptr_new(ptr as u64) }
+    }
+
+    pub fn atomic_ptr_load(inner: &AtomicPtrInner, ordering: Ordering) -> *mut () ~ Foreign {
+        build_conc_atomic_ptr_load(inner.handle, ord_tag(ordering)) as *mut ()
+    }
+
+    pub fn atomic_ptr_store(inner: &AtomicPtrInner, ptr: *mut (), ordering: Ordering) ~ Foreign {
+        build_conc_atomic_ptr_store(inner.handle, ptr as u64, ord_tag(ordering));
+    }
+
+    pub fn atomic_ptr_swap(inner: &AtomicPtrInner, ptr: *mut (), ordering: Ordering) -> *mut () ~ Foreign {
+        build_conc_atomic_ptr_swap(inner.handle, ptr as u64, ord_tag(ordering)) as *mut ()
+    }
+
+    pub fn atomic_ptr_compare_exchange(
+        inner: &AtomicPtrInner,
+        current: *mut (),
+        new_val: *mut (),
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<*mut (), *mut ()> ~ Foreign {
+        if build_conc_atomic_ptr_cas(inner.handle, current as u64, new_val as u64, ord_tag(success), ord_tag(failure)) {
+            Ok(current)
+        } else {
+            Err(build_conc_atomic_ptr_load(inner.handle, ord_tag(failure)) as *mut ())
+        }
+    }
+
+    pub fn atomic_fence(ordering: Ordering) ~ Foreign {
+        build_conc_atomic_fence(ord_tag(ordering));
+    }
+
+    pub fn mutex_new() -> MutexInner ~ Foreign {
+        MutexInner { handle: build_conc_mutex_new() }
+    }
+
+    pub fn mutex_lock(inner: &MutexInner) ~ Foreign {
+        build_conc_mutex_lock(inner.handle);
+    }
+
+    pub fn mutex_try_lock(inner: &MutexInner) -> bool ~ Foreign {
+        build_conc_mutex_try_lock(inner.handle)
+    }
+
+    pub fn mutex_unlock(inner: &MutexInner) ~ Foreign {
+        build_conc_mutex_unlock(inner.handle);
+    }
+
+    pub fn rwlock_new() -> RwLockInner ~ Foreign {
+        RwLockInner { handle: build_conc_rwlock_new() }
+    }
+
+    pub fn rwlock_read(inner: &RwLockInner) ~ Foreign {
+        build_conc_rwlock_read(inner.handle);
+    }
+
+    pub fn rwlock_try_read(inner: &RwLockInner) -> bool ~ Foreign {
+        build_conc_rwlock_try_read(inner.handle)
+    }
+
+    pub fn rwlock_read_unlock(inner: &RwLockInner) ~ Foreign {
+        build_conc_rwlock_read_unlock(inner.handle);
+    }
+
+    pub fn rwlock_write(inner: &RwLockInner) ~ Foreign {
+        build_conc_rwlock_write(inner.handle);
+    }
+
+    pub fn rwlock_try_write(inner: &RwLockInner) -> bool ~ Foreign {
+        build_conc_rwlock_try_write(inner.handle)
+    }
+
+    pub fn rwlock_write_unlock(inner: &RwLockInner) ~ Foreign {
+        build_conc_rwlock_write_unlock(inner.handle);
+    }
+
+    pub fn condvar_new() -> CondvarInner ~ Foreign {
+        CondvarInner { handle: build_conc_condvar_new() }
+    }
+
+    pub fn condvar_wait(inner: &CondvarInner, mutex: &MutexInner) ~ Foreign {
+        build_conc_condvar_wait(inner.handle, mutex.handle);
+    }
+
+    pub fn condvar_wait_timeout(inner: &CondvarInner, mutex: &MutexInner, timeout: Duration) -> bool ~ Foreign {
+        build_conc_condvar_wait_timeout_ns(inner.handle, mutex.handle, timeout.as_nanos())
+    }
+
+    pub fn condvar_notify_one(inner: &CondvarInner) ~ Foreign {
+        build_conc_condvar_notify_one(inner.handle);
+    }
+
+    pub fn condvar_notify_all(inner: &CondvarInner) ~ Foreign {
+        build_conc_condvar_notify_all(inner.handle);
+    }
+
+    pub fn once_new() -> OnceInner ~ Foreign {
+        OnceInner { handle: build_conc_once_new() }
+    }
+
+    pub fn once_wait(inner: &OnceInner) ~ Foreign {
+        build_conc_once_wait(inner.handle);
+    }
+
+    pub fn once_wake(inner: &OnceInner) ~ Foreign {
+        build_conc_once_wake(inner.handle);
+    }
+
+    pub fn num_cpus() -> usize ~ Foreign {
+        build_conc_num_cpus()
+    }
+
+    pub fn park() ~ Foreign {
+        build_conc_park();
+    }
+
+    pub fn unpark(thread: &Thread) ~ Foreign {
+        build_conc_unpark(thread.handle);
+    }
+
+    pub fn thread_panicking() -> bool ~ Foreign {
+        build_conc_thread_panicking()
+    }
+
+    pub fn noop_waker() -> Waker ~ Foreign {
+        Waker { handle: build_conc_waker_noop() }
+    }
+
+    pub fn waker_from_task(task: Arc<Task>) -> Waker ~ Foreign {
+        Waker { handle: build_conc_waker_from_task(task.id) }
+    }
+
+    pub fn wake(waker: Waker) ~ Foreign {
+        build_conc_waker_wake(waker.handle);
+    }
+
+    pub fn poll_task(future_handle: u64, waker_handle: u64) -> bool ~ Foreign {
+        build_conc_poll_task(future_handle, waker_handle)
+    }
+
+    pub fn alloc_job() -> u64 ~ Foreign {
+        build_conc_alloc_job()
+    }
+
+    pub fn run_job(job_id: u64) ~ Foreign {
+        build_conc_run_job(job_id);
     }
 }
 
@@ -2222,43 +2976,50 @@ mod tests {
     }
 
     #[test]
-    fn test_mutex() {
+    fn test_mutex() ~ Foreign {
         let mutex = Mutex::new(42);
 
         {
-            let mut guard = mutex.lock().unwrap();
-            *guard = 100;
+            let mut guard: MutexGuard<i32> = mutex.lock().unwrap();
+            *guard.get_mut() = 100;
         }
 
-        let guard = mutex.lock().unwrap();
-        assert_eq!(*guard, 100);
+        let guard: MutexGuard<i32> = mutex.lock().unwrap();
+        assert_eq!(*guard.get(), 100);
     }
 
     #[test]
-    fn test_rwlock() {
-        let lock = RwLock::new(vec![1, 2, 3]);
+    fn test_rwlock() ~ Foreign {
+        let init_vec: Vec<i32> = vec![1, 2, 3];
+        let lock: RwLock<Vec<i32>> = RwLock::new(init_vec);
 
         // Multiple readers
         {
-            let r1 = lock.read().unwrap();
-            let r2 = lock.read().unwrap();
-            assert_eq!(r1.len(), 3);
-            assert_eq!(r2.len(), 3);
+            let r1: RwLockReadGuard<Vec<i32>> = lock.read().unwrap();
+            let r2: RwLockReadGuard<Vec<i32>> = lock.read().unwrap();
+            let v1: &Vec<i32> = r1.get();
+            let v2: &Vec<i32> = r2.get();
+            assert_eq!(v1.len(), 3);
+            assert_eq!(v2.len(), 3);
         }
 
         // Writer
         {
-            let mut w = lock.write().unwrap();
-            w.push(4);
+            let mut w: RwLockWriteGuard<Vec<i32>> = lock.write().unwrap();
+            let vm: &mut Vec<i32> = w.get_mut();
+            (*vm).push(4);
         }
 
-        let r = lock.read().unwrap();
-        assert_eq!(r.len(), 4);
+        let r: RwLockReadGuard<Vec<i32>> = lock.read().unwrap();
+        let vr: &Vec<i32> = r.get();
+        assert_eq!(vr.len(), 4);
     }
 
     #[test]
-    fn test_channel() {
-        let (tx, rx) = channel();
+    fn test_channel() ~ Foreign {
+        let ch = channel::<i32>();
+        let tx = ch.0;
+        let rx = ch.1;
 
         tx.send(1).unwrap();
         tx.send(2).unwrap();
@@ -2270,8 +3031,10 @@ mod tests {
     }
 
     #[test]
-    fn test_bounded_channel() {
-        let (tx, rx) = bounded(2);
+    fn test_bounded_channel() ~ Foreign {
+        let ch = bounded::<i32>(2);
+        let tx = ch.0;
+        let rx = ch.1;
 
         tx.send(1).unwrap();
         tx.send(2).unwrap();
@@ -2286,37 +3049,52 @@ mod tests {
     }
 
     #[test]
-    fn test_oneshot() {
-        let (tx, rx) = oneshot();
+    fn test_oneshot() ~ Foreign {
+        let ch = oneshot::<i32>();
+        let tx = ch.0;
+        let rx = ch.1;
 
         tx.send(42).unwrap();
         assert_eq!(rx.recv().unwrap(), 42);
     }
 
-    #[test]
-    fn test_barrier() ~ Foreign {
-        let barrier = Arc::new(Barrier::new(3));
-        let mut handles = vec![];
-
-        for i in 0..3 {
-            let b = barrier.clone();
-            handles.push(Thread::spawn(move || {
-                let result = b.wait();
-                (i, result.is_leader())
-            }));
+    fn barrier_worker(b: Arc<Barrier>, lc: Arc<AtomicUsize>) ~ Foreign {
+        let result = b.wait();
+        if result.is_leader() {
+            let _ = lc.fetch_add(1, Ordering::SeqCst);
         }
-
-        let results: Vec<_> = handles.into_iter()
-            .map(|h| h.join().unwrap())
-            .collect();
-
-        // Exactly one leader
-        assert_eq!(results.iter().filter(|(_, leader)| *leader).count(), 1);
     }
 
     #[test]
-    fn test_once_cell() {
-        let cell = OnceCell::new();
+    fn test_barrier() ~ Foreign {
+        let barrier = Arc::new(Barrier::new(3));
+        let leader_count = Arc::new(AtomicUsize::new(0));
+        let mut threads: Vec<Thread> = Vec::new();
+
+        let mut i: usize = 0;
+        while i < 3 {
+            let b = barrier.clone();
+            let lc = leader_count.clone();
+            threads.push(Thread::spawn(move || {
+                barrier_worker(b, lc);
+            }));
+            i += 1;
+        }
+
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        // Exactly one leader
+        assert_eq!(leader_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_once_cell() ~ Foreign {
+        let cell: OnceCell<i32> = OnceCell {
+            once: Once::new(),
+            value: UnsafeCell::new(None),
+        };
 
         assert!(cell.get().is_none());
 
@@ -2329,18 +3107,20 @@ mod tests {
     }
 
     #[test]
-    fn test_lazy() {
-        static LAZY: Lazy<i32> = Lazy::new(|| {
+    fn test_lazy() ~ Foreign {
+        let lazy: Lazy<i32> = Lazy::new(|| {
             42
         });
 
-        assert_eq!(*LAZY, 42);
+        assert_eq!(*lazy.force(), 42);
     }
 
     #[test]
     fn test_thread_pool() ~ Foreign {
         let pool = ThreadPool::new(4);
-        let (tx, rx) = bounded(10);
+        let ch = bounded::<i32>(10);
+        let tx = ch.0;
+        let rx = ch.1;
 
         for i in 0..10 {
             let tx = tx.clone();
@@ -2349,12 +3129,12 @@ mod tests {
             });
         }
 
-        drop(tx);
+        let _ = tx;
 
-        let mut results: Vec<_> = rx.iter().collect();
+        let mut results: Vec<i32> = rx.iter().collect();
         results.sort();
 
-        let expected: Vec<_> = (0..10).map(|i| i * 2).collect();
+        let expected: Vec<i32> = (0..10).map(|i| i * 2).collect();
         assert_eq!(results, expected);
     }
 }

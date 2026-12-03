@@ -4,15 +4,269 @@
 // Frame graph / render graph for automatic resource management,
 // pass scheduling, barrier insertion, and GPU synchronization.
 
-module photon::render_graph {
+module photon::render_graph;
+
     use core::mem;
-    use core::collections::{HashMap, HashSet, Vec, Queue};
-    use math::{Vec2, Vec3, Vec4};
-    use gpu::{
-        Buffer, Texture, Sampler, Pipeline, ComputePipeline, BindGroup,
-        CommandEncoder, RenderPass, ComputePass, Device, Queue as GpuQueue,
-        TextureFormat, TextureUsage, BufferUsage, LoadOp, StoreOp
-    };
+    use core::collections::{HashMap, HashSet, Vec};
+    use core::math::{Vec2, Vec3, Vec4};
+    use photon::gpu::{GpuBuffer, GpuTexture};
+
+    // =========================================================================
+    // Local Typed GPU Resource, Queue & Synchronization Types
+    // =========================================================================
+
+    pub struct Queue<T> {
+        items: Vec<T>,
+        head: usize,
+    }
+
+    impl<T> Queue<T> {
+        pub fn new() -> Self {
+            Self { items: Vec::new(), head: 0 }
+        }
+
+        pub fn push(&mut self, value: T) {
+            self.items.push(value);
+        }
+
+        pub fn pop(&mut self) -> Option<T> {
+            if self.head < self.items.len() {
+                let item = self.items[self.head];
+                self.head += 1;
+                Some(item)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Buffer {
+        pub inner: GpuBuffer,
+        pub usage: u32,
+    }
+
+    #[derive(Clone)]
+    pub struct Texture {
+        pub inner: GpuTexture,
+        pub depth: u32,
+        pub mip_levels: u32,
+        pub array_layers: u32,
+        pub format: TextureFormat,
+        pub samples: u32,
+        pub usage: u32,
+    }
+
+    pub struct Sampler {
+        pub id: u32,
+    }
+
+    pub struct Pipeline {
+        pub id: u32,
+    }
+
+    pub struct ComputePipeline {
+        pub id: u32,
+    }
+
+    pub struct BindGroup {
+        pub id: u32,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum TextureFormat {
+        Rgba8Unorm,
+        Rgba8UnormSrgb,
+        Rgba16Float,
+        Depth32Float,
+        Depth24PlusStencil8,
+        R32Float,
+    }
+
+    pub struct TextureUsage;
+    impl TextureUsage {
+        pub const RENDER_TARGET: u32 = 1;
+        pub const SAMPLED: u32 = 2;
+        pub const STORAGE: u32 = 4;
+        pub const COPY_SRC: u32 = 8;
+        pub const COPY_DST: u32 = 16;
+    }
+
+    pub struct BufferUsage;
+    impl BufferUsage {
+        pub const STORAGE: u32 = 1;
+        pub const UNIFORM: u32 = 2;
+        pub const VERTEX: u32 = 4;
+        pub const INDEX: u32 = 8;
+        pub const INDIRECT: u32 = 16;
+        pub const COPY_SRC: u32 = 32;
+        pub const COPY_DST: u32 = 64;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum LoadOp {
+        Load,
+        Clear,
+        DontCare,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum StoreOp {
+        Store,
+        Discard,
+    }
+
+    pub struct CommandBuffer {
+        pub barriers: u32,
+    }
+
+    pub struct RenderPass<'a> {
+        pub id: u32,
+        _marker: &'a u32,
+    }
+
+    pub struct ComputePass<'a> {
+        pub id: u32,
+        _marker: &'a u32,
+    }
+
+    pub struct CommandEncoder {
+        pub barriers: u32,
+    }
+
+    impl CommandEncoder {
+        pub fn texture_barrier(&mut self, _texture: &Texture, _src_stage: u32, _src_access: u32, _dst_stage: u32, _dst_access: u32) {
+            self.barriers = self.barriers + 1;
+        }
+
+        pub fn buffer_barrier(&mut self, _buffer: &Buffer, _src_stage: u32, _src_access: u32, _dst_stage: u32, _dst_access: u32) {
+            self.barriers = self.barriers + 1;
+        }
+
+        pub fn finish(self) -> CommandBuffer {
+            CommandBuffer { barriers: self.barriers }
+        }
+    }
+
+    pub struct GpuQueue {
+        pub id: u32,
+    }
+
+    impl GpuQueue {
+        pub fn submit(&self, _commands: &[CommandBuffer]) {}
+    }
+
+    pub struct Device {
+        pub id: u32,
+    }
+
+    impl Device {
+        pub fn create_texture(&self, desc: &gpu::GpuTextureDesc) -> Texture {
+            Texture {
+                inner: GpuTexture::new(desc.width, desc.height),
+                depth: desc.depth,
+                mip_levels: desc.mip_levels,
+                array_layers: desc.array_layers,
+                format: desc.format,
+                samples: desc.samples,
+                usage: desc.usage,
+            }
+        }
+
+        pub fn create_buffer(&self, desc: &gpu::GpuBufferDesc) -> Buffer {
+            Buffer {
+                inner: GpuBuffer::new(desc.size, photon::gpu::BufferUsage::Storage),
+                usage: desc.usage,
+            }
+        }
+
+        pub fn create_command_encoder(&self, _desc: &gpu::CommandEncoderDesc) -> CommandEncoder {
+            CommandEncoder { barriers: 0 }
+        }
+
+        pub fn create_semaphore(&self, desc: &gpu::SemaphoreDesc) -> gpu::Semaphore {
+            gpu::Semaphore {
+                timeline: desc.timeline,
+                value: desc.initial_value,
+            }
+        }
+
+        pub fn get_queue(&self, queue_type: gpu::QueueType) -> GpuQueue {
+            let qid = match queue_type {
+                gpu::QueueType::Graphics => 0,
+                gpu::QueueType::Compute => 1,
+                gpu::QueueType::Transfer => 2,
+            };
+            GpuQueue { id: qid }
+        }
+    }
+
+    module gpu {
+        pub struct GpuTextureDesc {
+            pub width: u32,
+            pub height: u32,
+            pub depth: u32,
+            pub mip_levels: u32,
+            pub array_layers: u32,
+            pub format: TextureFormat,
+            pub samples: u32,
+            pub usage: u32,
+        }
+
+        pub struct GpuBufferDesc {
+            pub size: usize,
+            pub usage: u32,
+        }
+
+        pub struct CommandEncoderDesc {
+            pub label: &str,
+        }
+
+        impl CommandEncoderDesc {
+            pub fn default() -> Self {
+                Self { label: "" }
+            }
+        }
+
+        pub struct PipelineStage;
+        impl PipelineStage {
+            pub const TOP: u32 = 1;
+            pub const COLOR_OUTPUT: u32 = 2;
+            pub const DEPTH_STENCIL: u32 = 4;
+            pub const FRAGMENT: u32 = 8;
+            pub const COMPUTE: u32 = 16;
+            pub const TRANSFER: u32 = 32;
+            pub const BOTTOM: u32 = 64;
+        }
+
+        pub struct AccessFlags;
+        impl AccessFlags {
+            pub const NONE: u32 = 0;
+            pub const COLOR_WRITE: u32 = 1;
+            pub const DEPTH_WRITE: u32 = 2;
+            pub const SHADER_READ: u32 = 4;
+            pub const SHADER_WRITE: u32 = 8;
+            pub const TRANSFER_READ: u32 = 16;
+            pub const TRANSFER_WRITE: u32 = 32;
+        }
+
+        pub struct Semaphore {
+            pub timeline: bool,
+            pub value: u64,
+        }
+
+        pub struct SemaphoreDesc {
+            pub timeline: bool,
+            pub initial_value: u64,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum QueueType {
+            Graphics,
+            Compute,
+            Transfer,
+        }
+    }
 
     // =========================================================================
     // Resource Handle Types
@@ -727,7 +981,7 @@ module photon::render_graph {
             }
 
             // Create new texture
-            let texture = device.create_texture(&gpu::TextureDesc {
+            let texture = device.create_texture(&gpu::GpuTextureDesc {
                 width: desc.width,
                 height: desc.height,
                 depth: desc.depth,
@@ -736,7 +990,6 @@ module photon::render_graph {
                 format: desc.format,
                 samples: desc.samples,
                 usage: Self::texture_usage_from_hint(&desc.usage_hint),
-                ..Default::default()
             });
 
             self.frame_textures.push((key, texture.clone()));
@@ -758,10 +1011,9 @@ module photon::render_graph {
             }
 
             // Create new buffer
-            let buffer = device.create_buffer(&gpu::BufferDesc {
+            let buffer = device.create_buffer(&gpu::GpuBufferDesc {
                 size: desc.size,
                 usage: Self::buffer_usage_from_hint(&desc.usage_hint),
-                ..Default::default()
             });
 
             self.frame_buffers.push((key, buffer.clone()));
@@ -794,7 +1046,7 @@ module photon::render_graph {
             }
         }
 
-        fn texture_usage_from_hint(hint: &TextureUsageHint) -> TextureUsage {
+        fn texture_usage_from_hint(hint: &TextureUsageHint) -> u32 {
             match hint {
                 TextureUsageHint::RenderTarget => {
                     TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED
@@ -817,7 +1069,7 @@ module photon::render_graph {
             }
         }
 
-        fn buffer_usage_from_hint(hint: &BufferUsageHint) -> BufferUsage {
+        fn buffer_usage_from_hint(hint: &BufferUsageHint) -> u32 {
             match hint {
                 BufferUsageHint::Storage => {
                     BufferUsage::STORAGE
@@ -1417,7 +1669,7 @@ module photon::render_graph {
         }
 
         fn barrier_states_to_stages(before: ResourceState, after: ResourceState)
-            -> (gpu::PipelineStage, gpu::AccessFlags, gpu::PipelineStage, gpu::AccessFlags)
+            -> (u32, u32, u32, u32)
         {
             let (src_stage, src_access) = match before {
                 ResourceState::Undefined => {
@@ -2102,4 +2354,3 @@ module photon::render_graph {
         // Just test that it can be created
         assert_eq!(scheduler.overlap_count(), 0);
     }
-}

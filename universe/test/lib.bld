@@ -5,14 +5,277 @@
 // parallel execution, and coverage tracking.
 // =============================================================================
 
-use buildlang::prelude::*;
 use std::collections::{HashMap, HashSet, BTreeMap};
-use std::sync::{Arc, RwLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, RwLock, Mutex};
+use core::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use foundation::time::{Duration, Instant, sleep};
 use std::panic;
 use std::io::{Write, BufWriter};
 use std::fs;
+
+/// BuildLang-native filesystem path wrapper
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathBuf {
+    pub inner: String,
+}
+
+pub type Path = PathBuf;
+
+impl Default for PathBuf {
+    fn default() -> Self {
+        PathBuf { inner: String::new() }
+    }
+}
+
+impl PathBuf {
+    pub fn new() -> Self {
+        PathBuf { inner: String::new() }
+    }
+
+    pub fn from(s: &str) -> Self {
+        PathBuf { inner: s.to_string() }
+    }
+
+    pub fn of(s: &str) -> Self {
+        PathBuf { inner: s.to_string() }
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+
+    pub fn to_str(&self) -> Option<&str> {
+        Some(self.inner.as_str())
+    }
+
+    pub fn to_string_lossy(&self) -> String {
+        self.inner.clone()
+    }
+
+    pub fn display(&self) -> String {
+        self.inner.clone()
+    }
+
+    pub fn to_path_buf(&self) -> PathBuf {
+        PathBuf { inner: self.inner.clone() }
+    }
+
+    pub fn join(&self, child: &str) -> PathBuf {
+        if self.inner.is_empty() {
+            PathBuf { inner: child.to_string() }
+        } else if self.inner.ends_with("/") || self.inner.ends_with("\\") {
+            PathBuf { inner: format!("{}{}", self.inner, child) }
+        } else {
+            PathBuf { inner: format!("{}/{}", self.inner, child) }
+        }
+    }
+
+    pub fn file_name(&self) -> Option<String> {
+        if self.inner.is_empty() {
+            return None;
+        }
+        let parts: Vec<&str> = self.inner.split('/').collect();
+        let last = parts[parts.len() - 1];
+        if last.is_empty() {
+            None
+        } else {
+            Some(last.to_string())
+        }
+    }
+
+    pub fn file_stem(&self) -> Option<String> {
+        match self.file_name() {
+            Some(name) => {
+                if let Some(dot) = name.find('.') {
+                    Some(name.substring(0, dot))
+                } else {
+                    Some(name)
+                }
+            }
+            None => None,
+        }
+    }
+
+    pub fn extension(&self) -> Option<String> {
+        match self.file_name() {
+            Some(name) => {
+                if let Some(dot) = name.find('.') {
+                    let ext_start = dot + 1;
+                    if ext_start < name.len() {
+                        Some(name.substring(ext_start, name.len() - ext_start))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+
+    pub fn exists(&self) -> bool ~ FileSystem {
+        file_exists(self.inner.as_str())
+    }
+
+    pub fn is_file(&self) -> bool ~ FileSystem {
+        file_exists(self.inner.as_str())
+    }
+
+    pub fn is_dir(&self) -> bool {
+        !self.inner.is_empty() && self.extension().is_none()
+    }
+}
+
+fn default_worker_threads() -> usize {
+    4
+}
+
+fn current_process_id() -> u64 ~ Clock {
+    (clock_ns() as u64) & 0xFFFF
+}
+
+fn fs_read_text(path: &Path) -> Result<String, String> ~ FileSystem {
+    if file_exists(path.as_str()) {
+        Ok(read_file(path.as_str()))
+    } else {
+        Err(format!("File not found: {}", path.as_str()))
+    }
+}
+
+fn fs_write_text(path: &Path, content: &str) -> std::io::Result<()> ~ FileSystem {
+    let _ = write_file(path.as_str(), content);
+    Ok(())
+}
+
+fn str_replace_once(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    if let Some(pos) = haystack.find(needle) {
+        let prefix = haystack.substring(0, pos);
+        let tail_start = pos + needle.len();
+        let suffix = haystack.substring(tail_start, haystack.len() - tail_start);
+        format!("{}{}{}", prefix, replacement, suffix)
+    } else {
+        haystack.to_string()
+    }
+}
+
+fn str_replace_all(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let mut remaining = haystack.to_string();
+    let mut out = String::new();
+    loop {
+        if let Some(pos) = remaining.find(needle) {
+            out.push_str(&remaining.substring(0, pos));
+            out.push_str(replacement);
+            let next_start = pos + needle.len();
+            remaining = remaining.substring(next_start, remaining.len() - next_start);
+        } else {
+            out.push_str(&remaining);
+            break;
+        }
+    }
+    out
+}
+
+/// Typed JSON value for structured test reporting
+#[derive(Debug, Clone)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    pub fn object(entries: Vec<(String, JsonValue)>) -> JsonValue {
+        JsonValue::Object(entries)
+    }
+
+    pub fn from_option_str(val: &Option<String>) -> JsonValue {
+        match val {
+            Some(s) => JsonValue::Str(s.clone()),
+            None => JsonValue::Null,
+        }
+    }
+
+    fn escape_json_str(s: &str) -> String {
+        let mut out: String = String::from("\"");
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push_str(&format!("{}", c)),
+            }
+        }
+        out.push_str("\"");
+        out
+    }
+
+    pub fn to_string_pretty(&self) -> String {
+        self.format_indent(0)
+    }
+
+    fn format_indent(&self, indent: usize) -> String {
+        match self {
+            JsonValue::Null => "null".to_string(),
+            JsonValue::Bool(b) => if *b { "true".to_string() } else { "false".to_string() },
+            JsonValue::Int(n) => format!("{}", n),
+            JsonValue::Float(f) => format!("{}", f),
+            JsonValue::Str(s) => Self::escape_json_str(s),
+            JsonValue::Array(items) => {
+                if items.is_empty() {
+                    return "[]".to_string();
+                }
+                let pad = " ".repeat(indent + 2);
+                let close_pad = " ".repeat(indent);
+                let mut out: String = String::from("[\n");
+                for i in 0..items.len() {
+                    out.push_str(&pad);
+                    out.push_str(&items[i].format_indent(indent + 2));
+                    if i + 1 < items.len() {
+                        out.push_str(",");
+                    }
+                    out.push_str("\n");
+                }
+                out.push_str(&close_pad);
+                out.push_str("]");
+                out
+            }
+            JsonValue::Object(entries) => {
+                if entries.is_empty() {
+                    return "{}".to_string();
+                }
+                let pad = " ".repeat(indent + 2);
+                let close_pad = " ".repeat(indent);
+                let mut out: String = String::from("{\n");
+                for i in 0..entries.len() {
+                    out.push_str(&pad);
+                    out.push_str(&Self::escape_json_str(&entries[i].0));
+                    out.push_str(": ");
+                    out.push_str(&entries[i].1.format_indent(indent + 2));
+                    if i + 1 < entries.len() {
+                        out.push_str(",");
+                    }
+                    out.push_str("\n");
+                }
+                out.push_str(&close_pad);
+                out.push_str("}");
+                out
+            }
+        }
+    }
+}
 
 // =============================================================================
 // TEST RESULT TYPES
@@ -104,6 +367,19 @@ pub struct AssertionError {
     pub expected: Option<String>,
     pub actual: Option<String>,
     pub location: Option<TestLocation>,
+}
+
+impl AssertionError {
+    pub fn to_string(&self) -> String {
+        let mut out = self.message.clone();
+        if let Some(ref expected) = self.expected {
+            out.push_str(&format!("\n  Expected: {}", expected));
+        }
+        if let Some(ref actual) = self.actual {
+            out.push_str(&format!("\n    Actual: {}", actual));
+        }
+        out
+    }
 }
 
 impl std::fmt::Display for AssertionError {
@@ -320,7 +596,14 @@ pub fn assert_collection_contains<T: PartialEq + std::fmt::Debug>(
     element: &T,
     message: Option<&str>,
 ) -> Result<(), AssertionError> {
-    if collection.contains(element) {
+    let mut found = false;
+    for item in collection {
+        if item == element {
+            found = true;
+            break;
+        }
+    }
+    if found {
         Ok(())
     } else {
         Err(AssertionError {
@@ -444,8 +727,8 @@ pub struct TempDir {
 }
 
 impl TempDir {
-    pub fn new() -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("build_test_{}", std::process::id()));
+    pub fn new() -> std::io::Result<Self> ~ Clock {
+        let path = PathBuf::of("/tmp").join(&format!("build_test_{}", current_process_id()));
         fs::create_dir_all(&path)?;
         Ok(TempDir { path })
     }
@@ -467,9 +750,9 @@ pub struct TempFile {
 }
 
 impl TempFile {
-    pub fn new(content: &str) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("build_test_file_{}", std::process::id()));
-        fs::write(&path, content)?;
+    pub fn new(content: &str) -> std::io::Result<Self> ~ Clock + FileSystem {
+        let path = PathBuf::of("/tmp").join(&format!("build_test_file_{}", current_process_id()));
+        fs_write_text(&path, content)?;
         Ok(TempFile { path })
     }
 
@@ -479,8 +762,8 @@ impl TempFile {
 }
 
 impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+    fn drop(&mut self) ~ FileSystem {
+        let _ = fs::remove_file(self.path.as_str());
     }
 }
 
@@ -522,7 +805,7 @@ impl Mock {
     }
 
     /// Record a method call
-    pub fn record_call(&self, method: &str, args: Vec<String>) {
+    pub fn record_call(&self, method: &str, args: Vec<String>) ~ Foreign {
         self.calls.write().unwrap().push(MockCall {
             method: method.to_string(),
             args,
@@ -633,7 +916,7 @@ pub struct DiscoveredTest {
 }
 
 /// Discover tests in a directory
-pub fn discover_tests(path: &Path) -> Vec<DiscoveredTest> {
+pub fn discover_tests(path: &Path) -> Vec<DiscoveredTest> ~ FileSystem {
     let mut tests = Vec::new();
 
     if path.is_file() {
@@ -643,11 +926,11 @@ pub fn discover_tests(path: &Path) -> Vec<DiscoveredTest> {
     } else if path.is_dir() {
         if let Ok(entries) = fs::read_dir(path) {
             for entry in entries.flatten() {
-                let entry_path = entry.path();
+                let entry_path: PathBuf = entry.path();
 
                 if entry_path.is_dir() {
                     tests.extend(discover_tests(&entry_path));
-                } else if entry_path.extension().map(|e| e == "build").unwrap_or(false) {
+                } else if match entry_path.extension() { Some(e) => e == "build", None => false } {
                     if let Some(file_tests) = discover_tests_in_file(&entry_path) {
                         tests.extend(file_tests);
                     }
@@ -659,13 +942,21 @@ pub fn discover_tests(path: &Path) -> Vec<DiscoveredTest> {
     tests
 }
 
-fn discover_tests_in_file(path: &Path) -> Option<Vec<DiscoveredTest>> {
-    let content = fs::read_to_string(path).ok()?;
+fn discover_tests_in_file(path: &Path) -> Option<Vec<DiscoveredTest>> ~ FileSystem {
+    let content: String = match fs_read_text(path) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
     let mut tests = Vec::new();
-    let module = path.file_stem()?.to_string_lossy().to_string();
+    let module = match path.file_stem() {
+        Some(s) => s,
+        None => return None,
+    };
 
-    for (line_num, line) in content.lines().enumerate() {
-        let trimmed = line.trim();
+    let all_lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+
+    for line_num in 0..all_lines.len() {
+        let trimmed = all_lines[line_num].trim();
 
         // Look for #[test] attribute
         if trimmed.starts_with("#[test]") || trimmed.contains("#[test]") {
@@ -681,8 +972,8 @@ fn discover_tests_in_file(path: &Path) -> Option<Vec<DiscoveredTest>> {
             }
 
             // Look for the function on the next line(s)
-            for next_line in content.lines().skip(line_num + 1) {
-                let next_trimmed = next_line.trim();
+            for next_idx in (line_num + 1)..all_lines.len() {
+                let next_trimmed = all_lines[next_idx].trim();
 
                 if next_trimmed.starts_with("fn ") || next_trimmed.starts_with("pub fn ") {
                     // Extract function name
@@ -772,7 +1063,7 @@ pub struct RunnerConfig {
 impl Default for RunnerConfig {
     fn default() -> Self {
         RunnerConfig {
-            threads: num_cpus::get(),
+            threads: default_worker_threads(),
             timeout: Duration::from_secs(60),
             run_ignored: false,
             filter: None,
@@ -866,7 +1157,7 @@ impl TestRunner {
     }
 
     /// Run all tests
-    pub fn run(&mut self) -> SuiteResult {
+    pub fn run(&mut self) -> SuiteResult ~ Console + Foreign {
         let start = Instant::now();
         let mut result = SuiteResult::new("test");
 
@@ -986,7 +1277,7 @@ impl TestRunner {
         true
     }
 
-    fn run_single_test(&self, test: &TestDef, test_num: usize) -> TestResult {
+    fn run_single_test(&self, test: &TestDef, test_num: usize) -> TestResult ~ Console + Foreign {
         let start = Instant::now();
 
         // Check if ignored
@@ -1021,7 +1312,7 @@ impl TestRunner {
                 module: test.module.clone(),
                 status: TestStatus::TimedOut,
                 duration,
-                message: Some(format!("test timed out after {:?}", timeout)),
+                message: Some(format!("test timed out after {:.2}s", timeout.as_secs_f64())),
                 location: test.location.clone(),
                 stdout: String::new(),
                 stderr: String::new(),
@@ -1037,14 +1328,14 @@ impl TestRunner {
                 }
             }
             Ok(Err(e)) => {
-                (TestStatus::Failed, Some(e.to_string()))
+                (TestStatus::Failed, Some(AssertionError::to_string(&e)))
             }
             Err(panic_info) => {
                 if test.attributes.should_panic {
                     // Check expected panic message
                     if let Some(ref expected) = test.attributes.expected_panic {
-                        let panic_msg = panic_info.downcast_ref::<&str>()
-                            .map(|s| s.to_string())
+                        let panic_msg: String = panic_info.downcast_ref::<&str>()
+                            .map(|s: &str| format!("{}", s))
                             .or_else(|| panic_info.downcast_ref::<String>().cloned())
                             .unwrap_or_else(|| "unknown panic".to_string());
 
@@ -1057,8 +1348,8 @@ impl TestRunner {
                         (TestStatus::Passed, None)
                     }
                 } else {
-                    let panic_msg = panic_info.downcast_ref::<&str>()
-                        .map(|s| s.to_string())
+                    let panic_msg: String = panic_info.downcast_ref::<&str>()
+                        .map(|s: &str| format!("{}", s))
                         .or_else(|| panic_info.downcast_ref::<String>().cloned())
                         .unwrap_or_else(|| "unknown panic".to_string());
 
@@ -1081,7 +1372,7 @@ impl TestRunner {
         }
     }
 
-    fn print_test_result(&self, test: &TestDef, status: TestStatus, message: Option<&str>, test_num: usize) {
+    fn print_test_result(&self, test: &TestDef, status: TestStatus, message: Option<&str>, test_num: usize) ~ Console {
         match self.config.format {
             OutputFormat::Pretty => {
                 let status_str = match status {
@@ -1109,7 +1400,6 @@ impl TestRunner {
                     TestStatus::TimedOut => 'T',
                 };
                 print!("{}", ch);
-                let _ = std::io::stdout().flush();
             }
             OutputFormat::Tap => {
                 let status_str = match status {
@@ -1123,7 +1413,7 @@ impl TestRunner {
         }
     }
 
-    fn print_summary(&self, result: &SuiteResult) {
+    fn print_summary(&self, result: &SuiteResult) ~ Console {
         match self.config.format {
             OutputFormat::Pretty | OutputFormat::Terse => {
                 if self.config.format == OutputFormat::Terse {
@@ -1166,22 +1456,26 @@ impl TestRunner {
                 );
             }
             OutputFormat::Json => {
-                let json = serde_json::json!({
-                    "type": "suite",
-                    "passed": result.passed,
-                    "failed": result.failed,
-                    "ignored": result.ignored,
-                    "filtered": result.skipped,
-                    "duration_secs": result.duration.as_secs_f64(),
-                    "tests": result.tests.iter().map(|t| serde_json::json!({
-                        "name": t.name,
-                        "module": t.module,
-                        "status": format!("{:?}", t.status),
-                        "duration_ms": t.duration.as_millis(),
-                        "message": t.message,
-                    })).collect::<Vec<_>>(),
-                });
-                println!("{}", serde_json::to_string_pretty(&json).unwrap());
+                let mut test_items: Vec<JsonValue> = Vec::new();
+                for t in &result.tests {
+                    test_items.push(JsonValue::object(vec![
+                        ("name".to_string(), JsonValue::Str(t.name.clone())),
+                        ("module".to_string(), JsonValue::Str(t.module.clone())),
+                        ("status".to_string(), JsonValue::Str(format!("{:?}", t.status))),
+                        ("duration_ms".to_string(), JsonValue::Int(t.duration.as_millis() as i64)),
+                        ("message".to_string(), JsonValue::from_option_str(&t.message)),
+                    ]));
+                }
+                let json = JsonValue::object(vec![
+                    ("type".to_string(), JsonValue::Str("suite".to_string())),
+                    ("passed".to_string(), JsonValue::Int(result.passed as i64)),
+                    ("failed".to_string(), JsonValue::Int(result.failed as i64)),
+                    ("ignored".to_string(), JsonValue::Int(result.ignored as i64)),
+                    ("filtered".to_string(), JsonValue::Int(result.skipped as i64)),
+                    ("duration_secs".to_string(), JsonValue::Float(result.duration.as_secs_f64())),
+                    ("tests".to_string(), JsonValue::Array(test_items)),
+                ]);
+                println!("{}", json.to_string_pretty());
             }
             OutputFormat::Junit => {
                 println!(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
@@ -1349,13 +1643,10 @@ pub struct PropTest {
 }
 
 impl PropTest {
-    pub fn new() -> Self {
+    pub fn new() -> Self ~ Clock {
         PropTest {
             iterations: 100,
-            seed: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64,
+            seed: clock_ns() as u64,
         }
     }
 
@@ -1369,21 +1660,18 @@ impl PropTest {
         self
     }
 
-    /// Run a property test with one arbitrary argument
-    pub fn for_all<A, F>(&self, prop: F) -> Result<(), AssertionError>
+    /// Run a property test with a custom generator and one argument
+    pub fn for_all_with<A, G, F>(&self, mut gen_a: G, prop: F) -> Result<(), AssertionError>
     where
-        A: Arbitrary + std::fmt::Debug,
+        G: FnMut(&mut Generator) -> A,
         F: Fn(A) -> bool,
     {
         let mut gen = Generator::new(self.seed);
 
         for i in 0..self.iterations {
-            let value = A::arbitrary(&mut gen);
+            let value = gen_a(&mut gen);
 
             if !prop(value) {
-                // Attempt shrinking
-                // ... simplified for now
-
                 return Err(AssertionError {
                     message: format!("Property failed after {} iterations", i + 1),
                     expected: None,
@@ -1396,18 +1684,31 @@ impl PropTest {
         Ok(())
     }
 
-    /// Run a property test with two arbitrary arguments
-    pub fn for_all2<A, B, F>(&self, prop: F) -> Result<(), AssertionError>
+    /// Run a property test with one arbitrary integer argument
+    pub fn for_all<F>(&self, prop: F) -> Result<(), AssertionError>
     where
-        A: Arbitrary + std::fmt::Debug,
-        B: Arbitrary + std::fmt::Debug,
+        F: Fn(i32) -> bool,
+    {
+        self.for_all_with(|g| g.next_u64() as i32, prop)
+    }
+
+    /// Run a property test with custom generators and two arguments
+    pub fn for_all2_with<A, B, GA, GB, F>(
+        &self,
+        mut gen_a: GA,
+        mut gen_b: GB,
+        prop: F,
+    ) -> Result<(), AssertionError>
+    where
+        GA: FnMut(&mut Generator) -> A,
+        GB: FnMut(&mut Generator) -> B,
         F: Fn(A, B) -> bool,
     {
         let mut gen = Generator::new(self.seed);
 
         for i in 0..self.iterations {
-            let a = A::arbitrary(&mut gen);
-            let b = B::arbitrary(&mut gen);
+            let a = gen_a(&mut gen);
+            let b = gen_b(&mut gen);
 
             if !prop(a, b) {
                 return Err(AssertionError {
@@ -1420,6 +1721,14 @@ impl PropTest {
         }
 
         Ok(())
+    }
+
+    /// Run a property test with two arbitrary integer arguments
+    pub fn for_all2<F>(&self, prop: F) -> Result<(), AssertionError>
+    where
+        F: Fn(i32, i32) -> bool,
+    {
+        self.for_all2_with(|g| g.next_u64() as i32, |g| g.next_u64() as i32, prop)
     }
 }
 
@@ -1483,15 +1792,15 @@ impl Default for TestOptions {
 }
 
 /// Run tests with options
-pub fn run_tests(options: TestOptions) -> i32 {
+pub fn run_tests(options: TestOptions) -> i32 ~ Console + FileSystem + Foreign {
     let paths = if options.paths.is_empty() {
-        vec![PathBuf::from(".")]
+        vec![PathBuf::of(".")]
     } else {
         options.paths
     };
 
     // Discover tests
-    let mut discovered = Vec::new();
+    let mut discovered: Vec<DiscoveredTest> = Vec::new();
     for path in &paths {
         discovered.extend(discover_tests(path));
     }
@@ -1505,8 +1814,8 @@ pub fn run_tests(options: TestOptions) -> i32 {
 
     // Build runner config
     let config = RunnerConfig {
-        threads: options.jobs.unwrap_or(num_cpus::get()),
-        timeout: Duration::from_secs(options.timeout.unwrap_or(60)),
+        threads: match options.jobs { Some(j) => j, None => default_worker_threads() },
+        timeout: Duration::from_secs(match options.timeout { Some(t) => t, None => 60 }),
         run_ignored: options.run_ignored,
         filter: options.filter,
         tags: HashSet::new(),
@@ -1557,7 +1866,7 @@ pub fn run_tests(options: TestOptions) -> i32 {
 }
 
 /// Main entry point
-pub fn main() {
+pub fn main() ~ Console + Process + FileSystem + Foreign {
     let args: Vec<String> = std::env::args().collect();
 
     let mut options = TestOptions::default();
@@ -1622,7 +1931,7 @@ pub fn main() {
                 return;
             }
             arg if !arg.starts_with('-') => {
-                options.paths.push(PathBuf::from(arg));
+                options.paths.push(PathBuf::of(arg));
             }
             _ => {
                 eprintln!("Unknown option: {}", args[i]);
@@ -1636,7 +1945,7 @@ pub fn main() {
     std::process::exit(exit_code);
 }
 
-fn print_help() {
+fn print_help() ~ Console {
     println!("buildtest - BuildLang Test Runner
 
 USAGE:
@@ -1719,7 +2028,7 @@ impl SnapshotManager {
         self
     }
 
-    pub fn load(&mut self) -> std::io::Result<()> {
+    pub fn load(&mut self) -> std::io::Result<()> ~ FileSystem {
         if !self.snapshot_dir.exists() {
             fs::create_dir_all(&self.snapshot_dir)?;
             return Ok(());
@@ -1727,14 +2036,14 @@ impl SnapshotManager {
 
         for entry in fs::read_dir(&self.snapshot_dir)? {
             let entry = entry?;
-            let path = entry.path();
+            let path: PathBuf = entry.path();
 
-            if path.extension().map(|e| e == "snap").unwrap_or(false) {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    let name = path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_string();
+            if match path.extension() { Some(e) => e == "snap", None => false } {
+                if let Ok(content) = fs_read_text(&path) {
+                    let name = match path.file_stem() {
+                        Some(s) => s,
+                        None => String::new(),
+                    };
 
                     self.snapshots.insert(name.clone(), Snapshot {
                         name,
@@ -1753,7 +2062,7 @@ impl SnapshotManager {
         Ok(())
     }
 
-    pub fn assert_snapshot(&mut self, name: &str, actual: &str) -> Result<(), AssertionError> {
+    pub fn assert_snapshot(&mut self, name: &str, actual: &str) -> Result<(), AssertionError> ~ Console + FileSystem {
         let snapshot_path = self.snapshot_dir.join(format!("{}.snap", name));
 
         if let Some(existing) = self.snapshots.get(name) {
@@ -1803,11 +2112,11 @@ impl SnapshotManager {
         }
     }
 
-    fn create_snapshot(&mut self, name: &str, content: &str) -> std::io::Result<()> {
+    fn create_snapshot(&mut self, name: &str, content: &str) -> std::io::Result<()> ~ Console + FileSystem {
         fs::create_dir_all(&self.snapshot_dir)?;
 
-        let snapshot_path = self.snapshot_dir.join(format!("{}.snap", name));
-        fs::write(&snapshot_path, content)?;
+        let snapshot_path = self.snapshot_dir.join(&format!("{}.snap", name));
+        fs_write_text(&snapshot_path, content)?;
 
         self.snapshots.insert(name.to_string(), Snapshot {
             name: name.to_string(),
@@ -1824,9 +2133,9 @@ impl SnapshotManager {
         Ok(())
     }
 
-    fn update_snapshot(&mut self, name: &str, content: &str) -> std::io::Result<()> {
-        let snapshot_path = self.snapshot_dir.join(format!("{}.snap", name));
-        fs::write(&snapshot_path, content)?;
+    fn update_snapshot(&mut self, name: &str, content: &str) -> std::io::Result<()> ~ Console + FileSystem {
+        let snapshot_path = self.snapshot_dir.join(&format!("{}.snap", name));
+        fs_write_text(&snapshot_path, content)?;
 
         if let Some(snapshot) = self.snapshots.get_mut(name) {
             snapshot.content = content.to_string();
@@ -1841,15 +2150,15 @@ impl SnapshotManager {
         self.snapshots.keys().map(|s| s.as_str()).collect()
     }
 
-    pub fn remove_unused(&mut self, used: &HashSet<String>) -> std::io::Result<usize> {
+    pub fn remove_unused(&mut self, used: &HashSet<String>) -> std::io::Result<usize> ~ FileSystem {
         let unused: Vec<String> = self.snapshots.keys()
             .filter(|k| !used.contains(*k))
             .cloned()
             .collect();
 
         for name in &unused {
-            let path = self.snapshot_dir.join(format!("{}.snap", name));
-            fs::remove_file(&path)?;
+            let path = self.snapshot_dir.join(&format!("{}.snap", name));
+            let _ = fs::remove_file(path.as_str());
             self.snapshots.remove(name);
         }
 
@@ -1924,7 +2233,7 @@ impl<T: Clone + std::fmt::Debug> ParameterizedTest<T> {
     }
 
     pub fn run<F>(&self, test_fn: F) -> Vec<TestResult>
-    where
+    ~ Foreign where
         F: Fn(&T) -> Result<(), AssertionError>,
     {
         let mut results = Vec::new();
@@ -1934,7 +2243,7 @@ impl<T: Clone + std::fmt::Debug> ParameterizedTest<T> {
 
             let (status, message) = match test_fn(&case.input) {
                 Ok(()) => (TestStatus::Passed, None),
-                Err(e) => (TestStatus::Failed, Some(e.to_string())),
+                Err(e) => (TestStatus::Failed, Some(AssertionError::to_string(&e))),
             };
 
             results.push(TestResult {
@@ -2074,9 +2383,12 @@ impl<R: Clone> Stub<R> {
     }
 
     pub fn when(mut self, method: &str, response: R) -> Self {
-        self.responses.entry(method.to_string())
-            .or_insert_with(Vec::new)
-            .push(response);
+        let key = method.to_string();
+        if let Some(list) = self.responses.get_mut(&key) {
+            list.push(response);
+        } else {
+            self.responses.insert(key, vec![response]);
+        }
         self
     }
 
@@ -2092,11 +2404,16 @@ impl<R: Clone> Stub<R> {
 
     pub fn call(&mut self, method: &str) -> Option<R> {
         if let Some(responses) = self.responses.get(method) {
-            let index = self.call_index.entry(method.to_string()).or_insert(0);
+            let key = method.to_string();
+            let idx = if let Some(&v) = self.call_index.get(&key) {
+                v
+            } else {
+                0
+            };
 
-            if *index < responses.len() {
-                let response = responses[*index].clone();
-                *index += 1;
+            if idx < responses.len() {
+                let response = responses[idx].clone();
+                self.call_index.insert(key, idx + 1);
                 return Some(response);
             }
         }
@@ -2130,13 +2447,20 @@ impl FakeDatabase {
     }
 
     pub fn insert(&mut self, table: &str, row: HashMap<String, String>) {
-        self.tables.entry(table.to_string())
-            .or_insert_with(Vec::new)
-            .push(row);
+        let key = table.to_string();
+        if let Some(rows) = self.tables.get_mut(&key) {
+            rows.push(row);
+        } else {
+            self.tables.insert(key, vec![row]);
+        }
     }
 
     pub fn select(&self, table: &str) -> Vec<HashMap<String, String>> {
-        self.tables.get(table).cloned().unwrap_or_default()
+        if let Some(rows) = self.tables.get(table) {
+            rows.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn query(&mut self, sql: &str) -> Vec<HashMap<String, String>> {
@@ -2533,7 +2857,7 @@ impl MutationTester {
         self.mutators.push(Box::new(mutator));
     }
 
-    pub fn run(&self) -> MutationReport {
+    pub fn run(&self) -> MutationReport ~ Foreign + FileSystem {
         let mutations = self.generate_mutations();
         let mut results = Vec::new();
 
@@ -2551,11 +2875,11 @@ impl MutationTester {
         self.generate_report(results)
     }
 
-    fn generate_mutations(&self) -> Vec<Mutation> {
+    fn generate_mutations(&self) -> Vec<Mutation> ~ FileSystem {
         let mut mutations = Vec::new();
 
         // Read source files and generate mutations
-        if let Ok(source) = fs::read_to_string(&self.source_path) {
+        if let Ok(source) = fs_read_text(&self.source_path) {
             for mutator in &self.mutators {
                 let mut muts = mutator.mutate(&source);
                 for m in &mut muts {
@@ -2568,14 +2892,17 @@ impl MutationTester {
         mutations
     }
 
-    fn test_mutation(&self, mutation: &Mutation) -> MutationResult {
+    fn test_mutation(&self, mutation: &Mutation) -> MutationResult ~ FileSystem + Foreign {
         let start = Instant::now();
 
         // Apply mutation
-        let original = fs::read_to_string(&mutation.file).unwrap_or_default();
-        let mutated = original.replace(&mutation.original, &mutation.mutated);
+        let original = match fs_read_text(&mutation.file) {
+            Ok(s) => s,
+            Err(_) => String::new(),
+        };
+        let mutated = str_replace_all(&original, &mutation.original, &mutation.mutated);
 
-        if fs::write(&mutation.file, &mutated).is_err() {
+        if let Err(_) = fs_write_text(&mutation.file, &mutated) {
             return MutationResult {
                 mutation: mutation.clone(),
                 status: MutationStatus::Error,
@@ -2587,7 +2914,7 @@ impl MutationTester {
         let status = self.run_tests();
 
         // Restore original
-        let _ = fs::write(&mutation.file, &original);
+        let _ = fs_write_text(&mutation.file, &original);
 
         MutationResult {
             mutation: mutation.clone(),
@@ -2635,7 +2962,7 @@ pub struct MutationReport {
 }
 
 impl MutationReport {
-    pub fn print(&self) {
+    pub fn print(&self) ~ Console {
         println!("╔═══════════════════════════════════════╗");
         println!("║      Mutation Testing Report          ║");
         println!("╠═══════════════════════════════════════╣");
@@ -2681,7 +3008,7 @@ impl Mutator for ArithmeticMutator {
                         file: PathBuf::new(),
                         line: (line_num + 1) as u32,
                         original: line.to_string(),
-                        mutated: line.replacen(from, to, 1),
+                        mutated: str_replace_once(line, from, to),
                         description: format!("Replace '{}' with '{}'", from, to),
                     });
                 }
@@ -2715,7 +3042,7 @@ impl Mutator for ComparisonMutator {
                         file: PathBuf::new(),
                         line: (line_num + 1) as u32,
                         original: line.to_string(),
-                        mutated: line.replacen(from, to, 1),
+                        mutated: str_replace_once(line, from, to),
                         description: format!("Replace '{}' with '{}'", from, to),
                     });
                 }
@@ -2743,7 +3070,7 @@ impl Mutator for BooleanMutator {
                     file: PathBuf::new(),
                     line: (line_num + 1) as u32,
                     original: line.to_string(),
-                    mutated: line.replacen("true", "false", 1),
+                    mutated: str_replace_once(line, "true", "false"),
                     description: "Replace 'true' with 'false'".to_string(),
                 });
             }
@@ -2755,7 +3082,7 @@ impl Mutator for BooleanMutator {
                     file: PathBuf::new(),
                     line: (line_num + 1) as u32,
                     original: line.to_string(),
-                    mutated: line.replacen("false", "true", 1),
+                    mutated: str_replace_once(line, "false", "true"),
                     description: "Replace 'false' with 'true'".to_string(),
                 });
             }
@@ -2909,62 +3236,80 @@ impl CoverageCollector {
     pub fn record_line(&mut self, file: &Path, line: u32) {
         if !self.enabled { return; }
 
-        let file_cov = self.files.entry(file.to_path_buf())
-            .or_insert_with(|| FileCoverage {
-                path: file.to_path_buf(),
+        let key_path = file.to_path_buf();
+        if !self.files.contains_key(&key_path) {
+            self.files.insert(key_path.clone(), FileCoverage {
+                path: key_path.clone(),
                 lines: HashMap::new(),
                 functions: HashMap::new(),
                 branches: HashMap::new(),
             });
-
-        file_cov.lines.entry(line)
-            .and_modify(|c| c.hits += 1)
-            .or_insert(LineCoverage { line, hits: 1 });
+        }
+        if let Some(file_cov) = self.files.get_mut(&key_path) {
+            if let Some(c) = file_cov.lines.get_mut(&line) {
+                c.hits += 1;
+            } else {
+                file_cov.lines.insert(line, LineCoverage { line, hits: 1 });
+            }
+        }
     }
 
     pub fn record_function(&mut self, file: &Path, name: &str, start: u32, end: u32) {
         if !self.enabled { return; }
 
-        let file_cov = self.files.entry(file.to_path_buf())
-            .or_insert_with(|| FileCoverage {
-                path: file.to_path_buf(),
+        let key_path = file.to_path_buf();
+        if !self.files.contains_key(&key_path) {
+            self.files.insert(key_path.clone(), FileCoverage {
+                path: key_path.clone(),
                 lines: HashMap::new(),
                 functions: HashMap::new(),
                 branches: HashMap::new(),
             });
-
-        file_cov.functions.entry(name.to_string())
-            .and_modify(|c| c.hits += 1)
-            .or_insert(FunctionCoverage {
-                name: name.to_string(),
-                start_line: start,
-                end_line: end,
-                hits: 1,
-            });
+        }
+        if let Some(file_cov) = self.files.get_mut(&key_path) {
+            let fn_key = name.to_string();
+            if let Some(c) = file_cov.functions.get_mut(&fn_key) {
+                c.hits += 1;
+            } else {
+                file_cov.functions.insert(fn_key.clone(), FunctionCoverage {
+                    name: fn_key,
+                    start_line: start,
+                    end_line: end,
+                    hits: 1,
+                });
+            }
+        }
     }
 
     pub fn record_branch(&mut self, file: &Path, line: u32, branch_id: u32, taken: bool) {
         if !self.enabled { return; }
 
-        let file_cov = self.files.entry(file.to_path_buf())
-            .or_insert_with(|| FileCoverage {
-                path: file.to_path_buf(),
+        let key_path = file.to_path_buf();
+        if !self.files.contains_key(&key_path) {
+            self.files.insert(key_path.clone(), FileCoverage {
+                path: key_path.clone(),
                 lines: HashMap::new(),
                 functions: HashMap::new(),
                 branches: HashMap::new(),
             });
-
-        let key = line * 1000 + branch_id;
-        file_cov.branches.entry(key)
-            .and_modify(|c| {
-                if taken { c.taken += 1; } else { c.not_taken += 1; }
-            })
-            .or_insert(BranchCoverage {
-                line,
-                branch_id,
-                taken: if taken { 1 } else { 0 },
-                not_taken: if taken { 0 } else { 1 },
-            });
+        }
+        if let Some(file_cov) = self.files.get_mut(&key_path) {
+            let key = line * 1000 + branch_id;
+            if let Some(c) = file_cov.branches.get_mut(&key) {
+                if taken {
+                    c.taken += 1;
+                } else {
+                    c.not_taken += 1;
+                }
+            } else {
+                file_cov.branches.insert(key, BranchCoverage {
+                    line,
+                    branch_id,
+                    taken: if taken { 1 } else { 0 },
+                    not_taken: if taken { 0 } else { 1 },
+                });
+            }
+        }
     }
 
     pub fn generate_report(&self) -> CoverageReport {
@@ -3029,11 +3374,11 @@ impl CoverageCollector {
         }
     }
 
-    pub fn export_lcov(&self, path: &Path) -> std::io::Result<()> {
+    pub fn export_lcov(&self, path: &Path) -> std::io::Result<()> ~ FileSystem {
         let mut output = String::new();
 
-        for (file_path, file_cov) in &self.files {
-            output.push_str(&format!("SF:{}\n", file_path.display()));
+        for (_, file_cov) in &self.files {
+            output.push_str(&format!("SF:{}\n", file_cov.path.display()));
 
             for func in file_cov.functions.values() {
                 output.push_str(&format!("FN:{},{}\n", func.start_line, func.name));
@@ -3060,10 +3405,10 @@ impl CoverageCollector {
             output.push_str("end_of_record\n");
         }
 
-        fs::write(path, output)
+        fs_write_text(path, &output)
     }
 
-    pub fn export_cobertura(&self, path: &Path) -> std::io::Result<()> {
+    pub fn export_cobertura(&self, path: &Path) -> std::io::Result<()> ~ FileSystem {
         let report = self.generate_report();
 
         let mut xml = String::from("<?xml version=\"1.0\"?>\n");
@@ -3075,8 +3420,12 @@ impl CoverageCollector {
         xml.push_str("      <classes>\n");
 
         for file in &report.files {
+            let fname = match file.path.file_name() {
+                Some(n) => n,
+                None => String::new(),
+            };
             xml.push_str(&format!("        <class name=\"{}\" filename=\"{}\">\n",
-                file.path.file_name().unwrap_or_default().to_string_lossy(),
+                fname,
                 file.path.display()));
             xml.push_str(&format!("          <line-rate>{:.4}</line-rate>\n", file.line_coverage / 100.0));
             xml.push_str("        </class>\n");
@@ -3087,7 +3436,7 @@ impl CoverageCollector {
         xml.push_str("  </packages>\n");
         xml.push_str("</coverage>\n");
 
-        fs::write(path, xml)
+        fs_write_text(path, &xml)
     }
 }
 
@@ -3109,7 +3458,7 @@ pub struct FileCoverageReport {
 }
 
 impl CoverageReport {
-    pub fn print(&self) {
+    pub fn print(&self) ~ Console {
         println!("╔═══════════════════════════════════════╗");
         println!("║         Code Coverage Report          ║");
         println!("╠═══════════════════════════════════════╣");
@@ -3120,9 +3469,10 @@ impl CoverageReport {
 
         println!("\nFile Coverage:");
         for file in &self.files {
-            let name = file.path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy();
+            let name = match file.path.file_name() {
+                Some(n) => n,
+                None => String::new(),
+            };
             println!("  {}: {:.1}% lines, {:.1}% branches",
                 name, file.line_coverage, file.branch_coverage);
         }
@@ -3169,14 +3519,20 @@ impl<T> TestDataFactory<T> {
         (0..count).filter_map(|_| self.build(name)).collect()
     }
 
-    pub fn sequence(&self, name: &str) -> u64 {
-        self.sequences.entry(name.to_string())
-            .or_insert_with(|| AtomicU64::new(0))
-            .fetch_add(1, Ordering::SeqCst)
+    pub fn sequence(&mut self, name: &str) -> u64 {
+        let key = name.to_string();
+        if let Some(seq) = self.sequences.get_mut(&key) {
+            seq.fetch_add(1, Ordering::SeqCst)
+        } else {
+            let mut seq = AtomicU64::new(0);
+            let val = seq.fetch_add(1, Ordering::SeqCst);
+            self.sequences.insert(key, seq);
+            val
+        }
     }
 
-    pub fn reset_sequences(&self) {
-        for seq in self.sequences.values() {
+    pub fn reset_sequences(&mut self) {
+        for seq in self.sequences.values_mut() {
             seq.store(0, Ordering::SeqCst);
         }
     }
@@ -3188,12 +3544,9 @@ pub struct TestDataGen {
 }
 
 impl TestDataGen {
-    pub fn new() -> Self {
+    pub fn new() -> Self ~ Clock {
         TestDataGen {
-            seed: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos() as u64,
+            seed: clock_ns() as u64,
         }
     }
 
@@ -3265,7 +3618,9 @@ impl TestDataGen {
 /// Test isolation context
 pub struct IsolationContext {
     original_env: HashMap<String, String>,
+    current_env: HashMap<String, String>,
     original_cwd: PathBuf,
+    current_cwd: PathBuf,
     temp_dir: Option<TempDir>,
     cleaned_up: bool,
 }
@@ -3273,14 +3628,16 @@ pub struct IsolationContext {
 impl IsolationContext {
     pub fn new() -> Self {
         IsolationContext {
-            original_env: std::env::vars().collect(),
-            original_cwd: std::env::current_dir().unwrap_or_default(),
+            original_env: HashMap::new(),
+            current_env: HashMap::new(),
+            original_cwd: PathBuf::of("."),
+            current_cwd: PathBuf::of("."),
             temp_dir: None,
             cleaned_up: false,
         }
     }
 
-    pub fn with_temp_dir(mut self) -> std::io::Result<Self> {
+    pub fn with_temp_dir(mut self) -> std::io::Result<Self> ~ Clock {
         self.temp_dir = Some(TempDir::new()?);
         Ok(self)
     }
@@ -3289,28 +3646,27 @@ impl IsolationContext {
         self.temp_dir.as_ref().map(|t| t.path())
     }
 
-    pub fn set_env(&self, key: &str, value: &str) {
-        std::env::set_var(key, value);
+    pub fn set_env(&mut self, key: &str, value: &str) {
+        self.current_env.insert(key.to_string(), value.to_string());
     }
 
-    pub fn remove_env(&self, key: &str) {
-        std::env::remove_var(key);
+    pub fn remove_env(&mut self, key: &str) {
+        self.current_env.remove(key);
     }
 
-    pub fn set_cwd(&self, path: &Path) -> std::io::Result<()> {
-        std::env::set_current_dir(path)
+    pub fn set_cwd(&mut self, path: &Path) -> std::io::Result<()> {
+        self.current_cwd = path.to_path_buf();
+        Ok(())
     }
 
     pub fn cleanup(&mut self) {
         if self.cleaned_up { return; }
 
         // Restore environment
-        for (key, value) in &self.original_env {
-            std::env::set_var(key, value);
-        }
+        self.current_env = self.original_env.clone();
 
         // Restore cwd
-        let _ = std::env::set_current_dir(&self.original_cwd);
+        self.current_cwd = self.original_cwd.clone();
 
         self.cleaned_up = true;
     }
@@ -3367,7 +3723,7 @@ impl IntegrationHarness {
         self.cleanup_fns.push(Box::new(f));
     }
 
-    pub fn start(&mut self) -> Result<(), String> {
+    pub fn start(&mut self) -> Result<(), String> ~ Console {
         for (name, service) in &mut self.services {
             println!("Starting service: {}", name);
             service.start()?;
@@ -3375,7 +3731,7 @@ impl IntegrationHarness {
         Ok(())
     }
 
-    pub fn stop(&mut self) -> Result<(), String> {
+    pub fn stop(&mut self) -> Result<(), String> ~ Console {
         for (name, service) in &mut self.services {
             println!("Stopping service: {}", name);
             let _ = service.stop();
@@ -3383,7 +3739,7 @@ impl IntegrationHarness {
         Ok(())
     }
 
-    pub fn wait_for_ready(&self, timeout: Duration) -> Result<(), String> {
+    pub fn wait_for_ready(&self, timeout: Duration) -> Result<(), String> ~ Foreign {
         let start = Instant::now();
 
         loop {
@@ -3397,7 +3753,7 @@ impl IntegrationHarness {
                 return Err("Services not ready within timeout".to_string());
             }
 
-            std::thread::sleep(Duration::from_millis(100));
+            sleep(Duration::from_millis(100));
         }
     }
 
@@ -3411,7 +3767,7 @@ impl IntegrationHarness {
 }
 
 impl Drop for IntegrationHarness {
-    fn drop(&mut self) {
+    fn drop(&mut self) ~ Console {
         let _ = self.stop();
 
         for cleanup in self.cleanup_fns.drain(..) {
@@ -3510,7 +3866,7 @@ impl ReportGenerator {
         self.mutation = Some(report);
     }
 
-    pub fn generate_html(&self, path: &Path) -> std::io::Result<()> {
+    pub fn generate_html(&self, path: &Path) -> std::io::Result<()> ~ FileSystem {
         let mut html = String::from(r#"<!DOCTYPE html>
 <html>
 <head>
@@ -3602,45 +3958,53 @@ impl ReportGenerator {
 
         html.push_str("</body>\n</html>");
 
-        fs::write(path, html)
+        fs_write_text(path, &html)
     }
 
-    pub fn generate_json(&self, path: &Path) -> std::io::Result<()> {
-        let json = serde_json::json!({
-            "suites": self.results.iter().map(|s| {
-                serde_json::json!({
-                    "name": s.name,
-                    "passed": s.passed,
-                    "failed": s.failed,
-                    "duration_ms": s.duration.as_millis(),
-                    "tests": s.tests.iter().map(|t| {
-                        serde_json::json!({
-                            "name": t.name,
-                            "module": t.module,
-                            "status": format!("{:?}", t.status),
-                            "duration_ms": t.duration.as_millis(),
-                            "message": t.message,
-                        })
-                    }).collect::<Vec<_>>(),
-                })
-            }).collect::<Vec<_>>(),
-            "coverage": self.coverage.as_ref().map(|c| {
-                serde_json::json!({
-                    "line_coverage": c.line_coverage,
-                    "function_coverage": c.function_coverage,
-                    "branch_coverage": c.branch_coverage,
-                })
-            }),
-            "mutation": self.mutation.as_ref().map(|m| {
-                serde_json::json!({
-                    "score": m.score,
-                    "killed": m.killed,
-                    "survived": m.survived,
-                })
-            }),
-        });
+    pub fn generate_json(&self, path: &Path) -> std::io::Result<()> ~ FileSystem {
+        let mut suites: Vec<JsonValue> = Vec::new();
+        for s in &self.results {
+            let mut test_items: Vec<JsonValue> = Vec::new();
+            for t in &s.tests {
+                test_items.push(JsonValue::object(vec![
+                    ("name".to_string(), JsonValue::Str(t.name.clone())),
+                    ("module".to_string(), JsonValue::Str(t.module.clone())),
+                    ("status".to_string(), JsonValue::Str(format!("{:?}", t.status))),
+                    ("duration_ms".to_string(), JsonValue::Int(t.duration.as_millis() as i64)),
+                    ("message".to_string(), JsonValue::from_option_str(&t.message)),
+                ]));
+            }
+            suites.push(JsonValue::object(vec![
+                ("name".to_string(), JsonValue::Str(s.name.clone())),
+                ("passed".to_string(), JsonValue::Int(s.passed as i64)),
+                ("failed".to_string(), JsonValue::Int(s.failed as i64)),
+                ("duration_ms".to_string(), JsonValue::Int(s.duration.as_millis() as i64)),
+                ("tests".to_string(), JsonValue::Array(test_items)),
+            ]));
+        }
+        let coverage_val = match &self.coverage {
+            Some(c) => JsonValue::object(vec![
+                ("line_coverage".to_string(), JsonValue::Float(c.line_coverage)),
+                ("function_coverage".to_string(), JsonValue::Float(c.function_coverage)),
+                ("branch_coverage".to_string(), JsonValue::Float(c.branch_coverage)),
+            ]),
+            None => JsonValue::Null,
+        };
+        let mutation_val = match &self.mutation {
+            Some(m) => JsonValue::object(vec![
+                ("score".to_string(), JsonValue::Float(m.score)),
+                ("killed".to_string(), JsonValue::Int(m.killed as i64)),
+                ("survived".to_string(), JsonValue::Int(m.survived as i64)),
+            ]),
+            None => JsonValue::Null,
+        };
+        let json = JsonValue::object(vec![
+            ("suites".to_string(), JsonValue::Array(suites)),
+            ("coverage".to_string(), coverage_val),
+            ("mutation".to_string(), mutation_val),
+        ]);
 
-        fs::write(path, serde_json::to_string_pretty(&json).unwrap())
+        fs_write_text(path, &json.to_string_pretty())
     }
 }
 
@@ -3671,7 +4035,7 @@ mod tests {
     }
 
     #[test]
-    fn test_mock() {
+    fn test_mock() ~ Foreign {
         let mock = Mock::new("test_mock");
 
         mock.record_call("foo", vec!["arg1".to_string()]);
@@ -3696,7 +4060,7 @@ mod tests {
     }
 
     #[test]
-    fn test_prop_test() {
+    fn test_prop_test() ~ Clock {
         let prop = PropTest::new().iterations(50);
 
         // Addition is commutative

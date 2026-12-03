@@ -3,8 +3,183 @@
 // Implements position-based dynamics cloth simulation, GPU cloth rendering, and fabric materials
 
 use std::collections::{HashMap, Vec, VecDeque, HashSet}
-use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
+use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, acos, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
 use std::sync::{Mutex, RwLock, Atomic}
+
+pub struct BufferHandle {
+    pub id: u32,
+    pub size: usize,
+}
+
+pub struct TextureHandle {
+    pub id: u32,
+}
+
+pub struct ComputePipelineHandle {
+    pub id: u32,
+}
+
+pub struct RenderPipelineHandle {
+    pub id: u32,
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const VERTEX: u32 = 2;
+    pub const UNIFORM: u32 = 4;
+    pub const COPY_DST: u32 = 8;
+}
+
+pub enum TextureFormat {
+    Rgba16Float,
+    Depth32Float,
+}
+
+pub struct BlendState {
+    pub mode: u32,
+}
+
+impl BlendState {
+    pub const ALPHA_BLENDING: BlendState = BlendState { mode: 1 };
+}
+
+pub struct ColorWrites;
+impl ColorWrites {
+    pub const ALL: u32 = 15;
+}
+
+pub enum CompareFunction {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    Always,
+    Never,
+}
+
+pub enum Face {
+    Front,
+    Back,
+}
+
+pub enum LoadOp {
+    Load,
+    Clear(f32),
+}
+
+pub enum StoreOp {
+    Store,
+    Discard,
+}
+
+pub struct ColorTargetState {
+    pub format: TextureFormat,
+    pub blend: Option<BlendState>,
+    pub write_mask: u32,
+}
+
+pub struct DepthStencilState {
+    pub format: TextureFormat,
+    pub depth_write_enabled: bool,
+    pub depth_compare: CompareFunction,
+}
+
+pub struct BufferDescriptor {
+    pub size: usize,
+    pub usage: u32,
+}
+
+pub struct ComputePipelineDescriptor {
+    pub shader: &str,
+    pub entry_point: &str,
+}
+
+pub struct RenderPipelineDescriptor {
+    pub vertex_shader: &str,
+    pub fragment_shader: &str,
+    pub targets: Vec<ColorTargetState>,
+    pub depth_stencil: Option<DepthStencilState>,
+    pub cull_mode: Option<Face>,
+}
+
+pub struct RenderPassColorAttachment {
+    pub texture: &TextureHandle,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDepthAttachment {
+    pub texture: &TextureHandle,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDescriptor {
+    pub color_attachments: Vec<RenderPassColorAttachment>,
+    pub depth_attachment: Option<RenderPassDepthAttachment>,
+}
+
+pub struct Device {
+    pub id: u32,
+}
+
+impl Device {
+    pub fn create_buffer_with_data<T>(&self, desc: &BufferDescriptor, _data: &[T]) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ComputePipelineHandle {
+        ComputePipelineHandle { id: desc.shader.len() as u32 }
+    }
+
+    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor) -> RenderPipelineHandle {
+        RenderPipelineHandle { id: (desc.vertex_shader.len() + desc.fragment_shader.len()) as u32 }
+    }
+}
+
+pub struct ComputePass {
+    pub dispatched: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline(&mut self, _pipeline: &ComputePipelineHandle) {}
+    pub fn set_storage_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+}
+
+pub struct RenderPass {
+    pub draw_calls: u32,
+}
+
+impl RenderPass {
+    pub fn set_pipeline(&mut self, _pipeline: &RenderPipelineHandle) {}
+    pub fn set_storage_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn draw(&mut self, _vertices: u32, _instances: u32, _first_vertex: u32, _first_instance: u32) {
+        self.draw_calls = self.draw_calls + 1;
+    }
+}
+
+pub struct CommandEncoder {
+    pub pass_count: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self, _label: &str) -> ComputePass {
+        self.pass_count = self.pass_count + 1;
+        ComputePass { dispatched: 0 }
+    }
+
+    pub fn begin_render_pass(&mut self, _desc: &RenderPassDescriptor) -> RenderPass {
+        self.pass_count = self.pass_count + 1;
+        RenderPass { draw_calls: 0 }
+    }
+}
 
 // ============================================================================
 // CLOTH PARTICLE REPRESENTATION
@@ -919,9 +1094,8 @@ impl GpuClothSimulation {
             &BufferDescriptor {
                 size: gpu_particles.len() * std::mem::size_of::<GpuClothParticle>(),
                 usage: BufferUsage::STORAGE | BufferUsage::VERTEX,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&gpu_particles)
+            &gpu_particles
         );
 
         // Pack constraints
@@ -937,9 +1111,8 @@ impl GpuClothSimulation {
             &BufferDescriptor {
                 size: constraint_data.len() * 4,
                 usage: BufferUsage::STORAGE,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&constraint_data)
+            &constraint_data
         );
 
         // Pack triangles
@@ -951,39 +1124,33 @@ impl GpuClothSimulation {
             &BufferDescriptor {
                 size: triangle_data.len() * 4,
                 usage: BufferUsage::STORAGE,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&triangle_data)
+            &triangle_data
         );
 
         let integrate_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/cloth_integrate.wgsl"),
+            shader: CLOTH_INTEGRATE_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         let distance_constraint_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/cloth_distance.wgsl"),
+            shader: CLOTH_DISTANCE_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         let bending_constraint_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/cloth_bending.wgsl"),
+            shader: CLOTH_BENDING_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         let collision_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/cloth_collision.wgsl"),
+            shader: CLOTH_COLLISION_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         let normal_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/cloth_normals.wgsl"),
+            shader: CLOTH_NORMALS_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         Self {
@@ -1105,8 +1272,8 @@ struct ClothRenderer {
 impl ClothRenderer {
     fn new(device: &Device, config: ClothRenderConfig) -> Self ~ FileSystem {
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/cloth_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/cloth_fragment.wgsl"),
+            vertex_shader: CLOTH_VERTEX_WGSL,
+            fragment_shader: CLOTH_FRAGMENT_WGSL,
             targets: vec![ColorTargetState {
                 format: TextureFormat::Rgba16Float,
                 blend: Some(BlendState::ALPHA_BLENDING),
@@ -1116,30 +1283,28 @@ impl ClothRenderer {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
             cull_mode: if config.use_double_sided { None } else { Some(Face::Back) },
-            ..Default::default()
         });
 
         let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/cloth_shadow.wgsl"),
+            vertex_shader: CLOTH_SHADOW_WGSL,
             fragment_shader: "",
+            targets: Vec::new(),
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
             cull_mode: None,
-            ..Default::default()
         });
 
         let double_sided_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/cloth_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/cloth_fragment.wgsl"),
+            vertex_shader: CLOTH_VERTEX_WGSL,
+            fragment_shader: CLOTH_FRAGMENT_WGSL,
+            targets: Vec::new(),
+            depth_stencil: None,
             cull_mode: None,
-            ..Default::default()
         });
 
         Self {
@@ -1170,7 +1335,6 @@ impl ClothRenderer {
                 load_op: LoadOp::Load,
                 store_op: StoreOp::Store,
             }),
-            ..Default::default()
         });
 
         pass.set_pipeline(if self.config.use_double_sided {
@@ -1195,12 +1359,12 @@ impl ClothRenderer {
         light_view_proj: &Mat4,
     ) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: Vec::new(),
             depth_attachment: Some(RenderPassDepthAttachment {
                 texture: shadow_texture,
                 load_op: LoadOp::Clear(1.0),
                 store_op: StoreOp::Store,
             }),
-            ..Default::default()
         });
 
         pass.set_pipeline(&self.shadow_pipeline);
@@ -1526,6 +1690,112 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let color = direct + ambient;
 
     return vec4<f32>(color, material.albedo.w);
+}
+"#;
+
+const CLOTH_BENDING_WGSL: &str = r#"
+struct Particle {
+    position: vec4<f32>,
+    prev_position: vec4<f32>,
+    velocity_normal: vec4<f32>,
+    velocity_normal_z: vec4<f32>,
+}
+
+struct BendingConstraint {
+    p0: u32,
+    p1: u32,
+    p2: u32,
+    p3: u32,
+    rest_angle: f32,
+    stiffness: f32,
+}
+
+@group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(1) var<storage, read> constraints: array<BendingConstraint>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let idx = id.x;
+    if (idx >= arrayLength(&constraints)) {
+        return;
+    }
+
+    let c = constraints[idx];
+    let p0 = particles[c.p0].position.xyz;
+    let p1 = particles[c.p1].position.xyz;
+    let p2 = particles[c.p2].position.xyz;
+    let p3 = particles[c.p3].position.xyz;
+
+    let n1 = normalize(cross(p1 - p0, p2 - p0));
+    let n2 = normalize(cross(p1 - p0, p3 - p0));
+    let angle = acos(clamp(dot(n1, n2), -1.0, 1.0));
+    let corr = (angle - c.rest_angle) * c.stiffness * 0.25;
+
+    if (particles[c.p2].position.w > 0.0) {
+        particles[c.p2].position = vec4<f32>(p2 - n1 * corr, particles[c.p2].position.w);
+    }
+    if (particles[c.p3].position.w > 0.0) {
+        particles[c.p3].position = vec4<f32>(p3 + n2 * corr, particles[c.p3].position.w);
+    }
+}
+"#;
+
+const CLOTH_COLLISION_WGSL: &str = r#"
+struct Particle {
+    position: vec4<f32>,
+    prev_position: vec4<f32>,
+    velocity_normal: vec4<f32>,
+    velocity_normal_z: vec4<f32>,
+}
+
+struct Uniforms {
+    dt: f32,
+    gravity: vec3<f32>,
+    damping: f32,
+    wind_velocity: vec3<f32>,
+    wind_drag: f32,
+    wind_lift: f32,
+}
+
+@group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(1) var<uniform> uniforms: Uniforms;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let idx = id.x;
+    if (idx >= arrayLength(&particles)) {
+        return;
+    }
+
+    var p = particles[idx];
+    if (p.position.w <= 0.0) {
+        return;
+    }
+
+    if (p.position.y < 0.0) {
+        p.position.y = 0.0;
+        particles[idx] = p;
+    }
+}
+"#;
+
+const CLOTH_SHADOW_WGSL: &str = r#"
+struct Particle {
+    position: vec4<f32>,
+    prev_position: vec4<f32>,
+    velocity_normal: vec4<f32>,
+    velocity_normal_z: vec4<f32>,
+}
+
+@group(0) @binding(0) var<storage, read> particles: array<Particle>;
+@group(0) @binding(1) var<storage, read> triangles: array<u32>;
+@group(0) @binding(2) var<uniform> light_view_proj: mat4x4<f32>;
+
+@vertex
+fn main(@builtin(vertex_index) vertex_idx: u32) -> @builtin(position) vec4<f32> {
+    let particle_idx = triangles[vertex_idx];
+    let pos = particles[particle_idx].position.xyz;
+    return light_view_proj * vec4<f32>(pos, 1.0);
 }
 "#;
 

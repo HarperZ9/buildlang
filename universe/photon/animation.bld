@@ -2,9 +2,125 @@
 // Part of the Photon Rendering Module
 // Implements skeletal animation, GPU skinning, blend shapes, animation blending, and IK
 
-use std::collections::{HashMap, Vec, VecDeque, BinaryHeap}
+use std::collections::{HashMap, HashSet, Vec, VecDeque, BinaryHeap}
 use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, tan, acos, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
 use std::sync::{Mutex, RwLock, Atomic}
+
+pub struct BufferHandle {
+    pub id: u32,
+    pub size: usize,
+}
+
+pub struct ComputePipelineHandle {
+    pub id: u32,
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const UNIFORM: u32 = 1;
+    pub const STORAGE: u32 = 2;
+    pub const COPY_DST: u32 = 4;
+}
+
+pub struct BufferDescriptor {
+    pub size: usize,
+    pub usage: u32,
+}
+
+pub struct ComputePipelineDescriptor {
+    pub shader: &str,
+    pub entry_point: &str,
+}
+
+pub struct Device {
+    pub id: u32,
+}
+
+impl Device {
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_buffer_with_data<T>(&self, desc: &BufferDescriptor, _data: &[T]) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ComputePipelineHandle {
+        ComputePipelineHandle { id: desc.shader.len() as u32 }
+    }
+}
+
+pub struct Queue {
+    pub id: u32,
+}
+
+impl Queue {
+    pub fn write_buffer<T>(&self, _buffer: &BufferHandle, _offset: u64, _data: &[T]) {}
+}
+
+pub struct ComputePass {
+    pub dispatched: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline(&mut self, _pipeline: &ComputePipelineHandle) {}
+    pub fn set_storage_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+}
+
+pub struct CommandEncoder {
+    pub pass_count: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self, _label: &str) -> ComputePass {
+        self.pass_count = self.pass_count + 1;
+        ComputePass { dispatched: 0 }
+    }
+}
+
+impl Mat4 {
+    fn from_scale_rotation_translation(scale: Vec3, rotation: Quaternion, translation: Vec3) -> Mat4 {
+        let r = rotation.to_mat3();
+        Mat4 {
+            x_axis: Vec4::new(r.x_axis.x * scale.x, r.x_axis.y * scale.x, r.x_axis.z * scale.x, 0.0),
+            y_axis: Vec4::new(r.y_axis.x * scale.y, r.y_axis.y * scale.y, r.y_axis.z * scale.y, 0.0),
+            z_axis: Vec4::new(r.z_axis.x * scale.z, r.z_axis.y * scale.z, r.z_axis.z * scale.z, 0.0),
+            w_axis: Vec4::new(translation.x, translation.y, translation.z, 1.0),
+        }
+    }
+}
+
+impl Quaternion {
+    fn from_rotation_matrix(m: &Mat3) -> Quaternion {
+        let m00 = m.x_axis.x;
+        let m10 = m.x_axis.y;
+        let m20 = m.x_axis.z;
+        let m01 = m.y_axis.x;
+        let m11 = m.y_axis.y;
+        let m21 = m.y_axis.z;
+        let m02 = m.z_axis.x;
+        let m12 = m.z_axis.y;
+        let m22 = m.z_axis.z;
+        let trace = m00 + m11 + m22;
+        if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            Quaternion::new((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s).normalize()
+        } else if m00 > m11 && m00 > m22 {
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+            Quaternion::new(0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s).normalize()
+        } else if m11 > m22 {
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+            Quaternion::new((m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s).normalize()
+        } else {
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+            Quaternion::new((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s).normalize()
+        }
+    }
+}
 
 // ============================================================================
 // SKELETON SYSTEM
@@ -814,7 +930,6 @@ impl SkinningMatricesBuffer {
         let buffer = device.create_buffer(&BufferDescriptor {
             size: (max_bones as usize) * 64, // Mat4 = 64 bytes
             usage: BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ..Default::default()
         });
 
         Self { buffer, max_bones }
@@ -841,7 +956,7 @@ impl SkinningMatricesBuffer {
             matrices[i] = world_transforms[i] * skeleton.bones[i].inverse_bind_matrix;
         }
 
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&matrices));
+        queue.write_buffer(&self.buffer, 0, &matrices);
     }
 
     fn compute_world_transforms_recursive(
@@ -877,9 +992,8 @@ struct GpuSkinning {
 impl GpuSkinning {
     fn new(device: &Device, max_bones: u32) -> Self ~ FileSystem {
         let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/skinning.wgsl"),
+            shader: SKINNING_WGSL,
             entry_point: "skin_vertices",
-            ..Default::default()
         });
 
         Self {
@@ -960,21 +1074,18 @@ impl BlendShapeManager {
             &BufferDescriptor {
                 size: packed_deltas.len() * std::mem::size_of::<GpuBlendShapeDelta>(),
                 usage: BufferUsage::STORAGE,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&packed_deltas)
+            &packed_deltas
         );
 
         let weights_buffer = device.create_buffer(&BufferDescriptor {
             size: target_count * 4, // f32 per weight
             usage: BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ..Default::default()
         });
 
         let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/blend_shapes.wgsl"),
+            shader: BLEND_SHAPES_WGSL,
             entry_point: "apply_blend_shapes",
-            ..Default::default()
         });
 
         Self {
@@ -1002,7 +1113,7 @@ impl BlendShapeManager {
     }
 
     fn update_gpu_weights(&self, queue: &Queue) {
-        queue.write_buffer(&self.weights_buffer, 0, bytemuck::cast_slice(&self.weights));
+        queue.write_buffer(&self.weights_buffer, 0, &self.weights);
     }
 
     fn apply(

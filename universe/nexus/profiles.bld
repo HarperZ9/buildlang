@@ -4,7 +4,7 @@
 // ============================================================================
 
 use nexus::lib::{ModMetadata, Version};
-use nexus::config::ModConfig;
+use nexus::config::ConfigValue;
 use nexus::loader::LoadState;
 
 // ============================================================================
@@ -498,7 +498,7 @@ impl ProfileDiff {
     }
 
     fn summary(&self) -> String {
-        let mut parts = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
 
         if !self.added_mods.is_empty() {
             parts.push(format!("+{} mods", self.added_mods.len()));
@@ -1108,17 +1108,6 @@ fn serialize_profile(profile: &Profile) -> Result<String, ProfileError> {
 
 fn deserialize_profile(content: &str) -> Result<Profile, ProfileError> {
     Err(ProfileError::Other { message: "Not implemented".to_string() })
-}
-
-// Config value placeholder
-@derive(Debug, Clone, PartialEq)]
-enum ConfigValue {
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    String(String),
-    Array(Vec<ConfigValue>),
-    Object(HashMap<String, ConfigValue>),
 }
 
 // ============================================================================

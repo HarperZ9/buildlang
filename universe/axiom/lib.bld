@@ -21,7 +21,218 @@ module axiom_core
 
 use std::collections::{HashMap, HashSet, VecDeque}
 use std::math::{exp, log, sqrt, sin, cos, tanh, abs, pow, min, max}
-use std::rand::{Random, Seed}
+use std::random::Mulberry32
+
+#[derive(Debug, Clone, Copy)]
+pub struct Seed {
+    pub value: u64,
+}
+
+impl Seed {
+    pub fn from_u64(value: u64) -> Self {
+        Seed { value }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AxiomRng {
+    state: u64,
+    inner: Mulberry32,
+}
+
+impl AxiomRng {
+    pub fn new(seed: u64) -> Self {
+        AxiomRng {
+            state: seed ^ 0x9e3779b97f4a7c15,
+            inner: Mulberry32::new((seed as u32) ^ 0x9e3779b9),
+        }
+    }
+
+    pub fn from_seed(seed: Seed) -> Self {
+        AxiomRng::new(seed.value)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let hi = self.inner.next_u32() as u64;
+        let lo = self.inner.next_u32() as u64;
+        self.state = (hi << 32) | lo;
+        self.state
+    }
+
+    pub fn next_usize(&mut self) -> usize {
+        self.next_u64() as usize
+    }
+
+    pub fn next_f64(&mut self) -> f64 {
+        self.inner.next_f64()
+    }
+
+    pub fn next_gaussian(&mut self) -> f64 {
+        let u1 = self.next_f64().max(1e-12);
+        let u2 = self.next_f64();
+        sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2)
+    }
+}
+
+pub type EntityId = u64;
+pub type RelationId = u64;
+pub type Timestamp = u64;
+pub type TaskId = u64;
+
+#[derive(Debug, Clone)]
+pub struct Vector {
+    pub data: Vec<f32>,
+}
+
+impl Vector {
+    pub fn from(data: Vec<f32>) -> Self {
+        Vector { data }
+    }
+
+    pub fn zeros(n: usize) -> Self {
+        Vector { data: vec![0.0f32; n] }
+    }
+
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn get(&self, i: usize) -> f32 {
+        self.data[i]
+    }
+
+    pub fn set(&mut self, i: usize, val: f32) {
+        self.data[i] = val;
+    }
+
+    pub fn add(&self, other: &Vector) -> Vector {
+        let n = min(self.data.len(), other.data.len());
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(self.data[i] + other.data[i]);
+        }
+        Vector { data: out }
+    }
+
+    pub fn sub(&self, other: &Vector) -> Vector {
+        let n = min(self.data.len(), other.data.len());
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(self.data[i] - other.data[i]);
+        }
+        Vector { data: out }
+    }
+
+    pub fn hadamard(&self, other: &Vector) -> Vector {
+        let n = min(self.data.len(), other.data.len());
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(self.data[i] * other.data[i]);
+        }
+        Vector { data: out }
+    }
+
+    pub fn mul_scalar(&self, s: f32) -> Vector {
+        let mut out = Vec::with_capacity(self.data.len());
+        for i in 0..self.data.len() {
+            out.push(self.data[i] * s);
+        }
+        Vector { data: out }
+    }
+
+    pub fn dot(&self, other: &Vector) -> f32 {
+        let n = min(self.data.len(), other.data.len());
+        let mut s = 0.0f32;
+        for i in 0..n {
+            s += self.data[i] * other.data[i];
+        }
+        s
+    }
+
+    pub fn l2_norm(&self) -> f32 {
+        sqrt(self.dot(self) as f64) as f32
+    }
+
+    pub fn cosine_similarity(&self, other: &Vector) -> f32 {
+        let denom = self.l2_norm() * other.l2_norm();
+        if denom > 1e-12 { self.dot(other) / denom } else { 0.0 }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Tensor {
+    pub data: Vec<f32>,
+    pub shape: Vec<usize>,
+}
+
+impl Tensor {
+    pub fn zeros(shape: Vec<usize>) -> Self {
+        let mut total = 1usize;
+        for i in 0..shape.len() {
+            total *= shape[i];
+        }
+        Tensor { data: vec![0.0f32; total], shape }
+    }
+
+    pub fn add(&self, other: &Tensor) -> Tensor {
+        let n = min(self.data.len(), other.data.len());
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(self.data[i] + other.data[i]);
+        }
+        Tensor { data: out, shape: self.shape.clone() }
+    }
+
+    pub fn sub(&self, other: &Tensor) -> Tensor {
+        let n = min(self.data.len(), other.data.len());
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(self.data[i] - other.data[i]);
+        }
+        Tensor { data: out, shape: self.shape.clone() }
+    }
+
+    pub fn mul_scalar(&self, s: f32) -> Tensor {
+        let mut out = Vec::with_capacity(self.data.len());
+        for i in 0..self.data.len() {
+            out.push(self.data[i] * s);
+        }
+        Tensor { data: out, shape: self.shape.clone() }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NeuralNetwork {
+    pub params: Vec<Tensor>,
+}
+
+impl NeuralNetwork {
+    pub fn new(params: Vec<Tensor>) -> Self {
+        NeuralNetwork { params }
+    }
+
+    pub fn parameters(&self) -> Vec<Tensor> {
+        self.params.clone()
+    }
+
+    pub fn zero_gradients(&self) -> Vec<Tensor> {
+        let mut grads = Vec::new();
+        for i in 0..self.params.len() {
+            grads.push(Tensor::zeros(self.params[i].shape.clone()));
+        }
+        grads
+    }
+
+    pub fn apply_gradients(&mut self, grads: &[Tensor], lr: f32) {
+        for i in 0..min(self.params.len(), grads.len()) {
+            self.params[i] = self.params[i].sub(&grads[i].mul_scalar(lr));
+        }
+    }
+
+    pub fn forward(&self, input: &Vector) -> Vector {
+        input.clone()
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ABSTRACT SYNTAX TREE (Differentiable)
@@ -88,23 +299,36 @@ impl ASTNode {
     /// Count nodes in tree (complexity measure)
     pub fn size(&self) -> usize {
         match self {
-            ASTNode::Literal(_) | ASTNode::Variable(_) | ASTNode::Nil => 1,
-            ASTNode::Linear(_, _) | ASTNode::Activation(_) | ASTNode::Attention(_) => 1,
-            
-            ASTNode::Neg(a) | ASTNode::Sin(a) | ASTNode::Cos(a) | ASTNode::Exp(a) |
-            ASTNode::Log(a) | ASTNode::Sqrt(a) | ASTNode::Abs(a) | ASTNode::Tanh(a) |
-            ASTNode::Car(a) | ASTNode::Cdr(a) => 1 + a.size(),
-            
-            ASTNode::Add(a, b) | ASTNode::Sub(a, b) | ASTNode::Mul(a, b) |
-            ASTNode::Div(a, b) | ASTNode::Pow(a, b) | ASTNode::Cons(a, b) => {
-                1 + a.size() + b.size()
-            }
-            
+            ASTNode::Literal(_) => 1,
+            ASTNode::Variable(_) => 1,
+            ASTNode::Nil => 1,
+            ASTNode::Linear(_, _) => 1,
+            ASTNode::Activation(_) => 1,
+            ASTNode::Attention(_) => 1,
+            ASTNode::Neg(a) => 1 + a.size(),
+            ASTNode::Sin(a) => 1 + a.size(),
+            ASTNode::Cos(a) => 1 + a.size(),
+            ASTNode::Exp(a) => 1 + a.size(),
+            ASTNode::Log(a) => 1 + a.size(),
+            ASTNode::Sqrt(a) => 1 + a.size(),
+            ASTNode::Abs(a) => 1 + a.size(),
+            ASTNode::Tanh(a) => 1 + a.size(),
+            ASTNode::Car(a) => 1 + a.size(),
+            ASTNode::Cdr(a) => 1 + a.size(),
+            ASTNode::Add(a, b) => 1 + a.size() + b.size(),
+            ASTNode::Sub(a, b) => 1 + a.size() + b.size(),
+            ASTNode::Mul(a, b) => 1 + a.size() + b.size(),
+            ASTNode::Div(a, b) => 1 + a.size() + b.size(),
+            ASTNode::Pow(a, b) => 1 + a.size() + b.size(),
+            ASTNode::Cons(a, b) => 1 + a.size() + b.size(),
             ASTNode::If(c, t, e) => 1 + c.size() + t.size() + e.size(),
-            
             ASTNode::Lambda(params, body) => 1 + params.len() + body.size(),
             ASTNode::Apply(func, args) => {
-                1 + func.size() + args.iter().map(|a| a.size()).sum::<usize>()
+                let mut total = 1 + func.size();
+                for i in 0..args.len() {
+                    total += args[i].size();
+                }
+                total
             }
             ASTNode::Let(_, val, body) => 1 + val.size() + body.size(),
             ASTNode::Fix(_, body) => 1 + body.size(),
@@ -114,23 +338,38 @@ impl ASTNode {
     /// Depth of tree
     pub fn depth(&self) -> usize {
         match self {
-            ASTNode::Literal(_) | ASTNode::Variable(_) | ASTNode::Nil |
-            ASTNode::Linear(_, _) | ASTNode::Activation(_) | ASTNode::Attention(_) => 1,
-            
-            ASTNode::Neg(a) | ASTNode::Sin(a) | ASTNode::Cos(a) | ASTNode::Exp(a) |
-            ASTNode::Log(a) | ASTNode::Sqrt(a) | ASTNode::Abs(a) | ASTNode::Tanh(a) |
-            ASTNode::Car(a) | ASTNode::Cdr(a) => 1 + a.depth(),
-            
-            ASTNode::Add(a, b) | ASTNode::Sub(a, b) | ASTNode::Mul(a, b) |
-            ASTNode::Div(a, b) | ASTNode::Pow(a, b) | ASTNode::Cons(a, b) => {
-                1 + max(a.depth(), b.depth())
-            }
-            
+            ASTNode::Literal(_) => 1,
+            ASTNode::Variable(_) => 1,
+            ASTNode::Nil => 1,
+            ASTNode::Linear(_, _) => 1,
+            ASTNode::Activation(_) => 1,
+            ASTNode::Attention(_) => 1,
+            ASTNode::Neg(a) => 1 + a.depth(),
+            ASTNode::Sin(a) => 1 + a.depth(),
+            ASTNode::Cos(a) => 1 + a.depth(),
+            ASTNode::Exp(a) => 1 + a.depth(),
+            ASTNode::Log(a) => 1 + a.depth(),
+            ASTNode::Sqrt(a) => 1 + a.depth(),
+            ASTNode::Abs(a) => 1 + a.depth(),
+            ASTNode::Tanh(a) => 1 + a.depth(),
+            ASTNode::Car(a) => 1 + a.depth(),
+            ASTNode::Cdr(a) => 1 + a.depth(),
+            ASTNode::Add(a, b) => 1 + max(a.depth(), b.depth()),
+            ASTNode::Sub(a, b) => 1 + max(a.depth(), b.depth()),
+            ASTNode::Mul(a, b) => 1 + max(a.depth(), b.depth()),
+            ASTNode::Div(a, b) => 1 + max(a.depth(), b.depth()),
+            ASTNode::Pow(a, b) => 1 + max(a.depth(), b.depth()),
+            ASTNode::Cons(a, b) => 1 + max(a.depth(), b.depth()),
             ASTNode::If(c, t, e) => 1 + max(c.depth(), max(t.depth(), e.depth())),
-            
             ASTNode::Lambda(_, body) => 1 + body.depth(),
             ASTNode::Apply(func, args) => {
-                let arg_depth = args.iter().map(|a| a.depth()).max().unwrap_or(0);
+                let mut arg_depth: usize = 0;
+                for i in 0..args.len() {
+                    let d = args[i].depth();
+                    if d > arg_depth {
+                        arg_depth = d;
+                    }
+                }
                 1 + max(func.depth(), arg_depth)
             }
             ASTNode::Let(_, val, body) => 1 + max(val.depth(), body.depth()),
@@ -140,58 +379,66 @@ impl ASTNode {
     
     /// Get all variables used
     pub fn free_variables(&self) -> HashSet<String> {
-        let mut vars = HashSet::new();
-        self.collect_free_vars(&mut vars, &HashSet::new());
+        let mut vars: HashSet<String> = HashSet::new();
+        let list = self.collect_free_vars(Vec::new(), &Vec::new());
+        for i in 0..list.len() {
+            vars.insert(list[i].clone());
+        }
         vars
     }
     
-    fn collect_free_vars(&self, free: &mut HashSet<String>, bound: &HashSet<String>) {
+    fn collect_free_vars(&self, mut free: Vec<String>, bound: &[String]) -> Vec<String> {
         match self {
             ASTNode::Variable(name) => {
-                if !bound.contains(name) {
-                    free.insert(name.clone());
+                if !bound.contains(name) && !free.contains(name) {
+                    free.push(name.clone());
                 }
+                free
             }
             ASTNode::Lambda(params, body) => {
-                let mut new_bound = bound.clone();
+                let mut new_bound: Vec<String> = bound.to_vec();
                 for p in params {
-                    new_bound.insert(p.clone());
+                    new_bound.push(p.clone());
                 }
-                body.collect_free_vars(free, &new_bound);
+                body.collect_free_vars(free, &new_bound)
             }
             ASTNode::Let(name, val, body) => {
-                val.collect_free_vars(free, bound);
-                let mut new_bound = bound.clone();
-                new_bound.insert(name.clone());
-                body.collect_free_vars(free, &new_bound);
+                let free2 = val.collect_free_vars(free, bound);
+                let mut new_bound: Vec<String> = bound.to_vec();
+                new_bound.push(name.clone());
+                body.collect_free_vars(free2, &new_bound)
             }
             ASTNode::Fix(name, body) => {
-                let mut new_bound = bound.clone();
-                new_bound.insert(name.clone());
-                body.collect_free_vars(free, &new_bound);
+                let mut new_bound: Vec<String> = bound.to_vec();
+                new_bound.push(name.clone());
+                body.collect_free_vars(free, &new_bound)
             }
-            // Recursively handle other cases...
-            ASTNode::Add(a, b) | ASTNode::Sub(a, b) | ASTNode::Mul(a, b) |
-            ASTNode::Div(a, b) | ASTNode::Pow(a, b) => {
-                a.collect_free_vars(free, bound);
-                b.collect_free_vars(free, bound);
-            }
-            ASTNode::Neg(a) | ASTNode::Sin(a) | ASTNode::Cos(a) | ASTNode::Exp(a) |
-            ASTNode::Log(a) | ASTNode::Sqrt(a) | ASTNode::Abs(a) | ASTNode::Tanh(a) => {
-                a.collect_free_vars(free, bound);
-            }
+            ASTNode::Add(a, b) => { let free2 = a.collect_free_vars(free, bound); b.collect_free_vars(free2, bound) }
+            ASTNode::Sub(a, b) => { let free2 = a.collect_free_vars(free, bound); b.collect_free_vars(free2, bound) }
+            ASTNode::Mul(a, b) => { let free2 = a.collect_free_vars(free, bound); b.collect_free_vars(free2, bound) }
+            ASTNode::Div(a, b) => { let free2 = a.collect_free_vars(free, bound); b.collect_free_vars(free2, bound) }
+            ASTNode::Pow(a, b) => { let free2 = a.collect_free_vars(free, bound); b.collect_free_vars(free2, bound) }
+            ASTNode::Neg(a) => a.collect_free_vars(free, bound),
+            ASTNode::Sin(a) => a.collect_free_vars(free, bound),
+            ASTNode::Cos(a) => a.collect_free_vars(free, bound),
+            ASTNode::Exp(a) => a.collect_free_vars(free, bound),
+            ASTNode::Log(a) => a.collect_free_vars(free, bound),
+            ASTNode::Sqrt(a) => a.collect_free_vars(free, bound),
+            ASTNode::Abs(a) => a.collect_free_vars(free, bound),
+            ASTNode::Tanh(a) => a.collect_free_vars(free, bound),
             ASTNode::If(c, t, e) => {
-                c.collect_free_vars(free, bound);
-                t.collect_free_vars(free, bound);
-                e.collect_free_vars(free, bound);
+                let free2 = c.collect_free_vars(free, bound);
+                let free3 = t.collect_free_vars(free2, bound);
+                e.collect_free_vars(free3, bound)
             }
             ASTNode::Apply(func, args) => {
-                func.collect_free_vars(free, bound);
+                let mut acc = func.collect_free_vars(free, bound);
                 for arg in args {
-                    arg.collect_free_vars(free, bound);
+                    acc = arg.collect_free_vars(acc, bound);
                 }
+                acc
             }
-            _ => {}
+            _ => free,
         }
     }
 }
@@ -330,18 +577,24 @@ impl GumbelSoftmax {
     }
     
     /// Sample from categorical distribution (differentiable)
-    pub fn sample(&self, logits: &[f64], rng: &mut Random) -> Vec<f64> {
-        let gumbels: Vec<f64> = logits.iter()
-            .map(|_| -log(-log(rng.next_f64())))
-            .collect();
+    pub fn sample(&self, logits: &[f64], rng: &mut AxiomRng) -> Vec<f64> {
+        let mut gumbels: Vec<f64> = Vec::with_capacity(logits.len());
+        for _ in 0..logits.len() {
+            gumbels.push(-log(-log(rng.next_f64().max(1e-12))));
+        }
         
-        let perturbed: Vec<f64> = logits.iter()
-            .zip(gumbels.iter())
-            .map(|(l, g)| (l + g) / self.temperature)
-            .collect();
+        let mut perturbed: Vec<f64> = Vec::with_capacity(logits.len());
+        for i in 0..logits.len() {
+            perturbed.push((logits[i] + gumbels[i]) / self.temperature);
+        }
         
         // Softmax
-        let max_val = perturbed.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let mut max_val = f64::NEG_INFINITY;
+        for i in 0..perturbed.len() {
+            if perturbed[i] > max_val {
+                max_val = perturbed[i];
+            }
+        }
         let exps: Vec<f64> = perturbed.iter().map(|x| exp(x - max_val)).collect();
         let sum: f64 = exps.iter().sum();
         
@@ -382,8 +635,8 @@ pub struct BuildEvolution {
     pub population_size: usize,
     /// Temperature for selection
     pub temperature: f64,
-    /// Random number generator
-    rng: Random,
+    /// AxiomRng number generator
+    rng: AxiomRng,
 }
 
 impl BuildEvolution {
@@ -394,14 +647,14 @@ impl BuildEvolution {
             simplicity_weight: 0.001,
             population_size: 100,
             temperature: 1.0,
-            rng: Random::new(seed),
+            rng: AxiomRng::new(seed),
         }
     }
     
     /// Compute the Build Evolution update
     /// Returns: ∂P/∂t = -∇L + η·Mutation + λ·Simplicity
     pub fn compute_update(
-        &self,
+        &mut self,
         program: &Program,
         loss_gradient: f64,
     ) -> f64 {
@@ -419,7 +672,7 @@ impl BuildEvolution {
     }
     
     /// Evolve population for one generation
-    pub fn evolve_generation(&mut self, population: &mut Vec<Program>, fitness_fn: &dyn Fn(&Program) -> f64) {
+    pub fn evolve_generation(&mut self, population: &mut Vec<Program>, fitness_fn: fn(&Program) -> f64) {
         // Evaluate fitness
         let mut fitness: Vec<(usize, f64)> = population.iter()
             .enumerate()
@@ -969,7 +1222,7 @@ impl SymbolicRegression {
                 let mse: f64 = x.iter().zip(y.iter())
                     .map(|(xi, &yi)| {
                         match p.evaluate(xi) {
-                            Ok(pred) => (pred - yi).powi(2),
+                            Ok(pred) => (pred - yi).powf(2.0),
                             Err(_) => 1e10,
                         }
                     })
@@ -979,7 +1232,7 @@ impl SymbolicRegression {
                 -mse - complexity_penalty
             };
             
-            self.evolution.evolve_generation(&mut self.population, &fitness_fn);
+            self.evolution.evolve_generation(&mut self.population, fitness_fn);
             
             // Report best
             if gen % 10 == 0 {
@@ -1144,8 +1397,12 @@ impl DARTSController {
 
     /// Softmax over operation choices
     fn softmax_ops(&self, edge_idx: usize) -> Vec<f64> {
-        let max_val = self.alpha[edge_idx].iter()
-            .cloned().fold(f64::NEG_INFINITY, f64::max);
+        let mut max_val = f64::NEG_INFINITY;
+        for i in 0..self.alpha[edge_idx].len() {
+            if self.alpha[edge_idx][i] > max_val {
+                max_val = self.alpha[edge_idx][i];
+            }
+        }
 
         let exp_vals: Vec<f64> = self.alpha[edge_idx].iter()
             .map(|&a| exp((a - max_val) / self.temperature))
@@ -1197,7 +1454,7 @@ pub struct AgingEvolutionNAS {
     population_size: usize,
     sample_size: usize,
     search_space: SearchSpace,
-    rng: Random,
+    rng: AxiomRng,
 }
 
 impl AgingEvolutionNAS {
@@ -1207,7 +1464,7 @@ impl AgingEvolutionNAS {
             population_size: pop_size,
             sample_size,
             search_space: space,
-            rng: Random::from_seed(Seed::from_u64(seed)),
+            rng: AxiomRng::from_seed(Seed::from_u64(seed)),
         }
     }
 
@@ -1569,7 +1826,10 @@ impl ResolutionProver {
 
     fn apply_term_subst(&self, term: &Term, subst: &HashMap<String, Term>) -> Term {
         match term {
-            Term::Var(v) => subst.get(v).cloned().unwrap_or_else(|| term.clone()),
+            Term::Var(v) => match subst.get(v) {
+                Some(t) => t.clone(),
+                None => term.clone(),
+            },
             Term::Func(f, args) => Term::Func(
                 f.clone(),
                 args.iter().map(|a| self.apply_term_subst(a, subst)).collect(),
@@ -1685,7 +1945,10 @@ impl MAMLLearner {
         let mut grad = vec![0.0; params.len()];
 
         for (xi, yi) in x.iter().zip(y.iter()) {
-            let pred: f64 = params.iter().zip(xi.iter()).map(|(p, x)| p * x).sum();
+            let mut pred = 0.0;
+            for k in 0..min(params.len(), xi.len()) {
+                pred += params[k] * xi[k];
+            }
             let error = pred - yi;
 
             for (g, xi_j) in grad.iter_mut().zip(xi.iter()) {
@@ -1765,7 +2028,10 @@ impl ReptileLearner {
         let mut grad = vec![0.0; params.len()];
 
         for (xi, yi) in x.iter().zip(y.iter()) {
-            let pred: f64 = params.iter().zip(xi.iter()).map(|(p, x)| p * x).sum();
+            let mut pred = 0.0;
+            for k in 0..min(params.len(), xi.len()) {
+                pred += params[k] * xi[k];
+            }
             let error = pred - yi;
             for (g, xi_j) in grad.iter_mut().zip(xi.iter()) {
                 *g += error * xi_j;
@@ -1810,9 +2076,11 @@ impl ProtoNetLearner {
     pub fn classify(&self, query: &[f64], prototypes: &HashMap<usize, Vec<f64>>) -> usize {
         prototypes.iter()
             .map(|(&label, proto)| {
-                let dist: f64 = query.iter().zip(proto.iter())
-                    .map(|(q, p)| (q - p).powi(2))
-                    .sum();
+                let mut dist = 0.0;
+                for k in 0..min(query.len(), proto.len()) {
+                    let d = query[k] - proto[k];
+                    dist += d * d;
+                }
                 (label, dist)
             })
             .min_by(|(_, d1), (_, d2)| d1.partial_cmp(d2).unwrap())
@@ -2083,12 +2351,12 @@ impl NeuralGuidedSynthesis {
 
 /// Advanced crossover operators for genetic programming
 pub struct GeneticOperators {
-    rng: Random,
+    rng: AxiomRng,
 }
 
 impl GeneticOperators {
     pub fn new(seed: u64) -> Self {
-        Self { rng: Random::from_seed(Seed::from_u64(seed)) }
+        Self { rng: AxiomRng::from_seed(Seed::from_u64(seed)) }
     }
 
     /// Standard subtree crossover
@@ -2113,9 +2381,10 @@ impl GeneticOperators {
             for (j, s2) in subtrees2.iter().enumerate() {
                 let sem2 = self.semantic_signature(s2, test_points);
 
-                let dist: f64 = sem1.iter().zip(sem2.iter())
-                    .map(|(a, b)| (a - b).abs())
-                    .sum();
+                let mut dist = 0.0;
+                for k in 0..min(sem1.len(), sem2.len()) {
+                    dist += (sem1[k] - sem2[k]).abs();
+                }
 
                 match &best_match {
                     None => best_match = Some((i, j, dist)),
@@ -2308,7 +2577,11 @@ impl FitnessLandscapeAnalyzer {
             (ASTNode::Add(a1, b1), ASTNode::Add(a2, b2)) => {
                 self.tree_edit_distance(a1, a2) + self.tree_edit_distance(b1, b2)
             },
-            _ => 1 + t1.size().abs_diff(t2.size()),
+            _ => {
+                let s1 = t1.size();
+                let s2 = t2.size();
+                1 + if s1 >= s2 { s1 - s2 } else { s2 - s1 }
+            },
         }
     }
 
@@ -2317,12 +2590,14 @@ impl FitnessLandscapeAnalyzer {
         let mean_x: f64 = x.iter().sum::<f64>() / n;
         let mean_y: f64 = y.iter().sum::<f64>() / n;
 
-        let cov: f64 = x.iter().zip(y.iter())
-            .map(|(xi, yi)| (xi - mean_x) * (yi - mean_y))
-            .sum::<f64>() / n;
+        let mut cov_sum = 0.0;
+        for k in 0..min(x.len(), y.len()) {
+            cov_sum += (x[k] - mean_x) * (y[k] - mean_y);
+        }
+        let cov: f64 = cov_sum / n;
 
-        let std_x = (x.iter().map(|xi| (xi - mean_x).powi(2)).sum::<f64>() / n).sqrt();
-        let std_y = (y.iter().map(|yi| (yi - mean_y).powi(2)).sum::<f64>() / n).sqrt();
+        let std_x = (x.iter().map(|xi| (xi - mean_x).powf(2.0)).sum::<f64>() / n).sqrt();
+        let std_y = (y.iter().map(|yi| (yi - mean_y).powf(2.0)).sum::<f64>() / n).sqrt();
 
         if std_x * std_y == 0.0 { 0.0 } else { cov / (std_x * std_y) }
     }
@@ -2356,7 +2631,7 @@ pub struct KGEntity {
     id: EntityId,
     entity_type: String,
     properties: HashMap<String, PropertyValue>,
-    embeddings: Option<Vector<f32>>,
+    embeddings: Option<Vector>,
     created_at: Timestamp,
     confidence: f32,
 }
@@ -2429,12 +2704,22 @@ impl KnowledgeGraph {
 
     pub fn add_entity(&mut self, entity: KGEntity) -> EntityId {
         let id = entity.id;
-        self.indexes.by_type.entry(entity.entity_type.clone())
-            .or_default().insert(id);
+        let etype = entity.entity_type.clone();
+        let mut type_set = match self.indexes.by_type.get(&etype) {
+            Some(s) => s.clone(),
+            None => HashSet::new(),
+        };
+        type_set.insert(id);
+        self.indexes.by_type.insert(etype, type_set);
         for (key, val) in &entity.properties {
             if let PropertyValue::String(s) = val {
-                self.indexes.by_property.entry((key.clone(), s.clone()))
-                    .or_default().insert(id);
+                let pkey = (key.clone(), s.clone());
+                let mut prop_set = match self.indexes.by_property.get(&pkey) {
+                    Some(ps) => ps.clone(),
+                    None => HashSet::new(),
+                };
+                prop_set.insert(id);
+                self.indexes.by_property.insert(pkey, prop_set);
             }
         }
         self.entities.insert(id, entity);
@@ -2443,10 +2728,18 @@ impl KnowledgeGraph {
 
     pub fn add_relation(&mut self, relation: KGRelation) {
         let idx = self.relations.len();
-        self.indexes.by_relation_source.entry(relation.source)
-            .or_default().push(idx);
-        self.indexes.by_relation_target.entry(relation.target)
-            .or_default().push(idx);
+        let mut src_list = match self.indexes.by_relation_source.get(&relation.source) {
+            Some(l) => l.clone(),
+            None => Vec::new(),
+        };
+        src_list.push(idx);
+        self.indexes.by_relation_source.insert(relation.source, src_list);
+        let mut tgt_list = match self.indexes.by_relation_target.get(&relation.target) {
+            Some(l) => l.clone(),
+            None => Vec::new(),
+        };
+        tgt_list.push(idx);
+        self.indexes.by_relation_target.insert(relation.target, tgt_list);
         self.relations.push(relation);
     }
 
@@ -2477,7 +2770,7 @@ impl KnowledgeGraph {
     }
 
     pub fn shortest_path(&self, source: EntityId, target: EntityId) -> Option<Vec<EntityId>> {
-        let mut visited = HashMap::new();
+        let mut visited: HashMap<EntityId, bool> = HashMap::new();
         let mut queue = VecDeque::new();
         queue.push_back((source, vec![source]));
         visited.insert(source, true);
@@ -2490,7 +2783,7 @@ impl KnowledgeGraph {
                     let next = self.relations[idx].target;
                     if !visited.contains_key(&next) {
                         visited.insert(next, true);
-                        let mut new_path = path.clone();
+                        let mut new_path: Vec<EntityId> = path.clone();
                         new_path.push(next);
                         queue.push_back((next, new_path));
                     }
@@ -2537,8 +2830,8 @@ pub enum PatternVar { Variable(String), Constant(EntityId) }
 
 /// Knowledge Graph Embeddings
 pub struct KGEmbeddings {
-    entity_embeddings: HashMap<EntityId, Vector<f32>>,
-    relation_embeddings: HashMap<String, Vector<f32>>,
+    entity_embeddings: HashMap<EntityId, Vector>,
+    relation_embeddings: HashMap<String, Vector>,
     dim: usize,
     model_type: EmbeddingModel,
 }
@@ -2577,26 +2870,33 @@ impl KGEmbeddings {
         }
     }
 
-    fn random_vector(&self) -> Vector<f32> {
+    fn random_vector(&self) -> Vector {
+        let mut rng = AxiomRng::new(0x9e3779b97f4a7c15 ^ (self.dim as u64));
         let mut v = vec![0.0f32; self.dim];
-        for x in &mut v { *x = rand::random::<f32>() * 2.0 - 1.0; }
+        for i in 0..self.dim {
+            v[i] = (rng.next_f64() as f32) * 2.0 - 1.0;
+        }
         Vector::from(v)
     }
 
-    fn score_triple(&self, h: &Vector<f32>, r: &Vector<f32>, t: &Vector<f32>) -> f32 {
+    fn score_triple(&self, h: &Vector, r: &Vector, t: &Vector) -> f32 {
         match self.model_type {
             EmbeddingModel::TransE => {
                 let diff = h.add(r).sub(t);
                 1.0 / (1.0 + diff.l2_norm())
             },
             EmbeddingModel::DistMult => h.hadamard(r).dot(t),
-            _ => h.add(r).sub(t).l2_norm().recip(),
+            _ => {
+                let n = h.add(r).sub(t).l2_norm();
+                if n > 1e-12 { 1.0 / n } else { 0.0 }
+            },
         }
     }
 
     fn score_negative(&self, graph: &KnowledgeGraph, rel: &KGRelation) -> f32 {
         let entities: Vec<_> = graph.entities.keys().collect();
-        let random_entity = entities[rand::random::<usize>() % entities.len()];
+        let mut rng = AxiomRng::new(rel.source ^ rel.target ^ (entities.len() as u64));
+        let random_entity = entities[rng.next_usize() % entities.len()];
         let h = self.entity_embeddings.get(&rel.source).unwrap();
         let r = self.relation_embeddings.get(&rel.relation_type).unwrap();
         let t = self.entity_embeddings.get(random_entity).unwrap();
@@ -2605,7 +2905,8 @@ impl KGEmbeddings {
 
     fn update_embeddings(&mut self, rel: &KGRelation, lr: f32) {
         if let Some(h) = self.entity_embeddings.get_mut(&rel.source) {
-            for x in h.iter_mut() { *x -= lr * 0.1; }
+            let delta = Vector::from(vec![lr * 0.1; self.dim]);
+            *h = h.sub(&delta);
         }
     }
 
@@ -2617,10 +2918,21 @@ impl KGEmbeddings {
             Some(v) => v, None => return Vec::new()
         };
 
-        let mut scores: Vec<_> = self.entity_embeddings.iter()
-            .map(|(eid, t)| (*eid, self.score_triple(h, r, t)))
-            .collect();
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        let mut scores: Vec<(EntityId, f32)> = Vec::new();
+        for (eid, t) in &self.entity_embeddings {
+            scores.push((*eid, self.score_triple(h, r, t)));
+        }
+        let mut i = 1;
+        while i < scores.len() {
+            let mut j = i;
+            while j > 0 && scores[j].1 > scores[j - 1].1 {
+                let tmp = scores[j];
+                scores[j] = scores[j - 1];
+                scores[j - 1] = tmp;
+                j -= 1;
+            }
+            i += 1;
+        }
         scores.truncate(top_k);
         scores
     }
@@ -2631,25 +2943,25 @@ impl KGEmbeddings {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Logical term
-pub enum Term {
+pub enum LogicTerm {
     Variable(String),
     Constant(String),
-    Compound(String, Vec<Term>),
+    Compound(String, Vec<LogicTerm>),
 }
 
 /// Logical clause
-pub struct Clause {
-    head: Term,
-    body: Vec<Term>,
+pub struct LogicClause {
+    head: LogicTerm,
+    body: Vec<LogicTerm>,
 }
 
 /// Substitution mapping variables to terms
-pub type Substitution = HashMap<String, Term>;
+pub type Substitution = HashMap<String, LogicTerm>;
 
 /// Prolog-style logic engine
 pub struct LogicEngine {
-    clauses: Vec<Clause>,
-    builtins: HashMap<String, Box<dyn Fn(&[Term]) -> Option<Substitution>>>,
+    clauses: Vec<LogicClause>,
+    builtins: HashMap<String, Box<dyn Fn(&[LogicTerm]) -> Option<Substitution>>>,
 }
 
 impl LogicEngine {
@@ -2660,26 +2972,26 @@ impl LogicEngine {
     }
 
     fn register_builtins(&mut self) {
-        self.builtins.insert("=".into(), Box::new(|args| {
+        self.builtins.insert("=".into(), Box::new(|args: &[LogicTerm]| {
             if args.len() == 2 { Self::unify(&args[0], &args[1], HashMap::new()) }
             else { None }
         }));
     }
 
-    pub fn assert(&mut self, clause: Clause) { self.clauses.push(clause); }
+    pub fn assert(&mut self, clause: LogicClause) { self.clauses.push(clause); }
 
-    pub fn query(&self, goal: &Term) -> Vec<Substitution> {
+    pub fn query(&self, goal: &LogicTerm) -> Vec<Substitution> {
         self.solve(&[goal.clone()], HashMap::new())
     }
 
-    fn solve(&self, goals: &[Term], subst: Substitution) -> Vec<Substitution> {
+    fn solve(&self, goals: &[LogicTerm], subst: Substitution) -> Vec<Substitution> {
         if goals.is_empty() { return vec![subst]; }
 
         let goal = self.apply_subst(&goals[0], &subst);
         let remaining = &goals[1..];
         let mut results = Vec::new();
 
-        if let Term::Compound(name, _) = &goal {
+        if let LogicTerm::Compound(name, _) = &goal {
             if let Some(builtin) = self.builtins.get(name) {
                 if let Some(new_subst) = builtin(&Self::term_args(&goal)) {
                     let merged = Self::compose_subst(&subst, &new_subst);
@@ -2693,19 +3005,22 @@ impl LogicEngine {
             let renamed = self.rename_variables(clause);
             if let Some(mgu) = Self::unify(&goal, &renamed.head, HashMap::new()) {
                 let new_subst = Self::compose_subst(&subst, &mgu);
-                let new_goals: Vec<_> = renamed.body.iter()
-                    .chain(remaining.iter())
-                    .cloned()
-                    .collect();
+                let mut new_goals: Vec<LogicTerm> = Vec::new();
+                for t in &renamed.body {
+                    new_goals.push(t.clone());
+                }
+                for t in remaining {
+                    new_goals.push(t.clone());
+                }
                 results.extend(self.solve(&new_goals, new_subst));
             }
         }
         results
     }
 
-    fn unify(t1: &Term, t2: &Term, mut subst: Substitution) -> Option<Substitution> {
+    fn unify(t1: &LogicTerm, t2: &LogicTerm, mut subst: Substitution) -> Option<Substitution> {
         match (t1, t2) {
-            (Term::Variable(v), t) | (t, Term::Variable(v)) => {
+            (LogicTerm::Variable(v), t) | (t, LogicTerm::Variable(v)) => {
                 if let Some(binding) = subst.get(v) {
                     Self::unify(binding, t, subst)
                 } else {
@@ -2713,8 +3028,8 @@ impl LogicEngine {
                     Some(subst)
                 }
             },
-            (Term::Constant(c1), Term::Constant(c2)) if c1 == c2 => Some(subst),
-            (Term::Compound(f1, args1), Term::Compound(f2, args2))
+            (LogicTerm::Constant(c1), LogicTerm::Constant(c2)) if c1 == c2 => Some(subst),
+            (LogicTerm::Compound(f1, args1), LogicTerm::Compound(f2, args2))
                 if f1 == f2 && args1.len() == args2.len() => {
                 for (a1, a2) in args1.iter().zip(args2.iter()) {
                     subst = Self::unify(a1, a2, subst)?;
@@ -2725,10 +3040,13 @@ impl LogicEngine {
         }
     }
 
-    fn apply_subst(&self, term: &Term, subst: &Substitution) -> Term {
+    fn apply_subst(&self, term: &LogicTerm, subst: &Substitution) -> LogicTerm {
         match term {
-            Term::Variable(v) => subst.get(v).cloned().unwrap_or_else(|| term.clone()),
-            Term::Compound(f, args) => Term::Compound(
+            LogicTerm::Variable(v) => match subst.get(v) {
+                Some(t) => t.clone(),
+                None => term.clone(),
+            },
+            LogicTerm::Compound(f, args) => LogicTerm::Compound(
                 f.clone(),
                 args.iter().map(|a| self.apply_subst(a, subst)).collect()
             ),
@@ -2737,31 +3055,32 @@ impl LogicEngine {
     }
 
     fn compose_subst(s1: &Substitution, s2: &Substitution) -> Substitution {
-        let mut result = s1.clone();
+        let mut result: HashMap<String, LogicTerm> = s1.clone();
         for (k, v) in s2 { result.insert(k.clone(), v.clone()); }
         result
     }
 
-    fn rename_variables(&self, clause: &Clause) -> Clause {
-        let suffix = rand::random::<u32>();
-        Clause {
+    fn rename_variables(&self, clause: &LogicClause) -> LogicClause {
+        let mut rng = AxiomRng::new(0x517cc1b727220a95 ^ (self.clauses.len() as u64));
+        let suffix = rng.next_u64() as u32;
+        LogicClause {
             head: self.rename_term(&clause.head, suffix),
             body: clause.body.iter().map(|t| self.rename_term(t, suffix)).collect(),
         }
     }
 
-    fn rename_term(&self, term: &Term, suffix: u32) -> Term {
+    fn rename_term(&self, term: &LogicTerm, suffix: u32) -> LogicTerm {
         match term {
-            Term::Variable(v) => Term::Variable(format!("{}_{}", v, suffix)),
-            Term::Compound(f, args) => Term::Compound(
+            LogicTerm::Variable(v) => LogicTerm::Variable(format!("{}_{}", v, suffix)),
+            LogicTerm::Compound(f, args) => LogicTerm::Compound(
                 f.clone(), args.iter().map(|a| self.rename_term(a, suffix)).collect()
             ),
             _ => term.clone(),
         }
     }
 
-    fn term_args(term: &Term) -> Vec<Term> {
-        match term { Term::Compound(_, args) => args.clone(), _ => vec![] }
+    fn term_args(term: &LogicTerm) -> Vec<LogicTerm> {
+        match term { LogicTerm::Compound(_, args) => args.clone(), _ => vec![] }
     }
 }
 
@@ -2856,7 +3175,10 @@ impl<T: Clone + Eq + Hash + 'static> CSP<T> {
             .find(|(v1, v2, _)| (v1 == xi && v2 == xj) || (v1 == xj && v2 == xi));
 
         if let Some((_, _, check)) = constraint {
-            let xj_domain = self.domains.get(xj).cloned().unwrap_or_default();
+            let xj_domain = match self.domains.get(xj) {
+                Some(d) => d.clone(),
+                None => Vec::new(),
+            };
             if let Some(xi_domain) = self.domains.get_mut(xi) {
                 xi_domain.retain(|vi| {
                     let consistent = xj_domain.iter().any(|vj| check(vi, vj));
@@ -2888,12 +3210,19 @@ pub struct PlanAction {
 
 impl PlanAction {
     pub fn applicable(&self, state: &PlanState) -> bool {
-        self.preconditions.is_subset(state)
+        self.preconditions.iter().all(|p| state.contains(p))
     }
 
     pub fn apply(&self, state: &PlanState) -> PlanState {
-        let mut new_state = state.difference(&self.delete_effects).cloned().collect::<PlanState>();
-        new_state.extend(self.add_effects.iter().cloned());
+        let mut new_state = PlanState::new();
+        for item in state.iter() {
+            if !self.delete_effects.contains(item) {
+                new_state.insert(item.clone());
+            }
+        }
+        for item in self.add_effects.iter() {
+            new_state.insert(item.clone());
+        }
         new_state
     }
 }
@@ -2914,8 +3243,8 @@ impl Planner {
     pub fn add_action(&mut self, action: PlanAction) { self.actions.push(action); }
 
     pub fn plan(&self, initial: &PlanState, goal: &PlanState) -> Option<Vec<String>> {
-        let mut open = BinaryHeap::new();
-        let mut visited = HashSet::new();
+        let mut open: Vec<PlanNode> = Vec::new();
+        let mut visited: HashSet<u64> = HashSet::new();
 
         open.push(PlanNode {
             state: initial.clone(),
@@ -2924,8 +3253,15 @@ impl Planner {
             f_cost: self.heuristic(initial, goal),
         });
 
-        while let Some(current) = open.pop() {
-            if goal.is_subset(&current.state) { return Some(current.plan); }
+        while !open.is_empty() {
+            let mut best_idx: usize = 0;
+            for idx in 1..open.len() {
+                if open[idx].f_cost < open[best_idx].f_cost {
+                    best_idx = idx;
+                }
+            }
+            let current = open.remove(best_idx);
+            if goal.iter().all(|g| current.state.contains(g)) { return Some(current.plan); }
 
             let state_key = self.state_hash(&current.state);
             if visited.contains(&state_key) { continue; }
@@ -2953,9 +3289,9 @@ impl Planner {
 
     fn heuristic(&self, state: &PlanState, goal: &PlanState) -> f32 {
         match self.heuristic {
-            HeuristicType::GoalCount => goal.difference(state).count() as f32,
+            HeuristicType::GoalCount => goal.iter().filter(|g| !state.contains(*g)).count() as f32,
             HeuristicType::MaxHeuristic => {
-                goal.difference(state).map(|g| {
+                goal.iter().filter(|g| !state.contains(*g)).map(|g| {
                     self.actions.iter()
                         .filter(|a| a.add_effects.contains(g))
                         .map(|a| a.cost)
@@ -2964,7 +3300,7 @@ impl Planner {
                 }).fold(0.0f32, |a, b| a.max(b))
             },
             HeuristicType::AddHeuristic => {
-                goal.difference(state).map(|g| {
+                goal.iter().filter(|g| !state.contains(*g)).map(|g| {
                     self.actions.iter()
                         .filter(|a| a.add_effects.contains(g))
                         .map(|a| a.cost)
@@ -2976,11 +3312,31 @@ impl Planner {
     }
 
     fn state_hash(&self, state: &PlanState) -> u64 {
-        let mut sorted: Vec<_> = state.iter().collect();
-        sorted.sort();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for s in sorted { s.hash(&mut hasher); }
-        std::hash::Hasher::finish(&hasher)
+        let mut sorted: Vec<String> = Vec::new();
+        for s in state.iter() {
+            sorted.push(s.clone());
+        }
+        let mut i = 1;
+        while i < sorted.len() {
+            let mut j = i;
+            while j > 0 && sorted[j] < sorted[j - 1] {
+                let tmp = sorted[j].clone();
+                sorted[j] = sorted[j - 1].clone();
+                sorted[j - 1] = tmp;
+                j -= 1;
+            }
+            i += 1;
+        }
+        let mut hash: u64 = 14695981039346656037;
+        for s in sorted {
+            for b in s.bytes() {
+                hash = hash ^ (b as u64);
+                hash = hash.wrapping_mul(1099511628211);
+            }
+            hash = hash ^ 0xff;
+            hash = hash.wrapping_mul(1099511628211);
+        }
+        hash
     }
 }
 
@@ -2992,15 +3348,6 @@ struct PlanNode {
     f_cost: f32,
 }
 
-impl Ord for PlanNode {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other.f_cost.partial_cmp(&self.f_cost).unwrap_or(std::cmp::Ordering::Equal)
-    }
-}
-impl PartialOrd for PlanNode { fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) } }
-impl PartialEq for PlanNode { fn eq(&self, other: &Self) -> bool { self.f_cost == other.f_cost } }
-impl Eq for PlanNode {}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // META-LEARNING SYSTEM
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3008,9 +3355,9 @@ impl Eq for PlanNode {}
 /// Task for meta-learning
 pub struct MetaTask {
     id: TaskId,
-    support_set: Vec<(Vector<f32>, Vector<f32>)>,
-    query_set: Vec<(Vector<f32>, Vector<f32>)>,
-    task_embedding: Option<Vector<f32>>,
+    support_set: Vec<(Vector, Vector)>,
+    query_set: Vec<(Vector, Vector)>,
+    task_embedding: Option<Vector>,
 }
 
 /// MAML-style meta-learner
@@ -3019,7 +3366,7 @@ pub struct MetaLearner {
     meta_lr: f32,
     inner_lr: f32,
     inner_steps: usize,
-    task_embeddings: HashMap<TaskId, Vector<f32>>,
+    task_embeddings: HashMap<TaskId, Vector>,
 }
 
 impl MetaLearner {
@@ -3043,26 +3390,27 @@ impl MetaLearner {
     }
 
     fn inner_loop(&self, task: &MetaTask) -> Vec<Tensor> {
-        let mut params = self.base_model.parameters().clone();
+        let mut params: Vec<Tensor> = self.base_model.parameters().clone();
 
         for _ in 0..self.inner_steps {
             let loss = self.compute_loss(&params, &task.support_set);
             let gradients = self.compute_gradients(&params, loss);
-            for (p, g) in params.iter_mut().zip(gradients.iter()) {
-                *p = p.sub(&g.mul_scalar(self.inner_lr));
+            for i in 0..min(params.len(), gradients.len()) {
+                params[i] = params[i].sub(&gradients[i].mul_scalar(self.inner_lr));
             }
         }
         params
     }
 
-    fn compute_loss(&self, params: &[Tensor], data: &[(Vector<f32>, Vector<f32>)]) -> f32 {
+    fn compute_loss(&self, params: &[Tensor], data: &[(Vector, Vector)]) -> f32 {
         data.iter().map(|(x, y)| {
             let pred = self.forward_with_params(x, params);
-            pred.sub(y).l2_norm().powi(2)
+            let norm = pred.sub(y).l2_norm();
+            norm * norm
         }).sum::<f32>() / data.len() as f32
     }
 
-    fn forward_with_params(&self, input: &Vector<f32>, _params: &[Tensor]) -> Vector<f32> {
+    fn forward_with_params(&self, input: &Vector, _params: &[Tensor]) -> Vector {
         input.clone() // Placeholder
     }
 
@@ -3092,7 +3440,7 @@ impl MetaLearner {
 /// Feature attribution methods
 pub struct FeatureAttribution {
     method: AttributionMethod,
-    baseline: Option<Vector<f32>>,
+    baseline: Option<Vector>,
     num_samples: usize,
 }
 
@@ -3107,7 +3455,7 @@ impl FeatureAttribution {
         Self { method: AttributionMethod::SHAP, baseline: None, num_samples: samples }
     }
 
-    pub fn explain<F: Fn(&Vector<f32>) -> f32>(&self, model: F, input: &Vector<f32>) -> Vector<f32> {
+    pub fn explain<F: Fn(&Vector) -> f32>(&self, model: F, input: &Vector) -> Vector {
         match self.method {
             AttributionMethod::IntegratedGradients => self.ig_explain(&model, input),
             AttributionMethod::SHAP => self.shap_explain(&model, input),
@@ -3116,7 +3464,7 @@ impl FeatureAttribution {
         }
     }
 
-    fn ig_explain<F: Fn(&Vector<f32>) -> f32>(&self, model: &F, input: &Vector<f32>) -> Vector<f32> {
+    fn ig_explain<F: Fn(&Vector) -> f32>(&self, model: &F, input: &Vector) -> Vector {
         let baseline = self.baseline.clone().unwrap_or_else(|| Vector::zeros(input.len()));
         let diff = input.sub(&baseline);
         let mut attributions = Vector::zeros(input.len());
@@ -3131,7 +3479,7 @@ impl FeatureAttribution {
         attributions.mul_scalar(1.0 / self.num_samples as f32).hadamard(&diff)
     }
 
-    fn shap_explain<F: Fn(&Vector<f32>) -> f32>(&self, model: &F, input: &Vector<f32>) -> Vector<f32> {
+    fn shap_explain<F: Fn(&Vector) -> f32>(&self, model: &F, input: &Vector) -> Vector {
         let n = input.len();
         let mut attributions = vec![0.0f32; n];
 
@@ -3151,15 +3499,19 @@ impl FeatureAttribution {
         Vector::from(attributions.iter().map(|a| a / self.num_samples as f32).collect::<Vec<_>>())
     }
 
-    fn lime_explain<F: Fn(&Vector<f32>) -> f32>(&self, model: &F, input: &Vector<f32>) -> Vector<f32> {
+    fn lime_explain<F: Fn(&Vector) -> f32>(&self, model: &F, input: &Vector) -> Vector {
         let n = input.len();
         let mut samples = Vec::new();
         let mut weights = Vec::new();
         let mut outputs = Vec::new();
 
+        let mut rng = AxiomRng::new(0x2545f4914f6cdd1d ^ (self.num_samples as u64));
         for _ in 0..self.num_samples {
             let mut perturbed = input.clone();
-            let mask: Vec<bool> = (0..n).map(|_| rand::random()).collect();
+            let mut mask: Vec<bool> = Vec::with_capacity(n);
+            for _ in 0..n {
+                mask.push(rng.next_f64() >= 0.5);
+            }
             for (i, &m) in mask.iter().enumerate() {
                 if !m { perturbed.set(i, 0.0); }
             }
@@ -3173,7 +3525,7 @@ impl FeatureAttribution {
         self.weighted_linear_regression(&samples, &outputs, &weights, n)
     }
 
-    fn weighted_linear_regression(&self, samples: &[Vec<bool>], outputs: &[f32], weights: &[f32], n: usize) -> Vector<f32> {
+    fn weighted_linear_regression(&self, samples: &[Vec<bool>], outputs: &[f32], weights: &[f32], n: usize) -> Vector {
         // Simplified weighted linear regression
         let mut coeffs = vec![0.0f32; n];
         for (i, sample) in samples.iter().enumerate() {
@@ -3185,7 +3537,7 @@ impl FeatureAttribution {
         Vector::from(coeffs.iter().map(|c| c / total_weight).collect::<Vec<_>>())
     }
 
-    fn numerical_gradient<F: Fn(&Vector<f32>) -> f32>(&self, model: &F, input: &Vector<f32>) -> Vector<f32> {
+    fn numerical_gradient<F: Fn(&Vector) -> f32>(&self, model: &F, input: &Vector) -> Vector {
         let eps = 1e-5;
         let mut grad = vec![0.0f32; input.len()];
         for i in 0..input.len() {
@@ -3210,29 +3562,51 @@ impl DecisionExplainer {
         Self { feature_names, class_names }
     }
 
-    pub fn explain_prediction(&self, attributions: &Vector<f32>, prediction: usize) -> Explanation {
-        let mut contributions: Vec<_> = self.feature_names.iter()
-            .zip(attributions.iter())
-            .map(|(name, &attr)| (name.clone(), attr))
-            .collect();
-        contributions.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap());
+    pub fn explain_prediction(&self, attributions: &Vector, prediction: usize) -> Explanation {
+        let n = min(self.feature_names.len(), attributions.len());
+        let mut contributions: Vec<(String, f32)> = Vec::with_capacity(n);
+        for i in 0..n {
+            contributions.push((self.feature_names[i].clone(), attributions.get(i)));
+        }
+        let mut i = 1;
+        while i < contributions.len() {
+            let mut j = i;
+            while j > 0 && contributions[j].1.abs() > contributions[j - 1].1.abs() {
+                let tmp = contributions[j].clone();
+                contributions[j] = contributions[j - 1].clone();
+                contributions[j - 1] = tmp;
+                j -= 1;
+            }
+            i += 1;
+        }
 
-        let top_positive: Vec<_> = contributions.iter()
-            .filter(|(_, v)| *v > 0.0)
-            .take(5)
-            .cloned()
-            .collect();
-        let top_negative: Vec<_> = contributions.iter()
-            .filter(|(_, v)| *v < 0.0)
-            .take(5)
-            .cloned()
-            .collect();
+        let mut top_positive: Vec<(String, f32)> = Vec::new();
+        let mut top_negative: Vec<(String, f32)> = Vec::new();
+        for k in 0..contributions.len() {
+            let item = &contributions[k];
+            if item.1 > 0.0 && top_positive.len() < 5 {
+                top_positive.push(item.clone());
+            } else if item.1 < 0.0 && top_negative.len() < 5 {
+                top_negative.push(item.clone());
+            }
+        }
+
+        let mut conf = 0.0f32;
+        for k in 0..attributions.len() {
+            conf += attributions.get(k).abs();
+        }
+
+        let pred_name = if prediction < self.class_names.len() {
+            self.class_names[prediction].clone()
+        } else {
+            String::new()
+        };
 
         Explanation {
-            prediction: self.class_names.get(prediction).cloned().unwrap_or_default(),
+            prediction: pred_name,
             supporting_features: top_positive,
             opposing_features: top_negative,
-            confidence: attributions.iter().map(|x| x.abs()).sum(),
+            confidence: conf,
         }
     }
 }
@@ -3257,12 +3631,12 @@ pub struct NeuroSymbolicReasoner {
 }
 
 pub struct SymbolExtractor {
-    concept_embeddings: HashMap<String, Vector<f32>>,
+    concept_embeddings: HashMap<String, Vector>,
     threshold: f32,
 }
 
 impl SymbolExtractor {
-    pub fn extract(&self, embedding: &Vector<f32>) -> Vec<String> {
+    pub fn extract(&self, embedding: &Vector) -> Vec<String> {
         self.concept_embeddings.iter()
             .filter(|(_, emb)| embedding.cosine_similarity(emb) > self.threshold)
             .map(|(name, _)| name.clone())
@@ -3271,18 +3645,18 @@ impl SymbolExtractor {
 }
 
 impl NeuroSymbolicReasoner {
-    pub fn reason(&self, input: &Vector<f32>) -> ReasoningResult {
+    pub fn reason(&self, input: &Vector) -> ReasoningResult {
         // Neural perception -> symbolic reasoning -> neural generation
         let encoding = self.neural_encoder.forward(input);
         let symbols = self.symbol_extractor.extract(&encoding);
 
         let mut inferred = Vec::new();
         for symbol in &symbols {
-            let query = Term::Compound(symbol.clone(), vec![]);
+            let query = LogicTerm::Compound(symbol.clone(), vec![]);
             let results = self.logic_engine.query(&query);
             for result in results {
                 for (var, term) in result {
-                    if let Term::Constant(c) = term {
+                    if let LogicTerm::Constant(c) = term {
                         inferred.push(c);
                     }
                 }
@@ -3350,7 +3724,8 @@ impl QLearning {
     }
 
     pub fn select_action(&self, state: &[f32]) -> usize {
-        let rng = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as f32 % 1e9) / 1e9;
+        let mut rgen = AxiomRng::new(0x9e3779b97f4a7c15 ^ (state.len() as u64));
+        let rng = rgen.next_f64() as f32;
         if rng < self.epsilon {
             (rng * self.action_dim as f32) as usize % self.action_dim
         } else {
@@ -3360,7 +3735,10 @@ impl QLearning {
 
     fn greedy_action(&self, state: &[f32]) -> usize {
         let key = self.discretize(state);
-        let q_values = self.q_table.get(&key).cloned().unwrap_or(vec![0.0; self.action_dim]);
+        let q_values = match self.q_table.get(&key) {
+            Some(v) => v.clone(),
+            None => vec![0.0; self.action_dim],
+        };
         q_values.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).map(|(i, _)| i).unwrap_or(0)
     }
 
@@ -3368,8 +3746,16 @@ impl QLearning {
         let key = self.discretize(state);
         let next_key = self.discretize(next_state);
 
-        let next_max = if done { 0.0 } else {
-            self.q_table.get(&next_key).map(|q| q.iter().cloned().fold(f32::NEG_INFINITY, f32::max)).unwrap_or(0.0)
+        let next_max = if done { 0.0f32 } else {
+            if let Some(q) = self.q_table.get(&next_key) {
+                let mut m = f32::NEG_INFINITY;
+                for i in 0..q.len() {
+                    if q[i] > m { m = q[i]; }
+                }
+                m
+            } else {
+                0.0f32
+            }
         };
 
         let q_values = self.q_table.entry(key).or_insert(vec![0.0; self.action_dim]);
@@ -3400,16 +3786,24 @@ impl PolicyGradient {
     }
 
     fn rand_normal() -> f32 {
-        let u1 = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as f32 % 1e9) / 1e9;
-        let u2 = ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() + 123) as f32 % 1e9) / 1e9;
-        (-2.0 * u1.max(1e-10).ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+        let mut rgen = AxiomRng::new(0x517cc1b727220a95);
+        rgen.next_gaussian() as f32
     }
 
     pub fn action_probs(&self, state: &[f32]) -> Vec<f32> {
         let logits: Vec<f32> = self.weights.iter().map(|w| {
-            state.iter().zip(w).map(|(&s, &w)| s * w).sum()
+            let mut s = 0.0f32;
+            for k in 0..min(state.len(), w.len()) {
+                s += state[k] * w[k];
+            }
+            s
         }).collect();
-        let max_logit = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let mut max_logit = f32::NEG_INFINITY;
+        for i in 0..logits.len() {
+            if logits[i] > max_logit {
+                max_logit = logits[i];
+            }
+        }
         let exp_logits: Vec<f32> = logits.iter().map(|&l| (l - max_logit).exp()).collect();
         let sum: f32 = exp_logits.iter().sum();
         exp_logits.iter().map(|&e| e / sum).collect()
@@ -3417,7 +3811,8 @@ impl PolicyGradient {
 
     pub fn select_action(&self, state: &[f32]) -> usize {
         let probs = self.action_probs(state);
-        let rng = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as f32 % 1e9) / 1e9;
+        let mut rgen = AxiomRng::new(0xa0761d6478bd642f ^ (state.len() as u64));
+        let rng = rgen.next_f64() as f32;
         let mut cumsum = 0.0;
         for (i, &p) in probs.iter().enumerate() {
             cumsum += p;
@@ -3446,7 +3841,7 @@ impl PolicyGradient {
 
         // Normalize returns
         let mean: f32 = returns.iter().sum::<f32>() / n as f32;
-        let std: f32 = (returns.iter().map(|&r| (r - mean).powi(2)).sum::<f32>() / n as f32).sqrt().max(1e-8);
+        let std: f32 = (returns.iter().map(|&r| (r - mean) * (r - mean)).sum::<f32>() / n as f32).sqrt().max(1e-8);
         let returns: Vec<f32> = returns.iter().map(|&r| (r - mean) / std).collect();
 
         // Policy gradient update
@@ -3484,7 +3879,11 @@ impl ActorCritic {
     }
 
     fn value(&self, state: &[f32]) -> f32 {
-        state.iter().zip(&self.critic_weights).map(|(&s, &w)| s * w).sum()
+        let mut s = 0.0f32;
+        for k in 0..min(state.len(), self.critic_weights.len()) {
+            s += state[k] * self.critic_weights[k];
+        }
+        s
     }
 
     pub fn select_action(&self, state: &[f32]) -> usize {
@@ -3609,7 +4008,12 @@ impl CmaEs {
 
         // Update mean
         let new_mean: Vec<f32> = (0..self.dim).map(|j| {
-            indexed[..self.mu].iter().zip(&self.weights).map(|((i, _), w)| w * samples[*i][j]).sum()
+            let mut s = 0.0f32;
+            for k in 0..min(self.mu, self.weights.len()) {
+                let idx = indexed[k].0;
+                s += self.weights[k] * samples[idx][j];
+            }
+            s
         }).collect();
 
         // Update evolution paths (simplified)
@@ -3651,8 +4055,12 @@ impl GaussianProcessSurrogate {
     }
 
     fn rbf_kernel(&self, x1: &[f32], x2: &[f32]) -> f32 {
-        let sq_dist: f32 = x1.iter().zip(x2).map(|(&a, &b)| (a - b).powi(2)).sum();
-        (-sq_dist / (2.0 * self.length_scale.powi(2))).exp()
+        let mut sq_dist = 0.0f32;
+        for k in 0..min(x1.len(), x2.len()) {
+            let d = x1[k] - x2[k];
+            sq_dist += d * d;
+        }
+        (-sq_dist / (2.0 * self.length_scale * self.length_scale)).exp()
     }
 
     pub fn fit(&mut self, x: Vec<Vec<f32>>, y: Vec<f32>) {
@@ -3702,15 +4110,30 @@ impl GaussianProcessSurrogate {
 
         // Mean: k* @ K_inv @ y
         let k_inv_y: Vec<f32> = (0..k_inv.len()).map(|i| {
-            k_inv[i].iter().zip(&self.y_train).map(|(&k, &y)| k * y).sum()
+            let mut s = 0.0f32;
+            for j in 0..min(k_inv[i].len(), self.y_train.len()) {
+                s += k_inv[i][j] * self.y_train[j];
+            }
+            s
         }).collect();
-        let mean: f32 = k_star.iter().zip(&k_inv_y).map(|(&k, &ky)| k * ky).sum();
+        let mut mean = 0.0f32;
+        for i in 0..min(k_star.len(), k_inv_y.len()) {
+            mean += k_star[i] * k_inv_y[i];
+        }
 
         // Variance: k(x,x) - k* @ K_inv @ k*^T
         let k_inv_k_star: Vec<f32> = (0..k_inv.len()).map(|i| {
-            k_inv[i].iter().zip(&k_star).map(|(&k, &ks)| k * ks).sum()
+            let mut s = 0.0f32;
+            for j in 0..min(k_inv[i].len(), k_star.len()) {
+                s += k_inv[i][j] * k_star[j];
+            }
+            s
         }).collect();
-        let var: f32 = 1.0 - k_star.iter().zip(&k_inv_k_star).map(|(&ks, &ki)| ks * ki).sum::<f32>();
+        let mut quad = 0.0f32;
+        for i in 0..min(k_star.len(), k_inv_k_star.len()) {
+            quad += k_star[i] * k_inv_k_star[i];
+        }
+        let var: f32 = 1.0 - quad;
 
         (mean, var.max(1e-6))
     }
@@ -3770,11 +4193,14 @@ impl BayesianOptimizer {
 
     pub fn suggest(&self) -> Vec<f32> {
         if self.x_history.len() < 5 {
-            // Random exploration
-            return self.bounds.iter().map(|&(lo, hi)| {
-                let r = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as f32 % 1e9) / 1e9;
-                lo + r * (hi - lo)
-            }).collect();
+            // AxiomRng exploration
+            let mut rgen = AxiomRng::new(0xe7037ed1a0b428db ^ (self.x_history.len() as u64));
+            let mut pts = Vec::with_capacity(self.bounds.len());
+            for &(lo, hi) in &self.bounds {
+                let r = rgen.next_f64() as f32;
+                pts.push(lo + r * (hi - lo));
+            }
+            return pts;
         }
 
         // Grid search for best acquisition
@@ -3861,7 +4287,12 @@ impl<M: UncertaintyModel> ActiveLearner<M> {
     fn density_weighted_score(&self, x: &[f32]) -> f32 {
         let uncertainty = self.uncertainty_score(x);
         let density: f32 = self.unlabeled_pool.iter().map(|xi| {
-            let dist: f32 = x.iter().zip(xi).map(|(&a, &b)| (a - b).powi(2)).sum::<f32>().sqrt();
+            let mut sq = 0.0f32;
+            for k in 0..min(x.len(), xi.len()) {
+                let d = x[k] - xi[k];
+                sq += d * d;
+            }
+            let dist = sq.sqrt();
             (-dist / 2.0).exp()
         }).sum::<f32>() / self.unlabeled_pool.len() as f32;
         uncertainty * density
@@ -4063,14 +4494,24 @@ pub mod multi_objective {
 
     /// Tchebycheff scalarization
     pub fn tchebycheff(objectives: &[f64], weights: &[f64], ideal: &[f64]) -> f64 {
-        objectives.iter().zip(weights).zip(ideal)
-            .map(|((f, w), z)| w.max(0.0001) * (f - z).abs())
-            .fold(0.0, f64::max)
+        let n = min(objectives.len(), min(weights.len(), ideal.len()));
+        let mut best = 0.0;
+        for i in 0..n {
+            let v = weights[i].max(0.0001) * (objectives[i] - ideal[i]).abs();
+            if v > best {
+                best = v;
+            }
+        }
+        best
     }
 
     /// Weighted sum scalarization
     pub fn weighted_sum(objectives: &[f64], weights: &[f64]) -> f64 {
-        objectives.iter().zip(weights).map(|(f, w)| f * w).sum()
+        let mut s = 0.0;
+        for k in 0..min(objectives.len(), weights.len()) {
+            s += objectives[k] * weights[k];
+        }
+        s
     }
 }
 
@@ -4079,7 +4520,7 @@ pub mod multi_objective {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 pub mod swarm {
-    use rand::Rng;
+    use super::AxiomRng;
 
     /// Particle in PSO
     #[derive(Clone)]
@@ -4092,13 +4533,13 @@ pub mod swarm {
 
     impl Particle {
         pub fn new(dim: usize, bounds: &[(f64, f64)]) -> Self {
-            let mut rng = rand::thread_rng();
-            let position: Vec<f64> = bounds.iter()
-                .map(|(lo, hi)| rng.gen::<f64>() * (hi - lo) + lo)
-                .collect();
-            let velocity: Vec<f64> = bounds.iter()
-                .map(|(lo, hi)| (rng.gen::<f64>() - 0.5) * (hi - lo) * 0.1)
-                .collect();
+            let mut rng = AxiomRng::new(0x517cc1b727220a95 ^ (dim as u64));
+            let mut position: Vec<f64> = Vec::with_capacity(bounds.len());
+            let mut velocity: Vec<f64> = Vec::with_capacity(bounds.len());
+            for &(lo, hi) in bounds {
+                position.push(rng.next_f64() * (hi - lo) + lo);
+                velocity.push((rng.next_f64() - 0.5) * (hi - lo) * 0.1);
+            }
             Self {
                 best_position: position.clone(),
                 position,
@@ -4137,7 +4578,7 @@ pub mod swarm {
 
         pub fn optimize<F>(&mut self, objective: F, max_iter: usize) -> (Vec<f64>, f64)
         where F: Fn(&[f64]) -> f64 {
-            let mut rng = rand::thread_rng();
+            let mut rng = AxiomRng::new(0x9e3779b97f4a7c15 ^ (max_iter as u64));
             for p in &mut self.swarm {
                 let fitness = objective(&p.position);
                 if fitness < p.best_fitness {
@@ -4152,8 +4593,8 @@ pub mod swarm {
             for _ in 0..max_iter {
                 for p in &mut self.swarm {
                     for i in 0..p.position.len() {
-                        let r1 = rng.gen::<f64>();
-                        let r2 = rng.gen::<f64>();
+                        let r1 = rng.next_f64();
+                        let r2 = rng.next_f64();
                         p.velocity[i] = self.inertia * p.velocity[i]
                             + self.cognitive * r1 * (p.best_position[i] - p.position[i])
                             + self.social * r2 * (self.global_best[i] - p.position[i]);
@@ -4204,7 +4645,7 @@ pub mod swarm {
             let n = self.distances.len();
             let mut best_tour: Vec<usize> = Vec::new();
             let mut best_length = f64::INFINITY;
-            let mut rng = rand::thread_rng();
+            let mut rng = AxiomRng::new(0xa0761d6478bd642f ^ (max_iter as u64));
 
             for _ in 0..max_iter {
                 let mut tours: Vec<Vec<usize>> = Vec::with_capacity(self.num_ants);
@@ -4240,7 +4681,7 @@ pub mod swarm {
             (best_tour, best_length)
         }
 
-        fn construct_tour(&self, rng: &mut impl Rng) -> Vec<usize> {
+        fn construct_tour(&self, rng: &mut AxiomRng) -> Vec<usize> {
             let n = self.distances.len();
             let mut tour = vec![0];
             let mut visited = vec![false; n];
@@ -4249,7 +4690,7 @@ pub mod swarm {
             while tour.len() < n {
                 let current = *tour.last().unwrap();
                 let probs = self.transition_probs(current, &visited);
-                let r = rng.gen::<f64>();
+                let r = rng.next_f64();
                 let mut cumsum = 0.0;
                 for (city, prob) in probs.iter().enumerate() {
                     cumsum += prob;
@@ -4299,18 +4740,21 @@ pub mod swarm {
 
     impl DifferentialEvolution {
         pub fn new(pop_size: usize, dim: usize, bounds: Vec<(f64, f64)>) -> Self {
-            let mut rng = rand::thread_rng();
-            let population: Vec<Vec<f64>> = (0..pop_size)
-                .map(|_| bounds.iter()
-                    .map(|(lo, hi)| rng.gen::<f64>() * (hi - lo) + lo)
-                    .collect())
-                .collect();
+            let mut rng = AxiomRng::new(0xe7037ed1a0b428db ^ ((pop_size + dim) as u64));
+            let mut population: Vec<Vec<f64>> = Vec::with_capacity(pop_size);
+            for _ in 0..pop_size {
+                let mut indiv = Vec::with_capacity(bounds.len());
+                for &(lo, hi) in &bounds {
+                    indiv.push(rng.next_f64() * (hi - lo) + lo);
+                }
+                population.push(indiv);
+            }
             Self { population, bounds, f: 0.8, cr: 0.9 }
         }
 
         pub fn optimize<F>(&mut self, objective: F, max_iter: usize) -> (Vec<f64>, f64)
         where F: Fn(&[f64]) -> f64 {
-            let mut rng = rand::thread_rng();
+            let mut rng = AxiomRng::new(0x8ebc6af09c88c6e3 ^ (max_iter as u64));
             let pop_size = self.population.len();
             let dim = self.bounds.len();
             let mut fitness: Vec<f64> = self.population.iter().map(&objective).collect();
@@ -4319,9 +4763,9 @@ pub mod swarm {
                 for i in 0..pop_size {
                     // Select three distinct random individuals
                     let mut indices: Vec<usize> = (0..pop_size).filter(|&j| j != i).collect();
-                    let a = indices.remove(rng.gen_range(0..indices.len()));
-                    let b = indices.remove(rng.gen_range(0..indices.len()));
-                    let c = indices.remove(rng.gen_range(0..indices.len()));
+                    let a = indices.remove(rng.next_usize() % indices.len());
+                    let b = indices.remove(rng.next_usize() % indices.len());
+                    let c = indices.remove(rng.next_usize() % indices.len());
 
                     // Mutation
                     let mutant: Vec<f64> = (0..dim)
@@ -4333,10 +4777,10 @@ pub mod swarm {
                         .collect();
 
                     // Crossover
-                    let j_rand = rng.gen_range(0..dim);
+                    let j_rand = rng.next_usize() % dim;
                     let trial: Vec<f64> = (0..dim)
                         .map(|j| {
-                            if rng.gen::<f64>() < self.cr || j == j_rand {
+                            if rng.next_f64() < self.cr || j == j_rand {
                                 mutant[j]
                             } else {
                                 self.population[i][j]
@@ -4435,7 +4879,8 @@ pub mod causal {
             let mut stack = vec![node.to_string()];
             while let Some(n) = stack.pop() {
                 for parent in self.parents(&n) {
-                    if ancestors.insert(parent.clone()) {
+                    if !ancestors.contains(&parent) {
+                        ancestors.insert(parent.clone());
                         stack.push(parent);
                     }
                 }
@@ -4449,7 +4894,8 @@ pub mod causal {
             let mut stack = vec![node.to_string()];
             while let Some(n) = stack.pop() {
                 for child in self.children(&n) {
-                    if desc.insert(child.clone()) {
+                    if !desc.contains(&child) {
+                        desc.insert(child.clone());
                         stack.push(child);
                     }
                 }
@@ -4459,7 +4905,7 @@ pub mod causal {
 
         /// Perform do-intervention: do(X=x)
         pub fn do_intervention(&self, treatment: &str, value: f64, context: &HashMap<String, f64>) -> HashMap<String, f64> {
-            let mut result = context.clone();
+            let mut result: HashMap<String, f64> = context.clone();
             result.insert(treatment.into(), value);
             // Compute downstream effects via topological sort
             let order = self.topological_sort();
@@ -4604,7 +5050,7 @@ pub mod causal {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 pub mod neural_layers {
-    use rand::Rng;
+    use super::AxiomRng;
 
     /// Layer normalization
     pub struct LayerNorm {
@@ -4624,7 +5070,7 @@ pub mod neural_layers {
 
         pub fn forward(&self, x: &[f64]) -> Vec<f64> {
             let mean: f64 = x.iter().sum::<f64>() / x.len() as f64;
-            let var: f64 = x.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / x.len() as f64;
+            let var: f64 = x.iter().map(|v| (v - mean).powf(2.0)).sum::<f64>() / x.len() as f64;
             let std = (var + self.eps).sqrt();
             x.iter().enumerate()
                 .map(|(i, v)| self.gamma[i] * (v - mean) / std + self.beta[i])
@@ -4660,7 +5106,7 @@ pub mod neural_layers {
                 let end = (g + 1) * group_size;
                 let group = &x[start..end];
                 let mean: f64 = group.iter().sum::<f64>() / group_size as f64;
-                let var: f64 = group.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / group_size as f64;
+                let var: f64 = group.iter().map(|v| (v - mean).powf(2.0)).sum::<f64>() / group_size as f64;
                 let std = (var + self.eps).sqrt();
                 for i in start..end {
                     output[i] = self.gamma[i] * (x[i] - mean) / std + self.beta[i];
@@ -4743,20 +5189,30 @@ pub mod neural_layers {
 
     impl MixtureOfExperts {
         pub fn new(input_dim: usize, hidden_dim: usize, output_dim: usize, num_experts: usize, top_k: usize) -> Self {
-            let mut rng = rand::thread_rng();
+            let mut rng = AxiomRng::new(0x5851f42d4c957f2d ^ ((input_dim + output_dim + num_experts) as u64));
             let scale = (2.0 / input_dim as f64).sqrt();
 
-            let expert_weights: Vec<Vec<Vec<f64>>> = (0..num_experts)
-                .map(|_| {
-                    (0..input_dim)
-                        .map(|_| (0..output_dim).map(|_| rng.gen::<f64>() * scale).collect())
-                        .collect()
-                })
-                .collect();
+            let mut expert_weights: Vec<Vec<Vec<f64>>> = Vec::with_capacity(num_experts);
+            for _ in 0..num_experts {
+                let mut mat = Vec::with_capacity(input_dim);
+                for _ in 0..input_dim {
+                    let mut row = Vec::with_capacity(output_dim);
+                    for _ in 0..output_dim {
+                        row.push(rng.next_f64() * scale);
+                    }
+                    mat.push(row);
+                }
+                expert_weights.push(mat);
+            }
 
-            let gate_weights: Vec<Vec<f64>> = (0..input_dim)
-                .map(|_| (0..num_experts).map(|_| rng.gen::<f64>() * 0.01).collect())
-                .collect();
+            let mut gate_weights: Vec<Vec<f64>> = Vec::with_capacity(input_dim);
+            for _ in 0..input_dim {
+                let mut row = Vec::with_capacity(num_experts);
+                for _ in 0..num_experts {
+                    row.push(rng.next_f64() * 0.01);
+                }
+                gate_weights.push(row);
+            }
 
             Self { num_experts, top_k, expert_weights, gate_weights }
         }
@@ -4768,7 +5224,12 @@ pub mod neural_layers {
                 .collect();
 
             // Softmax
-            let max_logit = gate_logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let mut max_logit = f64::NEG_INFINITY;
+            for i in 0..gate_logits.len() {
+                if gate_logits[i] > max_logit {
+                    max_logit = gate_logits[i];
+                }
+            }
             let exp_sum: f64 = gate_logits.iter().map(|l| (l - max_logit).exp()).sum();
             let gate_probs: Vec<f64> = gate_logits.iter().map(|l| (l - max_logit).exp() / exp_sum).collect();
 
@@ -4802,12 +5263,21 @@ pub mod neural_layers {
 
     impl GLU {
         pub fn new(input_dim: usize, output_dim: usize) -> Self {
-            let mut rng = rand::thread_rng();
+            let mut rng = AxiomRng::new(0x14057b7ef767814f ^ ((input_dim + output_dim) as u64));
             let scale = (2.0 / input_dim as f64).sqrt();
-            Self {
-                weight: (0..input_dim).map(|_| (0..output_dim).map(|_| rng.gen::<f64>() * scale).collect()).collect(),
-                gate_weight: (0..input_dim).map(|_| (0..output_dim).map(|_| rng.gen::<f64>() * scale).collect()).collect(),
+            let mut weight = Vec::with_capacity(input_dim);
+            let mut gate_weight = Vec::with_capacity(input_dim);
+            for _ in 0..input_dim {
+                let mut w_row = Vec::with_capacity(output_dim);
+                let mut g_row = Vec::with_capacity(output_dim);
+                for _ in 0..output_dim {
+                    w_row.push(rng.next_f64() * scale);
+                    g_row.push(rng.next_f64() * scale);
+                }
+                weight.push(w_row);
+                gate_weight.push(g_row);
             }
+            Self { weight, gate_weight }
         }
 
         pub fn forward(&self, x: &[f64]) -> Vec<f64> {
@@ -4830,13 +5300,29 @@ pub mod neural_layers {
 
     impl SwiGLU {
         pub fn new(dim: usize, hidden_dim: usize) -> Self {
-            let mut rng = rand::thread_rng();
+            let mut rng = AxiomRng::new(0x2545f4914f6cdd1d ^ ((dim + hidden_dim) as u64));
             let scale = (2.0 / dim as f64).sqrt();
-            Self {
-                w1: (0..dim).map(|_| (0..hidden_dim).map(|_| rng.gen::<f64>() * scale).collect()).collect(),
-                w2: (0..hidden_dim).map(|_| (0..dim).map(|_| rng.gen::<f64>() * scale).collect()).collect(),
-                w3: (0..dim).map(|_| (0..hidden_dim).map(|_| rng.gen::<f64>() * scale).collect()).collect(),
+            let mut w1 = Vec::with_capacity(dim);
+            let mut w3 = Vec::with_capacity(dim);
+            for _ in 0..dim {
+                let mut r1 = Vec::with_capacity(hidden_dim);
+                let mut r3 = Vec::with_capacity(hidden_dim);
+                for _ in 0..hidden_dim {
+                    r1.push(rng.next_f64() * scale);
+                    r3.push(rng.next_f64() * scale);
+                }
+                w1.push(r1);
+                w3.push(r3);
             }
+            let mut w2 = Vec::with_capacity(hidden_dim);
+            for _ in 0..hidden_dim {
+                let mut r2 = Vec::with_capacity(dim);
+                for _ in 0..dim {
+                    r2.push(rng.next_f64() * scale);
+                }
+                w2.push(r2);
+            }
+            Self { w1, w2, w3 }
         }
 
         pub fn forward(&self, x: &[f64]) -> Vec<f64> {
@@ -4856,9 +5342,11 @@ pub mod neural_layers {
 
             // output = (h1 * h3) @ W2
             (0..dim).map(|o| {
-                h1.iter().zip(&h3).enumerate()
-                    .map(|(h, (a, b))| a * b * self.w2[h][o])
-                    .sum()
+                let mut s = 0.0;
+                for h in 0..hidden_dim {
+                    s += h1[h] * h3[h] * self.w2[h][o];
+                }
+                s
             }).collect()
         }
     }
@@ -4875,15 +5363,15 @@ pub mod knowledge_graph {
     pub struct Entity {
         pub id: String,
         pub entity_type: String,
-        pub properties: HashMap<String, PropertyValue>,
+        pub properties: HashMap<String, GraphPropertyValue>,
     }
 
     #[derive(Clone, Debug)]
-    pub enum PropertyValue {
+    pub enum GraphPropertyValue {
         String(String),
         Number(f64),
         Boolean(bool),
-        List(Vec<PropertyValue>),
+        List(Vec<GraphPropertyValue>),
         Null,
     }
 
@@ -4896,11 +5384,11 @@ pub mod knowledge_graph {
             }
         }
 
-        pub fn set_property(&mut self, key: &str, value: PropertyValue) {
+        pub fn set_property(&mut self, key: &str, value: GraphPropertyValue) {
             self.properties.insert(key.to_string(), value);
         }
 
-        pub fn get_property(&self, key: &str) -> Option<&PropertyValue> {
+        pub fn get_property(&self, key: &str) -> Option<&GraphPropertyValue> {
             self.properties.get(key)
         }
     }
@@ -4911,7 +5399,7 @@ pub mod knowledge_graph {
         pub relationship_type: String,
         pub source: String,
         pub target: String,
-        pub properties: HashMap<String, PropertyValue>,
+        pub properties: HashMap<String, GraphPropertyValue>,
         pub weight: f64,
     }
 
@@ -4933,7 +5421,7 @@ pub mod knowledge_graph {
         }
     }
 
-    pub struct KnowledgeGraph {
+    pub struct SemanticKnowledgeGraph {
         entities: HashMap<String, Entity>,
         relationships: HashMap<String, Relationship>,
         outgoing_edges: HashMap<String, Vec<String>>,
@@ -4941,7 +5429,7 @@ pub mod knowledge_graph {
         type_index: HashMap<String, Vec<String>>,
     }
 
-    impl KnowledgeGraph {
+    impl SemanticKnowledgeGraph {
         pub fn new() -> Self {
             Self {
                 entities: HashMap::new(),
@@ -4957,9 +5445,18 @@ pub mod knowledge_graph {
             let entity_type = entity.entity_type.clone();
 
             self.entities.insert(id.clone(), entity);
-            self.type_index.entry(entity_type).or_default().push(id.clone());
-            self.outgoing_edges.entry(id.clone()).or_default();
-            self.incoming_edges.entry(id).or_default();
+            let mut tlist = match self.type_index.get(&entity_type) {
+                Some(l) => l.clone(),
+                None => Vec::new(),
+            };
+            tlist.push(id.clone());
+            self.type_index.insert(entity_type, tlist);
+            if !self.outgoing_edges.contains_key(&id) {
+                self.outgoing_edges.insert(id.clone(), Vec::new());
+            }
+            if !self.incoming_edges.contains_key(&id) {
+                self.incoming_edges.insert(id, Vec::new());
+            }
         }
 
         pub fn add_relationship(&mut self, relationship: Relationship) {
@@ -4967,8 +5464,18 @@ pub mod knowledge_graph {
             let source = relationship.source.clone();
             let target = relationship.target.clone();
 
-            self.outgoing_edges.entry(source).or_default().push(rel_id.clone());
-            self.incoming_edges.entry(target).or_default().push(rel_id.clone());
+            let mut out_list = match self.outgoing_edges.get(&source) {
+                Some(l) => l.clone(),
+                None => Vec::new(),
+            };
+            out_list.push(rel_id.clone());
+            self.outgoing_edges.insert(source, out_list);
+            let mut in_list = match self.incoming_edges.get(&target) {
+                Some(l) => l.clone(),
+                None => Vec::new(),
+            };
+            in_list.push(rel_id.clone());
+            self.incoming_edges.insert(target, in_list);
             self.relationships.insert(rel_id, relationship);
         }
 
@@ -5071,7 +5578,7 @@ pub mod knowledge_graph {
                     };
 
                     for entity in candidates {
-                        let mut new_bindings = bindings.clone();
+                        let mut new_bindings: HashMap<String, String> = bindings.clone();
                         new_bindings.insert(var.clone(), entity.id.clone());
                         self.match_pattern_recursive(pattern, step + 1, new_bindings, results);
                     }
@@ -5080,7 +5587,7 @@ pub mod knowledge_graph {
                     if let Some(from_id) = bindings.get(from_var) {
                         for rel in self.get_outgoing(from_id) {
                             if rel_type.is_none() || rel_type.as_ref() == Some(&rel.relationship_type) {
-                                let mut new_bindings = bindings.clone();
+                                let mut new_bindings: HashMap<String, String> = bindings.clone();
                                 new_bindings.insert(to_var.clone(), rel.target.clone());
                                 self.match_pattern_recursive(pattern, step + 1, new_bindings, results);
                             }
@@ -5169,15 +5676,30 @@ pub mod knowledge_graph {
 
         pub fn add(&mut self, triple: Triple) {
             let idx = self.triples.len();
-            self.subject_index.entry(triple.subject.clone()).or_default().push(idx);
-            self.predicate_index.entry(triple.predicate.clone()).or_default().push(idx);
+            let mut s_list = match self.subject_index.get(&triple.subject) {
+                Some(existing_s) => existing_s.clone(),
+                None => Vec::new(),
+            };
+            s_list.push(idx);
+            self.subject_index.insert(triple.subject.clone(), s_list);
+            let mut p_list = match self.predicate_index.get(&triple.predicate) {
+                Some(existing_p) => existing_p.clone(),
+                None => Vec::new(),
+            };
+            p_list.push(idx);
+            self.predicate_index.insert(triple.predicate.clone(), p_list);
 
             let obj_key = match &triple.object {
                 TripleObject::Uri(u) => u.clone(),
-                TripleObject::Literal(l) => l.clone(),
-                TripleObject::TypedLiteral(l, _) => l.clone(),
+                TripleObject::Literal(lit) => lit.clone(),
+                TripleObject::TypedLiteral(tlit, _) => tlit.clone(),
             };
-            self.object_index.entry(obj_key).or_default().push(idx);
+            let mut o_list = match self.object_index.get(&obj_key) {
+                Some(existing_o) => existing_o.clone(),
+                None => Vec::new(),
+            };
+            o_list.push(idx);
+            self.object_index.insert(obj_key, o_list);
 
             self.triples.push(triple);
         }
@@ -5215,10 +5737,21 @@ pub mod knowledge_graph {
                 }
             }
 
-            result_indices.unwrap_or_else(|| (0..self.triples.len()).collect())
-                .into_iter()
-                .map(|i| &self.triples[i])
-                .collect()
+            let indices: Vec<usize> = match result_indices {
+                Some(v) => v,
+                None => {
+                    let mut all: Vec<usize> = Vec::new();
+                    for i in 0..self.triples.len() {
+                        all.push(i);
+                    }
+                    all
+                }
+            };
+            let mut out: Vec<&Triple> = Vec::new();
+            for i in indices {
+                out.push(&self.triples[i]);
+            }
+            out
         }
 
         pub fn triple_count(&self) -> usize { self.triples.len() }
@@ -5294,7 +5827,12 @@ pub mod semantic_reasoning {
 
         pub fn add_class(&mut self, class: OntologyClass) {
             if let Some(parent) = &class.parent {
-                self.class_hierarchy.entry(parent.clone()).or_default().push(class.uri.clone());
+                let mut children = match self.class_hierarchy.get(parent) {
+                    Some(l) => l.clone(),
+                    None => Vec::new(),
+                };
+                children.push(class.uri.clone());
+                self.class_hierarchy.insert(parent.clone(), children);
             }
             self.classes.insert(class.uri.clone(), class);
         }
@@ -5519,6 +6057,10 @@ pub mod expert_systems {
                 arguments: arguments.into_iter().map(|s| s.to_string()).collect(),
             }
         }
+
+        pub fn to_string(&self) -> String {
+            format!("{}({})", self.predicate, self.arguments.join(", "))
+        }
     }
 
     // Rule
@@ -5671,7 +6213,10 @@ pub mod expert_systems {
 
         fn resolve_value(&self, value: &str) -> String {
             if value.starts_with('$') {
-                self.memory.get_variable(&value[1..]).cloned().unwrap_or_default()
+                match self.memory.get_variable(&value[1..]) {
+                    Some(v) => v.clone(),
+                    None => String::new(),
+                }
             } else {
                 value.to_string()
             }
@@ -5682,11 +6227,11 @@ pub mod expert_systems {
                 match action {
                     Action::AssertFact(fact) => {
                         self.memory.assert_fact(fact.clone());
-                        log.push(format!("Asserted: {:?}", fact));
+                        log.push(format!("Asserted: {}", fact.to_string()));
                     }
                     Action::RetractFact(fact) => {
                         self.memory.retract_fact(fact);
-                        log.push(format!("Retracted: {:?}", fact));
+                        log.push(format!("Retracted: {}", fact.to_string()));
                     }
                     Action::SetVariable { name, value } => {
                         self.memory.set_variable(name, value);
@@ -5934,14 +6479,14 @@ pub mod bayesian_networks {
                 (rng >> 33) as f64 / (1u64 << 31) as f64
             };
 
-            let mut sample = evidence.clone();
+            let mut sample: HashMap<String, usize> = evidence.clone();
 
             for node_name in &self.topological_order {
                 if sample.contains_key(node_name) {
                     continue;
                 }
 
-                let node = &self.nodes[node_name];
+                let node = self.nodes.get(node_name).unwrap();
                 let mut cumulative = 0.0;
                 let r = next();
 
@@ -6020,10 +6565,13 @@ pub mod bayesian_networks {
             // Count classes
             let mut class_counts: HashMap<String, usize> = HashMap::new();
             for (_, label) in data {
-                *class_counts.entry(label.clone()).or_default() += 1;
+                *class_counts.entry(label.clone()).or_insert(0) += 1;
             }
 
-            self.classes = class_counts.keys().cloned().collect();
+            self.classes = Vec::new();
+            for k in class_counts.keys() {
+                self.classes.push(k.clone());
+            }
             let n = data.len() as f64;
             self.class_priors = self.classes.iter()
                 .map(|c| *class_counts.get(c).unwrap_or(&0) as f64 / n)
@@ -6038,7 +6586,7 @@ pub mod bayesian_networks {
                 for (features, label) in data {
                     if label == class {
                         for feature in features {
-                            *feature_counts.entry(feature.clone()).or_default() += 1;
+                            *feature_counts.entry(feature.clone()).or_insert(0) += 1;
                         }
                     }
                 }
@@ -6144,7 +6692,7 @@ pub mod decision_trees {
         fn create_leaf(&self, data: &[(Vec<f64>, String)]) -> DecisionNode {
             let mut counts: HashMap<&String, usize> = HashMap::new();
             for (_, label) in data {
-                *counts.entry(label).or_default() += 1;
+                *counts.entry(label).or_insert(0) += 1;
             }
 
             let (label, count) = counts.into_iter().max_by_key(|(_, c)| *c).unwrap();
@@ -6169,8 +6717,16 @@ pub mod decision_trees {
                 for i in 0..values.len().saturating_sub(1) {
                     let threshold = (values[i] + values[i + 1]) / 2.0;
 
-                    let left: Vec<_> = data.iter().filter(|(f, _)| f[feature] <= threshold).cloned().collect();
-                    let right: Vec<_> = data.iter().filter(|(f, _)| f[feature] > threshold).cloned().collect();
+                    let mut left: Vec<(Vec<f64>, String)> = Vec::new();
+                    let mut right: Vec<(Vec<f64>, String)> = Vec::new();
+                    for idx in 0..data.len() {
+                        let pair = (data[idx].0.clone(), data[idx].1.clone());
+                        if data[idx].0[feature] <= threshold {
+                            left.push(pair);
+                        } else {
+                            right.push(pair);
+                        }
+                    }
 
                     if left.is_empty() || right.is_empty() {
                         continue;
@@ -6196,7 +6752,7 @@ pub mod decision_trees {
         fn calculate_entropy(&self, data: &[(Vec<f64>, String)]) -> f64 {
             let mut counts: HashMap<&String, usize> = HashMap::new();
             for (_, label) in data {
-                *counts.entry(label).or_default() += 1;
+                *counts.entry(label).or_insert(0) += 1;
             }
 
             let n = data.len() as f64;
@@ -6229,7 +6785,7 @@ pub mod decision_trees {
         }
     }
 
-    // Random Forest
+    // AxiomRng Forest
     pub struct RandomForest {
         trees: Vec<DecisionTreeClassifier>,
         num_trees: usize,
@@ -6278,7 +6834,7 @@ pub mod decision_trees {
 
             for tree in &self.trees {
                 if let Some((label, _)) = tree.predict(features) {
-                    *votes.entry(label).or_default() += 1;
+                    *votes.entry(label).or_insert(0) += 1;
                 }
             }
 
@@ -6298,11 +6854,11 @@ pub mod planning {
 
     // State for planning
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-    pub struct PlanState {
+    pub struct StripsState {
         pub predicates: HashSet<String>,
     }
 
-    impl PlanState {
+    impl StripsState {
         pub fn new() -> Self {
             Self { predicates: HashSet::new() }
         }
@@ -6332,7 +6888,7 @@ pub mod planning {
 
     // STRIPS-style action
     #[derive(Clone)]
-    pub struct PlanAction {
+    pub struct StripsAction {
         pub name: String,
         pub preconditions: Vec<String>,
         pub add_effects: Vec<String>,
@@ -6340,7 +6896,7 @@ pub mod planning {
         pub cost: f64,
     }
 
-    impl PlanAction {
+    impl StripsAction {
         pub fn new(name: &str) -> Self {
             Self {
                 name: name.to_string(),
@@ -6371,11 +6927,11 @@ pub mod planning {
             self
         }
 
-        pub fn is_applicable(&self, state: &PlanState) -> bool {
+        pub fn is_applicable(&self, state: &StripsState) -> bool {
             self.preconditions.iter().all(|p| state.contains(p))
         }
 
-        pub fn apply(&self, state: &PlanState) -> PlanState {
+        pub fn apply(&self, state: &StripsState) -> StripsState {
             let mut new_state = state.clone();
             for pred in &self.delete_effects {
                 new_state.remove(pred);
@@ -6389,7 +6945,7 @@ pub mod planning {
 
     // STRIPS Planner with A*
     pub struct STRIPSPlanner {
-        actions: Vec<PlanAction>,
+        actions: Vec<StripsAction>,
     }
 
     impl STRIPSPlanner {
@@ -6397,48 +6953,25 @@ pub mod planning {
             Self { actions: Vec::new() }
         }
 
-        pub fn add_action(&mut self, action: PlanAction) {
+        pub fn add_action(&mut self, action: StripsAction) {
             self.actions.push(action);
         }
 
-        pub fn plan(&self, initial: &PlanState, goals: &[String]) -> Option<Vec<String>> {
-            use std::collections::BinaryHeap;
-            use std::cmp::Ordering;
-
+        pub fn plan(&self, initial: &StripsState, goals: &[String]) -> Option<Vec<String>> {
             #[derive(Clone)]
             struct SearchNode {
-                state: PlanState,
+                state: StripsState,
                 actions: Vec<String>,
                 g_cost: f64,
                 f_cost: f64,
             }
 
-            impl PartialEq for SearchNode {
-                fn eq(&self, other: &Self) -> bool {
-                    self.f_cost == other.f_cost
-                }
-            }
-
-            impl Eq for SearchNode {}
-
-            impl PartialOrd for SearchNode {
-                fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-                    other.f_cost.partial_cmp(&self.f_cost) // Reverse for min-heap
-                }
-            }
-
-            impl Ord for SearchNode {
-                fn cmp(&self, other: &Self) -> Ordering {
-                    self.partial_cmp(other).unwrap_or(Ordering::Equal)
-                }
-            }
-
-            let heuristic = |state: &PlanState| -> f64 {
+            let heuristic = |state: &StripsState| -> f64 {
                 goals.iter().filter(|g| !state.contains(g)).count() as f64
             };
 
-            let mut open = BinaryHeap::new();
-            let mut closed: HashSet<PlanState> = HashSet::new();
+            let mut open: Vec<SearchNode> = Vec::new();
+            let mut closed: HashSet<StripsState> = HashSet::new();
 
             open.push(SearchNode {
                 state: initial.clone(),
@@ -6447,7 +6980,14 @@ pub mod planning {
                 f_cost: heuristic(initial),
             });
 
-            while let Some(current) = open.pop() {
+            while !open.is_empty() {
+                let mut best_idx: usize = 0;
+                for idx in 1..open.len() {
+                    if open[idx].f_cost < open[best_idx].f_cost {
+                        best_idx = idx;
+                    }
+                }
+                let current = open.remove(best_idx);
                 if current.state.satisfies(goals) {
                     return Some(current.actions);
                 }
@@ -6486,7 +7026,7 @@ pub mod planning {
     // Hierarchical Task Network (HTN) Planning
     pub struct HTNPlanner {
         methods: Vec<HTNMethod>,
-        operators: Vec<PlanAction>,
+        operators: Vec<StripsAction>,
     }
 
     pub struct HTNMethod {
@@ -6505,15 +7045,15 @@ pub mod planning {
             self.methods.push(method);
         }
 
-        pub fn add_operator(&mut self, operator: PlanAction) {
+        pub fn add_operator(&mut self, operator: StripsAction) {
             self.operators.push(operator);
         }
 
-        pub fn plan(&self, initial: &PlanState, tasks: &[String]) -> Option<Vec<String>> {
+        pub fn plan(&self, initial: &StripsState, tasks: &[String]) -> Option<Vec<String>> {
             self.plan_tasks(initial, tasks, 0)
         }
 
-        fn plan_tasks(&self, state: &PlanState, tasks: &[String], depth: usize) -> Option<Vec<String>> {
+        fn plan_tasks(&self, state: &StripsState, tasks: &[String], depth: usize) -> Option<Vec<String>> {
             if depth > 100 { return None; } // Prevent infinite recursion
 
             if tasks.is_empty() {
@@ -6540,7 +7080,9 @@ pub mod planning {
                     let preconditions_met = method.preconditions.iter().all(|p| state.contains(p));
                     if preconditions_met {
                         let mut new_tasks = method.subtasks.clone();
-                        new_tasks.extend(remaining.iter().cloned());
+                        for r in remaining {
+                            new_tasks.push(r.clone());
+                        }
 
                         if let Some(plan) = self.plan_tasks(state, &new_tasks, depth + 1) {
                             return Some(plan);

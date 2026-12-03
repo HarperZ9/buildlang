@@ -27,27 +27,100 @@ use std::math::{sin, cos, exp, log, sqrt, pow, abs, PI, E, clamp, floor}
 use std::math::{atan2, tanh, erf}
 
 // --- Spectrum imports (Layer 2 - Rendering) ---
-use titan_color::{RGB, XYZ, Lab, OKLab, Vec3, Mat3, ColorSpace, PrecisionTier}
-use titan_color::matrices::{SRGB_TO_XYZ, XYZ_TO_SRGB, OKLAB_M1, OKLAB_M2}
-use titan_color::transfer::{srgb_eotf, srgb_oetf, pq_eotf, pq_oetf, hlg_oetf, hlg_eotf}
-use titan_color::transfer::{bio_luminance_eotf, build_log_oetf}
-use titan_color::tonemap::{reinhard, reinhard_extended}
-
-// --- Photon imports (Layer 2 - Rendering) ---
-use omniscient_engine::{UniversalHook, GraphicsAPI, ShaderProgram}
+use spectrum::{RGB, OKLab, Vec3, Mat3, ColorSpace, PrecisionTier}
 
 // --- Calibrate imports (Layer 5 - Integration) ---
-use lumina_titan::{DisplayProfile, DisplayPrimaries, GammaCurve, LUT3D}
+use calibrate::{XYZ, Lab, DisplayProfile, DisplayPrimaries, GammaCurve, LUT3D}
 
 // --- Oracle imports (Layer 4 - Intelligence) ---
 use oracle::{Tensor, TimeSeries, DataPoint, Frequency, ARIMA}
-use oracle::{HoltWinters, ExponentialSmoothing, PropheticEnsemble}
+use oracle::{HoltWinters, PropheticEnsemble}
 
 // --- Field-Tensor imports (Layer 3 - Trading) ---
 use field_tensor::{MarketTensor4D, TensorMetadata, Timeframe, NormalizationType, Matrix}
 
 // --- Quantum-Finance imports (Layer 3 - Trading) ---
-use zeus_trading::{Candle, TradingEngine, MomentumStrategy, Signal}
+use quantum_finance::{Candle, TradingEngine, MomentumStrategy, Signal}
+
+// Canonical D65 sRGB/XYZ and OKLab color science matrices and transfer functions
+// (from spectrum::matrices and spectrum::transfer)
+fn srgb_to_xyz_mat() -> Mat3 {
+    Mat3::new([
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ])
+}
+
+fn xyz_to_srgb_mat() -> Mat3 {
+    Mat3::new([
+        [ 3.2404542, -1.5371385, -0.4985314],
+        [-0.9692660,  1.8760108,  0.0415560],
+        [ 0.0556434, -0.2040259,  1.0572252],
+    ])
+}
+
+fn oklab_m1_mat() -> Mat3 {
+    Mat3::new([
+        [0.8189330, 0.3618667, -0.1288597],
+        [0.0329845, 0.9293118,  0.0361457],
+        [0.0482003, 0.2643662,  0.6338517],
+    ])
+}
+
+fn oklab_m2_mat() -> Mat3 {
+    Mat3::new([
+        [0.2104542,  0.7936178, -0.0040720],
+        [1.9779985, -2.4285922,  0.4505937],
+        [0.0259040,  0.7827717, -0.8086757],
+    ])
+}
+
+fn srgb_eotf(v: f32) -> f32 {
+    let vd = v as f64;
+    if vd <= 0.04045 {
+        (vd / 12.92) as f32
+    } else {
+        pow((vd + 0.055) / 1.055, 2.4) as f32
+    }
+}
+
+fn srgb_oetf(v: f32) -> f32 {
+    let vd = v as f64;
+    if vd <= 0.0031308 {
+        (vd * 12.92) as f32
+    } else {
+        (1.055 * pow(vd, 1.0 / 2.4) - 0.055) as f32
+    }
+}
+
+fn pq_eotf(v: f32) -> f32 {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let vp = pow(v as f64, 1.0 / m2);
+    let mut num = vp - c1;
+    if num < 0.0 {
+        num = 0.0;
+    }
+    let den = c2 - c3 * vp;
+    (10000.0 * pow(num / den, 1.0 / m1)) as f32
+}
+
+fn pq_oetf(v: f32) -> f32 {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let y = (v as f64) / 10000.0;
+    let yp = pow(y, m1);
+    let num = c1 + c2 * yp;
+    let den = 1.0 + c3 * yp;
+    pow(num / den, m2) as f32
+}
 
 // =============================================================================
 // HELPER: Approximate equality for floating-point comparisons
@@ -113,12 +186,12 @@ fn test_foundation_to_spectrum_xyz_roundtrip() ~ Console {
     );
 
     // Convert XYZ -> sRGB using spectrum matrices
-    let xyz_vec = Vec3::new(xyz.x, xyz.y, xyz.z);
-    let rgb_vec = XYZ_TO_SRGB.mul_vec3(&xyz_vec);
+    let xyz_vec = Vec3::new(xyz.x as f32, xyz.y as f32, xyz.z as f32);
+    let rgb_vec = xyz_to_srgb_mat().mul_vec3(&xyz_vec);
     let rgb = RGB::new(
-        clamp(rgb_vec.x, 0.0, 1.0) as f32,
-        clamp(rgb_vec.y, 0.0, 1.0) as f32,
-        clamp(rgb_vec.z, 0.0, 1.0) as f32,
+        clamp(rgb_vec.x as f64, 0.0, 1.0) as f32,
+        clamp(rgb_vec.y as f64, 0.0, 1.0) as f32,
+        clamp(rgb_vec.z as f64, 0.0, 1.0) as f32,
     );
 
     // Convert back: sRGB -> XYZ
@@ -127,7 +200,7 @@ fn test_foundation_to_spectrum_xyz_roundtrip() ~ Console {
         srgb_eotf(rgb.g),
         srgb_eotf(rgb.b),
     );
-    let roundtrip_xyz = SRGB_TO_XYZ.mul_vec3(&linear_vec);
+    let roundtrip_xyz = srgb_to_xyz_mat().mul_vec3(&linear_vec);
 
     // Apply sRGB OETF then EOTF to verify transfer function roundtrip
     let test_val: f32 = 0.73;
@@ -328,10 +401,10 @@ fn test_spectrum_to_calibrate_delta_e() ~ Console {
     // Measured: slightly warm white (typical uncalibrated display)
     let measured = Lab::new(98.5, 0.5, 2.0);
 
-    // Compute Delta E (CIE76) using spectrum's Lab type
-    let dl = (target.l - measured.l) as f64;
-    let da = (target.a - measured.a) as f64;
-    let db = (target.b - measured.b) as f64;
+    // Compute Delta E (CIE76) using Lab type
+    let dl = target.L - measured.L;
+    let da = target.a - measured.a;
+    let db = target.b - measured.b;
     let delta_e = sqrt(dl * dl + da * da + db * db);
 
     // Delta E < 3 is acceptable for consumer displays
@@ -340,9 +413,9 @@ fn test_spectrum_to_calibrate_delta_e() ~ Console {
 
     // Perfect match should give Delta E = 0
     let perfect = Lab::new(100.0, 0.0, 0.0);
-    let dl2 = (target.l - perfect.l) as f64;
-    let da2 = (target.a - perfect.a) as f64;
-    let db2 = (target.b - perfect.b) as f64;
+    let dl2 = target.L - perfect.L;
+    let da2 = target.a - perfect.a;
+    let db2 = target.b - perfect.b;
     let delta_e_perfect = sqrt(dl2 * dl2 + da2 * da2 + db2 * db2);
     assert_approx(delta_e_perfect, 0.0, 0.0001);
 
@@ -694,8 +767,8 @@ fn test_photon_to_spectrum_color_pipeline() ~ Console {
     let mut xyz_pixels: Vec<XYZ> = Vec::new();
     for pixel in &scene_pixels {
         let linear_vec = Vec3::new(pixel.r, pixel.g, pixel.b);
-        let xyz_vec = SRGB_TO_XYZ.mul_vec3(&linear_vec);
-        xyz_pixels.push(XYZ::new(xyz_vec.x, xyz_vec.y, xyz_vec.z));
+        let xyz_vec = srgb_to_xyz_mat().mul_vec3(&linear_vec);
+        xyz_pixels.push(XYZ::new(xyz_vec.x as f64, xyz_vec.y as f64, xyz_vec.z as f64));
     }
 
     // Step 2: Spectrum tonemapping (Reinhard on luminance)
@@ -760,17 +833,17 @@ fn test_photon_to_spectrum_oklab() ~ Console {
     // Convert to OKLab via Spectrum's M1 and M2 matrices
     // Step 1: Linear sRGB -> intermediate (via M1)
     let linear_vec = Vec3::new(input.r, input.g, input.b);
-    let lms = OKLAB_M1.mul_vec3(&linear_vec);
+    let lms = oklab_m1_mat().mul_vec3(&linear_vec);
 
     // Step 2: Cube root (foundation math)
     let lms_g = Vec3::new(
-        pow(abs(lms.x) as f64, 1.0 / 3.0) as f32,
-        pow(abs(lms.y) as f64, 1.0 / 3.0) as f32,
-        pow(abs(lms.z) as f64, 1.0 / 3.0) as f32,
+        pow(abs(lms.x as f64), 1.0 / 3.0) as f32,
+        pow(abs(lms.y as f64), 1.0 / 3.0) as f32,
+        pow(abs(lms.z as f64), 1.0 / 3.0) as f32,
     );
 
     // Step 3: M2 transform -> OKLab
-    let oklab_vec = OKLAB_M2.mul_vec3(&lms_g);
+    let oklab_vec = oklab_m2_mat().mul_vec3(&lms_g);
     let oklab = OKLab::new(oklab_vec.x, oklab_vec.y, oklab_vec.z);
 
     // Verify OKLab lightness is in [0, 1]

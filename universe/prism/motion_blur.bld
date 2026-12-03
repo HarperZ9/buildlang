@@ -1,8 +1,8 @@
 // BUILD-UNIVERSE Prism: Motion Blur Shaders
 // Comprehensive motion blur implementations including per-object, camera, and tile-based techniques
 
-use prism::lib::*;
-use spectrum::color::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4, lerp};
+use prism::gpu_api::*;
 
 // ============================================================================
 // MOTION BLUR CONFIGURATION
@@ -834,14 +834,14 @@ impl MotionBlurSystem {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED | TextureUsage::STORAGE,
-            ..default()
+            ..Default::default()
         });
 
         self.velocity_dilated_texture = device.create_texture(&TextureDescriptor {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create tile textures
@@ -852,14 +852,14 @@ impl MotionBlurSystem {
             size: Extent3d { width: tile_width, height: tile_height, depth: 1 },
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         self.neighbor_max_texture = device.create_texture(&TextureDescriptor {
             size: Extent3d { width: tile_width, height: tile_height, depth: 1 },
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create blur texture
@@ -867,7 +867,7 @@ impl MotionBlurSystem {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Generate noise texture
@@ -885,13 +885,13 @@ impl MotionBlurSystem {
         self.velocity_render_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             vertex: VELOCITY_BUFFER_VS,
             fragment: VELOCITY_BUFFER_PS,
-            ..default()
+            ..Default::default()
         });
 
         self.composite_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             vertex: FULLSCREEN_VS,
             fragment: MOTION_BLUR_COMPOSITE_SHADER,
-            ..default()
+            ..Default::default()
         });
     }
 
@@ -900,17 +900,17 @@ impl MotionBlurSystem {
         let mut data = vec![0u8; (size * size * 4) as usize];
 
         for i in 0..(size * size) as usize {
-            data[i * 4] = rand::random::<u8>();
-            data[i * 4 + 1] = rand::random::<u8>();
-            data[i * 4 + 2] = rand::random::<u8>();
-            data[i * 4 + 3] = rand::random::<u8>();
+            data[i * 4] = rand::random_u8();
+            data[i * 4 + 1] = rand::random_u8();
+            data[i * 4 + 2] = rand::random_u8();
+            data[i * 4 + 3] = rand::random_u8();
         }
 
         device.create_texture_with_data(&TextureDescriptor {
             size: Extent3d { width: size, height: size, depth: 1 },
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         }, &data)
     }
 
@@ -1041,7 +1041,7 @@ impl MotionBlurSystem {
                 load_op: LoadOp::Clear,
                 store_op: StoreOp::Store,
             }],
-            ..default()
+            ..Default::default()
         });
 
         pass.set_pipeline(&self.composite_pipeline);

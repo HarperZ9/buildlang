@@ -67,6 +67,11 @@ impl Tensor {
         Tensor::from_vec(data.to_vec(), vec![data.len()])
     }
 
+    /// Return tensor shape dimensions
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
     /// Create tensor with random normal values
     pub fn randn(shape: Vec<usize>, seed: u64) -> Self {
         let size: usize = shape.iter().product();
@@ -184,7 +189,11 @@ impl Tensor {
 
     /// Sum all elements
     pub fn sum(&self) -> f64 {
-        self.data.iter().sum()
+        let mut total = 0.0;
+        for x in self.data.iter() {
+            total += *x;
+        }
+        total
     }
 
     /// Mean of all elements
@@ -813,7 +822,7 @@ impl ARIMA {
         let n = values.len();
 
         let mut forecasts = Vec::with_capacity(horizon);
-        let mut extended_values: Vec<f64> = values.to_vec();
+        let mut extended_values: Vec<f64> = values.clone();
         let mut extended_residuals: Vec<f64> = self.residuals.clone();
 
         for h in 0..horizon {
@@ -1420,7 +1429,7 @@ impl PropheticEnsemble {
 
     fn calculate_mse(predictions: &[f64], actual: &[f64]) -> f64 {
         predictions.iter().zip(actual.iter())
-            .map(|(p, a)| (p - a).powi(2))
+            .map(|(p, a)| -> f64 { (p - a).powi(2) })
             .sum::<f64>() / predictions.len() as f64
     }
 
@@ -1429,19 +1438,22 @@ impl PropheticEnsemble {
         let mut all_forecasts = Vec::new();
 
         // Get forecasts from each model
-        let arima_fc = self.arima.as_ref()
-            .map(|m| m.forecast(series, horizon))
-            .unwrap_or_else(|| vec![0.0; horizon]);
+        let arima_fc = match &self.arima {
+            Some(m) => m.forecast(series, horizon),
+            None => vec![0.0; horizon],
+        };
         all_forecasts.push(arima_fc);
 
-        let hw_fc = self.holt_winters.as_ref()
-            .map(|m| m.forecast(horizon))
-            .unwrap_or_else(|| vec![0.0; horizon]);
+        let hw_fc = match &self.holt_winters {
+            Some(m) => m.forecast(horizon),
+            None => vec![0.0; horizon],
+        };
         all_forecasts.push(hw_fc);
 
-        let lstm_fc = self.lstm.as_ref()
-            .map(|m| m.forecast(series, horizon))
-            .unwrap_or_else(|| vec![0.0; horizon]);
+        let lstm_fc = match &self.lstm {
+            Some(m) => m.forecast(series, horizon),
+            None => vec![0.0; horizon],
+        };
         all_forecasts.push(lstm_fc);
 
         // Combine forecasts
@@ -1886,14 +1898,14 @@ pub mod metrics {
     /// Mean Absolute Error
     pub fn mae(actual: &[f64], predicted: &[f64]) -> f64 {
         actual.iter().zip(predicted.iter())
-            .map(|(a, p)| (a - p).abs())
+            .map(|(a, p)| -> f64 { (a - p).abs() })
             .sum::<f64>() / actual.len() as f64
     }
 
     /// Mean Squared Error
     pub fn mse(actual: &[f64], predicted: &[f64]) -> f64 {
         actual.iter().zip(predicted.iter())
-            .map(|(a, p)| (a - p).powi(2))
+            .map(|(a, p)| -> f64 { (a - p).powi(2) })
             .sum::<f64>() / actual.len() as f64
     }
 
@@ -1911,14 +1923,14 @@ pub mod metrics {
         if valid_pairs.is_empty() { return f64::NAN; }
 
         valid_pairs.iter()
-            .map(|(a, p)| ((a - p) / a).abs())
+            .map(|(a, p)| -> f64 { ((a - p) / a).abs() })
             .sum::<f64>() / valid_pairs.len() as f64 * 100.0
     }
 
     /// Symmetric Mean Absolute Percentage Error
     pub fn smape(actual: &[f64], predicted: &[f64]) -> f64 {
         actual.iter().zip(predicted.iter())
-            .map(|(a, p)| 2.0 * (a - p).abs() / (a.abs() + p.abs() + 1e-10))
+            .map(|(a, p)| -> f64 { 2.0 * (a - p).abs() / (a.abs() + p.abs() + 1e-10) })
             .sum::<f64>() / actual.len() as f64 * 100.0
     }
 
@@ -1927,7 +1939,7 @@ pub mod metrics {
         let mean_actual: f64 = actual.iter().sum::<f64>() / actual.len() as f64;
 
         let ss_res: f64 = actual.iter().zip(predicted.iter())
-            .map(|(a, p)| (a - p).powi(2))
+            .map(|(a, p)| -> f64 { (a - p).powi(2) })
             .sum();
 
         let ss_tot: f64 = actual.iter()
@@ -2216,7 +2228,7 @@ pub mod prophet {
             let n = x.len() as f64;
             let sum_x: f64 = x.iter().sum();
             let sum_y: f64 = y.iter().sum();
-            let sum_xy: f64 = x.iter().zip(y).map(|(&xi, &yi)| xi * yi).sum();
+            let sum_xy: f64 = x.iter().zip(y).map(|(&xi, &yi)| -> f64 { xi * yi }).sum();
             let sum_xx: f64 = x.iter().map(|&xi| xi * xi).sum();
 
             let denom = n * sum_xx - sum_x * sum_x;
@@ -2544,7 +2556,7 @@ pub mod var {
 
             // Buffer recent values
             let mut recent: Vec<Vec<f64>> = series.iter()
-                .map(|s| s.values().to_vec())
+                .map(|s| s.values())
                 .collect();
 
             for h in 0..horizon {
@@ -3774,7 +3786,7 @@ pub mod deep_forecast {
                 .map(|i| {
                     let z: f64 = input.iter()
                         .zip(&self.weights[i])
-                        .map(|(&x, &w)| x * w)
+                        .map(|(&x, &w)| -> f64 { x * w })
                         .sum::<f64>() + self.biases[i];
                     self.activation.forward(z)
                 })
@@ -3787,7 +3799,7 @@ pub mod deep_forecast {
             for i in 0..self.output_size {
                 let z: f64 = self.last_input.iter()
                     .zip(&self.weights[i])
-                    .map(|(&x, &w)| x * w)
+                    .map(|(&x, &w)| -> f64 { x * w })
                     .sum::<f64>() + self.biases[i];
 
                 let grad = self.activation.backward(z, grad_output[i]);
@@ -3837,7 +3849,7 @@ pub mod deep_forecast {
                     .map(|_| {
                         (0..cols)
                             .map(|_| {
-                                *rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                                *rng = (*rng).wrapping_mul(6364136223846793005).wrapping_add(1);
                                 let u = (*rng >> 33) as f64 / (1u64 << 31) as f64 - 1.0;
                                 u * scale
                             })
@@ -3870,7 +3882,7 @@ pub mod deep_forecast {
 
         fn matmul_vec(mat: &[Vec<f64>], vec: &[f64]) -> Vec<f64> {
             mat.iter()
-                .map(|row| row.iter().zip(vec).map(|(&w, &x)| w * x).sum())
+                .map(|row| row.iter().zip(vec).map(|(&w, &x)| -> f64 { w * x }).sum())
                 .collect()
         }
 
@@ -4000,7 +4012,7 @@ pub mod deep_forecast {
                     .map(|_| {
                         (0..cols)
                             .map(|_| {
-                                *rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                                *rng = (*rng).wrapping_mul(6364136223846793005).wrapping_add(1);
                                 let u = (*rng >> 33) as f64 / (1u64 << 31) as f64 - 1.0;
                                 u * scale
                             })
@@ -4028,7 +4040,7 @@ pub mod deep_forecast {
 
         fn matmul_vec(mat: &[Vec<f64>], vec: &[f64]) -> Vec<f64> {
             mat.iter()
-                .map(|row| row.iter().zip(vec).map(|(&w, &x)| w * x).sum())
+                .map(|row| row.iter().zip(vec).map(|(&w, &x)| -> f64 { w * x }).sum())
                 .collect()
         }
 
@@ -4049,7 +4061,7 @@ pub mod deep_forecast {
 
                 let uh_rh: f64 = self.uh[i].iter()
                     .zip(&self.h)
-                    .map(|(&u, &h)| u * r * h)
+                    .map(|(&u, &h)| -> f64 { u * r * h })
                     .sum();
 
                 let h_tilde = (wh_x[i] + uh_rh + self.bh[i]).tanh();
@@ -4181,7 +4193,7 @@ pub mod deep_forecast {
                     .map(|_| {
                         (0..cols)
                             .map(|_| {
-                                *rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                                *rng = (*rng).wrapping_mul(6364136223846793005).wrapping_add(1);
                                 let u = (*rng >> 33) as f64 / (1u64 << 31) as f64 - 1.0;
                                 u * scale
                             })
@@ -4243,7 +4255,7 @@ pub mod deep_forecast {
                 .map(|i| {
                     (0..seq_len)
                         .map(|j| {
-                            q[i].iter().zip(&k[j]).map(|(&a, &b)| a * b).sum::<f64>() / scale
+                            q[i].iter().zip(&k[j]).map(|(&a, &b)| -> f64 { a * b }).sum::<f64>() / scale
                         })
                         .collect()
                 })
@@ -4397,7 +4409,7 @@ pub mod deep_forecast {
                         let back: Vec<f64> = t_b.iter()
                             .map(|&t| {
                                 theta_b.iter().enumerate()
-                                    .map(|(p, &th)| th * t.powi(p as i32))
+                                    .map(|(p, &th)| -> f64 { th * t.powi(p as i32) })
                                     .sum()
                             })
                             .collect();
@@ -4405,7 +4417,7 @@ pub mod deep_forecast {
                         let fore: Vec<f64> = t_f.iter()
                             .map(|&t| {
                                 theta_f.iter().enumerate()
-                                    .map(|(p, &th)| th * t.powi(p as i32))
+                                    .map(|(p, &th)| -> f64 { th * t.powi(p as i32) })
                                     .sum()
                             })
                             .collect();
@@ -4418,7 +4430,7 @@ pub mod deep_forecast {
                             .map(|i| {
                                 let t = i as f64 / self.backcast_length as f64;
                                 theta_b.iter().enumerate()
-                                    .map(|(k, &th)| {
+                                    .map(|(k, &th)| -> f64 {
                                         th * (2.0 * std::f64::consts::PI * k as f64 * t).cos()
                                     })
                                     .sum()
@@ -4429,7 +4441,7 @@ pub mod deep_forecast {
                             .map(|i| {
                                 let t = i as f64 / self.forecast_length as f64;
                                 theta_f.iter().enumerate()
-                                    .map(|(k, &th)| {
+                                    .map(|(k, &th)| -> f64 {
                                         th * (2.0 * std::f64::consts::PI * k as f64 * t).cos()
                                     })
                                     .sum()
@@ -4552,7 +4564,7 @@ pub mod state_space {
 
         fn mat_vec_mul(m: &[Vec<f64>], v: &[f64]) -> Vec<f64> {
             m.iter()
-                .map(|row| row.iter().zip(v).map(|(&a, &b)| a * b).sum())
+                .map(|row| row.iter().zip(v).map(|(&a, &b)| -> f64 { a * b }).sum())
                 .collect()
         }
 
@@ -5399,7 +5411,7 @@ pub mod survival {
                     // exp(beta'x)
                     let lp: f64 = self.coefficients.iter()
                         .zip(x)
-                        .map(|(&b, &xi)| b * xi)
+                        .map(|(&b, &xi)| -> f64 { b * xi })
                         .sum();
                     let exp_lp = lp.exp();
 
@@ -5471,7 +5483,7 @@ pub mod survival {
                     .map(|obs| {
                         let lp: f64 = self.coefficients.iter()
                             .zip(&obs.covariates)
-                            .map(|(&b, &x)| b * x)
+                            .map(|(&b, &x)| -> f64 { b * x })
                             .sum();
                         lp.exp()
                     })
@@ -5500,14 +5512,14 @@ pub mod survival {
                 if matches!(obs.status, EventStatus::Event) {
                     let lp: f64 = self.coefficients.iter()
                         .zip(&obs.covariates)
-                        .map(|(&b, &x)| b * x)
+                        .map(|(&b, &x)| -> f64 { b * x })
                         .sum();
 
                     let risk_sum: f64 = sorted[i..].iter()
                         .map(|o| {
                             let lp_j: f64 = self.coefficients.iter()
                                 .zip(&o.covariates)
-                                .map(|(&b, &x)| b * x)
+                                .map(|(&b, &x)| -> f64 { b * x })
                                 .sum();
                             lp_j.exp()
                         })
@@ -5523,7 +5535,7 @@ pub mod survival {
         pub fn predict_survival(&self, covariates: &[f64], times: &[f64]) -> Vec<f64> {
             let lp: f64 = self.coefficients.iter()
                 .zip(covariates)
-                .map(|(&b, &x)| b * x)
+                .map(|(&b, &x)| -> f64 { b * x })
                 .sum();
             let exp_lp = lp.exp();
 
@@ -5599,7 +5611,7 @@ pub mod survival {
                 for obs in data {
                     let lp: f64 = self.coefficients.iter()
                         .zip(&obs.covariates)
-                        .map(|(&b, &x)| b * x)
+                        .map(|(&b, &x)| -> f64 { b * x })
                         .sum();
                     let log_t = obs.time.ln();
                     let z = (log_t - lp) / self.scale;
@@ -5645,7 +5657,7 @@ pub mod survival {
         pub fn predict_median(&self, covariates: &[f64]) -> f64 {
             let lp: f64 = self.coefficients.iter()
                 .zip(covariates)
-                .map(|(&b, &x)| b * x)
+                .map(|(&b, &x)| -> f64 { b * x })
                 .sum();
 
             match self.distribution {
@@ -5801,7 +5813,7 @@ pub mod ensemble {
             match &self.strategy {
                 CombineStrategy::Mean => {
                     for h in 0..horizon {
-                        let sum: f64 = self.forecasts.iter().map(|f| f[h]).sum();
+                        let sum: f64 = self.forecasts.iter().map(|f| -> f64 { f[h] }).sum();
                         self.combined[h] = sum / n_models as f64;
                     }
                     self.weights = vec![1.0 / n_models as f64; n_models];
@@ -5826,7 +5838,7 @@ pub mod ensemble {
                     for h in 0..horizon {
                         self.combined[h] = self.forecasts.iter()
                             .zip(weights)
-                            .map(|(f, &w)| f[h] * w)
+                            .map(|(f, &w)| -> f64 { f[h] * w })
                             .sum::<f64>() / weight_sum;
                     }
                 },
@@ -5853,7 +5865,7 @@ pub mod ensemble {
                     for h in 0..horizon {
                         self.combined[h] = self.forecasts.iter()
                             .zip(&self.weights)
-                            .map(|(f, &w)| f[h] * w)
+                            .map(|(f, &w)| -> f64 { f[h] * w })
                             .sum();
                     }
                 },
@@ -5880,7 +5892,7 @@ pub mod ensemble {
                 for t in 0..n {
                     let pred: f64 = holdout_forecasts.iter()
                         .zip(&weights)
-                        .map(|(f, &w)| f[t] * w)
+                        .map(|(f, &w)| -> f64 { f[t] * w })
                         .sum();
                     let error = pred - actuals[t];
 
@@ -5952,7 +5964,7 @@ pub mod ensemble {
             let mut sample = Vec::with_capacity(n);
 
             for _ in 0..n_blocks {
-                *rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *rng_state = (*rng_state).wrapping_mul(6364136223846793005).wrapping_add(1);
                 let start = (*rng_state as usize) % (n - self.block_size + 1);
 
                 for i in 0..self.block_size {
@@ -5992,7 +6004,7 @@ pub mod ensemble {
             let horizon = self.forecasts[0].len();
             (0..horizon)
                 .map(|h| {
-                    self.forecasts.iter().map(|f| f[h]).sum::<f64>() / self.forecasts.len() as f64
+                    self.forecasts.iter().map(|f| -> f64 { f[h] }).sum::<f64>() / self.forecasts.len() as f64
                 })
                 .collect()
         }
@@ -6317,7 +6329,7 @@ pub mod quantile {
 
                 for i in 0..n {
                     let pred = self.intercept +
-                        self.coefficients.iter().zip(&x[i]).map(|(&b, &xi)| b * xi).sum::<f64>();
+                        self.coefficients.iter().zip(&x[i]).map(|(&b, &xi)| -> f64 { b * xi }).sum::<f64>();
                     let residual = y[i] - pred;
 
                     // Subgradient of check function
@@ -6344,7 +6356,7 @@ pub mod quantile {
         }
 
         pub fn predict(&self, x: &[f64]) -> f64 {
-            self.intercept + self.coefficients.iter().zip(x).map(|(&b, &xi)| b * xi).sum::<f64>()
+            self.intercept + self.coefficients.iter().zip(x).map(|(&b, &xi)| -> f64 { b * xi }).sum::<f64>()
         }
     }
 
@@ -6500,7 +6512,7 @@ pub mod quantile {
                     let mut predictions: Vec<f64> = (0..k)
                         .map(|q| {
                             self.intercepts[q] +
-                                self.coefficients[q].iter().zip(&x[i]).map(|(&b, &xi)| b * xi).sum::<f64>()
+                                self.coefficients[q].iter().zip(&x[i]).map(|(&b, &xi)| -> f64 { b * xi }).sum::<f64>()
                         })
                         .collect();
 
@@ -6543,7 +6555,7 @@ pub mod quantile {
                 .enumerate()
                 .map(|(q_idx, _)| {
                     self.intercepts[q_idx] +
-                        self.coefficients[q_idx].iter().zip(x).map(|(&b, &xi)| b * xi).sum::<f64>()
+                        self.coefficients[q_idx].iter().zip(x).map(|(&b, &xi)| -> f64 { b * xi }).sum::<f64>()
                 })
                 .collect()
         }
@@ -6576,14 +6588,14 @@ pub mod advanced_gaussian_process {
     impl MultivariateKernel for AdvancedRBFKernel {
         fn compute(&self, x1: &[f64], x2: &[f64]) -> f64 {
             let sq_dist: f64 = x1.iter().zip(x2.iter())
-                .map(|(a, b)| (a - b).powi(2))
+                .map(|(a, b)| -> f64 { (a - b).powi(2) })
                 .sum();
             self.variance * (-sq_dist / (2.0 * self.length_scale.powi(2))).exp()
         }
 
         fn gradient(&self, x1: &[f64], x2: &[f64]) -> Vec<f64> {
             let sq_dist: f64 = x1.iter().zip(x2.iter())
-                .map(|(a, b)| (a - b).powi(2))
+                .map(|(a, b)| -> f64 { (a - b).powi(2) })
                 .sum();
             let k = self.variance * (-sq_dist / (2.0 * self.length_scale.powi(2))).exp();
             vec![
@@ -6602,7 +6614,7 @@ pub mod advanced_gaussian_process {
     impl MultivariateKernel for AdvancedMaternKernel {
         fn compute(&self, x1: &[f64], x2: &[f64]) -> f64 {
             let dist: f64 = x1.iter().zip(x2.iter())
-                .map(|(a, b)| (a - b).powi(2))
+                .map(|(a, b)| -> f64 { (a - b).powi(2) })
                 .sum::<f64>()
                 .sqrt();
             let scaled = (2.0 * self.nu).sqrt() * dist / self.length_scale;
@@ -6631,7 +6643,7 @@ pub mod advanced_gaussian_process {
     impl MultivariateKernel for AdvancedPeriodicKernel {
         fn compute(&self, x1: &[f64], x2: &[f64]) -> f64 {
             let dist: f64 = x1.iter().zip(x2.iter())
-                .map(|(a, b)| (a - b).powi(2))
+                .map(|(a, b)| -> f64 { (a - b).powi(2) })
                 .sum::<f64>()
                 .sqrt();
             let sin_arg = std::f64::consts::PI * dist / self.period;
@@ -6714,10 +6726,10 @@ pub mod advanced_gaussian_process {
                 for j in 0..n {
                     k_star[j] = self.kernel.compute(&x_test[i], &self.x_train[j]);
                 }
-                means[i] = k_star.iter().zip(&self.alpha).map(|(k, a)| k * a).sum();
+                means[i] = k_star.iter().zip(&self.alpha).map(|(k, a)| -> f64 { k * a }).sum();
                 let k_star_star = self.kernel.compute(&x_test[i], &x_test[i]);
                 let v = Self::matrix_vec_mult(&self.k_inv, &k_star);
-                let var = k_star_star - k_star.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>();
+                let var = k_star_star - k_star.iter().zip(&v).map(|(a, b)| -> f64 { a * b }).sum::<f64>();
                 variances[i] = var.max(0.0);
             }
             (means, variances)
@@ -6726,7 +6738,7 @@ pub mod advanced_gaussian_process {
         pub fn log_marginal_likelihood(&self) -> f64 {
             let n = self.y_train.len() as f64;
             let data_fit: f64 = self.y_train.iter().zip(&self.alpha)
-                .map(|(y, a)| y * a)
+                .map(|(y, a)| -> f64 { y * a })
                 .sum();
             let log_det = Self::log_determinant(&self.k_inv);
             -0.5 * data_fit - 0.5 * log_det - n / 2.0 * (2.0 * std::f64::consts::PI).ln()
@@ -6772,7 +6784,7 @@ pub mod advanced_gaussian_process {
         }
 
         fn matrix_vec_mult(m: &[Vec<f64>], v: &[f64]) -> Vec<f64> {
-            m.iter().map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum()).collect()
+            m.iter().map(|row| row.iter().zip(v).map(|(a, b)| -> f64 { a * b }).sum()).collect()
         }
 
         fn log_determinant(_m: &[Vec<f64>]) -> f64 {
@@ -6817,7 +6829,7 @@ pub mod advanced_gaussian_process {
                 }
             }
             // Compute alpha = K_uu^{-1} K_uf y
-            let k_uf_y: Vec<f64> = (0..m).map(|i| k_uf[i].iter().zip(y).map(|(k, yi)| k * yi).sum()).collect();
+            let k_uf_y: Vec<f64> = (0..m).map(|i| k_uf[i].iter().zip(y).map(|(k, yi)| -> f64 { k * yi }).sum()).collect();
             self.alpha = AdvancedGaussianProcess::<K>::matrix_vec_mult(&self.k_uu_inv, &k_uf_y);
         }
 
@@ -6831,7 +6843,7 @@ pub mod advanced_gaussian_process {
                 let mut best_idx = 0;
                 for (i, xi) in x.iter().enumerate() {
                     let min_dist: f64 = inducing.iter()
-                        .map(|z| xi.iter().zip(z).map(|(a, b)| (a - b).powi(2)).sum::<f64>())
+                        .map(|z| xi.iter().zip(z).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum::<f64>())
                         .fold(f64::MAX, f64::min);
                     if min_dist > max_dist {
                         max_dist = min_dist;
@@ -6997,7 +7009,7 @@ pub mod hmm {
                 }
                 // Check convergence
                 let diff: f64 = self.transition.iter().zip(&new_transition)
-                    .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()))
+                    .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| -> f64 { (x - y).abs() }))
                     .sum();
                 self.initial = new_initial;
                 self.transition = new_transition;
@@ -7072,9 +7084,9 @@ pub mod hmm {
             }
             // Predict observation
             let mean: f64 = next_state_probs.iter().zip(&self.means)
-                .map(|(p, m)| p * m).sum();
+                .map(|(p, m)| -> f64 { p * m }).sum();
             let var: f64 = next_state_probs.iter().zip(&self.means).zip(&self.variances)
-                .map(|((p, m), v)| p * (v + (m - mean).powi(2))).sum();
+                .map(|((p, m), v)| -> f64 { p * (v + (m - mean).powi(2)) }).sum();
             (mean, var)
         }
     }
@@ -7268,7 +7280,7 @@ pub mod changepoint {
 struct CounterfactualScenario {
     name: string,
     interventions: HashMap<string, f64>,
-    conditions: [Condition]
+    conditions: Vec<Condition>
 }
 
 enum Condition { Equals(string, f64), GreaterThan(string, f64), LessThan(string, f64), InRange(string, f64, f64) }
@@ -7276,12 +7288,12 @@ enum Condition { Equals(string, f64), GreaterThan(string, f64), LessThan(string,
 struct CounterfactualPredictor {
     structural_model: StructuralCausalModel,
     observed_data: Tensor,
-    feature_names: [string]
+    feature_names: Vec<string>
 }
 
 struct StructuralCausalModel {
-    nodes: [CausalNode],
-    edges: [(usize, usize)],
+    nodes: Vec<CausalNode>,
+    edges: Vec<(usize, usize)>,
     equations: HashMap<string, StructuralEquation>
 }
 
@@ -7289,13 +7301,13 @@ struct CausalNode { name: string, is_treatment: bool, is_outcome: bool }
 
 struct StructuralEquation {
     target: string,
-    parents: [string],
-    coefficients: [f64],
+    parents: Vec<string>,
+    coefficients: Vec<f64>,
     noise_std: f64
 }
 
 impl CounterfactualPredictor {
-    fn new(model: StructuralCausalModel, data: Tensor, names: [string]) -> CounterfactualPredictor {
+    fn new(model: StructuralCausalModel, data: Tensor, names: Vec<string>) -> CounterfactualPredictor {
         CounterfactualPredictor { structural_model: model, observed_data: data, feature_names: names }
     }
 
@@ -7352,7 +7364,7 @@ impl CounterfactualPredictor {
         }
     }
 
-    fn topological_sort(self) -> [string] {
+    fn topological_sort(self) -> Vec<string> {
         let mut in_degree: HashMap<string, usize> = HashMap::new();
         for node in self.structural_model.nodes.iter() {
             in_degree.insert(node.name.clone(), 0);
@@ -7361,8 +7373,8 @@ impl CounterfactualPredictor {
             let name = self.structural_model.nodes[*to].name.clone();
             *in_degree.get_mut(&name).unwrap() += 1;
         }
-        let mut queue: Vec<_> = in_degree.iter().filter(|(_, d)| **d == 0).map(|(n, _)| n.clone()).collect();
-        let mut result = vec![];
+        let mut queue: Vec<string> = in_degree.iter().filter(|(_, d)| **d == 0).map(|(n, _)| n.clone()).collect();
+        let mut result: Vec<string> = vec![];
         while let Some(node) = queue.pop() {
             result.push(node.clone());
             for (from, to) in self.structural_model.edges.iter() {
@@ -7399,15 +7411,15 @@ impl CounterfactualPredictor {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct MultiHorizonForecaster {
-    horizons: [usize],
+    horizons: Vec<usize>,
     models: HashMap<usize, Box<dyn Forecaster>>,
     combination_method: CombinationMethod,
-    history: [f64]
+    history: Vec<f64>
 }
 
-trait Forecaster { fn forecast(self, history: [f64], horizon: usize) -> ChangepointForecastResult; fn update(mut self, value: f64); }
+trait Forecaster { fn forecast(self, history: Vec<f64>, horizon: usize) -> ChangepointForecastResult; fn update(mut self, value: f64); }
 
-enum CombinationMethod { Average, WeightedByHorizon, OptimalWeights([f64]) }
+enum CombinationMethod { Average, WeightedByHorizon, OptimalWeights(Vec<f64>) }
 
 struct ChangepointForecastResult {
     point: f64,
@@ -7417,7 +7429,7 @@ struct ChangepointForecastResult {
 }
 
 impl MultiHorizonForecaster {
-    fn new(horizons: [usize]) -> MultiHorizonForecaster {
+    fn new(horizons: Vec<usize>) -> MultiHorizonForecaster {
         MultiHorizonForecaster {
             horizons: horizons, models: HashMap::new(),
             combination_method: CombinationMethod::Average, history: vec![]
@@ -7454,20 +7466,20 @@ impl MultiHorizonForecaster {
             Average => {
                 let n = forecasts.len() as f64;
                 ChangepointForecastResult {
-                    point: forecasts.iter().map(|f| f.point).sum::<f64>() / n,
-                    lower_bound: forecasts.iter().map(|f| f.lower_bound).sum::<f64>() / n,
-                    upper_bound: forecasts.iter().map(|f| f.upper_bound).sum::<f64>() / n,
-                    confidence: forecasts.iter().map(|f| f.confidence).sum::<f64>() / n
+                    point: forecasts.iter().map(|f| -> f64 { f.point }).sum::<f64>() / n,
+                    lower_bound: forecasts.iter().map(|f| -> f64 { f.lower_bound }).sum::<f64>() / n,
+                    upper_bound: forecasts.iter().map(|f| -> f64 { f.upper_bound }).sum::<f64>() / n,
+                    confidence: forecasts.iter().map(|f| -> f64 { f.confidence }).sum::<f64>() / n
                 }
             },
             WeightedByHorizon => {
                 let weights: Vec<_> = relevant.iter().map(|h| 1.0 / (**h as f64)).collect();
                 let total_w: f64 = weights.iter().sum();
-                let weighted_point = forecasts.iter().zip(weights.iter()).map(|(f, w)| f.point * w).sum::<f64>() / total_w;
+                let weighted_point = forecasts.iter().zip(weights.iter()).map(|(f, w)| -> f64 { f.point * w }).sum::<f64>() / total_w;
                 ChangepointForecastResult { point: weighted_point, lower_bound: weighted_point * 0.9, upper_bound: weighted_point * 1.1, confidence: 0.8 }
             },
             OptimalWeights(ref w) => {
-                let weighted = forecasts.iter().zip(w.iter()).map(|(f, weight)| f.point * weight).sum();
+                let weighted: f64 = forecasts.iter().zip(w.iter()).map(|(f, weight)| -> f64 { f.point * weight }).sum();
                 ChangepointForecastResult { point: weighted, lower_bound: weighted * 0.9, upper_bound: weighted * 1.1, confidence: 0.85 }
             }
         }
@@ -7477,19 +7489,19 @@ impl MultiHorizonForecaster {
 struct DirectForecaster { horizon: usize, model: LinearRegression, lookback: usize }
 
 impl Forecaster for DirectForecaster {
-    fn forecast(self, history: [f64], horizon: usize) -> ChangepointForecastResult {
+    fn forecast(self, history: Vec<f64>, horizon: usize) -> ChangepointForecastResult {
         if history.len() < self.lookback { return ChangepointForecastResult { point: 0.0, lower_bound: 0.0, upper_bound: 0.0, confidence: 0.0 }; }
-        let x: Vec<_> = history[history.len()-self.lookback..].to_vec();
-        let pred = self.model.predict(&x);
+        let x: Vec<f64> = history[history.len()-self.lookback..].to_vec();
+        let pred = self.model.predict(x);
         ChangepointForecastResult { point: pred, lower_bound: pred * 0.9, upper_bound: pred * 1.1, confidence: 0.8 }
     }
     fn update(mut self, value: f64) { /* Update model */ }
 }
 
-struct LinearRegression { weights: [f64], bias: f64 }
+struct LinearRegression { weights: Vec<f64>, bias: f64 }
 impl LinearRegression {
-    fn predict(self, x: [f64]) -> f64 {
-        x.iter().zip(self.weights.iter()).map(|(xi, wi)| xi * wi).sum::<f64>() + self.bias
+    fn predict(self, x: Vec<f64>) -> f64 {
+        x.iter().zip(self.weights.iter()).map(|(xi, wi)| -> f64 { xi * wi }).sum::<f64>() + self.bias
     }
 }
 
@@ -7499,11 +7511,11 @@ impl LinearRegression {
 
 struct ConformalPredictor {
     base_model: Box<dyn RegressionModel>,
-    calibration_scores: [f64],
+    calibration_scores: Vec<f64>,
     coverage: f64
 }
 
-trait RegressionModel { fn predict(self, x: [f64]) -> f64; fn train(mut self, x: [[f64]], y: [f64]); }
+trait RegressionModel { fn predict(self, x: Vec<f64>) -> f64; fn train(mut self, x: Vec<Vec<f64>>, y: Vec<f64>); }
 
 struct ConformalPredictionInterval { point: f64, lower: f64, upper: f64, coverage: f64 }
 
@@ -7512,7 +7524,7 @@ impl ConformalPredictor {
         ConformalPredictor { base_model: model, calibration_scores: vec![], coverage: coverage }
     }
 
-    fn calibrate(mut self, x_cal: [[f64]], y_cal: [f64]) {
+    fn calibrate(mut self, x_cal: Vec<Vec<f64>>, y_cal: Vec<f64>) {
         self.calibration_scores.clear();
         for (xi, yi) in x_cal.iter().zip(y_cal.iter()) {
             let pred = self.base_model.predict(xi.clone());
@@ -7521,7 +7533,7 @@ impl ConformalPredictor {
         self.calibration_scores.sort_by(|a, b| a.partial_cmp(b).unwrap());
     }
 
-    fn predict_interval(self, x: [f64]) -> ConformalPredictionInterval {
+    fn predict_interval(self, x: Vec<f64>) -> ConformalPredictionInterval {
         let point = self.base_model.predict(x);
         let n = self.calibration_scores.len();
         let q_idx = ((n as f64 + 1.0) * self.coverage).ceil() as usize - 1;
@@ -7530,9 +7542,9 @@ impl ConformalPredictor {
         ConformalPredictionInterval { point: point, lower: point - q, upper: point + q, coverage: self.coverage }
     }
 
-    fn adaptive_conformal_predict(self, x: [f64], local_scores: [f64]) -> ConformalPredictionInterval {
+    fn adaptive_conformal_predict(self, x: Vec<f64>, local_scores: Vec<f64>) -> ConformalPredictionInterval {
         let point = self.base_model.predict(x);
-        let mut sorted_local = local_scores.to_vec();
+        let mut sorted_local: Vec<f64> = local_scores.clone();
         sorted_local.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let n = sorted_local.len();
         let q_idx = ((n as f64 + 1.0) * self.coverage).ceil() as usize - 1;
@@ -7566,25 +7578,25 @@ struct OnlinePredictor {
     model: OnlineModel,
     learning_rate: f64,
     regularization: f64,
-    buffer: RingBuffer<(Vec<f64>, f64)>,
+    buffer: RingBuffer,
     batch_size: usize
 }
 
 enum OnlineModel {
-    SGDRegressor { weights: [f64], bias: f64 },
-    PassiveAggressive { weights: [f64], C: f64 },
-    AdaGrad { weights: [f64], bias: f64, grad_sq: [f64] },
-    Adam { weights: [f64], bias: f64, m: [f64], v: [f64], t: usize }
+    SGDRegressor { weights: Vec<f64>, bias: f64 },
+    PassiveAggressive { weights: Vec<f64>, C: f64 },
+    AdaGrad { weights: Vec<f64>, bias: f64, grad_sq: Vec<f64> },
+    Adam { weights: Vec<f64>, bias: f64, m: Vec<f64>, v: Vec<f64>, t: usize }
 }
 
-struct RingBuffer<T> { data: [T], head: usize, size: usize, capacity: usize }
+struct RingBuffer { data: Vec<(Vec<f64>, f64)>, head: usize, size: usize, capacity: usize }
 
-impl<T: Clone> RingBuffer<T> {
-    fn new(capacity: usize) -> RingBuffer<T> {
-        RingBuffer { data: vec![], head: 0, size: 0, capacity: capacity }
+impl RingBuffer {
+    fn new(capacity: usize) -> RingBuffer {
+        RingBuffer { data: Vec::new(), head: 0, size: 0, capacity: capacity }
     }
 
-    fn push(mut self, item: T) {
+    fn push(&mut self, item: (Vec<f64>, f64)) {
         if self.data.len() < self.capacity {
             self.data.push(item);
             self.size += 1;
@@ -7594,7 +7606,7 @@ impl<T: Clone> RingBuffer<T> {
         self.head = (self.head + 1) % self.capacity;
     }
 
-    fn iter(self) -> impl Iterator<Item = T> { self.data.clone().into_iter() }
+    fn iter(&self) -> impl Iterator<Item = (Vec<f64>, f64)> { self.data.clone().into_iter() }
 }
 
 impl OnlinePredictor {
@@ -7616,19 +7628,19 @@ impl OnlinePredictor {
         }
     }
 
-    fn predict(self, x: [f64]) -> f64 {
+    fn predict(self, x: Vec<f64>) -> f64 {
         match self.model {
             SGDRegressor { ref weights, bias } | AdaGrad { ref weights, bias, .. } | Adam { ref weights, bias, .. } => {
-                x.iter().zip(weights.iter()).map(|(xi, wi)| xi * wi).sum::<f64>() + bias
+                x.iter().zip(weights.iter()).map(|(xi, wi)| -> f64 { xi * wi }).sum::<f64>() + bias
             },
             PassiveAggressive { ref weights, .. } => {
-                x.iter().zip(weights.iter()).map(|(xi, wi)| xi * wi).sum()
+                x.iter().zip(weights.iter()).map(|(xi, wi)| -> f64 { xi * wi }).sum()
             }
         }
     }
 
-    fn update(mut self, x: [f64], y: f64) {
-        self.buffer.push((x.to_vec(), y));
+    fn update(mut self, x: Vec<f64>, y: f64) {
+        self.buffer.push((x.clone(), y));
         let pred = self.predict(x.clone());
         let error = y - pred;
 
@@ -7687,12 +7699,12 @@ struct ProbabilisticForecast {
     quantiles: HashMap<f64, f64>,
     mean: f64,
     std: f64,
-    samples: Option<[f64]>
+    samples: Option<Vec<f64>>
 }
 
 struct QuantileRegressor {
     quantile: f64,
-    weights: [f64],
+    weights: Vec<f64>,
     learning_rate: f64
 }
 
@@ -7701,8 +7713,8 @@ impl QuantileRegressor {
         QuantileRegressor { quantile: quantile, weights: vec![0.0; dim], learning_rate: lr }
     }
 
-    fn predict(self, x: [f64]) -> f64 {
-        x.iter().zip(self.weights.iter()).map(|(xi, wi)| xi * wi).sum()
+    fn predict(self, x: Vec<f64>) -> f64 {
+        x.iter().zip(self.weights.iter()).map(|(xi, wi)| -> f64 { xi * wi }).sum()
     }
 
     fn pinball_loss(self, y: f64, pred: f64) -> f64 {
@@ -7710,7 +7722,7 @@ impl QuantileRegressor {
         if e >= 0.0 { self.quantile * e } else { (self.quantile - 1.0) * e }
     }
 
-    fn update(mut self, x: [f64], y: f64) {
+    fn update(mut self, x: Vec<f64>, y: f64) {
         let pred = self.predict(x.clone());
         let grad_sign = if y >= pred { self.quantile } else { self.quantile - 1.0 };
         for (w, xi) in self.weights.iter_mut().zip(x.iter()) {
@@ -7721,20 +7733,20 @@ impl QuantileRegressor {
 
 struct EnsembleQuantileForecaster {
     regressors: HashMap<f64, QuantileRegressor>,
-    standard_quantiles: [f64]
+    standard_quantiles: Vec<f64>
 }
 
 impl EnsembleQuantileForecaster {
     fn new(dim: usize, lr: f64) -> EnsembleQuantileForecaster {
-        let quantiles = [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95];
+        let quantiles = vec![0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95];
         let mut regressors = HashMap::new();
         for q in quantiles.iter() {
             regressors.insert(*q, QuantileRegressor::new(dim, *q, lr));
         }
-        EnsembleQuantileForecaster { regressors: regressors, standard_quantiles: quantiles.to_vec() }
+        EnsembleQuantileForecaster { regressors: regressors, standard_quantiles: quantiles }
     }
 
-    fn predict(self, x: [f64]) -> ProbabilisticForecast {
+    fn predict(self, x: Vec<f64>) -> ProbabilisticForecast {
         let mut quantile_preds = HashMap::new();
         for (q, reg) in self.regressors.iter() {
             quantile_preds.insert(*q, reg.predict(x.clone()));
@@ -7744,7 +7756,7 @@ impl EnsembleQuantileForecaster {
         ProbabilisticForecast { quantiles: quantile_preds, mean: median, std: iqr / 1.35, samples: None }
     }
 
-    fn update(mut self, x: [f64], y: f64) {
+    fn update(mut self, x: Vec<f64>, y: f64) {
         for (_, reg) in self.regressors.iter_mut() {
             reg.update(x.clone(), y);
         }
@@ -7756,8 +7768,8 @@ impl EnsembleQuantileForecaster {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct DilatedCausalConv {
-    kernel: [[f64]],
-    bias: [f64],
+    kernel: Vec<Vec<f64>>,
+    bias: Vec<f64>,
     dilation: usize,
     kernel_size: usize,
     in_channels: usize,
@@ -7775,7 +7787,7 @@ impl DilatedCausalConv {
         }
     }
 
-    fn forward(self, x: [[f64]]) -> [[f64]] {
+    fn forward(self, x: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         let seq_len = x.len();
         let receptive = (self.kernel_size - 1) * self.dilation + 1;
         let mut output = vec![vec![0.0; self.out_channels]; seq_len];
@@ -7800,8 +7812,12 @@ impl DilatedCausalConv {
 struct TCNResidualBlock {
     conv1: DilatedCausalConv,
     conv2: DilatedCausalConv,
-    downsample: Option<[[f64]]>,
+    downsample: Option<Vec<Vec<f64>>>,
     dropout_rate: f64
+}
+
+fn relu(x: f64) -> f64 {
+    if x > 0.0 { x } else { 0.0 }
 }
 
 impl TCNResidualBlock {
@@ -7816,14 +7832,14 @@ impl TCNResidualBlock {
         }
     }
 
-    fn forward(self, x: [[f64]]) -> [[f64]] {
+    fn forward(self, x: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         let out = self.conv1.forward(x.clone());
         let out = out.iter().map(|row| row.iter().map(|v| relu(*v)).collect()).collect();
         let out = self.conv2.forward(out);
         let out: Vec<Vec<f64>> = out.iter().map(|row| row.iter().map(|v| relu(*v)).collect()).collect();
         let residual = match &self.downsample {
             Some(w) => x.iter().map(|row| {
-                (0..w.len()).map(|i| row.iter().zip(w[i].iter()).map(|(a,b)| a*b).sum()).collect()
+                (0..w.len()).map(|i| row.iter().zip(w[i].iter()).map(|(a,b)| -> f64 { a*b }).sum()).collect()
             }).collect(),
             None => x
         };
@@ -7834,14 +7850,14 @@ impl TCNResidualBlock {
 }
 
 struct TemporalConvNet {
-    layers: [TCNResidualBlock],
-    output_layer: [[f64]],
-    output_bias: [f64]
+    layers: Vec<TCNResidualBlock>,
+    output_layer: Vec<Vec<f64>>,
+    output_bias: Vec<f64>
 }
 
 impl TemporalConvNet {
-    fn new(input_size: usize, output_size: usize, num_channels: [usize], kernel_size: usize) -> TemporalConvNet {
-        let mut layers = vec![];
+    fn new(input_size: usize, output_size: usize, num_channels: Vec<usize>, kernel_size: usize) -> TemporalConvNet {
+        let mut layers: Vec<TCNResidualBlock> = vec![];
         let mut in_ch = input_size;
         for (i, out_ch) in num_channels.iter().enumerate() {
             let dilation = 2_usize.pow(i as u32);
@@ -7853,12 +7869,12 @@ impl TemporalConvNet {
         TemporalConvNet { layers: layers, output_layer: out_layer, output_bias: vec![0.0; output_size] }
     }
 
-    fn forward(self, x: [[f64]]) -> [f64] {
+    fn forward(self, x: Vec<Vec<f64>>) -> Vec<f64> {
         let mut out = x;
         for layer in self.layers.iter() { out = layer.forward(out); }
         let last = out.last().unwrap_or(&vec![]);
         (0..self.output_layer.len()).map(|i| {
-            self.output_bias[i] + last.iter().zip(self.output_layer[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+            self.output_bias[i] + last.iter().zip(self.output_layer[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
         }).collect()
     }
 
@@ -7873,15 +7889,15 @@ impl TemporalConvNet {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct ODEFunc {
-    layers: [[[f64]]],
-    biases: [[f64]],
-    hidden_dims: [usize]
+    layers: Vec<Vec<Vec<f64>>>,
+    biases: Vec<Vec<f64>>,
+    hidden_dims: Vec<usize>
 }
 
 impl ODEFunc {
-    fn new(dim: usize, hidden_dims: [usize]) -> ODEFunc {
-        let mut layers = vec![];
-        let mut biases = vec![];
+    fn new(dim: usize, hidden_dims: Vec<usize>) -> ODEFunc {
+        let mut layers: Vec<Vec<Vec<f64>>> = vec![];
+        let mut biases: Vec<Vec<f64>> = vec![];
         let mut in_dim = dim + 1; // +1 for time
         for h in hidden_dims.iter() {
             layers.push((0..*h).map(|_| (0..in_dim).map(|_| random_normal(0.0, 0.1)).collect()).collect());
@@ -7893,11 +7909,12 @@ impl ODEFunc {
         ODEFunc { layers: layers, biases: biases, hidden_dims: hidden_dims }
     }
 
-    fn forward(self, t: f64, y: [f64]) -> [f64] {
-        let mut x: Vec<f64> = y.iter().cloned().chain(std::iter::once(t)).collect();
+    fn forward(self, t: f64, y: Vec<f64>) -> Vec<f64> {
+        let mut x: Vec<f64> = y.clone();
+        x.push(t);
         for (i, (layer, bias)) in self.layers.iter().zip(self.biases.iter()).enumerate() {
             let out: Vec<f64> = (0..layer.len()).map(|j| {
-                let sum: f64 = x.iter().zip(layer[j].iter()).map(|(a,b)| a*b).sum::<f64>() + bias[j];
+                let sum: f64 = x.iter().zip(layer[j].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>() + bias[j];
                 if i < self.layers.len() - 1 { sum.tanh() } else { sum }
             }).collect();
             x = out;
@@ -7916,11 +7933,11 @@ struct NeuralODE {
 enum ODESolver { Euler, RK4, Dopri5 }
 
 impl NeuralODE {
-    fn new(dim: usize, hidden_dims: [usize]) -> NeuralODE {
+    fn new(dim: usize, hidden_dims: Vec<usize>) -> NeuralODE {
         NeuralODE { func: ODEFunc::new(dim, hidden_dims), solver: ODESolver::Dopri5, rtol: 1e-5, atol: 1e-6 }
     }
 
-    fn integrate(self, y0: [f64], t_span: [f64]) -> [[f64]] {
+    fn integrate(self, y0: Vec<f64>, t_span: Vec<f64>) -> Vec<Vec<f64>> {
         let mut trajectory = vec![y0.clone()];
         let mut y = y0;
         let n_steps = (t_span.len() - 1).max(1);
@@ -7937,12 +7954,12 @@ impl NeuralODE {
         trajectory
     }
 
-    fn euler_step(self, y: [f64], t: f64, dt: f64) -> [f64] {
+    fn euler_step(self, y: Vec<f64>, t: f64, dt: f64) -> Vec<f64> {
         let dy = self.func.forward(t, y.clone());
         y.iter().zip(dy.iter()).map(|(yi, dyi)| yi + dt * dyi).collect()
     }
 
-    fn rk4_step(self, y: [f64], t: f64, dt: f64) -> [f64] {
+    fn rk4_step(self, y: Vec<f64>, t: f64, dt: f64) -> Vec<f64> {
         let k1 = self.func.forward(t, y.clone());
         let y2: Vec<f64> = y.iter().zip(k1.iter()).map(|(yi, ki)| yi + 0.5*dt*ki).collect();
         let k2 = self.func.forward(t + 0.5*dt, y2);
@@ -7953,7 +7970,7 @@ impl NeuralODE {
         (0..y.len()).map(|i| y[i] + dt/6.0*(k1[i] + 2.0*k2[i] + 2.0*k3[i] + k4[i])).collect()
     }
 
-    fn dopri5_step(self, y: [f64], t: f64, dt: f64) -> [f64] {
+    fn dopri5_step(self, y: Vec<f64>, t: f64, dt: f64) -> Vec<f64> {
         let k1 = self.func.forward(t, y.clone());
         let y2: Vec<f64> = (0..y.len()).map(|i| y[i] + dt*0.2*k1[i]).collect();
         let k2 = self.func.forward(t + 0.2*dt, y2);
@@ -7981,10 +7998,10 @@ impl NeuralODE {
 
 struct VAEEncoder {
     lstm: LSTMCell,
-    fc_mu: [[f64]],
-    fc_logvar: [[f64]],
-    mu_bias: [f64],
-    logvar_bias: [f64],
+    fc_mu: Vec<Vec<f64>>,
+    fc_logvar: Vec<Vec<f64>>,
+    mu_bias: Vec<f64>,
+    logvar_bias: Vec<f64>,
     hidden_dim: usize,
     latent_dim: usize
 }
@@ -8000,7 +8017,7 @@ impl VAEEncoder {
         }
     }
 
-    fn forward(self, x: [[f64]]) -> ([f64], [f64]) {
+    fn forward(self, x: Vec<Vec<f64>>) -> (Vec<f64>, Vec<f64>) {
         let mut h = vec![0.0; self.hidden_dim];
         let mut c = vec![0.0; self.hidden_dim];
         for t in 0..x.len() {
@@ -8011,27 +8028,27 @@ impl VAEEncoder {
             h = new_h.data; c = new_c.data;
         }
         let mu: Vec<f64> = (0..self.latent_dim).map(|i| {
-            self.mu_bias[i] + h.iter().zip(self.fc_mu[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+            self.mu_bias[i] + h.iter().zip(self.fc_mu[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
         }).collect();
         let logvar: Vec<f64> = (0..self.latent_dim).map(|i| {
-            self.logvar_bias[i] + h.iter().zip(self.fc_logvar[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+            self.logvar_bias[i] + h.iter().zip(self.fc_logvar[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
         }).collect();
         (mu, logvar)
     }
 
-    fn reparameterize(self, mu: [f64], logvar: [f64]) -> [f64] {
+    fn reparameterize(self, mu: Vec<f64>, logvar: Vec<f64>) -> Vec<f64> {
         let std: Vec<f64> = logvar.iter().map(|lv| (0.5 * lv).exp()).collect();
         let eps: Vec<f64> = (0..mu.len()).map(|_| random_normal(0.0, 1.0)).collect();
-        mu.iter().zip(std.iter()).zip(eps.iter()).map(|((m, s), e)| m + s * e).collect()
+        (0..mu.len()).map(|i| mu[i] + std[i] * eps[i]).collect()
     }
 }
 
 struct VAEDecoder {
-    fc_init: [[f64]],
-    init_bias: [f64],
+    fc_init: Vec<Vec<f64>>,
+    init_bias: Vec<f64>,
     lstm: LSTMCell,
-    fc_out: [[f64]],
-    out_bias: [f64],
+    fc_out: Vec<Vec<f64>>,
+    out_bias: Vec<f64>,
     hidden_dim: usize,
     output_dim: usize
 }
@@ -8047,12 +8064,12 @@ impl VAEDecoder {
         }
     }
 
-    fn forward(self, z: [f64], seq_len: usize) -> [[f64]] {
+    fn forward(self, z: Vec<f64>, seq_len: usize) -> Vec<Vec<f64>> {
         let h: Vec<f64> = (0..self.hidden_dim).map(|i| {
-            tanh(self.init_bias[i] + z.iter().zip(self.fc_init[i].iter()).map(|(a,b)| a*b).sum::<f64>())
+            tanh(self.init_bias[i] + z.iter().zip(self.fc_init[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>())
         }).collect();
         let c = vec![0.0; self.hidden_dim];
-        let mut outputs = vec![];
+        let mut outputs: Vec<Vec<f64>> = vec![];
         let mut curr_h = h;
         let mut curr_c = c;
         let mut prev_out = vec![0.0; self.output_dim];
@@ -8063,7 +8080,7 @@ impl VAEDecoder {
             let (new_h, new_c) = self.lstm.forward(&x_t, &h_t, &c_t);
             curr_h = new_h.data; curr_c = new_c.data;
             let out: Vec<f64> = (0..self.output_dim).map(|i| {
-                self.out_bias[i] + curr_h.iter().zip(self.fc_out[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+                self.out_bias[i] + curr_h.iter().zip(self.fc_out[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
             }).collect();
             prev_out = out.clone();
             outputs.push(out);
@@ -8088,25 +8105,25 @@ impl TimeSeriesVAE {
         }
     }
 
-    fn forward(self, x: [[f64]]) -> ([[f64]], [f64], [f64]) {
+    fn forward(self, x: Vec<Vec<f64>>) -> (Vec<Vec<f64>>, Vec<f64>, Vec<f64>) {
         let (mu, logvar) = self.encoder.forward(x.clone());
         let z = self.encoder.reparameterize(mu.clone(), logvar.clone());
         let recon = self.decoder.forward(z, x.len());
         (recon, mu, logvar)
     }
 
-    fn loss(self, x: [[f64]], recon: [[f64]], mu: [f64], logvar: [f64]) -> (f64, f64, f64) {
-        let recon_loss: f64 = x.iter().zip(recon.iter()).map(|(xi, ri)| {
-            xi.iter().zip(ri.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>()
+    fn loss(self, x: Vec<Vec<f64>>, recon: Vec<Vec<f64>>, mu: Vec<f64>, logvar: Vec<f64>) -> (f64, f64, f64) {
+        let recon_loss: f64 = x.iter().zip(recon.iter()).map(|(xi, ri)| -> f64 {
+            xi.iter().zip(ri.iter()).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum::<f64>()
         }).sum::<f64>() / x.len() as f64;
-        let kl_loss: f64 = -0.5 * mu.iter().zip(logvar.iter()).map(|(m, lv)| {
+        let kl_loss: f64 = -0.5 * mu.iter().zip(logvar.iter()).map(|(m, lv)| -> f64 {
             1.0 + lv - m.powi(2) - lv.exp()
         }).sum::<f64>() / mu.len() as f64;
         let total = recon_loss + self.beta * kl_loss;
         (total, recon_loss, kl_loss)
     }
 
-    fn generate(self, n_samples: usize, seq_len: usize) -> [[f64]] {
+    fn generate(self, n_samples: usize, seq_len: usize) -> Vec<Vec<f64>> {
         let z: Vec<f64> = (0..self.latent_dim).map(|_| random_normal(0.0, 1.0)).collect();
         self.decoder.forward(z, seq_len)
     }
@@ -8117,13 +8134,13 @@ impl TimeSeriesVAE {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 trait Flow {
-    fn forward(self, x: [f64]) -> ([f64], f64);
-    fn inverse(self, y: [f64]) -> [f64];
+    fn forward(self, x: Vec<f64>) -> (Vec<f64>, f64);
+    fn inverse(self, y: Vec<f64>) -> Vec<f64>;
 }
 
 struct PlanarFlow {
-    w: [f64],
-    u: [f64],
+    w: Vec<f64>,
+    u: Vec<f64>,
     b: f64,
     dim: usize
 }
@@ -8142,20 +8159,20 @@ impl PlanarFlow {
 }
 
 impl Flow for PlanarFlow {
-    fn forward(self, x: [f64]) -> ([f64], f64) {
-        let wx: f64 = x.iter().zip(self.w.iter()).map(|(a,b)| a*b).sum();
+    fn forward(self, x: Vec<f64>) -> (Vec<f64>, f64) {
+        let wx: f64 = x.iter().zip(self.w.iter()).map(|(a,b)| -> f64 { a*b }).sum();
         let h_val = self.h(wx + self.b);
         let y: Vec<f64> = x.iter().zip(self.u.iter()).map(|(xi, ui)| xi + ui * h_val).collect();
         let psi: Vec<f64> = self.w.iter().map(|wi| self.h_prime(wx + self.b) * wi).collect();
-        let det = 1.0 + self.u.iter().zip(psi.iter()).map(|(a,b)| a*b).sum::<f64>();
+        let det = 1.0 + self.u.iter().zip(psi.iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>();
         let log_det = det.abs().ln();
         (y, log_det)
     }
 
-    fn inverse(self, y: [f64]) -> [f64] {
+    fn inverse(self, y: Vec<f64>) -> Vec<f64> {
         let mut x = y.clone();
         for _ in 0..100 {
-            let wx: f64 = x.iter().zip(self.w.iter()).map(|(a,b)| a*b).sum();
+            let wx: f64 = x.iter().zip(self.w.iter()).map(|(a,b)| -> f64 { a*b }).sum();
             let h_val = self.h(wx + self.b);
             x = y.iter().zip(self.u.iter()).map(|(yi, ui)| yi - ui * h_val).collect();
         }
@@ -8164,11 +8181,11 @@ impl Flow for PlanarFlow {
 }
 
 struct RealNVP {
-    scale_net: [[f64]],
-    shift_net: [[f64]],
-    scale_bias: [f64],
-    shift_bias: [f64],
-    mask: [bool]
+    scale_net: Vec<Vec<f64>>,
+    shift_net: Vec<Vec<f64>>,
+    scale_bias: Vec<f64>,
+    shift_bias: Vec<f64>,
+    mask: Vec<bool>
 }
 
 impl RealNVP {
@@ -8184,16 +8201,19 @@ impl RealNVP {
 }
 
 impl Flow for RealNVP {
-    fn forward(self, x: [f64]) -> ([f64], f64) {
-        let x1: Vec<f64> = x.iter().zip(self.mask.iter()).filter(|(_, m)| **m).map(|(v, _)| *v).collect();
-        let x2: Vec<f64> = x.iter().zip(self.mask.iter()).filter(|(_, m)| !**m).map(|(v, _)| *v).collect();
+    fn forward(self, x: Vec<f64>) -> (Vec<f64>, f64) {
+        let mut x1: Vec<f64> = Vec::new();
+        let mut x2: Vec<f64> = Vec::new();
+        for i in 0..x.len() {
+            if self.mask[i] { x1.push(x[i]); } else { x2.push(x[i]); }
+        }
         let s: Vec<f64> = (0..x2.len()).map(|i| {
-            tanh(self.scale_bias[i] + x1.iter().zip(self.scale_net[i].iter()).map(|(a,b)| a*b).sum::<f64>())
+            tanh(self.scale_bias[i] + x1.iter().zip(self.scale_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>())
         }).collect();
         let t: Vec<f64> = (0..x2.len()).map(|i| {
-            self.shift_bias[i] + x1.iter().zip(self.shift_net[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+            self.shift_bias[i] + x1.iter().zip(self.shift_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
         }).collect();
-        let y2: Vec<f64> = x2.iter().zip(s.iter()).zip(t.iter()).map(|((xi, si), ti)| xi * si.exp() + ti).collect();
+        let y2: Vec<f64> = (0..x2.len()).map(|i| x2[i] * s[i].exp() + t[i]).collect();
         let mut y = vec![0.0; x.len()];
         let mut j1 = 0; let mut j2 = 0;
         for (i, m) in self.mask.iter().enumerate() {
@@ -8204,16 +8224,19 @@ impl Flow for RealNVP {
         (y, log_det)
     }
 
-    fn inverse(self, y: [f64]) -> [f64] {
-        let y1: Vec<f64> = y.iter().zip(self.mask.iter()).filter(|(_, m)| **m).map(|(v, _)| *v).collect();
-        let y2: Vec<f64> = y.iter().zip(self.mask.iter()).filter(|(_, m)| !**m).map(|(v, _)| *v).collect();
+    fn inverse(self, y: Vec<f64>) -> Vec<f64> {
+        let mut y1: Vec<f64> = Vec::new();
+        let mut y2: Vec<f64> = Vec::new();
+        for i in 0..y.len() {
+            if self.mask[i] { y1.push(y[i]); } else { y2.push(y[i]); }
+        }
         let s: Vec<f64> = (0..y2.len()).map(|i| {
-            tanh(self.scale_bias[i] + y1.iter().zip(self.scale_net[i].iter()).map(|(a,b)| a*b).sum::<f64>())
+            tanh(self.scale_bias[i] + y1.iter().zip(self.scale_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>())
         }).collect();
         let t: Vec<f64> = (0..y2.len()).map(|i| {
-            self.shift_bias[i] + y1.iter().zip(self.shift_net[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+            self.shift_bias[i] + y1.iter().zip(self.shift_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
         }).collect();
-        let x2: Vec<f64> = y2.iter().zip(s.iter()).zip(t.iter()).map(|((yi, si), ti)| (yi - ti) * (-si).exp()).collect();
+        let x2: Vec<f64> = (0..y2.len()).map(|i| (y2[i] - t[i]) * (-s[i]).exp()).collect();
         let mut x = vec![0.0; y.len()];
         let mut j1 = 0; let mut j2 = 0;
         for (i, m) in self.mask.iter().enumerate() {
@@ -8225,9 +8248,9 @@ impl Flow for RealNVP {
 }
 
 struct NormalizingFlowModel {
-    flows: [Box<dyn Flow>],
-    prior_mean: [f64],
-    prior_std: [f64]
+    flows: Vec<Box<dyn Flow>>,
+    prior_mean: Vec<f64>,
+    prior_std: Vec<f64>
 }
 
 impl NormalizingFlowModel {
@@ -8239,7 +8262,7 @@ impl NormalizingFlowModel {
         NormalizingFlowModel { flows: flows, prior_mean: vec![0.0; dim], prior_std: vec![1.0; dim] }
     }
 
-    fn forward(self, z: [f64]) -> ([f64], f64) {
+    fn forward(self, z: Vec<f64>) -> (Vec<f64>, f64) {
         let mut x = z;
         let mut total_log_det = 0.0;
         for flow in self.flows.iter() {
@@ -8250,19 +8273,25 @@ impl NormalizingFlowModel {
         (x, total_log_det)
     }
 
-    fn log_prob(self, x: [f64]) -> f64 {
+    fn log_prob(self, x: Vec<f64>) -> f64 {
         let mut z = x;
         let mut log_det = 0.0;
-        for flow in self.flows.iter().rev() {
-            z = flow.inverse(z);
+        let mut fi = self.flows.len();
+        while fi > 0 {
+            fi -= 1;
+            z = self.flows[fi].inverse(z);
         }
-        let log_prior: f64 = z.iter().zip(self.prior_mean.iter()).zip(self.prior_std.iter()).map(|((zi, m), s)| {
-            -0.5 * ((zi - m) / s).powi(2) - s.ln() - 0.5 * (2.0 * std::f64::consts::PI).ln()
-        }).sum();
+        let mut log_prior = 0.0;
+        for i in 0..z.len() {
+            let m = self.prior_mean[i];
+            let s = self.prior_std[i];
+            let d = (z[i] - m) / s;
+            log_prior += -0.5 * d * d - s.ln() - 0.5 * (2.0 * std::f64::consts::PI).ln();
+        }
         log_prior + log_det
     }
 
-    fn sample(self, n: usize) -> [[f64]] {
+    fn sample(self, n: usize) -> Vec<Vec<f64>> {
         (0..n).map(|_| {
             let z: Vec<f64> = self.prior_mean.iter().zip(self.prior_std.iter())
                 .map(|(m, s)| random_normal(*m, *s)).collect();
@@ -8276,14 +8305,14 @@ impl NormalizingFlowModel {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct DeepStateSpace {
-    transition_net: [[f64]],
-    transition_bias: [f64],
-    emission_net: [[f64]],
-    emission_bias: [f64],
+    transition_net: Vec<Vec<f64>>,
+    transition_bias: Vec<f64>,
+    emission_net: Vec<Vec<f64>>,
+    emission_bias: Vec<f64>,
     state_dim: usize,
     obs_dim: usize,
-    process_noise: [f64],
-    observation_noise: [f64]
+    process_noise: Vec<f64>,
+    observation_noise: Vec<f64>
 }
 
 impl DeepStateSpace {
@@ -8298,9 +8327,9 @@ impl DeepStateSpace {
         }
     }
 
-    fn transition(self, state: [f64]) -> ([f64], [[f64]]) {
+    fn transition(self, state: Vec<f64>) -> (Vec<f64>, Vec<Vec<f64>>) {
         let mean: Vec<f64> = (0..self.state_dim).map(|i| {
-            tanh(self.transition_bias[i] + state.iter().zip(self.transition_net[i].iter()).map(|(a,b)| a*b).sum::<f64>())
+            tanh(self.transition_bias[i] + state.iter().zip(self.transition_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>())
         }).collect();
         let cov: Vec<Vec<f64>> = (0..self.state_dim).map(|i| {
             (0..self.state_dim).map(|j| if i == j { self.process_noise[i].powi(2) } else { 0.0 }).collect()
@@ -8308,9 +8337,9 @@ impl DeepStateSpace {
         (mean, cov)
     }
 
-    fn emission(self, state: [f64]) -> ([f64], [[f64]]) {
+    fn emission(self, state: Vec<f64>) -> (Vec<f64>, Vec<Vec<f64>>) {
         let mean: Vec<f64> = (0..self.obs_dim).map(|i| {
-            self.emission_bias[i] + state.iter().zip(self.emission_net[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+            self.emission_bias[i] + state.iter().zip(self.emission_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
         }).collect();
         let cov: Vec<Vec<f64>> = (0..self.obs_dim).map(|i| {
             (0..self.obs_dim).map(|j| if i == j { self.observation_noise[i].powi(2) } else { 0.0 }).collect()
@@ -8318,12 +8347,12 @@ impl DeepStateSpace {
         (mean, cov)
     }
 
-    fn filter(self, observations: [[f64]]) -> [([f64], [[f64]])] {
+    fn filter(self, observations: Vec<Vec<f64>>) -> Vec<(Vec<f64>, Vec<Vec<f64>>)> {
         let mut state_mean = vec![0.0; self.state_dim];
         let mut state_cov: Vec<Vec<f64>> = (0..self.state_dim).map(|i| {
             (0..self.state_dim).map(|j| if i == j { 1.0 } else { 0.0 }).collect()
         }).collect();
-        let mut filtered = vec![];
+        let mut filtered: Vec<(Vec<f64>, Vec<Vec<f64>>)> = vec![];
         for obs in observations.iter() {
             let (pred_mean, pred_cov) = self.transition(state_mean.clone());
             let (obs_mean, obs_cov) = self.emission(pred_mean.clone());
@@ -8331,23 +8360,23 @@ impl DeepStateSpace {
             let s_inv = self.invert_matrix(obs_cov);
             let k = self.kalman_gain(pred_cov.clone(), self.emission_net.clone(), s_inv);
             state_mean = (0..self.state_dim).map(|i| {
-                pred_mean[i] + k[i].iter().zip(innovation.iter()).map(|(a,b)| a*b).sum::<f64>()
+                pred_mean[i] + k[i].iter().zip(innovation.iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
             }).collect();
             filtered.push((state_mean.clone(), state_cov.clone()));
         }
         filtered
     }
 
-    fn kalman_gain(self, p: [[f64]], h: [[f64]], s_inv: [[f64]]) -> [[f64]] {
+    fn kalman_gain(self, p: Vec<Vec<f64>>, h: Vec<Vec<f64>>, s_inv: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         let ph_t: Vec<Vec<f64>> = (0..p.len()).map(|i| {
-            (0..h.len()).map(|j| (0..p[0].len()).map(|k| p[i][k] * h[j][k]).sum()).collect()
+            (0..h.len()).map(|j| (0..p[0].len()).map(|k| -> f64 { p[i][k] * h[j][k] }).sum()).collect()
         }).collect();
         (0..ph_t.len()).map(|i| {
-            (0..s_inv[0].len()).map(|j| (0..s_inv.len()).map(|k| ph_t[i][k] * s_inv[k][j]).sum()).collect()
+            (0..s_inv[0].len()).map(|j| (0..s_inv.len()).map(|k| -> f64 { ph_t[i][k] * s_inv[k][j] }).sum()).collect()
         }).collect()
     }
 
-    fn invert_matrix(self, m: [[f64]]) -> [[f64]] {
+    fn invert_matrix(self, m: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         let n = m.len();
         let mut aug: Vec<Vec<f64>> = m.iter().enumerate().map(|(i, row)| {
             let mut r = row.clone();
@@ -8367,7 +8396,7 @@ impl DeepStateSpace {
         aug.iter().map(|row| row[n..].to_vec()).collect()
     }
 
-    fn smooth(self, observations: [[f64]]) -> [([f64], [[f64]])] {
+    fn smooth(self, observations: Vec<Vec<f64>>) -> Vec<(Vec<f64>, Vec<Vec<f64>>)> {
         let filtered = self.filter(observations.clone());
         let mut smoothed = filtered.clone();
         for t in (0..observations.len()-1).rev() {
@@ -8376,13 +8405,16 @@ impl DeepStateSpace {
             let pred_inv = self.invert_matrix(pred_cov);
             let j: Vec<Vec<f64>> = (0..self.state_dim).map(|i| {
                 (0..self.state_dim).map(|j| {
-                    (0..self.state_dim).map(|k| f_cov[i][k] * pred_inv[k][j]).sum()
+                    (0..self.state_dim).map(|k| -> f64 { f_cov[i][k] * pred_inv[k][j] }).sum()
                 }).collect()
             }).collect();
             let (s_mean, s_cov) = &smoothed[t + 1];
             let new_mean: Vec<f64> = (0..self.state_dim).map(|i| {
-                f_mean[i] + j[i].iter().zip(s_mean.iter()).zip(pred_mean.iter())
-                    .map(|((ji, sm), pm)| ji * (sm - pm)).sum::<f64>()
+                let mut acc = 0.0;
+                for kk in 0..j[i].len() {
+                    acc += j[i][kk] * (s_mean[kk] - pred_mean[kk]);
+                }
+                f_mean[i] + acc
             }).collect();
             smoothed[t] = (new_mean, f_cov.clone());
         }
@@ -8397,7 +8429,7 @@ impl DeepStateSpace {
 struct HawkesIntensity {
     base_rate: f64,
     decay: f64,
-    kernel_weights: [f64]
+    kernel_weights: Vec<f64>
 }
 
 impl HawkesIntensity {
@@ -8408,7 +8440,7 @@ impl HawkesIntensity {
         }
     }
 
-    fn intensity(self, t: f64, history: [(f64, usize)]) -> f64 {
+    fn intensity(self, t: f64, history: Vec<(f64, usize)>) -> f64 {
         let mut rate = self.base_rate;
         for (ti, ki) in history.iter() {
             if *ti < t {
@@ -8422,24 +8454,24 @@ impl HawkesIntensity {
 struct NeuralHawkes {
     hidden_dim: usize,
     n_marks: usize,
-    rnn: GRUCell,
-    intensity_net: [[f64]],
-    intensity_bias: [f64],
-    base_intensity: [f64]
+    rnn: deep_forecast::GRUCell,
+    intensity_net: Vec<Vec<f64>>,
+    intensity_bias: Vec<f64>,
+    base_intensity: Vec<f64>
 }
 
 impl NeuralHawkes {
     fn new(n_marks: usize, hidden_dim: usize) -> NeuralHawkes {
         NeuralHawkes {
             hidden_dim: hidden_dim, n_marks: n_marks,
-            rnn: GRUCell::new(n_marks + 1, hidden_dim),
+            rnn: deep_forecast::GRUCell::new(n_marks + 1, hidden_dim),
             intensity_net: (0..n_marks).map(|_| (0..hidden_dim).map(|_| random_normal(0.0, 0.1)).collect()).collect(),
             intensity_bias: vec![0.0; n_marks],
             base_intensity: (0..n_marks).map(|_| 0.1).collect()
         }
     }
 
-    fn forward(self, events: [(f64, usize)]) -> [f64] {
+    fn forward(self, events: Vec<(f64, usize)>) -> Vec<f64> {
         let mut h = vec![0.0; self.hidden_dim];
         let mut prev_t = 0.0;
         for (t, k) in events.iter() {
@@ -8450,12 +8482,12 @@ impl NeuralHawkes {
             prev_t = t;
         }
         (0..self.n_marks).map(|i| {
-            let raw = self.intensity_bias[i] + h.iter().zip(self.intensity_net[i].iter()).map(|(a,b)| a*b).sum::<f64>();
+            let raw = self.intensity_bias[i] + h.iter().zip(self.intensity_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>();
             self.base_intensity[i] + softplus(raw)
         }).collect()
     }
 
-    fn log_likelihood(self, events: [(f64, usize)], t_max: f64) -> f64 {
+    fn log_likelihood(self, events: Vec<(f64, usize)>, t_max: f64) -> f64 {
         let mut ll = 0.0;
         let mut h = vec![0.0; self.hidden_dim];
         let mut prev_t = 0.0;
@@ -8475,14 +8507,14 @@ impl NeuralHawkes {
         ll
     }
 
-    fn compute_intensity(self, h: [f64]) -> [f64] {
+    fn compute_intensity(self, h: Vec<f64>) -> Vec<f64> {
         (0..self.n_marks).map(|i| {
-            let raw = self.intensity_bias[i] + h.iter().zip(self.intensity_net[i].iter()).map(|(a,b)| a*b).sum::<f64>();
+            let raw = self.intensity_bias[i] + h.iter().zip(self.intensity_net[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>();
             self.base_intensity[i] + softplus(raw)
         }).collect()
     }
 
-    fn integrate_intensity(self, t0: f64, t1: f64, h: [f64]) -> f64 {
+    fn integrate_intensity(self, t0: f64, t1: f64, h: Vec<f64>) -> f64 {
         let n_steps = 10;
         let dt = (t1 - t0) / n_steps as f64;
         let intensity = self.compute_intensity(h);
@@ -8490,8 +8522,8 @@ impl NeuralHawkes {
         total * (t1 - t0)
     }
 
-    fn sample(self, t_max: f64) -> [(f64, usize)] {
-        let mut events = vec![];
+    fn sample(self, t_max: f64) -> Vec<(f64, usize)> {
+        let mut events: Vec<(f64, usize)> = vec![];
         let mut t = 0.0;
         let mut h = vec![0.0; self.hidden_dim];
         while t < t_max {
@@ -8502,7 +8534,7 @@ impl NeuralHawkes {
             if t >= t_max { break; }
             let u = random_uniform(0.0, total);
             let mut cumsum = 0.0;
-            let mut k = 0;
+            let mut k: usize = 0;
             for (i, lam) in intensity.iter().enumerate() {
                 cumsum += lam;
                 if u <= cumsum { k = i; break; }
@@ -8521,10 +8553,10 @@ impl NeuralHawkes {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct BayesianLinear {
-    weight_mu: [[f64]],
-    weight_rho: [[f64]],
-    bias_mu: [f64],
-    bias_rho: [f64],
+    weight_mu: Vec<Vec<f64>>,
+    weight_rho: Vec<Vec<f64>>,
+    bias_mu: Vec<f64>,
+    bias_rho: Vec<f64>,
     in_features: usize,
     out_features: usize
 }
@@ -8540,7 +8572,7 @@ impl BayesianLinear {
         }
     }
 
-    fn sample_weights(self) -> ([[f64]], [f64]) {
+    fn sample_weights(self) -> (Vec<Vec<f64>>, Vec<f64>) {
         let weight_sigma: Vec<Vec<f64>> = self.weight_rho.iter()
             .map(|row| row.iter().map(|r| softplus(*r)).collect()).collect();
         let bias_sigma: Vec<f64> = self.bias_rho.iter().map(|r| softplus(*r)).collect();
@@ -8552,10 +8584,10 @@ impl BayesianLinear {
         (weights, biases)
     }
 
-    fn forward(self, x: [f64]) -> [f64] {
+    fn forward(self, x: Vec<f64>) -> Vec<f64> {
         let (w, b) = self.sample_weights();
         (0..self.out_features).map(|i| {
-            b[i] + x.iter().zip(w[i].iter()).map(|(xi, wi)| xi * wi).sum::<f64>()
+            b[i] + x.iter().zip(w[i].iter()).map(|(xi, wi)| -> f64 { xi * wi }).sum::<f64>()
         }).collect()
     }
 
@@ -8576,18 +8608,18 @@ impl BayesianLinear {
 }
 
 struct BayesianNeuralNet {
-    layers: [BayesianLinear],
+    layers: Vec<BayesianLinear>,
     n_samples: usize
 }
 
 impl BayesianNeuralNet {
-    fn new(layer_sizes: [usize], n_samples: usize) -> BayesianNeuralNet {
+    fn new(layer_sizes: Vec<usize>, n_samples: usize) -> BayesianNeuralNet {
         let layers: Vec<BayesianLinear> = (0..layer_sizes.len()-1)
             .map(|i| BayesianLinear::new(layer_sizes[i], layer_sizes[i+1])).collect();
         BayesianNeuralNet { layers: layers, n_samples: n_samples }
     }
 
-    fn forward(self, x: [f64]) -> [f64] {
+    fn forward(self, x: Vec<f64>) -> Vec<f64> {
         let mut out = x;
         for (i, layer) in self.layers.iter().enumerate() {
             out = layer.forward(out);
@@ -8598,24 +8630,24 @@ impl BayesianNeuralNet {
         out
     }
 
-    fn predict_with_uncertainty(self, x: [f64]) -> ([f64], [f64]) {
+    fn predict_with_uncertainty(self, x: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
         let predictions: Vec<Vec<f64>> = (0..self.n_samples).map(|_| self.forward(x.clone())).collect();
         let n = predictions.len() as f64;
         let out_dim = predictions[0].len();
         let mean: Vec<f64> = (0..out_dim).map(|j| {
-            predictions.iter().map(|p| p[j]).sum::<f64>() / n
+            predictions.iter().map(|p| -> f64 { p[j] }).sum::<f64>() / n
         }).collect();
         let std: Vec<f64> = (0..out_dim).map(|j| {
-            let var = predictions.iter().map(|p| (p[j] - mean[j]).powi(2)).sum::<f64>() / n;
+            let var = predictions.iter().map(|p| -> f64 { (p[j] - mean[j]).powi(2) }).sum::<f64>() / n;
             var.sqrt()
         }).collect();
         (mean, std)
     }
 
-    fn elbo_loss(self, x: [f64], y: [f64]) -> f64 {
+    fn elbo_loss(self, x: Vec<f64>, y: Vec<f64>) -> f64 {
         let pred = self.forward(x);
-        let nll: f64 = pred.iter().zip(y.iter()).map(|(p, t)| (p - t).powi(2)).sum();
-        let kl: f64 = self.layers.iter().map(|l| l.kl_divergence()).sum();
+        let nll: f64 = pred.iter().zip(y.iter()).map(|(p, t)| -> f64 { (p - t).powi(2) }).sum();
+        let kl: f64 = self.layers.iter().map(|l| -> f64 { l.kl_divergence() }).sum();
         nll + kl / 1000.0
     }
 }
@@ -8625,8 +8657,8 @@ impl BayesianNeuralNet {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct GraphConvLayer {
-    weight: [[f64]],
-    bias: [f64],
+    weight: Vec<Vec<f64>>,
+    bias: Vec<f64>,
     in_features: usize,
     out_features: usize
 }
@@ -8639,7 +8671,7 @@ impl GraphConvLayer {
         }
     }
 
-    fn forward(self, x: [[f64]], adj: [[f64]]) -> [[f64]] {
+    fn forward(self, x: Vec<Vec<f64>>, adj: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         let n = x.len();
         let degree: Vec<f64> = adj.iter().map(|row| row.iter().sum::<f64>().max(1.0)).collect();
         let norm_adj: Vec<Vec<f64>> = (0..n).map(|i| {
@@ -8647,12 +8679,12 @@ impl GraphConvLayer {
         }).collect();
         let ax: Vec<Vec<f64>> = (0..n).map(|i| {
             (0..self.in_features).map(|k| {
-                (0..n).map(|j| norm_adj[i][j] * x[j][k]).sum()
+                (0..n).map(|j| -> f64 { norm_adj[i][j] * x[j][k] }).sum()
             }).collect()
         }).collect();
         (0..n).map(|i| {
             (0..self.out_features).map(|j| {
-                self.bias[j] + ax[i].iter().zip(self.weight[j].iter()).map(|(a,b)| a*b).sum::<f64>()
+                self.bias[j] + ax[i].iter().zip(self.weight[j].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
             }).collect()
         }).collect()
     }
@@ -8661,8 +8693,8 @@ impl GraphConvLayer {
 struct SpatioTemporalGNN {
     spatial_conv: GraphConvLayer,
     temporal_conv: DilatedCausalConv,
-    output_layer: [[f64]],
-    output_bias: [f64],
+    output_layer: Vec<Vec<f64>>,
+    output_bias: Vec<f64>,
     n_nodes: usize,
     hidden_dim: usize
 }
@@ -8677,36 +8709,41 @@ impl SpatioTemporalGNN {
         }
     }
 
-    fn forward(self, x: [[[f64]]], adj: [[f64]]) -> [[f64]] {
+    fn forward(self, x: Vec<Vec<Vec<f64>>>, adj: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
         let t_len = x.len();
         let spatial_out: Vec<Vec<Vec<f64>>> = x.iter().map(|xt| {
             let out = self.spatial_conv.forward(xt.clone(), adj.clone());
             out.iter().map(|row| row.iter().map(|v| relu(*v)).collect()).collect()
         }).collect();
-        let mut node_outputs = vec![];
+        let mut node_outputs: Vec<Vec<f64>> = vec![];
         for n in 0..self.n_nodes {
             let node_seq: Vec<Vec<f64>> = spatial_out.iter().map(|t| t[n].clone()).collect();
             let temporal_out = self.temporal_conv.forward(node_seq);
             let last = temporal_out.last().unwrap();
             let out: Vec<f64> = (0..self.output_layer.len()).map(|i| {
-                self.output_bias[i] + last.iter().zip(self.output_layer[i].iter()).map(|(a,b)| a*b).sum::<f64>()
+                self.output_bias[i] + last.iter().zip(self.output_layer[i].iter()).map(|(a,b)| -> f64 { a*b }).sum::<f64>()
             }).collect();
             node_outputs.push(out);
         }
         node_outputs
     }
 
-    fn learn_adjacency(self, x: [[[f64]]]) -> [[f64]] {
+    fn learn_adjacency(self, x: Vec<Vec<Vec<f64>>>) -> Vec<Vec<f64>> {
         let n = self.n_nodes;
         let features: Vec<Vec<f64>> = (0..n).map(|i| {
-            let node_data: Vec<f64> = x.iter().flat_map(|t| t[i].clone()).collect();
+            let mut node_data: Vec<f64> = Vec::new();
+            for t in 0..x.len() {
+                for v in 0..x[t][i].len() {
+                    node_data.push(x[t][i][v]);
+                }
+            }
             node_data
         }).collect();
         (0..n).map(|i| {
             (0..n).map(|j| {
                 if i == j { 1.0 }
                 else {
-                    let dot: f64 = features[i].iter().zip(features[j].iter()).map(|(a,b)| a*b).sum();
+                    let dot: f64 = features[i].iter().zip(features[j].iter()).map(|(a,b)| -> f64 { a*b }).sum();
                     let ni = features[i].iter().map(|v| v*v).sum::<f64>().sqrt();
                     let nj = features[j].iter().map(|v| v*v).sum::<f64>().sqrt();
                     let sim = dot / (ni * nj + 1e-10);
@@ -9129,7 +9166,7 @@ impl PartialCorrelationTest {
         let n = x.len() as f64;
         let x_mean: f64 = x.iter().sum::<f64>() / n;
         let y_mean: f64 = y.iter().sum::<f64>() / n;
-        let cov: f64 = x.iter().zip(y).map(|(&xi, &yi)| (xi - x_mean) * (yi - y_mean)).sum::<f64>() / n;
+        let cov: f64 = x.iter().zip(y).map(|(&xi, &yi)| -> f64 { (xi - x_mean) * (yi - y_mean) }).sum::<f64>() / n;
         let sx: f64 = (x.iter().map(|&xi| (xi - x_mean).powi(2)).sum::<f64>() / n).sqrt();
         let sy: f64 = (y.iter().map(|&yi| (yi - y_mean).powi(2)).sum::<f64>() / n).sqrt();
         if sx < 1e-10 || sy < 1e-10 { 0.0 } else { cov / (sx * sy) }
@@ -9415,7 +9452,7 @@ impl NeuralProphet {
         // Fit trend
         let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
         let t_mean: f64 = t_scaled.iter().sum::<f64>() / n as f64;
-        let cov: f64 = t_scaled.iter().zip(y).map(|(&ti, &yi)| (ti - t_mean) * (yi - y_mean)).sum::<f64>();
+        let cov: f64 = t_scaled.iter().zip(y).map(|(&ti, &yi)| -> f64 { (ti - t_mean) * (yi - y_mean) }).sum::<f64>();
         let var_t: f64 = t_scaled.iter().map(|&ti| (ti - t_mean).powi(2)).sum();
         self.trend_params.k = if var_t > 1e-10 { cov / var_t } else { 0.0 };
         self.trend_params.m = y_mean - self.trend_params.k * t_mean;
@@ -9424,8 +9461,8 @@ impl NeuralProphet {
         self.seasonality_params = self.seasonality.iter().map(|s| {
             let coeffs: Vec<(f64, f64)> = (1..=s.fourier_order).map(|k| {
                 let freq = 2.0 * std::f64::consts::PI * k as f64 / s.period;
-                let cos_sum: f64 = t.iter().zip(y).map(|(&ti, &yi)| yi * (freq * ti).cos()).sum();
-                let sin_sum: f64 = t.iter().zip(y).map(|(&ti, &yi)| yi * (freq * ti).sin()).sum();
+                let cos_sum: f64 = t.iter().zip(y).map(|(&ti, &yi)| -> f64 { yi * (freq * ti).cos() }).sum();
+                let sin_sum: f64 = t.iter().zip(y).map(|(&ti, &yi)| -> f64 { yi * (freq * ti).sin() }).sum();
                 (2.0 * cos_sum / n as f64, 2.0 * sin_sum / n as f64)
             }).collect();
             SeasonalityParams { coefficients: coeffs }
@@ -9438,8 +9475,8 @@ impl NeuralProphet {
         if !self.fitted { return vec![0.0; t.len()]; }
         t.iter().map(|&ti| {
             let trend = self.trend_params.k * ti + self.trend_params.m;
-            let seasonality: f64 = self.seasonality.iter().zip(&self.seasonality_params).map(|(s, p)| {
-                p.coefficients.iter().enumerate().map(|(k, &(a, b))| {
+            let seasonality: f64 = self.seasonality.iter().zip(&self.seasonality_params).map(|(s, p)| -> f64 {
+                p.coefficients.iter().enumerate().map(|(k, &(a, b))| -> f64 {
                     let freq = 2.0 * std::f64::consts::PI * (k + 1) as f64 / s.period;
                     a * (freq * ti).cos() + b * (freq * ti).sin()
                 }).sum::<f64>()
@@ -9452,7 +9489,7 @@ impl NeuralProphet {
         let trend: Vec<f64> = t.iter().map(|&ti| self.trend_params.k * ti + self.trend_params.m).collect();
         let seasonalities: HashMap<String, Vec<f64>> = self.seasonality.iter().zip(&self.seasonality_params).map(|(s, p)| {
             let vals: Vec<f64> = t.iter().map(|&ti| {
-                p.coefficients.iter().enumerate().map(|(k, &(a, b))| {
+                p.coefficients.iter().enumerate().map(|(k, &(a, b))| -> f64 {
                     let freq = 2.0 * std::f64::consts::PI * (k + 1) as f64 / s.period;
                     a * (freq * ti).cos() + b * (freq * ti).sin()
                 }).sum()
@@ -9521,7 +9558,7 @@ impl SelfAttention {
 
     fn linear(&self, x: &[Vec<f64>], w: &[Vec<f64>]) -> Vec<Vec<f64>> {
         x.iter().map(|row| {
-            (0..self.d_model).map(|j| row.iter().zip(&w[j]).map(|(&xi, &wij)| xi * wij).sum()).collect()
+            (0..self.d_model).map(|j| row.iter().zip(&w[j]).map(|(&xi, &wij)| -> f64 { xi * wij }).sum()).collect()
         }).collect()
     }
 
@@ -9532,7 +9569,7 @@ impl SelfAttention {
         // Compute attention scores
         let scores: Vec<Vec<f64>> = (0..seq_len).map(|i| {
             (0..seq_len).map(|j| {
-                q[i].iter().zip(&k[j]).map(|(&qi, &kj)| qi * kj).sum::<f64>() / scale
+                q[i].iter().zip(&k[j]).map(|(&qi, &kj)| -> f64 { qi * kj }).sum::<f64>() / scale
             }).collect()
         }).collect();
 
@@ -9580,12 +9617,12 @@ impl FeedForward {
         x.iter().map(|row| {
             // Hidden layer with ReLU
             let hidden: Vec<f64> = (0..self.hidden_dim).map(|j| {
-                let sum: f64 = row.iter().zip(&self.w1[j]).map(|(&xi, &wij)| xi * wij).sum();
+                let sum: f64 = row.iter().zip(&self.w1[j]).map(|(&xi, &wij)| -> f64 { xi * wij }).sum();
                 sum.max(0.0)
             }).collect();
             // Output layer
             let d_model = self.w2.len();
-            (0..d_model).map(|j| hidden.iter().zip(&self.w2[j]).map(|(&hi, &wij)| hi * wij).sum()).collect()
+            (0..d_model).map(|j| hidden.iter().zip(&self.w2[j]).map(|(&hi, &wij)| -> f64 { hi * wij }).sum()).collect()
         }).collect()
     }
 }
@@ -9616,15 +9653,14 @@ impl TemporalAttentionNetwork {
 
         // Global average pool and project to output
         let seq_len = h.len() as f64;
-        let pooled: Vec<f64> = (0..self.hidden_dim).map(|j| h.iter().map(|row| row[j]).sum::<f64>() / seq_len).collect();
-        vec![pooled.iter().zip(&self.output_layer).map(|(&pi, &wi)| pi * wi).sum()]
+        let pooled: Vec<f64> = (0..self.hidden_dim).map(|j| h.iter().map(|row| -> f64 { row[j] }).sum::<f64>() / seq_len).collect();
+        vec![pooled.iter().zip(&self.output_layer).map(|(&pi, &wi)| -> f64 { pi * wi }).sum()]
     }
 }
 
 fn rand_normal() -> f64 {
-    let u1: f64 = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as f64 % 1e9) / 1e9;
-    let u2: f64 = ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() + 12345) as f64 % 1e9) / 1e9;
-    (-2.0 * u1.max(1e-10).ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    let mut rng = Xorshift64::new(42);
+    rng.next_gaussian()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -9653,10 +9689,10 @@ pub mod ensemble {
             if self.models.is_empty() { return vec![0.0; horizon]; }
             let forecasts: Vec<Vec<f64>> = self.models.iter().map(|m| m.forecast(data, horizon)).collect();
             match self.combination {
-                EnsembleCombinationMethod::Simple => (0..horizon).map(|h| forecasts.iter().map(|f| f.get(h).copied().unwrap_or(0.0)).sum::<f64>() / self.models.len() as f64).collect(),
+                EnsembleCombinationMethod::Simple => (0..horizon).map(|h| forecasts.iter().map(|f| -> f64 { f.get(h).copied().unwrap_or(0.0) }).sum::<f64>() / self.models.len() as f64).collect(),
                 EnsembleCombinationMethod::Weighted => {
                     let w_sum: f64 = self.weights.iter().sum();
-                    (0..horizon).map(|h| forecasts.iter().zip(&self.weights).map(|(f, &w)| f.get(h).copied().unwrap_or(0.0) * w).sum::<f64>() / w_sum.max(1e-10)).collect()
+                    (0..horizon).map(|h| forecasts.iter().zip(&self.weights).map(|(f, &w)| -> f64 { f.get(h).copied().unwrap_or(0.0) * w }).sum::<f64>() / w_sum.max(1e-10)).collect()
                 }
                 EnsembleCombinationMethod::Median => {
                     (0..horizon).map(|h| { let mut vals: Vec<f64> = forecasts.iter().filter_map(|f| f.get(h).copied()).collect(); vals.sort_by(|a, b| a.partial_cmp(b).unwrap()); vals.get(vals.len() / 2).copied().unwrap_or(0.0) }).collect()
@@ -9672,20 +9708,23 @@ pub mod ensemble {
         fn forecast_optimal_weights(&self, forecasts: &[Vec<f64>], horizon: usize) -> Vec<f64> {
             let n = forecasts.len();
             let uniform = 1.0 / n as f64;
-            (0..horizon).map(|h| forecasts.iter().map(|f| f.get(h).copied().unwrap_or(0.0) * uniform).sum()).collect()
+            (0..horizon).map(|h| forecasts.iter().map(|f| -> f64 { f.get(h).copied().unwrap_or(0.0) * uniform }).sum()).collect()
         }
 
         pub fn forecast_with_intervals(&self, data: &[f64], horizon: usize, confidence: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
             let forecasts: Vec<Vec<f64>> = self.models.iter().map(|m| m.forecast(data, horizon)).collect();
-            let mean: Vec<f64> = (0..horizon).map(|h| forecasts.iter().map(|f| f.get(h).copied().unwrap_or(0.0)).sum::<f64>() / self.models.len() as f64).collect();
+            let mean: Vec<f64> = (0..horizon).map(|h| forecasts.iter().map(|f| -> f64 { f.get(h).copied().unwrap_or(0.0) }).sum::<f64>() / self.models.len() as f64).collect();
             let z = Self::normal_quantile((1.0 + confidence) / 2.0);
-            let (lower, upper): (Vec<f64>, Vec<f64>) = (0..horizon).map(|h| {
+            let mut lower: Vec<f64> = Vec::new();
+            let mut upper: Vec<f64> = Vec::new();
+            for h in 0..horizon {
                 let vals: Vec<f64> = forecasts.iter().filter_map(|f| f.get(h).copied()).collect();
                 let m = mean[h];
                 let var = vals.iter().map(|v| (v - m).powi(2)).sum::<f64>() / vals.len().max(1) as f64;
                 let se = var.sqrt();
-                (m - z * se, m + z * se)
-            }).unzip();
+                lower.push(m - z * se);
+                upper.push(m + z * se);
+            }
             (mean, lower, upper)
         }
 
@@ -9714,10 +9753,10 @@ pub mod ensemble {
             let scores: Vec<f64> = self.models.iter().map(|(_, m)| {
                 let forecast = m.forecast(train, test.len());
                 match self.selection_criterion {
-                    SelectionCriterion::RMSE => (forecast.iter().zip(test).map(|(f, a)| (f - a).powi(2)).sum::<f64>() / test.len() as f64).sqrt(),
-                    SelectionCriterion::MAE => forecast.iter().zip(test).map(|(f, a)| (f - a).abs()).sum::<f64>() / test.len() as f64,
-                    SelectionCriterion::MAPE => forecast.iter().zip(test).map(|(f, a)| if a.abs() > 1e-10 { ((f - a) / a).abs() } else { 0.0 }).sum::<f64>() / test.len() as f64 * 100.0,
-                    _ => forecast.iter().zip(test).map(|(f, a)| (f - a).powi(2)).sum::<f64>()
+                    SelectionCriterion::RMSE => (forecast.iter().zip(test).map(|(f, a)| -> f64 { (f - a).powi(2) }).sum::<f64>() / test.len() as f64).sqrt(),
+                    SelectionCriterion::MAE => forecast.iter().zip(test).map(|(f, a)| -> f64 { (f - a).abs() }).sum::<f64>() / test.len() as f64,
+                    SelectionCriterion::MAPE => forecast.iter().zip(test).map(|(f, a)| -> f64 { if a.abs() > 1e-10 { ((f - a) / a).abs() } else { 0.0 } }).sum::<f64>() / test.len() as f64 * 100.0,
+                    _ => forecast.iter().zip(test).map(|(f, a)| -> f64 { (f - a).powi(2) }).sum::<f64>()
                 }
             }).collect();
             scores.iter().enumerate().min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap()).map(|(i, _)| i)
@@ -9779,8 +9818,8 @@ pub mod calibration {
                 let lo = i as f64 / n_bins as f64; let hi = (i + 1) as f64 / n_bins as f64;
                 let subset: Vec<_> = predictions.iter().zip(actuals).filter(|(&p, _)| p >= lo && p < hi).collect();
                 if subset.is_empty() { None } else {
-                    let mean_pred = subset.iter().map(|(&p, _)| p).sum::<f64>() / subset.len() as f64;
-                    let mean_actual = subset.iter().map(|(_, &a)| a).sum::<f64>() / subset.len() as f64;
+                    let mean_pred = subset.iter().map(|(&p, _)| -> f64 { p }).sum::<f64>() / subset.len() as f64;
+                    let mean_actual = subset.iter().map(|(_, &a)| -> f64 { a }).sum::<f64>() / subset.len() as f64;
                     Some(((lo + hi) / 2.0, mean_pred, mean_actual))
                 }
             }).collect()
@@ -9788,12 +9827,12 @@ pub mod calibration {
 
         pub fn expected_calibration_error(&self, predictions: &[f64], actuals: &[f64], n_bins: usize) -> f64 {
             let n = predictions.len() as f64;
-            (0..n_bins).map(|i| {
+            (0..n_bins).map(|i| -> f64 {
                 let lo = i as f64 / n_bins as f64; let hi = (i + 1) as f64 / n_bins as f64;
                 let subset: Vec<_> = predictions.iter().zip(actuals).filter(|(&p, _)| p >= lo && p < hi).collect();
                 if subset.is_empty() { 0.0 } else {
-                    let mean_pred = subset.iter().map(|(&p, _)| p).sum::<f64>() / subset.len() as f64;
-                    let mean_actual = subset.iter().map(|(_, &a)| a).sum::<f64>() / subset.len() as f64;
+                    let mean_pred = subset.iter().map(|(&p, _)| -> f64 { p }).sum::<f64>() / subset.len() as f64;
+                    let mean_actual = subset.iter().map(|(_, &a)| -> f64 { a }).sum::<f64>() / subset.len() as f64;
                     (subset.len() as f64 / n) * (mean_pred - mean_actual).abs()
                 }
             }).sum()
@@ -9998,7 +10037,11 @@ pub mod ensemble {
             if best_gain <= 0.0 {
                 return Box::new(TreeNode { feature: 0, threshold: 0.0, value: mean, left: None, right: None, is_leaf: true });
             }
-            let (left_idx, right_idx): (Vec<usize>, Vec<usize>) = indices.iter().partition(|&&i| x[i][best_feature] <= best_threshold);
+            let mut left_idx: Vec<usize> = Vec::new();
+            let mut right_idx: Vec<usize> = Vec::new();
+            for &i in indices {
+                if x[i][best_feature] <= best_threshold { left_idx.push(i); } else { right_idx.push(i); }
+            }
             if left_idx.len() < self.min_samples_leaf || right_idx.len() < self.min_samples_leaf {
                 return Box::new(TreeNode { feature: 0, threshold: 0.0, value: mean, left: None, right: None, is_leaf: true });
             }
@@ -10016,7 +10059,11 @@ pub mod ensemble {
                 vals.dedup();
                 for window in vals.windows(2) {
                     let thresh = (window[0] + window[1]) / 2.0;
-                    let (left, right): (Vec<usize>, Vec<usize>) = indices.iter().partition(|&&i| x[i][feat] <= thresh);
+                    let mut left: Vec<usize> = Vec::new();
+                    let mut right: Vec<usize> = Vec::new();
+                    for &i in indices {
+                        if x[i][feat] <= thresh { left.push(i); } else { right.push(i); }
+                    }
                     if left.is_empty() || right.is_empty() { continue; }
                     let left_var = self.variance(y, &left);
                     let right_var = self.variance(y, &right);
@@ -10035,15 +10082,15 @@ pub mod ensemble {
             vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64
         }
         pub fn predict(&self, x: &[f64]) -> f64 {
-            self.predict_node(x, self.root.as_ref())
+            self.predict_node(x, &self.root)
         }
-        fn predict_node(&self, x: &[f64], node: Option<&Box<TreeNode>>) -> f64 {
+        fn predict_node(&self, x: &[f64], node: &Option<Box<TreeNode>>) -> f64 {
             match node {
                 None => 0.0,
                 Some(n) if n.is_leaf => n.value,
                 Some(n) => {
-                    if x[n.feature] <= n.threshold { self.predict_node(x, n.left.as_ref()) }
-                    else { self.predict_node(x, n.right.as_ref()) }
+                    if x[n.feature] <= n.threshold { self.predict_node(x, &n.left) }
+                    else { self.predict_node(x, &n.right) }
                 }
             }
         }
@@ -10256,7 +10303,7 @@ pub mod ensemble {
             }
         }
         pub fn predict(&self, x: &[f64]) -> f64 {
-            self.base_models.iter().zip(&self.meta_weights).map(|(m, &w)| w * m(x)).sum()
+            self.base_models.iter().zip(&self.meta_weights).map(|(m, &w)| -> f64 { w * m(x) }).sum()
         }
     }
 
@@ -10276,7 +10323,7 @@ pub mod ensemble {
         pub fn predict(&self, x: &[f64]) -> f64 {
             match self.voting {
                 VotingType::Soft => {
-                    let sum: f64 = self.models.iter().zip(&self.weights).map(|(m, &w)| w * m(x)).sum();
+                    let sum: f64 = self.models.iter().zip(&self.weights).map(|(m, &w)| -> f64 { w * m(x) }).sum();
                     let total: f64 = self.weights.iter().sum();
                     sum / total.max(1e-10)
                 }
@@ -10326,7 +10373,7 @@ pub mod ensemble {
         pub fn predict(&self, x: &[f64]) -> f64 {
             if self.models.is_empty() { return 0.0; }
             let preds: Vec<f64> = self.models.iter().map(|(feats, means)| {
-                feats.iter().zip(means).map(|(&f, &m)| x.get(f).copied().unwrap_or(0.0) * m).sum::<f64>()
+                feats.iter().zip(means).map(|(&f, &m)| -> f64 { x.get(f).copied().unwrap_or(0.0) * m }).sum::<f64>()
             }).collect();
             preds.iter().sum::<f64>() / preds.len() as f64
         }
@@ -10785,7 +10832,7 @@ pub mod optimization {
             if !self.prev_params.is_empty() {
                 let s: Vec<f64> = params.iter().zip(&self.prev_params).map(|(p, pp)| p - pp).collect();
                 let y: Vec<f64> = grads.iter().zip(&self.prev_grads).map(|(g, pg)| g - pg).collect();
-                let ys: f64 = s.iter().zip(&y).map(|(si, yi)| si * yi).sum();
+                let ys: f64 = s.iter().zip(&y).map(|(si, yi)| -> f64 { si * yi }).sum();
                 if ys > 1e-10 {
                     if self.s_history.len() >= self.history_size { self.s_history.remove(0); self.y_history.remove(0); }
                     self.s_history.push(s);
@@ -10797,19 +10844,19 @@ pub mod optimization {
             let mut alphas = vec![0.0; m];
             let mut rhos = vec![0.0; m];
             for i in (0..m).rev() {
-                let ys: f64 = self.s_history[i].iter().zip(&self.y_history[i]).map(|(s, y)| s * y).sum();
+                let ys: f64 = self.s_history[i].iter().zip(&self.y_history[i]).map(|(s, y)| -> f64 { s * y }).sum();
                 rhos[i] = 1.0 / ys;
-                alphas[i] = rhos[i] * self.s_history[i].iter().zip(&q).map(|(s, qi)| s * qi).sum::<f64>();
+                alphas[i] = rhos[i] * self.s_history[i].iter().zip(&q).map(|(s, qi)| -> f64 { s * qi }).sum::<f64>();
                 for j in 0..n { q[j] -= alphas[i] * self.y_history[i][j]; }
             }
             let mut r = if m > 0 {
-                let ys: f64 = self.s_history[m - 1].iter().zip(&self.y_history[m - 1]).map(|(s, y)| s * y).sum();
+                let ys: f64 = self.s_history[m - 1].iter().zip(&self.y_history[m - 1]).map(|(s, y)| -> f64 { s * y }).sum();
                 let yy: f64 = self.y_history[m - 1].iter().map(|y| y * y).sum();
                 let gamma = ys / yy;
                 q.iter().map(|qi| gamma * qi).collect()
             } else { q.clone() };
             for i in 0..m {
-                let beta: f64 = rhos[i] * self.y_history[i].iter().zip(&r).map(|(y, ri)| y * ri).sum();
+                let beta: f64 = rhos[i] * self.y_history[i].iter().zip(&r).map(|(y, ri)| -> f64 { y * ri }).sum();
                 for j in 0..n { r[j] += self.s_history[i][j] * (alphas[i] - beta); }
             }
             self.prev_params = params.to_vec();
@@ -10936,13 +10983,13 @@ pub mod probabilistic {
         fn m_step(&mut self, x: &[Vec<f64>], resp: &[Vec<f64>]) {
             let n = x.len() as f64;
             for k in 0..self.n_components {
-                let nk: f64 = resp.iter().map(|r| r[k]).sum();
+                let nk: f64 = resp.iter().map(|r| -> f64 { r[k] }).sum();
                 self.weights[k] = nk / n;
                 for d in 0..self.dim {
-                    self.means[k][d] = resp.iter().zip(x).map(|(r, xi)| r[k] * xi[d]).sum::<f64>() / nk.max(1e-10);
+                    self.means[k][d] = resp.iter().zip(x).map(|(r, xi)| -> f64 { r[k] * xi[d] }).sum::<f64>() / nk.max(1e-10);
                 }
                 for d1 in 0..self.dim { for d2 in 0..self.dim {
-                    self.covariances[k][d1][d2] = resp.iter().zip(x).map(|(r, xi)| {
+                    self.covariances[k][d1][d2] = resp.iter().zip(x).map(|(r, xi)| -> f64 {
                         r[k] * (xi[d1] - self.means[k][d1]) * (xi[d2] - self.means[k][d2])
                     }).sum::<f64>() / nk.max(1e-10);
                     if d1 == d2 { self.covariances[k][d1][d2] += 1e-6; }
@@ -10988,8 +11035,8 @@ pub mod probabilistic {
             best_k
         }
         pub fn score(&self, x: &[Vec<f64>]) -> f64 {
-            x.iter().map(|xi| {
-                let total: f64 = (0..self.n_components).map(|k| self.weights[k] * self.gaussian_pdf(xi, k)).sum();
+            x.iter().map(|xi| -> f64 {
+                let total: f64 = (0..self.n_components).map(|k| -> f64 { self.weights[k] * self.gaussian_pdf(xi, k) }).sum();
                 total.ln()
             }).sum::<f64>() / x.len() as f64
         }
@@ -11037,7 +11084,7 @@ pub mod probabilistic {
             for i in 0..n { for j in 0..n { m[i][j] = aug[i][n + j]; } }
         }
         pub fn predict(&self, x: &[f64]) -> (f64, f64) {
-            let mean: f64 = x.iter().zip(&self.mean).map(|(&xi, &mi)| xi * mi).sum();
+            let mean: f64 = x.iter().zip(&self.mean).map(|(&xi, &mi)| -> f64 { xi * mi }).sum();
             let mut var = 1.0 / self.beta;
             let d = x.len();
             let mut inv_prec = self.precision.clone();
@@ -11100,7 +11147,7 @@ pub mod probabilistic {
             }
         }
         fn likelihood(&self, x: &[f64], k: usize) -> f64 {
-            let diff: f64 = x.iter().zip(&self.cluster_params[k]).map(|(a, b)| (a - b).powi(2)).sum();
+            let diff: f64 = x.iter().zip(&self.cluster_params[k]).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum();
             (-0.5 * diff).exp()
         }
         fn prior_likelihood(&self, x: &[f64]) -> f64 {
@@ -11189,7 +11236,7 @@ pub mod probabilistic {
                     }
                 }
                 for s in 0..self.n_states {
-                    let gamma_sum: f64 = gamma.iter().map(|g| g[s]).sum();
+                    let gamma_sum: f64 = gamma.iter().map(|g| -> f64 { g[s] }).sum();
                     for o in 0..self.n_obs {
                         let obs_sum: f64 = (0..t).filter(|&i| observations[i] == o).map(|i| gamma[i][s]).sum();
                         self.emission[s][o] = obs_sum / gamma_sum.max(1e-10);
@@ -11231,7 +11278,7 @@ pub mod interpretability {
             values
         }
         pub fn expected_value(&self) -> f64 {
-            self.background.iter().map(|bg| (self.model)(bg)).sum::<f64>() / self.background.len() as f64
+            self.background.iter().map(|bg| -> f64 { (self.model)(bg) }).sum::<f64>() / self.background.len() as f64
         }
     }
 
@@ -11256,7 +11303,7 @@ pub mod interpretability {
                     xi + noise
                 }).collect();
                 let pred = (self.model)(&perturbed);
-                let dist: f64 = x.iter().zip(&perturbed).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+                let dist: f64 = x.iter().zip(&perturbed).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum::<f64>().sqrt();
                 let weight = (-dist * dist / (2.0 * kernel_width * kernel_width)).exp();
                 samples.push(perturbed);
                 targets.push(pred);
@@ -11332,7 +11379,7 @@ pub mod interpretability {
             let max_val = feature_values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             let grid: Vec<f64> = (0..n_points).map(|i| min_val + (max_val - min_val) * i as f64 / (n_points - 1) as f64).collect();
             let values: Vec<f64> = grid.iter().map(|&g| {
-                let avg: f64 = x.iter().map(|row| {
+                let avg: f64 = x.iter().map(|row| -> f64 {
                     let mut modified = row.clone();
                     modified[feature_idx] = g;
                     model(&modified)

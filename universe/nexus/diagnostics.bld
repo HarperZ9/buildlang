@@ -3,6 +3,7 @@
 // Debugging, profiling, and monitoring tools for mods
 // ============================================================================
 
+use core::sync::{Arc, Mutex};
 use nexus::lib::{ModMetadata, Version};
 use nexus::loader::{ModInstance, LoadState};
 
@@ -439,9 +440,8 @@ impl ModLogger {
         let entry = LogEntry::new(level, category, message)
             .with_mod(&self.mod_id);
 
-        if let Ok(mut logger) = self.logger.lock() {
-            logger.log(entry);
-        }
+        let mut logger = self.logger.lock().unwrap();
+        logger.log(entry);
     }
 
     fn trace(&self, message: &str) {
@@ -577,8 +577,25 @@ impl Profiler {
             sample.end_time = current_time_us();
 
             // Remove from stack
-            if let Some(pos) = self.sample_stack.iter().rposition(|&id| id == sample_id) {
-                self.sample_stack.remove(pos);
+            let mut found_pos: Option<usize> = None;
+            let mut idx = self.sample_stack.len();
+            while idx > 0 {
+                idx -= 1;
+                if self.sample_stack[idx] == sample_id {
+                    found_pos = Some(idx);
+                    break;
+                }
+            }
+            if let Some(pos) = found_pos {
+                let mut next_stack: Vec<u64> = Vec::new();
+                let mut k: usize = 0;
+                while k < self.sample_stack.len() {
+                    if k != pos {
+                        next_stack.push(self.sample_stack[k]);
+                    }
+                    k += 1;
+                }
+                self.sample_stack = next_stack;
             }
 
             // Store sample
@@ -634,20 +651,28 @@ impl Profiler {
             .map(|(name, (time, count))| (name, time, count))
             .collect();
 
-        hotspots.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut i: usize = 1;
+        while i < hotspots.len() {
+            let mut j = i;
+            while j > 0 && hotspots[j - 1].1 < hotspots[j].1 {
+                hotspots.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
         hotspots.truncate(limit);
 
         hotspots
     }
 
     fn clear(&mut self) {
-        self.samples.clear();
-        self.active_samples.clear();
-        self.sample_stack.clear();
+        self.samples = Vec::new();
+        self.active_samples = HashMap::new();
+        self.sample_stack = Vec::new();
     }
 
     fn export_chrome_trace(&self) -> String {
-        let mut events = Vec::new();
+        let mut events: Vec<String> = Vec::new();
 
         for sample in &self.samples {
             events.push(format!(
@@ -660,7 +685,7 @@ impl Profiler {
             ));
         }
 
-        format!("[{}]", events.join(","))
+        format!("[{}]", join_strings(&events, ","))
     }
 }
 
@@ -803,7 +828,15 @@ impl MemoryTracker {
 
     fn get_largest_allocations(&self, limit: usize) -> Vec<&AllocationInfo> {
         let mut allocs: Vec<_> = self.allocations.values().collect();
-        allocs.sort_by(|a, b| b.size.cmp(&a.size));
+        let mut i: usize = 1;
+        while i < allocs.len() {
+            let mut j = i;
+            while j > 0 && allocs[j - 1].size < allocs[j].size {
+                allocs.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
         allocs.truncate(limit);
         allocs
     }
@@ -832,7 +865,15 @@ impl MemoryTracker {
 
         report.push_str("\nCategory Usage:\n");
         let mut categories: Vec<_> = self.category_usage.iter().collect();
-        categories.sort_by(|a, b| b.1.cmp(a.1));
+        let mut i: usize = 1;
+        while i < categories.len() {
+            let mut j = i;
+            while j > 0 && *categories[j - 1].1 < *categories[j].1 {
+                categories.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
         for (category, usage) in categories {
             report.push_str(&format!("  {}: {}\n", category, Self::format_size(*usage)));
         }
@@ -962,8 +1003,8 @@ impl PerformanceMetrics {
     }
 
     fn clear(&mut self) {
-        self.metrics.clear();
-        self.history.clear();
+        self.metrics = HashMap::new();
+        self.history = HashMap::new();
     }
 }
 
@@ -1002,7 +1043,24 @@ enum ConsoleColor {
     Blue,
 }
 
-type ConsoleCommand = Box<dyn Fn(&[&str]) -> String>;
+@derive(Debug, Clone)]
+enum ConsoleCommand {
+    Help,
+    Clear,
+    Echo,
+    StaticResponse(String),
+}
+
+impl ConsoleCommand {
+    fn invoke(&self, args: &[&str]) -> String {
+        match self {
+            ConsoleCommand::Help => "Available commands: help, clear, echo, set, get, list".to_string(),
+            ConsoleCommand::Clear => "".to_string(),
+            ConsoleCommand::Echo => join_str_slices(args, " "),
+            ConsoleCommand::StaticResponse(text) => text.clone(),
+        }
+    }
+}
 
 impl DebugConsole {
     fn new() -> Self {
@@ -1022,17 +1080,9 @@ impl DebugConsole {
     }
 
     fn register_builtin_commands(&mut self) {
-        self.register("help", Box::new(|_args| {
-            "Available commands: help, clear, echo, set, get, list".to_string()
-        }));
-
-        self.register("clear", Box::new(|_args| {
-            "".to_string() // Console clears output
-        }));
-
-        self.register("echo", Box::new(|args| {
-            args.join(" ")
-        }));
+        self.register("help", ConsoleCommand::Help);
+        self.register("clear", ConsoleCommand::Clear);
+        self.register("echo", ConsoleCommand::Echo);
     }
 
     fn register(&mut self, name: &str, command: ConsoleCommand) {
@@ -1091,7 +1141,7 @@ impl DebugConsole {
 
         // Execute
         if let Some(command) = self.commands.get(command_name) {
-            let output = command(args);
+            let output = command.invoke(args);
             if !output.is_empty() {
                 self.print(&output);
             }
@@ -1123,7 +1173,7 @@ impl DebugConsole {
         if self.history_index < self.command_history.len() {
             self.history_index += 1;
             if self.history_index == self.command_history.len() {
-                self.current_input.clear();
+                self.current_input = String::new();
             } else {
                 self.current_input = self.command_history[self.history_index].clone();
             }
@@ -1258,27 +1308,57 @@ fn format_timestamp(ms: u64) -> String {
     format!("{:02}:{:02}:{:02}.{:03}", hours % 24, mins % 60, secs % 60, millis)
 }
 
-// Thread-safe wrapper types (stubs)
-struct Arc<T>(T);
-impl<T> Arc<T> {
-    fn new(value: T) -> Self { Arc(value) }
-    fn clone(this: &Self) -> Self where T: Clone { Arc(this.0.clone()) }
+fn join_strings(items: &[String], sep: &str) -> String {
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < items.len() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(&items[i]);
+        i += 1;
+    }
+    out
 }
-struct Mutex<T>(T);
-impl<T> Mutex<T> {
-    fn new(value: T) -> Self { Mutex(value) }
-    fn lock(&self) -> Result<&mut T, ()> { Err(()) }
+
+fn join_str_slices(items: &[&str], sep: &str) -> String {
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < items.len() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(items[i]);
+        i += 1;
+    }
+    out
 }
-struct VecDeque<T>(Vec<T>);
+
+struct VecDeque<T> {
+    items: Vec<T>,
+}
 impl<T> VecDeque<T> {
-    fn with_capacity(cap: usize) -> Self { VecDeque(Vec::with_capacity(cap)) }
-    fn new() -> Self { VecDeque(Vec::new()) }
-    fn push_back(&mut self, value: T) { self.0.push(value); }
-    fn pop_front(&mut self) -> Option<T> { if self.0.is_empty() { None } else { Some(self.0.remove(0)) } }
-    fn len(&self) -> usize { self.0.len() }
-    fn is_empty(&self) -> bool { self.0.is_empty() }
-    fn iter(&self) -> impl Iterator<Item = &T> { self.0.iter() }
-    fn clear(&mut self) { self.0.clear(); }
+    fn with_capacity(cap: usize) -> Self { VecDeque { items: Vec::with_capacity(cap) } }
+    fn new() -> Self { VecDeque { items: Vec::new() } }
+    fn push_back(&mut self, value: T) { self.items.push(value); }
+    fn pop_front(&mut self) -> Option<T> {
+        if self.items.len() == 0 {
+            None
+        } else {
+            let mut rest: Vec<T> = Vec::new();
+            let mut iter = self.items.into_iter();
+            let first = iter.next();
+            for item in iter {
+                rest.push(item);
+            }
+            self.items = rest;
+            first
+        }
+    }
+    fn len(&self) -> usize { self.items.len() }
+    fn is_empty(&self) -> bool { self.items.len() == 0 }
+    fn iter(&self) -> impl Iterator<Item = &T> { self.items.iter() }
+    fn clear(&mut self) { self.items = Vec::new(); }
 }
 
 // ============================================================================

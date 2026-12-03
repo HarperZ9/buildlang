@@ -5,10 +5,10 @@
 // temporal super-resolution, ESPCN, EDSR, RCAN, and modern architectures.
 // ============================================================================
 
-use lib::{Tensor, Shape, DataType, Layer, Conv2d, Linear, BatchNorm2d, LayerNorm};
+use lib::{Tensor, Shape, DataType, Device, Layer, Conv2d, Linear, BatchNorm2d, LayerNorm};
 use lib::{ReLU, LeakyReLU, GELU, SiLU, PReLU, Sigmoid, Tanh};
 use lib::{PixelShuffle, Upsample, Sequential, ResidualBlock};
-use lib::{MSELoss, L1Loss, PerceptualLoss, SSIMLoss};
+use lib::{MSELoss, L1Loss, SSIMLoss};
 use inference::{InferenceSession, InferenceEngine, InferenceBackend};
 
 // ============================================================================
@@ -131,6 +131,7 @@ impl ESPCN {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         ));
         activations.push(ReLU::new());
 
@@ -144,6 +145,7 @@ impl ESPCN {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         ));
         activations.push(ReLU::new());
 
@@ -157,6 +159,7 @@ impl ESPCN {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         ));
         activations.push(ReLU::new());
 
@@ -170,6 +173,7 @@ impl ESPCN {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         );
 
         Self {
@@ -236,8 +240,8 @@ pub struct EDSRResBlock {
 impl EDSRResBlock {
     pub fn new(num_features: usize, res_scale: f32) -> Self {
         Self {
-            conv1: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
             activation: ReLU::new(),
             res_scale,
         }
@@ -291,7 +295,7 @@ impl EDSR {
         res_scale: f32,
     ) -> Self {
         // Head: extract features
-        let head = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let head = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         // Body: residual blocks
         let mut body = Vec::with_capacity(num_blocks);
@@ -300,7 +304,7 @@ impl EDSR {
         }
 
         // Body tail
-        let body_tail = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let body_tail = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         // Upscale: sub-pixel convolution layers
         let mut upscale = Vec::new();
@@ -314,6 +318,7 @@ impl EDSR {
                 (1, 1),
                 1,
                 true,
+                Device::Cpu,
             ));
         } else if scale == 4 {
             // Two 2x upscales for 4x
@@ -326,6 +331,7 @@ impl EDSR {
                 (1, 1),
                 1,
                 true,
+                Device::Cpu,
             ));
             upscale.push(Conv2d::new(
                 num_features,
@@ -336,11 +342,12 @@ impl EDSR {
                 (1, 1),
                 1,
                 true,
+                Device::Cpu,
             ));
         }
 
         // Tail: final reconstruction
-        let tail = Conv2d::new(num_features, in_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let tail = Conv2d::new(num_features, in_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             scale,
@@ -453,8 +460,9 @@ impl AdaptiveAvgPool2d {
 
         // Create output tensor
         let mut output = Tensor::zeros(
-            &[batch, channels, self.output_size.0, self.output_size.1],
+            Shape::d4(batch, channels, self.output_size.0, self.output_size.1),
             input.dtype(),
+            Device::Cpu,
         );
 
         // Compute average for each output position
@@ -500,8 +508,8 @@ impl ChannelAttention {
         Self {
             reduction,
             avg_pool: AdaptiveAvgPool2d::new((1, 1)),
-            fc1: Conv2d::new(channels, reduced, (1, 1), (1, 1), (0, 0), (1, 1), 1, true),
-            fc2: Conv2d::new(reduced, channels, (1, 1), (1, 1), (0, 0), (1, 1), 1, true),
+            fc1: Conv2d::new(channels, reduced, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu),
+            fc2: Conv2d::new(reduced, channels, (1, 1), (1, 1), (0, 0), (1, 1), 1, true, Device::Cpu),
             relu: ReLU::new(),
             sigmoid: Sigmoid::new(),
         }
@@ -533,8 +541,8 @@ pub struct RCAB {
 impl RCAB {
     pub fn new(num_features: usize, reduction: usize) -> Self {
         Self {
-            conv1: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
-            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true),
+            conv1: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
+            conv2: Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu),
             relu: ReLU::new(),
             ca: ChannelAttention::new(num_features, reduction),
         }
@@ -564,7 +572,7 @@ impl ResidualGroup {
             rcabs.push(RCAB::new(num_features, reduction));
         }
 
-        let tail_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let tail_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self { rcabs, tail_conv }
     }
@@ -612,14 +620,14 @@ impl RCAN {
         num_rcab: usize,
         reduction: usize,
     ) -> Self {
-        let head = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let head = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         let mut groups = Vec::with_capacity(num_groups);
         for _ in 0..num_groups {
             groups.push(ResidualGroup::new(num_features, num_rcab, reduction));
         }
 
-        let body_tail = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let body_tail = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         // Upscale module
         let mut upscale = Vec::new();
@@ -633,13 +641,14 @@ impl RCAN {
                 (1, 1),
                 1,
                 true,
+                Device::Cpu,
             ));
         } else if scale == 4 {
-            upscale.push(Conv2d::new(num_features, num_features * 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true));
-            upscale.push(Conv2d::new(num_features, num_features * 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true));
+            upscale.push(Conv2d::new(num_features, num_features * 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu));
+            upscale.push(Conv2d::new(num_features, num_features * 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu));
         }
 
-        let tail = Conv2d::new(num_features, in_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let tail = Conv2d::new(num_features, in_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             scale,
@@ -724,8 +733,9 @@ impl WindowAttention {
         // Create relative position bias table
         let num_relative_positions = (2 * window_size - 1) * (2 * window_size - 1);
         let relative_position_bias_table = Tensor::zeros(
-            &[num_relative_positions, num_heads],
+            Shape::d2(num_relative_positions, num_heads),
             DataType::Float32,
+            Device::Cpu,
         );
 
         // Create relative position index
@@ -737,10 +747,10 @@ impl WindowAttention {
             num_heads,
             head_dim,
             scale,
-            q_proj: Linear::new(dim, dim, true),
-            k_proj: Linear::new(dim, dim, true),
-            v_proj: Linear::new(dim, dim, true),
-            out_proj: Linear::new(dim, dim, true),
+            q_proj: Linear::new(dim, dim, true, Device::Cpu),
+            k_proj: Linear::new(dim, dim, true, Device::Cpu),
+            v_proj: Linear::new(dim, dim, true, Device::Cpu),
+            out_proj: Linear::new(dim, dim, true, Device::Cpu),
             relative_position_bias_table,
             relative_position_index,
         }
@@ -772,7 +782,8 @@ impl WindowAttention {
         }
 
         let seq_len = window_size * window_size;
-        Tensor::from_slice_i32(&relative_coords, &[seq_len, seq_len])
+        let rel_f32: Vec<f32> = relative_coords.iter().map(|&v| v as f32).collect();
+        Tensor::from_slice_f32(&rel_f32, Shape::d2(seq_len, seq_len), Device::Cpu)
     }
 
     pub fn forward(&self, input: &Tensor, mask: Option<&Tensor>) -> Tensor {
@@ -787,9 +798,9 @@ impl WindowAttention {
         let v = self.v_proj.forward(input);
 
         // Reshape for multi-head attention
-        let q = q.reshape(&[batch_windows, seq_len, self.num_heads, self.head_dim]);
-        let k = k.reshape(&[batch_windows, seq_len, self.num_heads, self.head_dim]);
-        let v = v.reshape(&[batch_windows, seq_len, self.num_heads, self.head_dim]);
+        let q = q.reshape(Shape::d4(batch_windows, seq_len, self.num_heads, self.head_dim)).unwrap();
+        let k = k.reshape(Shape::d4(batch_windows, seq_len, self.num_heads, self.head_dim)).unwrap();
+        let v = v.reshape(Shape::d4(batch_windows, seq_len, self.num_heads, self.head_dim)).unwrap();
 
         // Transpose to [batch, heads, seq, head_dim]
         let q = q.transpose(1, 2);
@@ -817,7 +828,7 @@ impl WindowAttention {
 
         // Transpose back
         output = output.transpose(1, 2);
-        output = output.reshape(&[batch_windows, seq_len, dim]);
+        output = output.reshape(Shape::d3(batch_windows, seq_len, dim)).unwrap();
 
         // Output projection
         self.out_proj.forward(&output)
@@ -865,8 +876,8 @@ pub struct MLP {
 impl MLP {
     pub fn new(in_features: usize, hidden_features: usize, out_features: usize) -> Self {
         Self {
-            fc1: Linear::new(in_features, hidden_features, true),
-            fc2: Linear::new(hidden_features, out_features, true),
+            fc1: Linear::new(in_features, hidden_features, true, Device::Cpu),
+            fc2: Linear::new(hidden_features, out_features, true, Device::Cpu),
             activation: GELU::new(),
         }
     }
@@ -894,9 +905,9 @@ impl SwinTransformerBlock {
             window_size,
             shift_size,
             mlp_ratio,
-            norm1: LayerNorm::new(dim, 1e-5),
+            norm1: LayerNorm::new(&[dim], 1e-5, Device::Cpu),
             attn: WindowAttention::new(dim, window_size, num_heads),
-            norm2: LayerNorm::new(dim, 1e-5),
+            norm2: LayerNorm::new(&[dim], 1e-5, Device::Cpu),
             mlp: MLP::new(dim, mlp_hidden, dim),
         }
     }
@@ -911,7 +922,7 @@ impl SwinTransformerBlock {
         let mut x = self.norm1.forward(input);
 
         // Reshape to 2D feature map
-        x = x.reshape(&[batch, height, width, dim]);
+        x = x.reshape(Shape::d4(batch, height, width, dim)).unwrap();
 
         // Cyclic shift if needed
         if self.shift_size > 0 {
@@ -933,7 +944,7 @@ impl SwinTransformerBlock {
         }
 
         // Reshape back
-        x = x.reshape(&[batch, seq_len, dim]);
+        x = x.reshape(Shape::d3(batch, seq_len, dim)).unwrap();
 
         // Residual connection
         x = shortcut.add(&x);
@@ -961,20 +972,20 @@ impl SwinTransformerBlock {
         let num_windows_w = width / self.window_size;
 
         // Reshape and transpose to get windows
-        let x = input.reshape(&[
+        let x = input.reshape(Shape::from_slice(&[
             batch,
             num_windows_h,
             self.window_size,
             num_windows_w,
             self.window_size,
             dim,
-        ]);
+        ])).unwrap();
 
         // Permute to [batch * num_windows, window_size * window_size, dim]
         let num_windows = num_windows_h * num_windows_w;
         let window_area = self.window_size * self.window_size;
 
-        x.reshape(&[batch * num_windows, window_area, dim])
+        x.reshape(Shape::d3(batch * num_windows, window_area, dim)).unwrap()
     }
 
     fn window_reverse(&self, windows: &Tensor, height: usize, width: usize) -> Tensor {
@@ -988,7 +999,7 @@ impl SwinTransformerBlock {
         let batch = batch_windows / (num_windows_h * num_windows_w);
 
         // Reshape back to image
-        windows.reshape(&[batch, height, width, dim])
+        windows.reshape(Shape::d4(batch, height, width, dim)).unwrap()
     }
 }
 
@@ -1027,7 +1038,7 @@ impl RSTB {
         }
 
         // 1x1 convolution for channel matching
-        let conv = Conv2d::new(dim, dim, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let conv = Conv2d::new(dim, dim, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             dim,
@@ -1052,11 +1063,11 @@ impl RSTB {
         let batch = shape.dim(0);
         let dim = shape.dim(2);
 
-        x = x.reshape(&[batch, height, width, dim]);
+        x = x.reshape(Shape::d4(batch, height, width, dim)).unwrap();
         x = x.transpose(1, 3); // [B, C, H, W]
         x = self.conv.forward(&x);
         x = x.transpose(1, 3); // [B, H, W, C]
-        x = x.reshape(&[batch, height * width, dim]);
+        x = x.reshape(Shape::d3(batch, height * width, dim)).unwrap();
 
         // Residual connection
         input.add(&x)
@@ -1098,8 +1109,8 @@ impl SwinIR {
         window_size: usize,
         mlp_ratio: f32,
     ) -> Self {
-        let conv_first = Conv2d::new(in_channels, embed_dim, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
-        let patch_embed = Linear::new(embed_dim, embed_dim, true);
+        let conv_first = Conv2d::new(in_channels, embed_dim, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
+        let patch_embed = Linear::new(embed_dim, embed_dim, true, Device::Cpu);
 
         let mut rstbs = Vec::with_capacity(depths.len());
         for i in 0..depths.len() {
@@ -1112,10 +1123,10 @@ impl SwinIR {
             ));
         }
 
-        let norm = LayerNorm::new(embed_dim, 1e-5);
-        let conv_after_body = Conv2d::new(embed_dim, embed_dim, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let norm = LayerNorm::new(&[embed_dim], 1e-5, Device::Cpu);
+        let conv_after_body = Conv2d::new(embed_dim, embed_dim, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
         let upsample = Upsample::new(scale as f32, "nearest");
-        let conv_last = Conv2d::new(embed_dim, in_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let conv_last = Conv2d::new(embed_dim, in_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             scale,
@@ -1172,7 +1183,7 @@ impl SwinIR {
         // Reshape for transformer: [B, C, H, W] -> [B, H*W, C]
         x = x.transpose(1, 2); // [B, H, C, W]
         x = x.transpose(2, 3); // [B, H, W, C]
-        x = x.reshape(&[batch, height * width, self.embed_dim]);
+        x = x.reshape(Shape::d3(batch, height * width, self.embed_dim)).unwrap();
 
         // Patch embedding
         x = self.patch_embed.forward(&x);
@@ -1186,7 +1197,7 @@ impl SwinIR {
         x = self.norm.forward(&x);
 
         // Reshape back: [B, H*W, C] -> [B, C, H, W]
-        x = x.reshape(&[batch, height, width, self.embed_dim]);
+        x = x.reshape(Shape::d4(batch, height, width, self.embed_dim)).unwrap();
         x = x.transpose(2, 3); // [B, H, C, W]
         x = x.transpose(1, 2); // [B, C, H, W]
 
@@ -1221,7 +1232,7 @@ impl ResidualDenseBlock {
 
         for i in 0..num_layers {
             let in_ch = num_features + i * growth_rate;
-            convs.push(Conv2d::new(in_ch, growth_rate, (3, 3), (1, 1), (1, 1), (1, 1), 1, true));
+            convs.push(Conv2d::new(in_ch, growth_rate, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu));
         }
 
         // Final conv back to original channels
@@ -1234,6 +1245,7 @@ impl ResidualDenseBlock {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         ));
 
         Self {
@@ -1329,21 +1341,21 @@ impl RealESRGAN {
         num_blocks: usize,
         growth_rate: usize,
     ) -> Self {
-        let conv_first = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let conv_first = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         let mut trunk = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
             trunk.push(RRDB::new(num_features, growth_rate));
         }
 
-        let trunk_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let trunk_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         // Upsampling (for 4x scale)
-        let upconv1 = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
-        let upconv2 = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let upconv1 = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
+        let upconv2 = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
-        let hr_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
-        let conv_last = Conv2d::new(num_features, out_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let hr_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
+        let conv_last = Conv2d::new(num_features, out_channels, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             scale,
@@ -1430,9 +1442,9 @@ pub struct TemporalBuffer {
 impl TemporalBuffer {
     pub fn new(width: usize, height: usize, max_history: usize) -> Self {
         Self {
-            history_color: Tensor::zeros(&[max_history, 3, height, width], DataType::Float32),
-            history_depth: Tensor::zeros(&[max_history, 1, height, width], DataType::Float32),
-            history_motion: Tensor::zeros(&[max_history, 2, height, width], DataType::Float32),
+            history_color: Tensor::zeros(Shape::d4(max_history, 3, height, width), DataType::Float32, Device::Cpu),
+            history_depth: Tensor::zeros(Shape::d4(max_history, 1, height, width), DataType::Float32, Device::Cpu),
+            history_motion: Tensor::zeros(Shape::d4(max_history, 2, height, width), DataType::Float32, Device::Cpu),
             frame_count: 0,
             width,
             height,
@@ -1458,8 +1470,9 @@ impl TemporalBuffer {
     pub fn reset(&mut self) {
         self.frame_count = 0;
         self.history_color = Tensor::zeros(
-            &[self.max_history, 3, self.height, self.width],
+            Shape::d4(self.max_history, 3, self.height, self.width),
             DataType::Float32,
+            Device::Cpu,
         );
     }
 }
@@ -1474,7 +1487,7 @@ pub struct JitterPattern {
 
 impl JitterPattern {
     pub fn halton_2_3(count: usize) -> Self {
-        let mut offsets = Vec::with_capacity(count);
+        let mut offsets: Vec<(f32, f32)> = Vec::with_capacity(count);
 
         for i in 0..count {
             let x = Self::halton_sequence(i + 1, 2);
@@ -1532,15 +1545,15 @@ pub struct TemporalFeatureExtractor {
 
 impl TemporalFeatureExtractor {
     pub fn new(in_channels: usize, num_features: usize, num_blocks: usize) -> Self {
-        let conv1 = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let conv1 = Conv2d::new(in_channels, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         let mut res_blocks = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
-            res_blocks.push(ResidualBlock::new(num_features, num_features));
+            res_blocks.push(ResidualBlock::new(num_features, num_features, 1, Device::Cpu));
         }
 
-        let motion_conv = Conv2d::new(2, num_features / 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
-        let depth_conv = Conv2d::new(1, num_features / 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let motion_conv = Conv2d::new(2, num_features / 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
+        let depth_conv = Conv2d::new(1, num_features / 4, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
         let fusion_conv = Conv2d::new(
             num_features + num_features / 2,
             num_features,
@@ -1550,6 +1563,7 @@ impl TemporalFeatureExtractor {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         );
 
         Self {
@@ -1607,7 +1621,7 @@ impl TemporalWarping {
         let width = shape.dim(3);
 
         // Create sampling grid from motion vectors
-        let mut output = Tensor::zeros(&[batch, channels, height, width], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, channels, height, width), input.dtype(), Device::Cpu);
 
         // For each pixel, sample from previous frame using motion vector
         for b in 0..batch {
@@ -1696,6 +1710,7 @@ impl TemporalFusion {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         );
 
         let mut fusion_convs = Vec::new();
@@ -1708,6 +1723,7 @@ impl TemporalFusion {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         ));
         fusion_convs.push(Conv2d::new(
             num_features * 2,
@@ -1718,9 +1734,10 @@ impl TemporalFusion {
             (1, 1),
             1,
             true,
+            Device::Cpu,
         ));
 
-        let output_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true);
+        let output_conv = Conv2d::new(num_features, num_features, (3, 3), (1, 1), (1, 1), (1, 1), 1, true, Device::Cpu);
 
         Self {
             num_history,
@@ -1734,7 +1751,9 @@ impl TemporalFusion {
     pub fn forward(&self, current: &Tensor, history: &[Tensor]) -> Tensor {
         // Concatenate current and history features
         let mut all_features = vec![current.clone()];
-        all_features.extend(history.iter().cloned());
+        for h in history {
+            all_features.push(h.clone());
+        }
         let concat = Tensor::cat(&all_features, 1);
 
         // Compute attention weights
@@ -1927,7 +1946,7 @@ impl EASU {
         let out_height = (height as f32 * scale) as usize;
         let out_width = (width as f32 * scale) as usize;
 
-        let mut output = Tensor::zeros(&[batch, channels, out_height, out_width], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, channels, out_height, out_width), input.dtype(), Device::Cpu);
 
         // Edge-adaptive upsampling
         for b in 0..batch {
@@ -2017,7 +2036,7 @@ impl RCAS {
         let height = shape.dim(2);
         let width = shape.dim(3);
 
-        let mut output = Tensor::zeros(&[batch, channels, height, width], input.dtype());
+        let mut output = Tensor::zeros(Shape::d4(batch, channels, height, width), input.dtype(), Device::Cpu);
 
         for b in 0..batch {
             for c in 0..channels {
@@ -2442,9 +2461,9 @@ impl MaxPool2d {
 
 impl VGGFeatureExtractor {
     pub fn new_vgg19(feature_layers: Vec<usize>) -> Self {
-        // VGG19 configuration
-        let cfg = [64, 64, 'M', 128, 128, 'M', 256, 256, 256, 256, 'M',
-                   512, 512, 512, 512, 'M', 512, 512, 512, 512, 'M'];
+        // VGG19 configuration (0 represents MaxPool2d)
+        let cfg: [usize; 21] = [64, 64, 0, 128, 128, 0, 256, 256, 256, 256, 0,
+                   512, 512, 512, 512, 0, 512, 512, 512, 512, 0];
 
         let mut layers = Vec::new();
         let mut relus = Vec::new();
@@ -2454,11 +2473,10 @@ impl VGGFeatureExtractor {
 
         for &c in &cfg {
             match c {
-                'M' => {
+                0 => {
                     pools.push(MaxPool2d::new((2, 2), (2, 2), (0, 0)));
                 }
-                n if n > 0 => {
-                    let out_channels = n as usize;
+                out_channels => {
                     layers.push(Conv2d::new(
                         in_channels,
                         out_channels,
@@ -2468,11 +2486,11 @@ impl VGGFeatureExtractor {
                         (1, 1),
                         1,
                         true,
+                        Device::Cpu,
                     ));
                     relus.push(ReLU::new());
                     in_channels = out_channels;
                 }
-                _ => {}
             }
         }
 
@@ -2586,17 +2604,18 @@ impl SRDiscriminator {
                 (1, 1),
                 1,
                 true,
+                Device::Cpu,
             ));
             if i > 0 {
-                bns.push(BatchNorm2d::new(out_ch, 1e-5, 0.1, true));
+                bns.push(BatchNorm2d::new(out_ch, 1e-5, 0.1, Device::Cpu));
             }
             in_ch = out_ch;
         }
 
         // Classifier
         let classifier = vec![
-            Linear::new(num_features * 8 * 6 * 6, 1024, true),
-            Linear::new(1024, 1, true),
+            Linear::new(num_features * 8 * 6 * 6, 1024, true, Device::Cpu),
+            Linear::new(1024, 1, true, Device::Cpu),
         ];
 
         Self {
@@ -2623,7 +2642,7 @@ impl SRDiscriminator {
         // Flatten
         let shape = x.shape();
         let batch = shape.dim(0);
-        x = x.reshape(&[batch, shape.dim(1) * shape.dim(2) * shape.dim(3)]);
+        x = x.reshape(Shape::d2(batch, shape.dim(1) * shape.dim(2) * shape.dim(3))).unwrap();
 
         // Classifier
         x = self.classifier[0].forward(&x);
@@ -2864,7 +2883,7 @@ pub fn benchmark_upscaler(
     ground_truth: &[Tensor],
     num_warmup: usize,
     num_runs: usize,
-) -> UpscaleBenchmark {
+) -> UpscaleBenchmark ~ Clock {
     let (render_w, render_h) = upscaler.render_resolution();
     let (output_w, output_h) = upscaler.output_resolution();
     let scale = output_w / render_w;
@@ -2877,7 +2896,7 @@ pub fn benchmark_upscaler(
     }
 
     // Benchmark
-    let start = std::time::Instant::now();
+    let start_ns = clock_ns();
     let mut outputs = Vec::new();
 
     for _ in 0..num_runs {
@@ -2887,7 +2906,7 @@ pub fn benchmark_upscaler(
         }
     }
 
-    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+    let elapsed = (clock_ns() - start_ns) as f32 / 1_000_000.0;
     let total_frames = num_runs * test_images.len();
     let avg_time = elapsed / total_frames as f32;
     let fps = 1000.0 / avg_time;
@@ -2898,10 +2917,14 @@ pub fn benchmark_upscaler(
     let lpips_metric = LPIPS::new();
     let mut total_lpips = 0.0f32;
 
-    for (output, gt) in outputs.iter().zip(ground_truth.iter().cycle()) {
-        total_psnr += psnr(output, gt, 1.0);
-        total_ssim += ssim(output, gt);
-        total_lpips += lpips_metric.forward(output, gt);
+    if ground_truth.len() > 0 {
+        for i in 0..outputs.len() {
+            let output = &outputs[i];
+            let gt = &ground_truth[i % ground_truth.len()];
+            total_psnr += psnr(output, gt, 1.0);
+            total_ssim += ssim(output, gt);
+            total_lpips += lpips_metric.forward(output, gt);
+        }
     }
 
     let num_outputs = outputs.len() as f32;

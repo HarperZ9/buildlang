@@ -19,8 +19,66 @@
 module zeus_trading
 
 use std::collections::{HashMap, VecDeque, BTreeMap}
-use std::time::{DateTime, Duration}
+use std::time::Duration
 use std::math::{sqrt, exp, log, sin, cos, abs, min, max, pow}
+use std::random::Mulberry32
+
+pub fn rand_f64() -> f64 {
+    let mut rng = Mulberry32::new(0x9E3779B9);
+    rng.next_f64()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateTime {
+    pub epoch_secs: i64,
+}
+
+impl DateTime {
+    pub fn now() -> Self {
+        DateTime { epoch_secs: 1700000000 }
+    }
+
+    pub fn from_timestamp(ts: i64) -> Self {
+        DateTime { epoch_secs: ts }
+    }
+
+    pub fn timestamp(&self) -> i64 {
+        self.epoch_secs
+    }
+
+    pub fn add_days(&self, days: i32) -> Self {
+        DateTime { epoch_secs: self.epoch_secs + (days as i64) * 86400 }
+    }
+
+    pub fn add_minutes(&self, mins: i64) -> Self {
+        DateTime { epoch_secs: self.epoch_secs + mins * 60 }
+    }
+
+    pub fn diff_ms(&self, other: &DateTime) -> i64 {
+        (self.epoch_secs - other.epoch_secs) * 1000
+    }
+}
+
+pub mod uuid {
+    use super::Mulberry32;
+
+    pub struct Uuid {}
+
+    impl Uuid {
+        pub fn new_v4() -> String {
+            new_v4()
+        }
+    }
+
+    pub fn new_v4() -> String {
+        let mut rng = Mulberry32::new(0x517CC1B7);
+        let a = rng.next_u32();
+        let b = rng.next_u32();
+        let c = rng.next_u32();
+        let d = rng.next_u32();
+        format!("{}-{}-{}-{}", a, b, c, d)
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // MARKET DATA STRUCTURES
@@ -428,6 +486,18 @@ impl Complex {
     pub fn new(re: f64, im: f64) -> Self {
         Complex { re, im }
     }
+
+    pub fn zero() -> Self {
+        Complex { re: 0.0, im: 0.0 }
+    }
+
+    pub fn one() -> Self {
+        Complex { re: 1.0, im: 0.0 }
+    }
+
+    pub fn i() -> Self {
+        Complex { re: 0.0, im: 1.0 }
+    }
     
     pub fn from_polar(r: f64, theta: f64) -> Self {
         Complex::new(r * cos(theta), r * sin(theta))
@@ -440,6 +510,18 @@ impl Complex {
     pub fn abs_sq(&self) -> f64 {
         self.re * self.re + self.im * self.im
     }
+
+    pub fn norm_sq(&self) -> f64 {
+        self.re * self.re + self.im * self.im
+    }
+
+    pub fn norm(&self) -> f64 {
+        sqrt(self.norm_sq())
+    }
+
+    pub fn arg(&self) -> f64 {
+        self.im.atan2(self.re)
+    }
     
     pub fn conj(&self) -> Self {
         Complex::new(self.re, -self.im)
@@ -447,6 +529,10 @@ impl Complex {
     
     pub fn add(&self, other: &Complex) -> Self {
         Complex::new(self.re + other.re, self.im + other.im)
+    }
+
+    pub fn sub(&self, other: &Complex) -> Self {
+        Complex::new(self.re - other.re, self.im - other.im)
     }
     
     pub fn mul(&self, other: &Complex) -> Self {
@@ -458,6 +544,25 @@ impl Complex {
     
     pub fn scale(&self, s: f64) -> Self {
         Complex::new(self.re * s, self.im * s)
+    }
+
+    pub fn div(&self, other: &Complex) -> Self {
+        let d = other.norm_sq();
+        Complex::new(
+            (self.re * other.re + self.im * other.im) / d,
+            (self.im * other.re - self.re * other.im) / d,
+        )
+    }
+
+    pub fn exp(&self) -> Self {
+        let e = exp(self.re);
+        Complex::new(e * cos(self.im), e * sin(self.im))
+    }
+
+    pub fn sqrt(&self) -> Self {
+        let r = sqrt(self.norm());
+        let theta = self.arg() / 2.0;
+        Complex::from_polar(r, theta)
     }
 }
 
@@ -1991,7 +2096,10 @@ pub mod broker {
         fn status(&self) -> ConnectionStatus { self.status }
 
         fn account_info(&self) -> Result<AccountInfo, String> {
-            self.account.clone().ok_or("Not connected".to_string())
+            match &self.account {
+                Some(acc) => Ok(acc.clone()),
+                None => Err("Not connected".to_string()),
+            }
         }
 
         fn positions(&self) -> Result<Vec<Position>, String> {
@@ -2069,7 +2177,7 @@ pub mod broker {
         fn historical_data(&self, symbol: &str, start: DateTime, end: DateTime, timeframe: &str) -> Result<Vec<Candle>, String> {
             let endpoint = format!(
                 "/v2/stocks/{}/bars?timeframe={}&start={}&end={}",
-                symbol, timeframe, start, end
+                symbol, timeframe, start.timestamp(), end.timestamp()
             );
             let response = self.make_request("GET", &endpoint, None)?;
             // Parse bars JSON
@@ -2128,7 +2236,10 @@ pub mod broker {
         fn status(&self) -> ConnectionStatus { self.status }
 
         fn account_info(&self) -> Result<AccountInfo, String> {
-            self.account.clone().ok_or("Not connected".to_string())
+            match &self.account {
+                Some(acc) => Ok(acc.clone()),
+                None => Err("Not connected".to_string()),
+            }
         }
 
         fn positions(&self) -> Result<Vec<Position>, String> {
@@ -2347,7 +2458,10 @@ pub mod broker {
         }
 
         fn get_order(&self, order_id: &str) -> Result<Order, String> {
-            self.orders.get(order_id).cloned().ok_or("Order not found".to_string())
+            match self.orders.get(order_id) {
+                Some(o) => Ok(o.clone()),
+                None => Err("Order not found".to_string()),
+            }
         }
 
         fn market_data(&self, symbol: &str) -> Result<Quote, String> {
@@ -2446,14 +2560,15 @@ pub mod backtest {
 
         /// Get slice of data
         pub fn get_range(&self, symbol: &str, start: DateTime, end: DateTime) -> Vec<Candle> {
-            self.data.get(symbol)
-                .map(|candles| {
-                    candles.iter()
-                        .filter(|c| c.timestamp >= start && c.timestamp <= end)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default()
+            let mut out: Vec<Candle> = Vec::new();
+            if let Some(candles) = self.data.get(symbol) {
+                for c in candles {
+                    if c.timestamp.timestamp() >= start.timestamp() && c.timestamp.timestamp() <= end.timestamp() {
+                        out.push(c.clone());
+                    }
+                }
+            }
+            out
         }
     }
 
@@ -2502,13 +2617,23 @@ pub mod backtest {
             for symbol in symbols {
                 if let Some(candles) = self.data_manager.get(symbol) {
                     for candle in candles {
-                        if candle.timestamp >= start && candle.timestamp <= end {
+                        if candle.timestamp.timestamp() >= start.timestamp() && candle.timestamp.timestamp() <= end.timestamp() {
                             all_candles.push((symbol.to_string(), candle.clone()));
                         }
                     }
                 }
             }
-            all_candles.sort_by(|a, b| a.1.timestamp.cmp(&b.1.timestamp));
+            let mut si = 1;
+            while si < all_candles.len() {
+                let mut sj = si;
+                while sj > 0 && all_candles[sj].1.timestamp.timestamp() < all_candles[sj - 1].1.timestamp.timestamp() {
+                    let tmp = all_candles[sj].clone();
+                    all_candles[sj] = all_candles[sj - 1].clone();
+                    all_candles[sj - 1] = tmp;
+                    sj -= 1;
+                }
+                si += 1;
+            }
 
             // Build lookback window per symbol
             let mut windows: HashMap<String, Vec<Candle>> = HashMap::new();
@@ -2598,6 +2723,11 @@ pub mod backtest {
                 equity_curve.push(equity);
             }
 
+            let mut final_positions: Vec<Position> = Vec::new();
+            for p in positions.values() {
+                final_positions.push(p.clone());
+            }
+
             // Calculate performance metrics
             BacktestResult {
                 initial_capital: self.initial_capital,
@@ -2618,7 +2748,7 @@ pub mod backtest {
                 cvar_95: risk::expected_shortfall(&returns, 0.95),
                 equity_curve,
                 trades,
-                final_positions: positions.into_values().collect(),
+                final_positions,
             }
         }
     }
@@ -2925,7 +3055,11 @@ pub mod portfolio {
         /// Calculate portfolio return
         pub fn portfolio_return(&self, weights: &[f64]) -> f64 {
             let means = self.mean_returns();
-            weights.iter().zip(means.iter()).map(|(w, r)| w * r).sum()
+            let mut s = 0.0;
+            for i in 0..min(weights.len(), means.len()) {
+                s += weights[i] * means[i];
+            }
+            s
         }
 
         /// Calculate Sharpe ratio
@@ -3269,7 +3403,10 @@ pub mod portfolio {
                 merges.push((left, right, min_dist));
 
                 // Merge clusters
-                let merged = [clusters[merge_i].clone(), clusters[merge_j].clone()].concat();
+                let mut merged: Vec<usize> = clusters[merge_i].clone();
+                for &item in &clusters[merge_j] {
+                    merged.push(item);
+                }
                 clusters.remove(merge_j);
                 clusters.remove(merge_i);
                 clusters.push(merged);
@@ -3644,7 +3781,7 @@ pub mod execution {
         }
 
         pub fn slice_interval_ms(&self) -> i64 {
-            let total_ms = (self.end_time.timestamp - self.start_time.timestamp) * 1000;
+            let total_ms = (self.end_time.timestamp() - self.start_time.timestamp()) * 1000;
             total_ms / self.num_slices as i64
         }
 
@@ -3652,7 +3789,7 @@ pub mod execution {
             if self.executed_slices >= self.num_slices {
                 return false;
             }
-            let elapsed = current_time.timestamp - self.start_time.timestamp;
+            let elapsed = current_time.timestamp() - self.start_time.timestamp();
             let expected_slices = (elapsed * 1000 / self.slice_interval_ms().max(1)) as usize;
             expected_slices > self.executed_slices
         }
@@ -4163,7 +4300,7 @@ pub mod microstructure {
 
     /// Limit Order Book
     #[derive(Debug, Clone)]
-    pub struct OrderBook {
+    pub struct MicroOrderBook {
         pub symbol: String,
         pub bids: Vec<PriceLevel>,
         pub asks: Vec<PriceLevel>,
@@ -4185,9 +4322,9 @@ pub mod microstructure {
         pub timestamp: DateTime,
     }
 
-    impl OrderBook {
+    impl MicroOrderBook {
         pub fn new(symbol: &str) -> Self {
-            OrderBook {
+            MicroOrderBook {
                 symbol: symbol.to_string(),
                 bids: Vec::new(),
                 asks: Vec::new(),
@@ -4368,11 +4505,11 @@ pub mod microstructure {
         pub base_spread: f64,
         pub skew_factor: f64,
         pub fair_value: f64,
-        pub active_quotes: Vec<Quote>,
+        pub active_quotes: Vec<MicroQuote>,
     }
 
     #[derive(Debug, Clone)]
-    pub struct Quote {
+    pub struct MicroQuote {
         pub bid_price: f64,
         pub bid_size: f64,
         pub ask_price: f64,
@@ -4401,7 +4538,7 @@ pub mod microstructure {
             -self.inventory_ratio() * self.skew_factor * self.fair_value
         }
 
-        pub fn generate_quote(&mut self, fair_value: f64, volatility: f64) -> Quote {
+        pub fn generate_quote(&mut self, fair_value: f64, volatility: f64) -> MicroQuote {
             self.fair_value = fair_value;
 
             let vol_spread = volatility * fair_value * 0.5;
@@ -4415,7 +4552,7 @@ pub mod microstructure {
             let bid_size = self.max_inventory * 0.1 * (1.0 - inv_ratio.max(0.0));
             let ask_size = self.max_inventory * 0.1 * (1.0 + inv_ratio.min(0.0));
 
-            let quote = Quote {
+            let quote = MicroQuote {
                 bid_price: bid,
                 bid_size: bid_size.max(0.0),
                 ask_price: ask,
@@ -5479,6 +5616,20 @@ pub mod factor_models {
         pub r_squared: f64,
     }
 
+    impl FFRegression {
+        pub fn default() -> Self {
+            FFRegression {
+                alpha: 0.0,
+                beta_market: 0.0,
+                beta_smb: 0.0,
+                beta_hml: 0.0,
+                beta_rmw: 0.0,
+                beta_cma: 0.0,
+                r_squared: 0.0,
+            }
+        }
+    }
+
     /// Principal Component Analysis for returns
     pub struct PCAFactorModel {
         pub n_components: usize,
@@ -5551,7 +5702,11 @@ pub mod factor_models {
         pub fn transform(&self, returns: &[f64]) -> Vec<f64> {
             self.eigenvectors.iter()
                 .map(|ev| {
-                    ev.iter().zip(returns).map(|(&e, &r)| e * r).sum()
+                    let mut s = 0.0;
+                    for i in 0..min(ev.len(), returns.len()) {
+                        s += ev[i] * returns[i];
+                    }
+                    s
                 })
                 .collect()
         }
@@ -6108,6 +6263,15 @@ pub mod alt_data {
     }
 
     impl SentimentScore {
+        pub fn default() -> Self {
+            SentimentScore {
+                score: 0.0,
+                positive_count: 0,
+                negative_count: 0,
+                confidence: 0.0,
+            }
+        }
+
         pub fn is_bullish(&self) -> bool {
             self.score > 0.2 && self.confidence > 0.3
         }
@@ -6492,14 +6656,14 @@ pub mod realtime {
     #[derive(Debug, Clone)]
     pub struct DetailedOrderBook {
         pub symbol: String,
-        pub bids: Vec<PriceLevel>,
-        pub asks: Vec<PriceLevel>,
+        pub bids: Vec<Level2PriceLevel>,
+        pub asks: Vec<Level2PriceLevel>,
         pub last_update: u64,
         pub sequence: u64,
     }
 
     #[derive(Debug, Clone)]
-    pub struct PriceLevel {
+    pub struct Level2PriceLevel {
         pub price: f64,
         pub size: f64,
         pub order_count: u32,
@@ -6511,7 +6675,7 @@ pub mod realtime {
             Self { books: HashMap::new() }
         }
 
-        pub fn update(&mut self, symbol: &str, bids: Vec<PriceLevel>, asks: Vec<PriceLevel>, seq: u64) {
+        pub fn update(&mut self, symbol: &str, bids: Vec<Level2PriceLevel>, asks: Vec<Level2PriceLevel>, seq: u64) {
             let book = self.books.entry(symbol.to_string()).or_insert_with(|| DetailedOrderBook {
                 symbol: symbol.to_string(),
                 bids: Vec::new(),
@@ -6524,10 +6688,7 @@ pub mod realtime {
                 book.bids = bids;
                 book.asks = asks;
                 book.sequence = seq;
-                book.last_update = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
+                book.last_update = (DateTime::now().timestamp() * 1000) as u64;
             }
         }
 
@@ -7001,21 +7162,21 @@ pub mod ml_signals {
             1.0 / (1.0 + (-score).exp())
         }
 
-        pub fn generate_signal(&self, features: &FeatureVector) -> Signal {
+        pub fn generate_signal(&self, features: &FeatureVector) -> ModelSignal {
             let prob = self.predict(features);
 
             if prob > self.threshold_long {
-                Signal::Long { confidence: prob, strength: (prob - 0.5) * 2.0 }
+                ModelSignal::Long { confidence: prob, strength: (prob - 0.5) * 2.0 }
             } else if prob < self.threshold_short {
-                Signal::Short { confidence: 1.0 - prob, strength: (0.5 - prob) * 2.0 }
+                ModelSignal::Short { confidence: 1.0 - prob, strength: (0.5 - prob) * 2.0 }
             } else {
-                Signal::Neutral
+                ModelSignal::Neutral
             }
         }
     }
 
     #[derive(Debug, Clone)]
-    pub enum Signal {
+    pub enum ModelSignal {
         Long { confidence: f64, strength: f64 },
         Short { confidence: f64, strength: f64 },
         Neutral,
@@ -7023,7 +7184,7 @@ pub mod ml_signals {
 
     /// Ensemble signal combiner
     pub struct EnsembleSignal {
-        signals: Vec<(String, Signal, f64)>,
+        signals: Vec<(String, ModelSignal, f64)>,
     }
 
     impl EnsembleSignal {
@@ -7031,11 +7192,11 @@ pub mod ml_signals {
             Self { signals: Vec::new() }
         }
 
-        pub fn add_signal(&mut self, model_name: &str, signal: Signal, weight: f64) {
+        pub fn add_signal(&mut self, model_name: &str, signal: ModelSignal, weight: f64) {
             self.signals.push((model_name.to_string(), signal, weight));
         }
 
-        pub fn combined_signal(&self) -> Signal {
+        pub fn combined_signal(&self) -> ModelSignal {
             let mut long_score = 0.0;
             let mut short_score = 0.0;
             let mut total_weight = 0.0;
@@ -7043,26 +7204,26 @@ pub mod ml_signals {
             for (_, signal, weight) in &self.signals {
                 total_weight += weight;
                 match signal {
-                    Signal::Long { confidence, strength } => {
+                    ModelSignal::Long { confidence, strength } => {
                         long_score += weight * confidence * strength;
                     }
-                    Signal::Short { confidence, strength } => {
+                    ModelSignal::Short { confidence, strength } => {
                         short_score += weight * confidence * strength;
                     }
-                    Signal::Neutral => {}
+                    ModelSignal::Neutral => {}
                 }
             }
 
-            if total_weight == 0.0 { return Signal::Neutral; }
+            if total_weight == 0.0 { return ModelSignal::Neutral; }
 
             let net = (long_score - short_score) / total_weight;
 
             if net > 0.2 {
-                Signal::Long { confidence: net.abs().min(1.0), strength: net.abs() }
+                ModelSignal::Long { confidence: net.abs().min(1.0), strength: net.abs() }
             } else if net < -0.2 {
-                Signal::Short { confidence: net.abs().min(1.0), strength: net.abs() }
+                ModelSignal::Short { confidence: net.abs().min(1.0), strength: net.abs() }
             } else {
-                Signal::Neutral
+                ModelSignal::Neutral
             }
         }
 
@@ -7072,9 +7233,9 @@ pub mod ml_signals {
 
             for (_, signal, _) in &self.signals {
                 match signal {
-                    Signal::Long { .. } => long_count += 1,
-                    Signal::Short { .. } => short_count += 1,
-                    Signal::Neutral => {}
+                    ModelSignal::Long { .. } => long_count += 1,
+                    ModelSignal::Short { .. } => short_count += 1,
+                    ModelSignal::Neutral => {}
                 }
             }
 
@@ -7224,7 +7385,7 @@ module execution_algos {
                 symbol: symbol.to_string(),
                 total_quantity: quantity,
                 start_time: start,
-                end_time: start.add_minutes(duration_mins),
+                end_time: start.add_minutes(duration_mins as i64),
                 num_slices: slices,
                 filled_slices: 0,
                 filled_quantity: 0.0,
@@ -7540,7 +7701,7 @@ module execution_algos {
 // MARKET MICROSTRUCTURE
 // ═══════════════════════════════════════════════════════════════════════════════
 
-module microstructure {
+module market_microstructure {
     use super::*;
 
     /// Kyle's Lambda (price impact coefficient)
@@ -7578,8 +7739,10 @@ module microstructure {
             let flows: Vec<f64> = self.order_flow[1..].to_vec();
 
             let n = price_changes.len() as f64;
-            let sum_xy: f64 = price_changes.iter().zip(&flows)
-                .map(|(dp, of)| dp * of).sum();
+            let mut sum_xy: f64 = 0.0;
+            for i in 0..min(price_changes.len(), flows.len()) {
+                sum_xy += price_changes[i] * flows[i];
+            }
             let sum_x: f64 = flows.iter().sum();
             let sum_y: f64 = price_changes.iter().sum();
             let sum_x2: f64 = flows.iter().map(|x| x * x).sum();
@@ -7840,18 +8003,18 @@ module microstructure {
 // ALTERNATIVE DATA
 // ═══════════════════════════════════════════════════════════════════════════════
 
-module alt_data {
+module alt_data_analytics {
     use super::*;
 
     /// Sentiment analyzer for text data
-    pub struct SentimentAnalyzer {
+    pub struct TextSentimentAnalyzer {
         positive_words: HashSet<String>,
         negative_words: HashSet<String>,
         intensifiers: HashSet<String>,
         negations: HashSet<String>,
     }
 
-    impl SentimentAnalyzer {
+    impl TextSentimentAnalyzer {
         pub fn new() -> Self {
             let mut analyzer = Self {
                 positive_words: HashSet::new(),
@@ -7883,7 +8046,7 @@ module alt_data {
             analyzer
         }
 
-        pub fn analyze(&self, text: &str) -> SentimentScore {
+        pub fn analyze(&self, text: &str) -> TextSentimentScore {
             let words: Vec<String> = text.to_lowercase()
                 .split_whitespace()
                 .map(|s| s.chars().filter(|c| c.is_alphabetic()).collect())
@@ -7935,7 +8098,7 @@ module alt_data {
                 0.0
             };
 
-            SentimentScore {
+            TextSentimentScore {
                 polarity,
                 positive,
                 negative,
@@ -7944,7 +8107,7 @@ module alt_data {
         }
 
         pub fn analyze_batch(&self, texts: &[&str]) -> AggregatedSentiment {
-            let scores: Vec<SentimentScore> = texts.iter()
+            let scores: Vec<TextSentimentScore> = texts.iter()
                 .map(|t| self.analyze(t))
                 .collect();
 
@@ -7955,10 +8118,12 @@ module alt_data {
 
             let avg_polarity = scores.iter().map(|s| s.polarity).sum::<f64>() / n;
             let std_polarity = {
-                let variance = scores.iter()
-                    .map(|s| (s.polarity - avg_polarity).powi(2))
-                    .sum::<f64>() / n;
-                variance.sqrt()
+                let mut var_sum = 0.0;
+                for s in &scores {
+                    let d = s.polarity - avg_polarity;
+                    var_sum += d * d;
+                }
+                (var_sum / n).sqrt()
             };
 
             let bullish = scores.iter().filter(|s| s.polarity > 0.1).count();
@@ -7974,7 +8139,7 @@ module alt_data {
         }
     }
 
-    pub struct SentimentScore {
+    pub struct TextSentimentScore {
         pub polarity: f64,
         pub positive: f64,
         pub negative: f64,
@@ -8025,16 +8190,24 @@ module alt_data {
         pub fn calculate_car(&self, event: &NewsEvent, window_days: i32) -> Option<f64> {
             let prices = self.price_data.get(&event.symbol)?;
 
-            let pre_price = prices.iter()
-                .filter(|(t, _)| *t < event.timestamp)
-                .last()
-                .map(|(_, p)| *p)?;
+            let mut pre_opt: Option<f64> = None;
+            let ev_ts = event.timestamp.timestamp();
+            for i in 0..prices.len() {
+                if prices[i].0.timestamp() < ev_ts {
+                    pre_opt = Some(prices[i].1);
+                }
+            }
+            let pre_price = pre_opt?;
 
-            let post_time = event.timestamp.add_days(window_days);
-            let post_price = prices.iter()
-                .filter(|(t, _)| *t >= post_time)
-                .next()
-                .map(|(_, p)| *p)?;
+            let post_ts = event.timestamp.add_days(window_days).timestamp();
+            let mut post_opt: Option<f64> = None;
+            for i in 0..prices.len() {
+                if prices[i].0.timestamp() >= post_ts {
+                    post_opt = Some(prices[i].1);
+                    break;
+                }
+            }
+            let post_price = post_opt?;
 
             Some((post_price - pre_price) / pre_price)
         }
@@ -8207,8 +8380,25 @@ module alt_data {
 
 pub mod tws {
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, RwLock};
-    use std::net::TcpStream;
+
+    #[derive(Debug, Clone)]
+    pub struct TcpStream {
+        pub addr: String,
+        pub sent: Vec<u8>,
+    }
+
+    impl TcpStream {
+        pub fn connect(addr: &str) -> Result<TcpStream, String> {
+            Ok(TcpStream { addr: addr.to_string(), sent: Vec::new() })
+        }
+
+        pub fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+            for &b in data {
+                self.sent.push(b);
+            }
+            Ok(())
+        }
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TwsMessageType {
@@ -8265,7 +8455,8 @@ pub mod tws {
         }
 
         pub fn forex(pair: &str) -> Self {
-            let (base, quote) = pair.split_at(3);
+            let base = &pair[..3];
+            let quote = &pair[3..];
             Self {
                 con_id: 0, symbol: base.into(), sec_type: SecType::Forex,
                 exchange: "IDEALPRO".into(), currency: quote.into(),
@@ -8325,7 +8516,7 @@ pub mod tws {
         pub order_type: TwsOrderType,
         pub limit_price: Option<f64>,
         pub aux_price: Option<f64>,
-        pub tif: TimeInForce,
+        pub tif: TwsTimeInForce,
         pub oca_group: Option<String>,
         pub account: String,
         pub transmit: bool,
@@ -8339,13 +8530,13 @@ pub mod tws {
     pub enum TwsOrderType { Market, Limit, Stop, StopLimit, TrailingStop, MidPrice }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum TimeInForce { Day, GTC, IOC, FOK, OPG, DTC }
+    pub enum TwsTimeInForce { Day, GTC, IOC, FOK, OPG, DTC }
 
     impl TwsOrder {
         pub fn market(action: OrderAction, qty: f64) -> Self {
             Self {
                 order_id: 0, action, quantity: qty, order_type: TwsOrderType::Market,
-                limit_price: None, aux_price: None, tif: TimeInForce::Day,
+                limit_price: None, aux_price: None, tif: TwsTimeInForce::Day,
                 oca_group: None, account: String::new(), transmit: true, parent_id: 0,
             }
         }
@@ -8353,7 +8544,7 @@ pub mod tws {
         pub fn limit(action: OrderAction, qty: f64, price: f64) -> Self {
             Self {
                 order_id: 0, action, quantity: qty, order_type: TwsOrderType::Limit,
-                limit_price: Some(price), aux_price: None, tif: TimeInForce::Day,
+                limit_price: Some(price), aux_price: None, tif: TwsTimeInForce::Day,
                 oca_group: None, account: String::new(), transmit: true, parent_id: 0,
             }
         }
@@ -8361,18 +8552,18 @@ pub mod tws {
         pub fn bracket(action: OrderAction, qty: f64, entry: f64, tp: f64, sl: f64) -> Vec<Self> {
             let parent = Self {
                 order_id: 0, action, quantity: qty, order_type: TwsOrderType::Limit,
-                limit_price: Some(entry), aux_price: None, tif: TimeInForce::GTC,
+                limit_price: Some(entry), aux_price: None, tif: TwsTimeInForce::GTC,
                 oca_group: None, account: String::new(), transmit: false, parent_id: 0,
             };
             let exit_action = if action == OrderAction::Buy { OrderAction::Sell } else { OrderAction::Buy };
             let take_profit = Self {
                 order_id: 0, action: exit_action, quantity: qty, order_type: TwsOrderType::Limit,
-                limit_price: Some(tp), aux_price: None, tif: TimeInForce::GTC,
+                limit_price: Some(tp), aux_price: None, tif: TwsTimeInForce::GTC,
                 oca_group: Some("bracket".into()), account: String::new(), transmit: false, parent_id: 0,
             };
             let stop_loss = Self {
                 order_id: 0, action: exit_action, quantity: qty, order_type: TwsOrderType::Stop,
-                limit_price: None, aux_price: Some(sl), tif: TimeInForce::GTC,
+                limit_price: None, aux_price: Some(sl), tif: TwsTimeInForce::GTC,
                 oca_group: Some("bracket".into()), account: String::new(), transmit: true, parent_id: 0,
             };
             vec![parent, take_profit, stop_loss]
@@ -8389,15 +8580,15 @@ pub mod tws {
     pub struct TwsClient {
         config: TwsConfig,
         stream: Option<TcpStream>,
-        request_id: Arc<Mutex<i64>>,
-        tick_data: Arc<RwLock<HashMap<i64, TickData>>>,
-        orders: Arc<RwLock<HashMap<i64, OrderStatus>>>,
-        positions: Arc<RwLock<Vec<PositionData>>>,
-        connected: Arc<Mutex<bool>>,
+        request_id: i64,
+        tick_data: HashMap<i64, TickData>,
+        orders: HashMap<i64, TwsOrderStatus>,
+        positions: Vec<PositionData>,
+        connected: bool,
     }
 
     #[derive(Debug, Clone)]
-    pub struct OrderStatus {
+    pub struct TwsOrderStatus {
         pub order_id: i64, pub status: String, pub filled: f64,
         pub remaining: f64, pub avg_fill_price: f64,
         pub last_fill_price: f64, pub client_id: i32, pub why_held: String,
@@ -8412,20 +8603,20 @@ pub mod tws {
     impl TwsClient {
         pub fn new(config: TwsConfig) -> Self {
             Self {
-                config, stream: None, request_id: Arc::new(Mutex::new(1)),
-                tick_data: Arc::new(RwLock::new(HashMap::new())),
-                orders: Arc::new(RwLock::new(HashMap::new())),
-                positions: Arc::new(RwLock::new(Vec::new())),
-                connected: Arc::new(Mutex::new(false)),
+                config, stream: None, request_id: 1,
+                tick_data: HashMap::new(),
+                orders: HashMap::new(),
+                positions: Vec::new(),
+                connected: false,
             }
         }
 
         pub fn connect(&mut self) -> Result<(), String> {
             let addr = format!("{}:{}", self.config.host, self.config.port);
-            let stream = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+            let stream = TcpStream::connect(&addr)?;
             self.stream = Some(stream);
             self.send_handshake()?;
-            *self.connected.lock().unwrap() = true;
+            self.connected = true;
             Ok(())
         }
 
@@ -8437,17 +8628,20 @@ pub mod tws {
         }
 
         fn send_raw(&mut self, data: &[u8]) -> Result<(), String> {
-            use std::io::Write;
             let len = data.len() as u32;
-            let stream = self.stream.as_mut().ok_or("Not connected")?;
-            stream.write_all(&len.to_be_bytes()).map_err(|e| e.to_string())?;
-            stream.write_all(data).map_err(|e| e.to_string())
+            let mut stream = match &self.stream {
+                Some(s) => s.clone(),
+                None => return Err("Not connected".to_string()),
+            };
+            stream.write_all(&len.to_be_bytes())?;
+            stream.write_all(data)?;
+            self.stream = Some(stream);
+            Ok(())
         }
 
-        fn next_request_id(&self) -> i64 {
-            let mut id = self.request_id.lock().unwrap();
-            let current = *id;
-            *id += 1;
+        fn next_request_id(&mut self) -> i64 {
+            let current = self.request_id;
+            self.request_id += 1;
             current
         }
 
@@ -8477,7 +8671,7 @@ pub mod tws {
             msg.extend(encode_field(match order.order_type { TwsOrderType::Market => "MKT", TwsOrderType::Limit => "LMT", TwsOrderType::Stop => "STP", TwsOrderType::StopLimit => "STP LMT", TwsOrderType::TrailingStop => "TRAIL", TwsOrderType::MidPrice => "MIDPRICE" }));
             msg.extend(encode_field(&order.limit_price.map(|p| p.to_string()).unwrap_or_default()));
             msg.extend(encode_field(&order.aux_price.map(|p| p.to_string()).unwrap_or_default()));
-            msg.extend(encode_field(match order.tif { TimeInForce::Day => "DAY", TimeInForce::GTC => "GTC", TimeInForce::IOC => "IOC", TimeInForce::FOK => "FOK", TimeInForce::OPG => "OPG", TimeInForce::DTC => "DTC" }));
+            msg.extend(encode_field(match order.tif { TwsTimeInForce::Day => "DAY", TwsTimeInForce::GTC => "GTC", TwsTimeInForce::IOC => "IOC", TwsTimeInForce::FOK => "FOK", TwsTimeInForce::OPG => "OPG", TwsTimeInForce::DTC => "DTC" }));
             msg.extend(encode_field(order.oca_group.as_deref().unwrap_or("")));
             msg.extend(encode_field(&order.account));
             msg.extend(encode_field(if order.transmit { "1" } else { "0" }));
@@ -8515,24 +8709,30 @@ pub mod tws {
         }
 
         pub fn get_tick_data(&self, req_id: i64) -> Option<TickData> {
-            self.tick_data.read().ok()?.get(&req_id).cloned()
+            match self.tick_data.get(&req_id) {
+                Some(v) => Some(v.clone()),
+                None => None,
+            }
         }
 
-        pub fn get_order_status(&self, order_id: i64) -> Option<OrderStatus> {
-            self.orders.read().ok()?.get(&order_id).cloned()
+        pub fn get_order_status(&self, order_id: i64) -> Option<TwsOrderStatus> {
+            match self.orders.get(&order_id) {
+                Some(v) => Some(v.clone()),
+                None => None,
+            }
         }
 
         pub fn get_positions(&self) -> Vec<PositionData> {
-            self.positions.read().map(|p| p.clone()).unwrap_or_default()
+            self.positions.clone()
         }
 
         pub fn is_connected(&self) -> bool {
-            *self.connected.lock().unwrap()
+            self.connected
         }
 
         pub fn disconnect(&mut self) {
             self.stream = None;
-            *self.connected.lock().unwrap() = false;
+            self.connected = false;
         }
     }
 }
@@ -8543,7 +8743,6 @@ pub mod tws {
 
 pub mod realtime_ws {
     use std::collections::HashMap;
-    use std::sync::{Arc, RwLock, Mutex};
 
     #[derive(Debug, Clone)]
     pub struct WebSocketConfig {
@@ -8570,10 +8769,10 @@ pub mod realtime_ws {
 
     pub struct MarketDataWebSocket {
         config: WebSocketConfig,
-        state: Arc<RwLock<WsConnectionState>>,
-        subscriptions: Arc<RwLock<HashMap<String, SubscriptionType>>>,
-        handlers: Arc<RwLock<Vec<MessageHandler>>>,
-        last_message_time: Arc<Mutex<i64>>,
+        state: WsConnectionState,
+        subscriptions: HashMap<String, SubscriptionType>,
+        handlers: Vec<MessageHandler>,
+        last_message_time: i64,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8582,10 +8781,10 @@ pub mod realtime_ws {
     impl MarketDataWebSocket {
         pub fn new(config: WebSocketConfig) -> Self {
             Self {
-                config, state: Arc::new(RwLock::new(WsConnectionState::Disconnected)),
-                subscriptions: Arc::new(RwLock::new(HashMap::new())),
-                handlers: Arc::new(RwLock::new(Vec::new())),
-                last_message_time: Arc::new(Mutex::new(0)),
+                config, state: WsConnectionState::Disconnected,
+                subscriptions: HashMap::new(),
+                handlers: Vec::new(),
+                last_message_time: 0,
             }
         }
 
@@ -8607,48 +8806,51 @@ pub mod realtime_ws {
         }
 
         pub fn connect(&mut self) -> Result<(), String> {
-            *self.state.write().unwrap() = WsConnectionState::Connecting;
-            *self.state.write().unwrap() = WsConnectionState::Connected;
+            self.state = WsConnectionState::Connecting;
+            self.state = WsConnectionState::Connected;
             Ok(())
         }
 
         pub fn subscribe(&mut self, symbol: &str, sub_type: SubscriptionType) -> Result<(), String> {
-            self.subscriptions.write().unwrap().insert(symbol.to_uppercase(), sub_type);
+            self.subscriptions.insert(symbol.to_uppercase(), sub_type);
             Ok(())
         }
 
         pub fn subscribe_many(&mut self, symbols: &[&str], sub_type: SubscriptionType) -> Result<(), String> {
-            let mut subs = self.subscriptions.write().unwrap();
-            for symbol in symbols { subs.insert(symbol.to_uppercase(), sub_type); }
+            for symbol in symbols { self.subscriptions.insert(symbol.to_uppercase(), sub_type); }
             Ok(())
         }
 
         pub fn unsubscribe(&mut self, symbol: &str) -> Result<(), String> {
-            self.subscriptions.write().unwrap().remove(&symbol.to_uppercase());
+            self.subscriptions.remove(&symbol.to_uppercase());
             Ok(())
         }
 
         pub fn on_message(&mut self, handler: MessageHandler) {
-            self.handlers.write().unwrap().push(handler);
+            self.handlers.push(handler);
         }
 
         pub fn state(&self) -> WsConnectionState {
-            *self.state.read().unwrap()
+            self.state
         }
 
         pub fn subscriptions(&self) -> Vec<String> {
-            self.subscriptions.read().unwrap().keys().cloned().collect()
+            let mut result: Vec<String> = Vec::new();
+            for (k, _) in &self.subscriptions {
+                result.push(k.clone());
+            }
+            result
         }
 
         pub fn disconnect(&mut self) {
-            *self.state.write().unwrap() = WsConnectionState::Disconnected;
-            self.subscriptions.write().unwrap().clear();
+            self.state = WsConnectionState::Disconnected;
+            self.subscriptions.clear();
         }
     }
 
     pub struct AggregatedFeed {
         feeds: Vec<MarketDataWebSocket>,
-        consolidated: Arc<RwLock<HashMap<String, ConsolidatedQuote>>>,
+        consolidated: HashMap<String, ConsolidatedQuote>,
     }
 
     #[derive(Debug, Clone)]
@@ -8663,7 +8865,7 @@ pub mod realtime_ws {
 
     impl AggregatedFeed {
         pub fn new() -> Self {
-            Self { feeds: Vec::new(), consolidated: Arc::new(RwLock::new(HashMap::new())) }
+            Self { feeds: Vec::new(), consolidated: HashMap::new() }
         }
 
         pub fn add_feed(&mut self, feed: MarketDataWebSocket) {
@@ -8681,7 +8883,10 @@ pub mod realtime_ws {
         }
 
         pub fn get_nbbo(&self, symbol: &str) -> Option<ConsolidatedQuote> {
-            self.consolidated.read().ok()?.get(&symbol.to_uppercase()).cloned()
+            match self.consolidated.get(&symbol.to_uppercase()) {
+                Some(v) => Some(v.clone()),
+                None => None,
+            }
         }
 
         pub fn disconnect_all(&mut self) {
@@ -8730,17 +8935,17 @@ pub mod realtime_ws {
 // MULTI-ASSET PORTFOLIO MANAGEMENT
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub mod multi_asset {
+pub mod multi_asset_portfolio {
     use std::collections::HashMap;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum AssetClass { Equity, FixedIncome, Commodity, Currency, RealEstate, Crypto, Derivative }
+    pub enum PortfolioAssetClass { Equity, FixedIncome, Commodity, Currency, RealEstate, Crypto, Derivative }
 
     #[derive(Debug, Clone)]
-    pub struct Asset {
+    pub struct PortfolioAsset {
         pub symbol: String,
         pub name: String,
-        pub asset_class: AssetClass,
+        pub asset_class: PortfolioAssetClass,
         pub currency: String,
         pub lot_size: f64,
         pub tick_size: f64,
@@ -8749,14 +8954,14 @@ pub mod multi_asset {
 
     #[derive(Debug, Clone)]
     pub struct AssetAllocation {
-        pub asset_class: AssetClass,
+        pub asset_class: PortfolioAssetClass,
         pub target_weight: f64,
         pub min_weight: f64,
         pub max_weight: f64,
         pub rebalance_threshold: f64,
     }
 
-    pub struct MultiAssetPortfolio {
+    pub struct MultiAssetBook {
         name: String,
         base_currency: String,
         holdings: HashMap<String, Holding>,
@@ -8767,7 +8972,7 @@ pub mod multi_asset {
 
     #[derive(Debug, Clone)]
     pub struct Holding {
-        pub asset: Asset,
+        pub asset: PortfolioAsset,
         pub quantity: f64,
         pub avg_cost: f64,
         pub market_price: f64,
@@ -8775,7 +8980,7 @@ pub mod multi_asset {
         pub realized_pnl: f64,
     }
 
-    impl MultiAssetPortfolio {
+    impl MultiAssetBook {
         pub fn new(name: &str, base_currency: &str) -> Self {
             Self {
                 name: name.into(), base_currency: base_currency.into(),
@@ -8798,7 +9003,7 @@ pub mod multi_asset {
             *self.cash.entry(currency.to_uppercase()).or_insert(0.0) += amount;
         }
 
-        pub fn add_position(&mut self, asset: Asset, qty: f64, price: f64) {
+        pub fn add_position(&mut self, asset: PortfolioAsset, qty: f64, price: f64) {
             let symbol = asset.symbol.clone();
             if let Some(holding) = self.holdings.get_mut(&symbol) {
                 let total_qty = holding.quantity + qty;
@@ -8842,24 +9047,24 @@ pub mod multi_asset {
             cash_value + holdings_value
         }
 
-        pub fn class_exposure(&self, class: AssetClass) -> f64 {
+        pub fn class_exposure(&self, class: PortfolioAssetClass) -> f64 {
             self.holdings.values()
                 .filter(|h| h.asset.asset_class == class)
                 .map(|h| self.to_base(h.market_price * h.quantity, &h.asset.currency)).sum()
         }
 
-        pub fn current_weights(&self) -> HashMap<AssetClass, f64> {
+        pub fn current_weights(&self) -> HashMap<PortfolioAssetClass, f64> {
             let nav = self.total_nav();
             if nav <= 0.0 { return HashMap::new(); }
             let mut weights = HashMap::new();
-            for class in [AssetClass::Equity, AssetClass::FixedIncome, AssetClass::Commodity,
-                         AssetClass::Currency, AssetClass::RealEstate, AssetClass::Crypto, AssetClass::Derivative] {
+            for class in [PortfolioAssetClass::Equity, PortfolioAssetClass::FixedIncome, PortfolioAssetClass::Commodity,
+                         PortfolioAssetClass::Currency, PortfolioAssetClass::RealEstate, PortfolioAssetClass::Crypto, PortfolioAssetClass::Derivative] {
                 weights.insert(class, self.class_exposure(class) / nav);
             }
             weights
         }
 
-        pub fn rebalance_trades(&self) -> Vec<RebalanceTrade> {
+        pub fn rebalance_trades(&self) -> Vec<PortfolioRebalanceTrade> {
             let nav = self.total_nav();
             let current = self.current_weights();
             let mut trades = Vec::new();
@@ -8867,7 +9072,7 @@ pub mod multi_asset {
                 let current_weight = current.get(&alloc.asset_class).unwrap_or(&0.0);
                 let diff = alloc.target_weight - current_weight;
                 if diff.abs() > alloc.rebalance_threshold {
-                    trades.push(RebalanceTrade {
+                    trades.push(PortfolioRebalanceTrade {
                         asset_class: alloc.asset_class,
                         target_value: nav * alloc.target_weight,
                         current_value: nav * current_weight,
@@ -8907,8 +9112,8 @@ pub mod multi_asset {
     }
 
     #[derive(Debug, Clone)]
-    pub struct RebalanceTrade {
-        pub asset_class: AssetClass,
+    pub struct PortfolioRebalanceTrade {
+        pub asset_class: PortfolioAssetClass,
         pub target_value: f64,
         pub current_value: f64,
         pub trade_value: f64,
@@ -8925,13 +9130,13 @@ pub mod multi_asset {
         pub concentration: f64,
     }
 
-    pub struct CurrencyHedger {
+    pub struct FxHedger {
         base_currency: String,
         hedge_ratios: HashMap<String, f64>,
         forward_points: HashMap<String, f64>,
     }
 
-    impl CurrencyHedger {
+    impl FxHedger {
         pub fn new(base: &str) -> Self {
             Self { base_currency: base.into(), hedge_ratios: HashMap::new(), forward_points: HashMap::new() }
         }
@@ -8960,7 +9165,7 @@ pub mod multi_asset {
 // MACHINE LEARNING SIGNAL INTEGRATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub mod ml_signals {
+pub mod ml_pipeline {
     use std::collections::HashMap;
 
     #[derive(Debug, Clone)]
@@ -8976,11 +9181,11 @@ pub mod ml_signals {
     #[derive(Debug, Clone)]
     pub struct FeatureSet {
         pub name: String,
-        pub features: Vec<Feature>,
+        pub features: Vec<PipelineFeature>,
     }
 
     #[derive(Debug, Clone)]
-    pub struct Feature {
+    pub struct PipelineFeature {
         pub name: String,
         pub value: f64,
         pub importance: f64,
@@ -8990,34 +9195,34 @@ pub mod ml_signals {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum FeatureCategory { Price, Volume, Momentum, Volatility, Sentiment, Fundamental, Technical, Alternative }
 
-    pub struct FeatureExtractor {
+    pub struct PipelineFeatureExtractor {
         lookback: usize,
-        features: Vec<FeatureType>,
+        features: Vec<PipelineFeatureType>,
     }
 
     #[derive(Debug, Clone, Copy)]
-    pub enum FeatureType {
+    pub enum PipelineFeatureType {
         Returns(usize), LogReturns(usize), Volatility(usize), RSI(usize),
         MACD(usize, usize, usize), BollingerWidth(usize), ATR(usize),
         VolumeRatio(usize), PriceToMA(usize), Momentum(usize), Skewness(usize),
     }
 
-    impl FeatureExtractor {
+    impl PipelineFeatureExtractor {
         pub fn new(lookback: usize) -> Self {
             Self { lookback, features: Vec::new() }
         }
 
-        pub fn add(&mut self, feature: FeatureType) -> &mut Self {
+        pub fn add(&mut self, feature: PipelineFeatureType) -> &mut Self {
             self.features.push(feature);
             self
         }
 
         pub fn standard_set(&mut self) -> &mut Self {
-            self.add(FeatureType::Returns(1)).add(FeatureType::Returns(5)).add(FeatureType::Returns(20))
-                .add(FeatureType::Volatility(20)).add(FeatureType::RSI(14))
-                .add(FeatureType::MACD(12, 26, 9)).add(FeatureType::BollingerWidth(20))
-                .add(FeatureType::ATR(14)).add(FeatureType::VolumeRatio(20))
-                .add(FeatureType::PriceToMA(50)).add(FeatureType::Momentum(10))
+            self.add(PipelineFeatureType::Returns(1)).add(PipelineFeatureType::Returns(5)).add(PipelineFeatureType::Returns(20))
+                .add(PipelineFeatureType::Volatility(20)).add(PipelineFeatureType::RSI(14))
+                .add(PipelineFeatureType::MACD(12, 26, 9)).add(PipelineFeatureType::BollingerWidth(20))
+                .add(PipelineFeatureType::ATR(14)).add(PipelineFeatureType::VolumeRatio(20))
+                .add(PipelineFeatureType::PriceToMA(50)).add(PipelineFeatureType::Momentum(10))
         }
 
         pub fn extract(&self, prices: &[f64], volumes: &[f64]) -> HashMap<String, f64> {
@@ -9029,54 +9234,54 @@ pub mod ml_signals {
             result
         }
 
-        fn compute_feature(&self, feature: &FeatureType, prices: &[f64], volumes: &[f64]) -> (String, f64) {
+        fn compute_feature(&self, feature: &PipelineFeatureType, prices: &[f64], volumes: &[f64]) -> (String, f64) {
             match feature {
-                FeatureType::Returns(n) => {
+                PipelineFeatureType::Returns(n) => {
                     let ret = if prices.len() > *n { (prices.last().unwrap() / prices[prices.len() - n - 1] - 1.0) } else { 0.0 };
                     (format!("returns_{}", n), ret)
                 }
-                FeatureType::LogReturns(n) => {
+                PipelineFeatureType::LogReturns(n) => {
                     let ret = if prices.len() > *n { (prices.last().unwrap() / prices[prices.len() - n - 1]).ln() } else { 0.0 };
                     (format!("log_returns_{}", n), ret)
                 }
-                FeatureType::Volatility(n) => {
+                PipelineFeatureType::Volatility(n) => {
                     let vol = self.rolling_std(&self.returns(prices), *n);
                     (format!("volatility_{}", n), vol)
                 }
-                FeatureType::RSI(n) => {
+                PipelineFeatureType::RSI(n) => {
                     let rsi = self.compute_rsi(prices, *n);
                     (format!("rsi_{}", n), rsi)
                 }
-                FeatureType::MACD(fast, slow, signal) => {
+                PipelineFeatureType::MACD(fast, slow, signal) => {
                     let macd = self.compute_macd(prices, *fast, *slow, *signal);
                     (format!("macd_{}_{}", fast, slow), macd)
                 }
-                FeatureType::BollingerWidth(n) => {
+                PipelineFeatureType::BollingerWidth(n) => {
                     let width = self.compute_bollinger_width(prices, *n);
                     (format!("bb_width_{}", n), width)
                 }
-                FeatureType::ATR(n) => {
+                PipelineFeatureType::ATR(n) => {
                     (format!("atr_{}", n), self.compute_atr(prices, *n))
                 }
-                FeatureType::VolumeRatio(n) => {
+                PipelineFeatureType::VolumeRatio(n) => {
                     let ratio = if volumes.len() > 0 && *n > 0 {
                         let avg: f64 = volumes.iter().rev().take(*n).sum::<f64>() / *n as f64;
                         if avg > 0.0 { volumes.last().unwrap_or(&0.0) / avg } else { 1.0 }
                     } else { 1.0 };
                     (format!("volume_ratio_{}", n), ratio)
                 }
-                FeatureType::PriceToMA(n) => {
+                PipelineFeatureType::PriceToMA(n) => {
                     let ma = if prices.len() >= *n {
                         prices.iter().rev().take(*n).sum::<f64>() / *n as f64
                     } else { *prices.last().unwrap_or(&1.0) };
                     let ratio = if ma > 0.0 { prices.last().unwrap_or(&ma) / ma - 1.0 } else { 0.0 };
                     (format!("price_to_ma_{}", n), ratio)
                 }
-                FeatureType::Momentum(n) => {
+                PipelineFeatureType::Momentum(n) => {
                     let mom = if prices.len() > *n { prices.last().unwrap() - prices[prices.len() - n - 1] } else { 0.0 };
                     (format!("momentum_{}", n), mom)
                 }
-                FeatureType::Skewness(n) => {
+                PipelineFeatureType::Skewness(n) => {
                     let skew = self.compute_skewness(&self.returns(prices), *n);
                     (format!("skewness_{}", n), skew)
                 }
@@ -9250,15 +9455,15 @@ pub mod ml_signals {
             Self { min_confidence: min_conf, max_staleness_ms: max_stale, required_agreement: required_agree }
         }
 
-        pub fn validate(&self, signal: &MLSignal, current_time: i64) -> ValidationResult {
-            let mut issues = Vec::new();
+        pub fn validate(&self, signal: &MLSignal, current_time: i64) -> SignalValidationResult {
+            let mut issues: Vec<String> = Vec::new();
             if signal.confidence < self.min_confidence {
                 issues.push(format!("Low confidence: {:.2}", signal.confidence));
             }
             if current_time - signal.timestamp > self.max_staleness_ms {
                 issues.push("Stale signal".into());
             }
-            ValidationResult { valid: issues.is_empty(), issues, adjusted_confidence: signal.confidence }
+            SignalValidationResult { valid: issues.is_empty(), issues, adjusted_confidence: signal.confidence }
         }
 
         pub fn validate_ensemble(&self, signals: &[MLSignal]) -> bool {
@@ -9268,7 +9473,7 @@ pub mod ml_signals {
     }
 
     #[derive(Debug, Clone)]
-    pub struct ValidationResult {
+    pub struct SignalValidationResult {
         pub valid: bool,
         pub issues: Vec<String>,
         pub adjusted_confidence: f64,
@@ -9279,7 +9484,7 @@ pub mod ml_signals {
 // REGION: Risk Management System
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub mod risk {
+pub mod risk_engine {
     use super::*;
 
     pub struct RiskManager {
@@ -9287,13 +9492,13 @@ pub mod risk {
         pub max_portfolio_risk: f64,
         pub max_drawdown_limit: f64,
         pub var_limit_95: f64,
-        positions: HashMap<String, Position>,
+        positions: HashMap<String, RiskPosition>,
         current_drawdown: f64,
         peak_equity: f64,
     }
 
     #[derive(Clone)]
-    pub struct Position { pub symbol: String, pub quantity: f64, pub avg_price: f64, pub current_price: f64, pub unrealized_pnl: f64, pub realized_pnl: f64 }
+    pub struct RiskPosition { pub symbol: String, pub quantity: f64, pub avg_price: f64, pub current_price: f64, pub unrealized_pnl: f64, pub realized_pnl: f64 }
 
     impl RiskManager {
         pub fn new(max_pos: f64, max_risk: f64, max_dd: f64) -> Self {
@@ -9313,7 +9518,7 @@ pub mod risk {
         }
 
         pub fn update_position(&mut self, symbol: &str, quantity: f64, price: f64) {
-            let pos = self.positions.entry(symbol.to_string()).or_insert(Position { symbol: symbol.to_string(), quantity: 0.0, avg_price: 0.0, current_price: price, unrealized_pnl: 0.0, realized_pnl: 0.0 });
+            let pos = self.positions.entry(symbol.to_string()).or_insert(RiskPosition { symbol: symbol.to_string(), quantity: 0.0, avg_price: 0.0, current_price: price, unrealized_pnl: 0.0, realized_pnl: 0.0 });
             if quantity.signum() == pos.quantity.signum() || pos.quantity == 0.0 {
                 let total_cost = pos.quantity * pos.avg_price + quantity * price;
                 pos.quantity += quantity;
@@ -9424,7 +9629,11 @@ pub mod risk {
             if n < 2.0 { return 0.0; }
             let mean_x = x.iter().sum::<f64>() / n;
             let mean_y = y.iter().sum::<f64>() / n;
-            let cov: f64 = x.iter().zip(y).map(|(a, b)| (a - mean_x) * (b - mean_y)).sum::<f64>() / n;
+            let mut cov_sum: f64 = 0.0;
+            for i in 0..min(x.len(), y.len()) {
+                cov_sum += (x[i] - mean_x) * (y[i] - mean_y);
+            }
+            let cov: f64 = cov_sum / n;
             let std_x = (x.iter().map(|v| (v - mean_x).powi(2)).sum::<f64>() / n).sqrt();
             let std_y = (y.iter().map(|v| (v - mean_y).powi(2)).sum::<f64>() / n).sqrt();
             if std_x > 0.0 && std_y > 0.0 { cov / (std_x * std_y) } else { 0.0 }
@@ -9445,27 +9654,27 @@ pub mod risk {
 // REGION: Order Management System
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub mod oms {
+pub mod oms_engine {
     use super::*;
 
     pub struct OrderManagementSystem {
-        orders: HashMap<u64, Order>,
+        orders: HashMap<u64, OmsOrder>,
         next_order_id: u64,
-        fills: Vec<Fill>,
+        fills: Vec<OmsFill>,
         pub order_timeout_ms: i64,
     }
 
     #[derive(Clone)]
-    pub struct Order {
+    pub struct OmsOrder {
         pub id: u64,
         pub symbol: String,
         pub side: OrderSide,
-        pub order_type: OrderType,
+        pub order_type: OmsOrderType,
         pub quantity: f64,
         pub filled_quantity: f64,
         pub price: Option<f64>,
         pub stop_price: Option<f64>,
-        pub status: OrderStatus,
+        pub status: OmsOrderStatus,
         pub created_at: i64,
         pub updated_at: i64,
         pub client_order_id: String,
@@ -9474,32 +9683,32 @@ pub mod oms {
     #[derive(Clone, Copy, PartialEq)]
     pub enum OrderSide { Buy, Sell }
     #[derive(Clone, Copy, PartialEq)]
-    pub enum OrderType { Market, Limit, Stop, StopLimit, TrailingStop }
+    pub enum OmsOrderType { Market, Limit, Stop, StopLimit, TrailingStop }
     #[derive(Clone, Copy, PartialEq)]
-    pub enum OrderStatus { New, PartiallyFilled, Filled, Cancelled, Rejected, Expired }
+    pub enum OmsOrderStatus { New, PartiallyFilled, Filled, Cancelled, Rejected, Expired }
 
     #[derive(Clone)]
-    pub struct Fill { pub order_id: u64, pub quantity: f64, pub price: f64, pub timestamp: i64, pub fee: f64 }
+    pub struct OmsFill { pub order_id: u64, pub quantity: f64, pub price: f64, pub timestamp: i64, pub fee: f64 }
 
     impl OrderManagementSystem {
         pub fn new() -> Self { Self { orders: HashMap::new(), next_order_id: 1, fills: Vec::new(), order_timeout_ms: 86400000 } }
 
-        pub fn submit_order(&mut self, symbol: &str, side: OrderSide, order_type: OrderType, quantity: f64, price: Option<f64>, stop: Option<f64>) -> u64 {
+        pub fn submit_order(&mut self, symbol: &str, side: OrderSide, order_type: OmsOrderType, quantity: f64, price: Option<f64>, stop: Option<f64>) -> u64 {
             let id = self.next_order_id;
             self.next_order_id += 1;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-            self.orders.insert(id, Order {
+            let now = DateTime::now().timestamp() * 1000;
+            self.orders.insert(id, OmsOrder {
                 id, symbol: symbol.to_string(), side, order_type, quantity, filled_quantity: 0.0, price, stop_price: stop,
-                status: OrderStatus::New, created_at: now, updated_at: now, client_order_id: format!("CLT-{}", id),
+                status: OmsOrderStatus::New, created_at: now, updated_at: now, client_order_id: format!("CLT-{}", id),
             });
             id
         }
 
         pub fn cancel_order(&mut self, id: u64) -> bool {
             if let Some(order) = self.orders.get_mut(&id) {
-                if order.status == OrderStatus::New || order.status == OrderStatus::PartiallyFilled {
-                    order.status = OrderStatus::Cancelled;
-                    order.updated_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+                if order.status == OmsOrderStatus::New || order.status == OmsOrderStatus::PartiallyFilled {
+                    order.status = OmsOrderStatus::Cancelled;
+                    order.updated_at = DateTime::now().timestamp() * 1000;
                     return true;
                 }
             }
@@ -9508,24 +9717,24 @@ pub mod oms {
 
         pub fn process_fill(&mut self, order_id: u64, fill_qty: f64, fill_price: f64, fee: f64) {
             if let Some(order) = self.orders.get_mut(&order_id) {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+                let now = DateTime::now().timestamp() * 1000;
                 order.filled_quantity += fill_qty;
                 order.updated_at = now;
-                if order.filled_quantity >= order.quantity { order.status = OrderStatus::Filled; }
-                else { order.status = OrderStatus::PartiallyFilled; }
-                self.fills.push(Fill { order_id, quantity: fill_qty, price: fill_price, timestamp: now, fee });
+                if order.filled_quantity >= order.quantity { order.status = OmsOrderStatus::Filled; }
+                else { order.status = OmsOrderStatus::PartiallyFilled; }
+                self.fills.push(OmsFill { order_id, quantity: fill_qty, price: fill_price, timestamp: now, fee });
             }
         }
 
-        pub fn get_order(&self, id: u64) -> Option<&Order> { self.orders.get(&id) }
-        pub fn get_open_orders(&self) -> Vec<&Order> { self.orders.values().filter(|o| o.status == OrderStatus::New || o.status == OrderStatus::PartiallyFilled).collect() }
-        pub fn get_fills_for_order(&self, id: u64) -> Vec<&Fill> { self.fills.iter().filter(|f| f.order_id == id).collect() }
+        pub fn get_order(&self, id: u64) -> Option<&OmsOrder> { self.orders.get(&id) }
+        pub fn get_open_orders(&self) -> Vec<&OmsOrder> { self.orders.values().filter(|o| o.status == OmsOrderStatus::New || o.status == OmsOrderStatus::PartiallyFilled).collect() }
+        pub fn get_fills_for_order(&self, id: u64) -> Vec<&OmsFill> { self.fills.iter().filter(|f| f.order_id == id).collect() }
 
         pub fn cancel_all(&mut self, symbol: Option<&str>) -> usize {
             let mut count = 0;
             for order in self.orders.values_mut() {
-                if symbol.map(|s| s == order.symbol).unwrap_or(true) && (order.status == OrderStatus::New || order.status == OrderStatus::PartiallyFilled) {
-                    order.status = OrderStatus::Cancelled;
+                if symbol.map(|s| s == order.symbol).unwrap_or(true) && (order.status == OmsOrderStatus::New || order.status == OmsOrderStatus::PartiallyFilled) {
+                    order.status = OmsOrderStatus::Cancelled;
                     count += 1;
                 }
             }
@@ -9533,11 +9742,11 @@ pub mod oms {
         }
 
         pub fn expire_stale_orders(&mut self) -> usize {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            let now = DateTime::now().timestamp() * 1000;
             let mut count = 0;
             for order in self.orders.values_mut() {
-                if (order.status == OrderStatus::New || order.status == OrderStatus::PartiallyFilled) && now - order.created_at > self.order_timeout_ms {
-                    order.status = OrderStatus::Expired;
+                if (order.status == OmsOrderStatus::New || order.status == OmsOrderStatus::PartiallyFilled) && now - order.created_at > self.order_timeout_ms {
+                    order.status = OmsOrderStatus::Expired;
                     count += 1;
                 }
             }
@@ -9545,8 +9754,8 @@ pub mod oms {
         }
     }
 
-    pub struct BracketOrder { pub entry: Order, pub take_profit: Option<Order>, pub stop_loss: Option<Order> }
-    pub struct OCOOrder { pub order1: Order, pub order2: Order, pub triggered: Option<u64> }
+    pub struct BracketOrder { pub entry: OmsOrder, pub take_profit: Option<OmsOrder>, pub stop_loss: Option<OmsOrder> }
+    pub struct OCOOrder { pub order1: OmsOrder, pub order2: OmsOrder, pub triggered: Option<u64> }
 
     pub struct OrderRouter {
         venues: Vec<Venue>,
@@ -9562,7 +9771,7 @@ pub mod oms {
         pub fn new() -> Self { Self { venues: Vec::new(), routing_mode: RoutingMode::SmartRoute } }
         pub fn add_venue(&mut self, venue: Venue) { self.venues.push(venue); }
 
-        pub fn route(&self, order: &Order) -> Option<&Venue> {
+        pub fn route(&self, order: &OmsOrder) -> Option<&Venue> {
             if self.venues.is_empty() { return None; }
             match self.routing_mode {
                 RoutingMode::BestPrice | RoutingMode::SmartRoute => self.venues.iter().max_by(|a, b| a.liquidity_score.partial_cmp(&b.liquidity_score).unwrap()),
@@ -9579,27 +9788,7 @@ pub mod oms {
 
 pub mod quantum_computing {
     use std::collections::HashMap;
-
-    #[derive(Clone, Debug)]
-    pub struct Complex { pub re: f64, pub im: f64 }
-    impl Complex {
-        pub fn new(re: f64, im: f64) -> Self { Self { re, im } }
-        pub fn zero() -> Self { Self::new(0.0, 0.0) }
-        pub fn one() -> Self { Self::new(1.0, 0.0) }
-        pub fn i() -> Self { Self::new(0.0, 1.0) }
-        pub fn from_polar(r: f64, theta: f64) -> Self { Self::new(r * theta.cos(), r * theta.sin()) }
-        pub fn conj(&self) -> Self { Self::new(self.re, -self.im) }
-        pub fn norm_sq(&self) -> f64 { self.re * self.re + self.im * self.im }
-        pub fn norm(&self) -> f64 { self.norm_sq().sqrt() }
-        pub fn arg(&self) -> f64 { self.im.atan2(self.re) }
-        pub fn add(&self, other: &Complex) -> Complex { Complex::new(self.re + other.re, self.im + other.im) }
-        pub fn sub(&self, other: &Complex) -> Complex { Complex::new(self.re - other.re, self.im - other.im) }
-        pub fn mul(&self, other: &Complex) -> Complex { Complex::new(self.re * other.re - self.im * other.im, self.re * other.im + self.im * other.re) }
-        pub fn scale(&self, s: f64) -> Complex { Complex::new(self.re * s, self.im * s) }
-        pub fn div(&self, other: &Complex) -> Complex { let d = other.norm_sq(); Complex::new((self.re * other.re + self.im * other.im) / d, (self.im * other.re - self.re * other.im) / d) }
-        pub fn exp(&self) -> Complex { let e = self.re.exp(); Complex::new(e * self.im.cos(), e * self.im.sin()) }
-        pub fn sqrt(&self) -> Complex { let r = self.norm().sqrt(); let theta = self.arg() / 2.0; Complex::from_polar(r, theta) }
-    }
+    use super::Complex;
 
     #[derive(Clone)]
     pub struct QuantumState { pub amplitudes: Vec<Complex>, pub n_qubits: usize }
@@ -9878,7 +10067,7 @@ pub mod quantum_computing {
             let p = ((r * t / n_levels as f64).exp() - d) / (u - d);
             let mut prices = vec![0.0; n_levels];
             for i in 0..n_levels {
-                let n_ups = (i as f64).count_ones() as i32;
+                let n_ups = (i as u64).count_ones() as i32;
                 let n_downs = n_price_qubits as i32 - n_ups;
                 prices[i] = s0 * u.powi(n_ups) * d.powi(n_downs);
             }
@@ -9888,7 +10077,7 @@ pub mod quantum_computing {
             let mut total_prob = 0.0;
             let mut weighted_payoff = 0.0;
             for i in 0..n_levels {
-                let n_ups = (i as f64).count_ones() as usize;
+                let n_ups = (i as u64).count_ones() as usize;
                 let prob = self.binomial_prob(n_price_qubits, n_ups, p);
                 total_prob += prob;
                 weighted_payoff += prob * payoffs[i];
@@ -10047,10 +10236,13 @@ pub mod quantum_computing {
             circuit
         }
         pub fn variational_layer(&self, circuit: &mut QuantumCircuit, layer_params: &[f64]) {
-            for (q, chunk) in layer_params.chunks(3).enumerate().take(self.n_qubits) {
-                circuit.rx(q, chunk[0]);
-                circuit.ry(q, chunk[1]);
-                circuit.rz(q, chunk[2]);
+            for q in 0..self.n_qubits {
+                let base = q * 3;
+                if base + 2 < layer_params.len() {
+                    circuit.rx(q, layer_params[base]);
+                    circuit.ry(q, layer_params[base + 1]);
+                    circuit.rz(q, layer_params[base + 2]);
+                }
             }
             for q in 0..self.n_qubits - 1 { circuit.cnot(q, q + 1); }
             if self.n_qubits > 2 { circuit.cnot(self.n_qubits - 1, 0); }
@@ -10184,7 +10376,13 @@ pub mod quantum_risk {
             let n = default_probs.len();
             Self { n_obligors: n, default_probs, correlations, exposures }
         }
-        pub fn expected_loss(&self) -> f64 { self.default_probs.iter().zip(&self.exposures).map(|(&p, &e)| p * e).sum() }
+        pub fn expected_loss(&self) -> f64 {
+            let mut s = 0.0;
+            for i in 0..min(self.default_probs.len(), self.exposures.len()) {
+                s += self.default_probs[i] * self.exposures[i];
+            }
+            s
+        }
         pub fn loss_distribution_moments(&self) -> (f64, f64, f64) {
             let mean = self.expected_loss();
             let mut variance = 0.0;
@@ -10224,11 +10422,14 @@ pub mod quantum_risk {
         pub fn add_scenario(&mut self, name: &str, factor_shocks: Vec<f64>) { self.scenarios.push((name.to_string(), factor_shocks)); }
         pub fn set_sensitivities(&mut self, sensitivities: Vec<Vec<f64>>) { self.asset_sensitivities = sensitivities; }
         pub fn run_scenario(&self, scenario_idx: usize) -> f64 {
-            let (_, factor_shocks) = &self.scenarios[scenario_idx];
+            let factor_shocks = &self.scenarios[scenario_idx].1;
             let mut total_loss = 0.0;
             for (i, &weight) in self.portfolio_weights.iter().enumerate() {
                 if let Some(sens) = self.asset_sensitivities.get(i) {
-                    let asset_loss: f64 = sens.iter().zip(factor_shocks.iter()).map(|(&s, &f)| s * f).sum();
+                    let mut asset_loss: f64 = 0.0;
+                    for j in 0..min(sens.len(), factor_shocks.len()) {
+                        asset_loss += sens[j] * factor_shocks[j];
+                    }
                     total_loss += weight * asset_loss;
                 }
             }
@@ -10255,7 +10456,13 @@ pub mod quantum_risk {
             let impact_coeffs = (0..n).map(|i| 0.1 / volumes[i].max(1.0).sqrt()).collect();
             Self { bid_ask_spreads: spreads, daily_volumes: volumes, position_sizes: positions, market_impact_coeffs: impact_coeffs }
         }
-        pub fn spread_cost(&self) -> f64 { self.bid_ask_spreads.iter().zip(&self.position_sizes).map(|(&s, &p)| s * p.abs() / 2.0).sum() }
+        pub fn spread_cost(&self) -> f64 {
+            let mut s = 0.0;
+            for i in 0..min(self.bid_ask_spreads.len(), self.position_sizes.len()) {
+                s += self.bid_ask_spreads[i] * self.position_sizes[i].abs() / 2.0;
+            }
+            s
+        }
         pub fn market_impact(&self) -> f64 { (0..self.position_sizes.len()).map(|i| { let participation = self.position_sizes[i].abs() / self.daily_volumes[i].max(1.0); self.market_impact_coeffs[i] * participation.sqrt() * self.position_sizes[i].abs() }).sum() }
         pub fn total_liquidation_cost(&self) -> f64 { self.spread_cost() + self.market_impact() }
         pub fn optimal_liquidation_schedule(&self, n_days: usize) -> Vec<Vec<f64>> {
@@ -10715,18 +10922,25 @@ pub mod quantum_hft {
             let n = x.len() as f64;
             let sum_x: f64 = x.iter().sum();
             let sum_y: f64 = y.iter().sum();
-            let sum_xy: f64 = x.iter().zip(y).map(|(&a, &b)| a * b).sum();
+            let mut sum_xy: f64 = 0.0;
+            for i in 0..min(x.len(), y.len()) {
+                sum_xy += x[i] * y[i];
+            }
             let sum_x2: f64 = x.iter().map(|&a| a * a).sum();
             let sum_y2: f64 = y.iter().map(|&b| b * b).sum();
             let beta = (n * sum_xy - sum_x * sum_y) / (n * sum_x2 - sum_x * sum_x);
             let ss_tot = sum_y2 - sum_y * sum_y / n;
             let y_pred: Vec<f64> = x.iter().map(|&xi| beta * xi).collect();
-            let ss_res: f64 = y.iter().zip(&y_pred).map(|(&yi, &yp)| (yi - yp).powi(2)).sum();
+            let mut ss_res: f64 = 0.0;
+            for i in 0..min(y.len(), y_pred.len()) {
+                let d = y[i] - y_pred[i];
+                ss_res += d * d;
+            }
             let r_sq = if ss_tot > 0.0 { 1.0 - ss_res / ss_tot } else { 0.0 };
             (beta, r_sq)
         }
         pub fn signals(&self) -> Vec<(usize, usize, f64)> {
-            let mut sigs = Vec::new();
+            let mut sigs: Vec<(usize, usize, f64)> = Vec::new();
             for &(i, j, beta, std) in &self.pairs {
                 let pi = self.prices[i].last().copied().unwrap_or(0.0);
                 let pj = self.prices[j].last().copied().unwrap_or(0.0);

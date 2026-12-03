@@ -5,12 +5,355 @@
 // Provides breakpoints, stepping, variable inspection, and call stack viewing.
 // =============================================================================
 
-use buildlang::prelude::*;
 use std::collections::{HashMap, HashSet, BTreeMap};
-use std::sync::{Arc, RwLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+use std::sync::{Arc, RwLock, Mutex};
+use core::atomic::{AtomicBool, AtomicU64, Ordering};
+use foundation::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
-use std::io::{Read, Write, BufReader, BufWriter};
-use std::net::{TcpListener, TcpStream};
+
+fn join_str_slice(parts: &[&str], sep: &str) -> String {
+    let mut out: String = String::new();
+    let mut idx: usize = 0;
+    while idx < parts.len() {
+        if idx > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(parts[idx]);
+        idx += 1;
+    }
+    out
+}
+
+/// Typed JSON value for Debug Adapter Protocol messages
+#[derive(Debug, Clone)]
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Array(Vec<JsonValue>),
+    Object(Vec<(String, JsonValue)>),
+}
+
+impl JsonValue {
+    pub fn empty_object() -> JsonValue {
+        JsonValue::Object(Vec::new())
+    }
+
+    pub fn object(entries: Vec<(String, JsonValue)>) -> JsonValue {
+        JsonValue::Object(entries)
+    }
+
+    pub fn from_opt_str(val: &Option<String>) -> JsonValue {
+        match val {
+            Some(s) => JsonValue::Str(s.clone()),
+            None => JsonValue::Null,
+        }
+    }
+
+    pub fn from_opt_u32(val: Option<u32>) -> JsonValue {
+        match val {
+            Some(n) => JsonValue::Int(n as i64),
+            None => JsonValue::Null,
+        }
+    }
+
+    pub fn from_opt_val(val: &Option<JsonValue>) -> JsonValue {
+        match val {
+            Some(v) => v.clone(),
+            None => JsonValue::Null,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+        match self {
+            JsonValue::Object(entries) => {
+                for entry in entries {
+                    if entry.0 == key {
+                        return Some(&entry.1);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            JsonValue::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            JsonValue::Int(n) => if *n >= 0 { Some(*n as u64) } else { None },
+            JsonValue::Float(f) => if *f >= 0.0 { Some(*f as u64) } else { None },
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            JsonValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&Vec<JsonValue>> {
+        match self {
+            JsonValue::Array(arr) => Some(arr),
+            _ => None,
+        }
+    }
+
+    fn escape_str(s: &str) -> String {
+        let mut out: String = String::from("\"");
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push_str(&format!("{}", c)),
+            }
+        }
+        out.push_str("\"");
+        out
+    }
+
+    pub fn to_json_string(&self) -> String {
+        match self {
+            JsonValue::Null => "null".to_string(),
+            JsonValue::Bool(b) => if *b { "true".to_string() } else { "false".to_string() },
+            JsonValue::Int(n) => format!("{}", n),
+            JsonValue::Float(f) => format!("{}", f),
+            JsonValue::Str(s) => Self::escape_str(s),
+            JsonValue::Array(items) => {
+                let mut out: String = String::from("[");
+                for i in 0..items.len() {
+                    if i > 0 {
+                        out.push_str(",");
+                    }
+                    out.push_str(&items[i].to_json_string());
+                }
+                out.push_str("]");
+                out
+            }
+            JsonValue::Object(entries) => {
+                let mut out: String = String::from("{");
+                for i in 0..entries.len() {
+                    if i > 0 {
+                        out.push_str(",");
+                    }
+                    out.push_str(&Self::escape_str(&entries[i].0));
+                    out.push_str(":");
+                    out.push_str(&entries[i].1.to_json_string());
+                }
+                out.push_str("}");
+                out
+            }
+        }
+    }
+
+    fn skip_ws(bytes: &[u8], pos: usize) -> usize {
+        let mut p = pos;
+        while p < bytes.len() {
+            let b = bytes[p];
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                p += 1;
+            } else {
+                break;
+            }
+        }
+        p
+    }
+
+    fn parse_str_token(s: &str, bytes: &[u8], pos: usize) -> Result<(String, usize), String> {
+        if pos >= bytes.len() || bytes[pos] != 34 {
+            return Err("Expected opening quote".to_string());
+        }
+        let mut p = pos + 1;
+        let mut out = String::new();
+        while p < bytes.len() {
+            let b = bytes[p];
+            if b == 34 {
+                return Ok((out, p + 1));
+            }
+            if b == 92 && p + 1 < bytes.len() {
+                let esc = bytes[p + 1];
+                if esc == 34 { out.push_str("\""); }
+                else if esc == 92 { out.push_str("\\"); }
+                else if esc == 110 { out.push_str("\n"); }
+                else if esc == 114 { out.push_str("\r"); }
+                else if esc == 116 { out.push_str("\t"); }
+                else { out.push_str(&s.substring(p + 1, 1)); }
+                p += 2;
+            } else {
+                out.push_str(&s.substring(p, 1));
+                p += 1;
+            }
+        }
+        Err("Unterminated JSON string".to_string())
+    }
+
+    fn parse_at(s: &str, bytes: &[u8], pos: usize) -> Result<(JsonValue, usize), String> {
+        let p = Self::skip_ws(bytes, pos);
+        if p >= bytes.len() {
+            return Err("Unexpected end of JSON input".to_string());
+        }
+        let b = bytes[p];
+        if b == 34 {
+            let tok = Self::parse_str_token(s, bytes, p)?;
+            let text: String = tok.0;
+            let next: usize = tok.1;
+            return Ok((JsonValue::Str(text), next));
+        }
+        if b == 123 {
+            let mut entries: Vec<(String, JsonValue)> = Vec::new();
+            let mut cur = Self::skip_ws(bytes, p + 1);
+            if cur < bytes.len() && bytes[cur] == 125 {
+                return Ok((JsonValue::Object(entries), cur + 1));
+            }
+            loop {
+                let key_tok = Self::parse_str_token(s, bytes, cur)?;
+                let key: String = key_tok.0;
+                let after_key: usize = key_tok.1;
+                let colon = Self::skip_ws(bytes, after_key);
+                if colon >= bytes.len() || bytes[colon] != 58 {
+                    return Err("Expected ':' in JSON object".to_string());
+                }
+                let val_tok = Self::parse_at(s, bytes, colon + 1)?;
+                let val: JsonValue = val_tok.0;
+                let after_val: usize = val_tok.1;
+                entries.push((key, val));
+                let sep = Self::skip_ws(bytes, after_val);
+                if sep < bytes.len() && bytes[sep] == 44 {
+                    cur = Self::skip_ws(bytes, sep + 1);
+                } else if sep < bytes.len() && bytes[sep] == 125 {
+                    return Ok((JsonValue::Object(entries), sep + 1));
+                } else {
+                    return Err("Expected ',' or '}' in JSON object".to_string());
+                }
+            }
+        }
+        if b == 91 {
+            let mut items: Vec<JsonValue> = Vec::new();
+            let mut cur = Self::skip_ws(bytes, p + 1);
+            if cur < bytes.len() && bytes[cur] == 93 {
+                return Ok((JsonValue::Array(items), cur + 1));
+            }
+            loop {
+                let item_tok = Self::parse_at(s, bytes, cur)?;
+                let val: JsonValue = item_tok.0;
+                let after_val: usize = item_tok.1;
+                items.push(val);
+                let sep = Self::skip_ws(bytes, after_val);
+                if sep < bytes.len() && bytes[sep] == 44 {
+                    cur = Self::skip_ws(bytes, sep + 1);
+                } else if sep < bytes.len() && bytes[sep] == 93 {
+                    return Ok((JsonValue::Array(items), sep + 1));
+                } else {
+                    return Err("Expected ',' or ']' in JSON array".to_string());
+                }
+            }
+        }
+        if p + 4 <= bytes.len() && s.substring(p, 4) == "true" {
+            return Ok((JsonValue::Bool(true), p + 4));
+        }
+        if p + 5 <= bytes.len() && s.substring(p, 5) == "false" {
+            return Ok((JsonValue::Bool(false), p + 5));
+        }
+        if p + 4 <= bytes.len() && s.substring(p, 4) == "null" {
+            return Ok((JsonValue::Null, p + 4));
+        }
+        let mut neg = false;
+        let mut cur = p;
+        if bytes[cur] == 45 {
+            neg = true;
+            cur += 1;
+        }
+        let start_digits = cur;
+        let mut acc: i64 = 0;
+        while cur < bytes.len() && bytes[cur] >= 48 && bytes[cur] <= 57 {
+            acc = acc * 10 + (bytes[cur] - 48) as i64;
+            cur += 1;
+        }
+        if cur == start_digits {
+            return Err("Invalid JSON token".to_string());
+        }
+        if neg { acc = -acc; }
+        Ok((JsonValue::Int(acc), cur))
+    }
+
+    pub fn parse(input: &str) -> Result<JsonValue, String> {
+        let bytes = input.as_bytes();
+        let (val, _) = Self::parse_at(input, bytes, 0)?;
+        Ok(val)
+    }
+}
+
+fn base64_encode_bytes(data: &[u8]) -> String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < data.len() {
+        let b0 = data[i] as usize;
+        let b1 = if i + 1 < data.len() { data[i + 1] as usize } else { 0 };
+        let b2 = if i + 2 < data.len() { data[i + 2] as usize } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_str(&alphabet.substring((triple >> 18) & 63, 1));
+        out.push_str(&alphabet.substring((triple >> 12) & 63, 1));
+        if i + 1 < data.len() {
+            out.push_str(&alphabet.substring((triple >> 6) & 63, 1));
+        } else {
+            out.push_str("=");
+        }
+        if i + 2 < data.len() {
+            out.push_str(&alphabet.substring(triple & 63, 1));
+        } else {
+            out.push_str("=");
+        }
+        i += 3;
+    }
+    out
+}
+
+fn base64_char_val(c: u8) -> i32 {
+    if c >= 65 && c <= 90 { return (c - 65) as i32; }
+    if c >= 97 && c <= 122 { return (c - 97 + 26) as i32; }
+    if c >= 48 && c <= 57 { return (c - 48 + 52) as i32; }
+    if c == 43 { return 62; }
+    if c == 47 { return 63; }
+    -1
+}
+
+fn base64_decode_str(s: &str) -> Result<Vec<u8>, String> {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if b == 61 || b == 32 || b == 10 || b == 13 {
+            continue;
+        }
+        let v = base64_char_val(b);
+        if v < 0 {
+            return Err("Invalid base64 character".to_string());
+        }
+        buf = (buf << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
 
 // =============================================================================
 // DEBUG ADAPTER PROTOCOL TYPES
@@ -34,7 +377,7 @@ pub enum MessageType {
 #[derive(Debug, Clone)]
 pub struct Request {
     pub command: String,
-    pub arguments: Option<serde_json::Value>,
+    pub arguments: Option<JsonValue>,
 }
 
 /// DAP Response
@@ -44,14 +387,14 @@ pub struct Response {
     pub success: bool,
     pub command: String,
     pub message: Option<String>,
-    pub body: Option<serde_json::Value>,
+    pub body: Option<JsonValue>,
 }
 
 /// DAP Event
 #[derive(Debug, Clone)]
 pub struct Event {
     pub event: String,
-    pub body: Option<serde_json::Value>,
+    pub body: Option<JsonValue>,
 }
 
 // =============================================================================
@@ -132,7 +475,7 @@ pub struct Source {
     pub presentation_hint: Option<SourcePresentationHint>,
     pub origin: Option<String>,
     pub sources: Vec<Source>,
-    pub adapter_data: Option<serde_json::Value>,
+    pub adapter_data: Option<JsonValue>,
     pub checksums: Vec<Checksum>,
 }
 
@@ -440,7 +783,7 @@ pub struct DebugConfig {
 impl Default for DebugConfig {
     fn default() -> Self {
         DebugConfig {
-            program: PathBuf::new(),
+            program: PathBuf::from(""),
             cwd: None,
             args: Vec::new(),
             env: HashMap::new(),
@@ -988,53 +1331,56 @@ impl DebugAdapter {
 
     // Request handlers
 
-    fn handle_initialize(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_initialize(&self, _request: &Request) -> Result<JsonValue, String> {
         self.initialized.store(true, Ordering::SeqCst);
 
-        Ok(serde_json::json!({
-            "supportsConfigurationDoneRequest": self.capabilities.supports_configuration_done_request,
-            "supportsFunctionBreakpoints": self.capabilities.supports_function_breakpoints,
-            "supportsConditionalBreakpoints": self.capabilities.supports_conditional_breakpoints,
-            "supportsHitConditionalBreakpoints": self.capabilities.supports_hit_conditional_breakpoints,
-            "supportsEvaluateForHovers": self.capabilities.supports_evaluate_for_hovers,
-            "supportsStepBack": self.capabilities.supports_step_back,
-            "supportsSetVariable": self.capabilities.supports_set_variable,
-            "supportsRestartFrame": self.capabilities.supports_restart_frame,
-            "supportsStepInTargetsRequest": self.capabilities.supports_step_in_targets_request,
-            "supportsCompletionsRequest": self.capabilities.supports_completions_request,
-            "supportsModulesRequest": self.capabilities.supports_modules_request,
-            "supportsRestartRequest": self.capabilities.supports_restart_request,
-            "supportsExceptionOptions": self.capabilities.supports_exception_options,
-            "supportsValueFormattingOptions": self.capabilities.supports_value_formatting_options,
-            "supportsExceptionInfoRequest": self.capabilities.supports_exception_info_request,
-            "supportsTerminateDebuggee": self.capabilities.supports_terminate_debuggee,
-            "supportsDelayedStackTraceLoading": self.capabilities.supports_delayed_stack_trace_loading,
-            "supportsLoadedSourcesRequest": self.capabilities.supports_loaded_sources_request,
-            "supportsLogPoints": self.capabilities.supports_log_points,
-            "supportsSetExpression": self.capabilities.supports_set_expression,
-            "supportsTerminateRequest": self.capabilities.supports_terminate_request,
-            "supportsDataBreakpoints": self.capabilities.supports_data_breakpoints,
-            "supportsReadMemoryRequest": self.capabilities.supports_read_memory_request,
-            "supportsWriteMemoryRequest": self.capabilities.supports_write_memory_request,
-            "supportsDisassembleRequest": self.capabilities.supports_disassemble_request,
-            "supportsCancelRequest": self.capabilities.supports_cancel_request,
-            "supportsBreakpointLocationsRequest": self.capabilities.supports_breakpoint_locations_request,
-            "supportsSteppingGranularity": self.capabilities.supports_stepping_granularity,
-            "supportsInstructionBreakpoints": self.capabilities.supports_instruction_breakpoints,
-            "supportsExceptionFilterOptions": self.capabilities.supports_exception_filter_options,
-            "exceptionBreakpointFilters": self.capabilities.exception_breakpoint_filters.iter().map(|f| {
-                serde_json::json!({
-                    "filter": f.filter_id,
-                    "label": f.label,
-                    "default": f.default,
-                    "supportsCondition": f.supports_condition,
-                    "description": f.description,
-                })
-            }).collect::<Vec<_>>(),
-        }))
+        let mut filter_items: Vec<JsonValue> = Vec::new();
+        for f in &self.capabilities.exception_breakpoint_filters {
+            filter_items.push(JsonValue::object(vec![
+                ("filter".to_string(), JsonValue::Str(f.filter_id.clone())),
+                ("label".to_string(), JsonValue::Str(f.label.clone())),
+                ("default".to_string(), JsonValue::Bool(f.default)),
+                ("supportsCondition".to_string(), JsonValue::Bool(f.supports_condition)),
+                ("description".to_string(), JsonValue::from_opt_str(&f.description)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("supportsConfigurationDoneRequest".to_string(), JsonValue::Bool(self.capabilities.supports_configuration_done_request)),
+            ("supportsFunctionBreakpoints".to_string(), JsonValue::Bool(self.capabilities.supports_function_breakpoints)),
+            ("supportsConditionalBreakpoints".to_string(), JsonValue::Bool(self.capabilities.supports_conditional_breakpoints)),
+            ("supportsHitConditionalBreakpoints".to_string(), JsonValue::Bool(self.capabilities.supports_hit_conditional_breakpoints)),
+            ("supportsEvaluateForHovers".to_string(), JsonValue::Bool(self.capabilities.supports_evaluate_for_hovers)),
+            ("supportsStepBack".to_string(), JsonValue::Bool(self.capabilities.supports_step_back)),
+            ("supportsSetVariable".to_string(), JsonValue::Bool(self.capabilities.supports_set_variable)),
+            ("supportsRestartFrame".to_string(), JsonValue::Bool(self.capabilities.supports_restart_frame)),
+            ("supportsStepInTargetsRequest".to_string(), JsonValue::Bool(self.capabilities.supports_step_in_targets_request)),
+            ("supportsCompletionsRequest".to_string(), JsonValue::Bool(self.capabilities.supports_completions_request)),
+            ("supportsModulesRequest".to_string(), JsonValue::Bool(self.capabilities.supports_modules_request)),
+            ("supportsRestartRequest".to_string(), JsonValue::Bool(self.capabilities.supports_restart_request)),
+            ("supportsExceptionOptions".to_string(), JsonValue::Bool(self.capabilities.supports_exception_options)),
+            ("supportsValueFormattingOptions".to_string(), JsonValue::Bool(self.capabilities.supports_value_formatting_options)),
+            ("supportsExceptionInfoRequest".to_string(), JsonValue::Bool(self.capabilities.supports_exception_info_request)),
+            ("supportsTerminateDebuggee".to_string(), JsonValue::Bool(self.capabilities.supports_terminate_debuggee)),
+            ("supportsDelayedStackTraceLoading".to_string(), JsonValue::Bool(self.capabilities.supports_delayed_stack_trace_loading)),
+            ("supportsLoadedSourcesRequest".to_string(), JsonValue::Bool(self.capabilities.supports_loaded_sources_request)),
+            ("supportsLogPoints".to_string(), JsonValue::Bool(self.capabilities.supports_log_points)),
+            ("supportsSetExpression".to_string(), JsonValue::Bool(self.capabilities.supports_set_expression)),
+            ("supportsTerminateRequest".to_string(), JsonValue::Bool(self.capabilities.supports_terminate_request)),
+            ("supportsDataBreakpoints".to_string(), JsonValue::Bool(self.capabilities.supports_data_breakpoints)),
+            ("supportsReadMemoryRequest".to_string(), JsonValue::Bool(self.capabilities.supports_read_memory_request)),
+            ("supportsWriteMemoryRequest".to_string(), JsonValue::Bool(self.capabilities.supports_write_memory_request)),
+            ("supportsDisassembleRequest".to_string(), JsonValue::Bool(self.capabilities.supports_disassemble_request)),
+            ("supportsCancelRequest".to_string(), JsonValue::Bool(self.capabilities.supports_cancel_request)),
+            ("supportsBreakpointLocationsRequest".to_string(), JsonValue::Bool(self.capabilities.supports_breakpoint_locations_request)),
+            ("supportsSteppingGranularity".to_string(), JsonValue::Bool(self.capabilities.supports_stepping_granularity)),
+            ("supportsInstructionBreakpoints".to_string(), JsonValue::Bool(self.capabilities.supports_instruction_breakpoints)),
+            ("supportsExceptionFilterOptions".to_string(), JsonValue::Bool(self.capabilities.supports_exception_filter_options)),
+            ("exceptionBreakpointFilters".to_string(), JsonValue::Array(filter_items)),
+        ]))
     }
 
-    fn handle_launch(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_launch(&self, request: &Request) -> Result<JsonValue, String> {
         if let Some(args) = &request.arguments {
             // Parse launch configuration
             if let Some(program) = args.get("program").and_then(|v| v.as_str()) {
@@ -1053,10 +1399,11 @@ impl DebugAdapter {
 
                 if let Some(stop_on_entry) = args.get("stopOnEntry").and_then(|v| v.as_bool()) {
                     config.stop_on_entry = stop_on_entry;
-                }
+                };
 
                 // Start the program
-                *self.state.write().unwrap() = ExecutionState::Running;
+                let mut state = self.state.write().unwrap();
+                *state = ExecutionState::Running;
 
                 // Add main thread
                 self.threads.write().unwrap().insert(1, Thread {
@@ -1066,39 +1413,39 @@ impl DebugAdapter {
             }
         }
 
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_attach(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_attach(&self, _request: &Request) -> Result<JsonValue, String> {
         // Attach to running process
         *self.state.write().unwrap() = ExecutionState::Running;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_disconnect(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_disconnect(&self, _request: &Request) -> Result<JsonValue, String> {
         *self.state.write().unwrap() = ExecutionState::Terminated;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_terminate(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_terminate(&self, _request: &Request) -> Result<JsonValue, String> {
         *self.state.write().unwrap() = ExecutionState::Terminated;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_restart(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_restart(&self, _request: &Request) -> Result<JsonValue, String> {
         *self.state.write().unwrap() = ExecutionState::Running;
         self.call_stack_manager.clear();
         self.variable_container.clear();
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_set_breakpoints(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_set_breakpoints(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let source_obj = args.get("source").ok_or("Missing source")?;
         let path = source_obj.get("path")
             .and_then(|v| v.as_str())
-            .map(PathBuf::from);
+            .map(|p| PathBuf::from(p));
 
         let source = Source {
             name: source_obj.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -1124,18 +1471,23 @@ impl DebugAdapter {
 
         let result = self.breakpoint_manager.set_source_breakpoints(&source, breakpoints);
 
-        Ok(serde_json::json!({
-            "breakpoints": result.iter().map(|bp| serde_json::json!({
-                "id": bp.id,
-                "verified": bp.verified,
-                "message": bp.message,
-                "line": bp.line,
-                "column": bp.column,
-            })).collect::<Vec<_>>(),
-        }))
+        let mut bp_items: Vec<JsonValue> = Vec::new();
+        for bp in &result {
+            bp_items.push(JsonValue::object(vec![
+                ("id".to_string(), JsonValue::Int(bp.id as i64)),
+                ("verified".to_string(), JsonValue::Bool(bp.verified)),
+                ("message".to_string(), JsonValue::from_opt_str(&bp.message)),
+                ("line".to_string(), JsonValue::Int(bp.line as i64)),
+                ("column".to_string(), JsonValue::from_opt_u32(bp.column)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("breakpoints".to_string(), JsonValue::Array(bp_items)),
+        ]))
     }
 
-    fn handle_set_function_breakpoints(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_set_function_breakpoints(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let breakpoints: Vec<FunctionBreakpoint> = args.get("breakpoints")
@@ -1149,16 +1501,21 @@ impl DebugAdapter {
 
         let result = self.breakpoint_manager.set_function_breakpoints(breakpoints);
 
-        Ok(serde_json::json!({
-            "breakpoints": result.iter().map(|bp| serde_json::json!({
-                "id": bp.id,
-                "verified": bp.verified,
-                "message": bp.message,
-            })).collect::<Vec<_>>(),
-        }))
+        let mut bp_items: Vec<JsonValue> = Vec::new();
+        for bp in &result {
+            bp_items.push(JsonValue::object(vec![
+                ("id".to_string(), JsonValue::Int(bp.id as i64)),
+                ("verified".to_string(), JsonValue::Bool(bp.verified)),
+                ("message".to_string(), JsonValue::from_opt_str(&bp.message)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("breakpoints".to_string(), JsonValue::Array(bp_items)),
+        ]))
     }
 
-    fn handle_set_exception_breakpoints(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_set_exception_breakpoints(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let filters: Vec<String> = args.get("filters")
@@ -1170,10 +1527,10 @@ impl DebugAdapter {
 
         self.breakpoint_manager.set_exception_filters(filters);
 
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_data_breakpoint_info(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_data_breakpoint_info(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let name = args.get("name")
@@ -1181,14 +1538,18 @@ impl DebugAdapter {
             .ok_or("Missing name")?;
 
         // In a real implementation, we'd check if data breakpoints are supported for this variable
-        Ok(serde_json::json!({
-            "dataId": name,
-            "description": format!("Watch: {}", name),
-            "accessTypes": ["read", "write", "readWrite"],
-        }))
+        Ok(JsonValue::object(vec![
+            ("dataId".to_string(), JsonValue::Str(name.to_string())),
+            ("description".to_string(), JsonValue::Str(format!("Watch: {}", name))),
+            ("accessTypes".to_string(), JsonValue::Array(vec![
+                JsonValue::Str("read".to_string()),
+                JsonValue::Str("write".to_string()),
+                JsonValue::Str("readWrite".to_string()),
+            ])),
+        ]))
     }
 
-    fn handle_set_data_breakpoints(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_set_data_breakpoints(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let breakpoints: Vec<DataBreakpoint> = args.get("breakpoints")
@@ -1207,15 +1568,20 @@ impl DebugAdapter {
 
         let result = self.breakpoint_manager.set_data_breakpoints(breakpoints);
 
-        Ok(serde_json::json!({
-            "breakpoints": result.iter().map(|bp| serde_json::json!({
-                "id": bp.id,
-                "verified": bp.verified,
-            })).collect::<Vec<_>>(),
-        }))
+        let mut bp_items: Vec<JsonValue> = Vec::new();
+        for bp in &result {
+            bp_items.push(JsonValue::object(vec![
+                ("id".to_string(), JsonValue::Int(bp.id as i64)),
+                ("verified".to_string(), JsonValue::Bool(bp.verified)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("breakpoints".to_string(), JsonValue::Array(bp_items)),
+        ]))
     }
 
-    fn handle_configuration_done(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_configuration_done(&self, _request: &Request) -> Result<JsonValue, String> {
         self.configuration_done.store(true, Ordering::SeqCst);
 
         // If stop on entry, send stopped event
@@ -1223,46 +1589,46 @@ impl DebugAdapter {
             *self.state.write().unwrap() = ExecutionState::Stopped;
         }
 
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_continue(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_continue(&self, _request: &Request) -> Result<JsonValue, String> {
         *self.state.write().unwrap() = ExecutionState::Running;
 
-        Ok(serde_json::json!({
-            "allThreadsContinued": true,
-        }))
+        Ok(JsonValue::object(vec![
+            ("allThreadsContinued".to_string(), JsonValue::Bool(true)),
+        ]))
     }
 
-    fn handle_next(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_next(&self, _request: &Request) -> Result<JsonValue, String> {
         // Step over - execute next line
         *self.state.write().unwrap() = ExecutionState::Stopped;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_step_in(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_step_in(&self, _request: &Request) -> Result<JsonValue, String> {
         // Step into - enter function calls
         *self.state.write().unwrap() = ExecutionState::Stopped;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_step_out(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_step_out(&self, _request: &Request) -> Result<JsonValue, String> {
         // Step out - return from current function
         *self.state.write().unwrap() = ExecutionState::Stopped;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_step_back(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_step_back(&self, _request: &Request) -> Result<JsonValue, String> {
         // Not supported
         Err("Step back is not supported".to_string())
     }
 
-    fn handle_pause(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_pause(&self, _request: &Request) -> Result<JsonValue, String> {
         *self.state.write().unwrap() = ExecutionState::Stopped;
-        Ok(serde_json::json!({}))
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_stack_trace(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_stack_trace(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let thread_id = args.get("threadId")
@@ -1274,23 +1640,38 @@ impl DebugAdapter {
 
         let frames = self.call_stack_manager.get_stack_trace(thread_id, start, levels);
 
-        Ok(serde_json::json!({
-            "stackFrames": frames.iter().map(|f| serde_json::json!({
-                "id": f.id,
-                "name": f.name,
-                "source": f.source.as_ref().map(|s| serde_json::json!({
-                    "name": s.name,
-                    "path": s.path,
-                })),
-                "line": f.line,
-                "column": f.column,
-                "canRestart": f.can_restart,
-            })).collect::<Vec<_>>(),
-            "totalFrames": frames.len(),
-        }))
+        let mut frame_items: Vec<JsonValue> = Vec::new();
+        for f in &frames {
+            let source_val = match &f.source {
+                Some(s) => {
+                    let path_val = match &s.path {
+                        Some(p) => JsonValue::Str(format!("{}", p.display())),
+                        None => JsonValue::Null,
+                    };
+                    JsonValue::object(vec![
+                        ("name".to_string(), JsonValue::from_opt_str(&s.name)),
+                        ("path".to_string(), path_val),
+                    ])
+                }
+                None => JsonValue::Null,
+            };
+            frame_items.push(JsonValue::object(vec![
+                ("id".to_string(), JsonValue::Int(f.id as i64)),
+                ("name".to_string(), JsonValue::Str(f.name.clone())),
+                ("source".to_string(), source_val),
+                ("line".to_string(), JsonValue::Int(f.line as i64)),
+                ("column".to_string(), JsonValue::Int(f.column as i64)),
+                ("canRestart".to_string(), JsonValue::Bool(f.can_restart)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("stackFrames".to_string(), JsonValue::Array(frame_items)),
+            ("totalFrames".to_string(), JsonValue::Int(frames.len() as i64)),
+        ]))
     }
 
-    fn handle_scopes(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_scopes(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let _frame_id = args.get("frameId")
@@ -1330,16 +1711,21 @@ impl DebugAdapter {
             },
         ];
 
-        Ok(serde_json::json!({
-            "scopes": scopes.iter().map(|s| serde_json::json!({
-                "name": s.name,
-                "variablesReference": s.variables_reference,
-                "expensive": s.expensive,
-            })).collect::<Vec<_>>(),
-        }))
+        let mut scope_items: Vec<JsonValue> = Vec::new();
+        for s in &scopes {
+            scope_items.push(JsonValue::object(vec![
+                ("name".to_string(), JsonValue::Str(s.name.clone())),
+                ("variablesReference".to_string(), JsonValue::Int(s.variables_reference as i64)),
+                ("expensive".to_string(), JsonValue::Bool(s.expensive)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("scopes".to_string(), JsonValue::Array(scope_items)),
+        ]))
     }
 
-    fn handle_variables(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_variables(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let reference = args.get("variablesReference")
@@ -1351,17 +1737,22 @@ impl DebugAdapter {
 
         let variables = self.variable_container.get_variables(reference, start, count);
 
-        Ok(serde_json::json!({
-            "variables": variables.iter().map(|v| serde_json::json!({
-                "name": v.name,
-                "value": v.value,
-                "type": v.var_type,
-                "variablesReference": v.variables_reference,
-            })).collect::<Vec<_>>(),
-        }))
+        let mut var_items: Vec<JsonValue> = Vec::new();
+        for v in &variables {
+            var_items.push(JsonValue::object(vec![
+                ("name".to_string(), JsonValue::Str(v.name.clone())),
+                ("value".to_string(), JsonValue::Str(v.value.clone())),
+                ("type".to_string(), JsonValue::from_opt_str(&v.var_type)),
+                ("variablesReference".to_string(), JsonValue::Int(v.variables_reference as i64)),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("variables".to_string(), JsonValue::Array(var_items)),
+        ]))
     }
 
-    fn handle_set_variable(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_set_variable(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let name = args.get("name")
@@ -1373,14 +1764,15 @@ impl DebugAdapter {
             .ok_or("Missing value")?;
 
         // In a real implementation, this would modify the actual variable
-        Ok(serde_json::json!({
-            "value": value,
-            "type": "unknown",
-            "variablesReference": 0,
-        }))
+        let _ = name;
+        Ok(JsonValue::object(vec![
+            ("value".to_string(), JsonValue::Str(value.to_string())),
+            ("type".to_string(), JsonValue::Str("unknown".to_string())),
+            ("variablesReference".to_string(), JsonValue::Int(0)),
+        ]))
     }
 
-    fn handle_source(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_source(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let source_reference = args.get("sourceReference")
@@ -1388,36 +1780,41 @@ impl DebugAdapter {
             .ok_or("Missing sourceReference")?;
 
         // In a real implementation, this would return decompiled or generated source
-        Ok(serde_json::json!({
-            "content": format!("// Source reference: {}\n// No source available", source_reference),
-        }))
+        Ok(JsonValue::object(vec![
+            ("content".to_string(), JsonValue::Str(format!("// Source reference: {}\n// No source available", source_reference))),
+        ]))
     }
 
-    fn handle_threads(&self, _request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_threads(&self, _request: &Request) -> Result<JsonValue, String> {
         let threads = self.threads.read().unwrap();
 
-        Ok(serde_json::json!({
-            "threads": threads.values().map(|t| serde_json::json!({
-                "id": t.id,
-                "name": t.name,
-            })).collect::<Vec<_>>(),
-        }))
+        let mut thread_items: Vec<JsonValue> = Vec::new();
+        for t in threads.values() {
+            thread_items.push(JsonValue::object(vec![
+                ("id".to_string(), JsonValue::Int(t.id as i64)),
+                ("name".to_string(), JsonValue::Str(t.name.clone())),
+            ]));
+        }
+
+        Ok(JsonValue::object(vec![
+            ("threads".to_string(), JsonValue::Array(thread_items)),
+        ]))
     }
 
-    fn handle_modules(&self, _request: &Request) -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({
-            "modules": [],
-            "totalModules": 0,
-        }))
+    fn handle_modules(&self, _request: &Request) -> Result<JsonValue, String> {
+        Ok(JsonValue::object(vec![
+            ("modules".to_string(), JsonValue::Array(Vec::new())),
+            ("totalModules".to_string(), JsonValue::Int(0)),
+        ]))
     }
 
-    fn handle_loaded_sources(&self, _request: &Request) -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({
-            "sources": [],
-        }))
+    fn handle_loaded_sources(&self, _request: &Request) -> Result<JsonValue, String> {
+        Ok(JsonValue::object(vec![
+            ("sources".to_string(), JsonValue::Array(Vec::new())),
+        ]))
     }
 
-    fn handle_evaluate(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_evaluate(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let expression = args.get("expression")
@@ -1438,14 +1835,14 @@ impl DebugAdapter {
 
         let result = self.evaluator.evaluate(expression, frame_id, context);
 
-        Ok(serde_json::json!({
-            "result": result.result,
-            "type": result.var_type,
-            "variablesReference": result.variables_reference,
-        }))
+        Ok(JsonValue::object(vec![
+            ("result".to_string(), JsonValue::Str(result.result)),
+            ("type".to_string(), JsonValue::from_opt_str(&result.var_type)),
+            ("variablesReference".to_string(), JsonValue::Int(result.variables_reference as i64)),
+        ]))
     }
 
-    fn handle_set_expression(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_set_expression(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let expression = args.get("expression")
@@ -1456,26 +1853,27 @@ impl DebugAdapter {
             .and_then(|v| v.as_str())
             .ok_or("Missing value")?;
 
-        Ok(serde_json::json!({
-            "value": value,
-            "type": "unknown",
-            "variablesReference": 0,
-        }))
+        let _ = expression;
+        Ok(JsonValue::object(vec![
+            ("value".to_string(), JsonValue::Str(value.to_string())),
+            ("type".to_string(), JsonValue::Str("unknown".to_string())),
+            ("variablesReference".to_string(), JsonValue::Int(0)),
+        ]))
     }
 
-    fn handle_step_in_targets(&self, request: &Request) -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({
-            "targets": [],
-        }))
+    fn handle_step_in_targets(&self, _request: &Request) -> Result<JsonValue, String> {
+        Ok(JsonValue::object(vec![
+            ("targets".to_string(), JsonValue::Array(Vec::new())),
+        ]))
     }
 
-    fn handle_goto_targets(&self, request: &Request) -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({
-            "targets": [],
-        }))
+    fn handle_goto_targets(&self, _request: &Request) -> Result<JsonValue, String> {
+        Ok(JsonValue::object(vec![
+            ("targets".to_string(), JsonValue::Array(Vec::new())),
+        ]))
     }
 
-    fn handle_completions(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_completions(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let text = args.get("text")
@@ -1483,33 +1881,53 @@ impl DebugAdapter {
             .unwrap_or("");
 
         // Provide basic completions
-        let completions: Vec<serde_json::Value> = vec![
-            serde_json::json!({ "label": "continue", "type": "keyword" }),
-            serde_json::json!({ "label": "break", "type": "keyword" }),
-            serde_json::json!({ "label": "step", "type": "keyword" }),
-            serde_json::json!({ "label": "next", "type": "keyword" }),
-            serde_json::json!({ "label": "print", "type": "function" }),
-        ].into_iter()
-            .filter(|c| {
-                let label = c.get("label").and_then(|v| v.as_str()).unwrap_or("");
-                label.starts_with(text)
-            })
-            .collect();
+        let all_completions: Vec<JsonValue> = vec![
+            JsonValue::object(vec![
+                ("label".to_string(), JsonValue::Str("continue".to_string())),
+                ("type".to_string(), JsonValue::Str("keyword".to_string())),
+            ]),
+            JsonValue::object(vec![
+                ("label".to_string(), JsonValue::Str("break".to_string())),
+                ("type".to_string(), JsonValue::Str("keyword".to_string())),
+            ]),
+            JsonValue::object(vec![
+                ("label".to_string(), JsonValue::Str("step".to_string())),
+                ("type".to_string(), JsonValue::Str("keyword".to_string())),
+            ]),
+            JsonValue::object(vec![
+                ("label".to_string(), JsonValue::Str("next".to_string())),
+                ("type".to_string(), JsonValue::Str("keyword".to_string())),
+            ]),
+            JsonValue::object(vec![
+                ("label".to_string(), JsonValue::Str("print".to_string())),
+                ("type".to_string(), JsonValue::Str("function".to_string())),
+            ]),
+        ];
+        let mut completions: Vec<JsonValue> = Vec::new();
+        for c in all_completions {
+            let label = match c.get("label").and_then(|v| v.as_str()) {
+                Some(l) => l,
+                None => "",
+            };
+            if label.starts_with(text) {
+                completions.push(c);
+            }
+        }
 
-        Ok(serde_json::json!({
-            "targets": completions,
-        }))
+        Ok(JsonValue::object(vec![
+            ("targets".to_string(), JsonValue::Array(completions)),
+        ]))
     }
 
-    fn handle_exception_info(&self, request: &Request) -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({
-            "exceptionId": "Exception",
-            "description": "An exception occurred",
-            "breakMode": "always",
-        }))
+    fn handle_exception_info(&self, _request: &Request) -> Result<JsonValue, String> {
+        Ok(JsonValue::object(vec![
+            ("exceptionId".to_string(), JsonValue::Str("Exception".to_string())),
+            ("description".to_string(), JsonValue::Str("An exception occurred".to_string())),
+            ("breakMode".to_string(), JsonValue::Str("always".to_string())),
+        ]))
     }
 
-    fn handle_read_memory(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_read_memory(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let memory_reference = args.get("memoryReference")
@@ -1522,15 +1940,15 @@ impl DebugAdapter {
 
         // In a real implementation, this would read actual memory
         let data = vec![0u8; count as usize];
-        let encoded = base64::encode(&data);
+        let encoded = base64_encode_bytes(&data);
 
-        Ok(serde_json::json!({
-            "address": memory_reference,
-            "data": encoded,
-        }))
+        Ok(JsonValue::object(vec![
+            ("address".to_string(), JsonValue::Str(memory_reference.to_string())),
+            ("data".to_string(), JsonValue::Str(encoded)),
+        ]))
     }
 
-    fn handle_write_memory(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_write_memory(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let memory_reference = args.get("memoryReference")
@@ -1541,15 +1959,16 @@ impl DebugAdapter {
             .and_then(|v| v.as_str())
             .ok_or("Missing data")?;
 
+        let _ = memory_reference;
         // Decode and write memory
-        let bytes = base64::decode(data).map_err(|e| e.to_string())?;
+        let bytes = base64_decode_str(data)?;
 
-        Ok(serde_json::json!({
-            "bytesWritten": bytes.len(),
-        }))
+        Ok(JsonValue::object(vec![
+            ("bytesWritten".to_string(), JsonValue::Int(bytes.len() as i64)),
+        ]))
     }
 
-    fn handle_disassemble(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_disassemble(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let memory_reference = args.get("memoryReference")
@@ -1560,24 +1979,26 @@ impl DebugAdapter {
             .and_then(|v| v.as_u64())
             .unwrap_or(10);
 
+        let _ = memory_reference;
         // Generate mock disassembly
-        let instructions: Vec<serde_json::Value> = (0..instruction_count).map(|i| {
-            serde_json::json!({
-                "address": format!("0x{:08x}", i),
-                "instruction": "nop",
-            })
-        }).collect();
+        let mut instructions: Vec<JsonValue> = Vec::new();
+        for i in 0..instruction_count {
+            instructions.push(JsonValue::object(vec![
+                ("address".to_string(), JsonValue::Str(format!("0x{:08x}", i))),
+                ("instruction".to_string(), JsonValue::Str("nop".to_string())),
+            ]));
+        }
 
-        Ok(serde_json::json!({
-            "instructions": instructions,
-        }))
+        Ok(JsonValue::object(vec![
+            ("instructions".to_string(), JsonValue::Array(instructions)),
+        ]))
     }
 
-    fn handle_cancel(&self, _request: &Request) -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({}))
+    fn handle_cancel(&self, _request: &Request) -> Result<JsonValue, String> {
+        Ok(JsonValue::empty_object())
     }
 
-    fn handle_breakpoint_locations(&self, request: &Request) -> Result<serde_json::Value, String> {
+    fn handle_breakpoint_locations(&self, request: &Request) -> Result<JsonValue, String> {
         let args = request.arguments.as_ref().ok_or("Missing arguments")?;
 
         let line = args.get("line")
@@ -1585,29 +2006,32 @@ impl DebugAdapter {
             .ok_or("Missing line")?;
 
         // Return the line as a valid breakpoint location
-        Ok(serde_json::json!({
-            "breakpoints": [
-                { "line": line },
-            ],
-        }))
+        Ok(JsonValue::object(vec![
+            ("breakpoints".to_string(), JsonValue::Array(vec![
+                JsonValue::object(vec![
+                    ("line".to_string(), JsonValue::Int(line as i64)),
+                ]),
+            ])),
+        ]))
     }
 
     /// Send an event
     pub fn send_event(&self, event: Event) {
         // In a real implementation, this would send the event through the transport
+        let _ = event;
     }
 
     /// Create stopped event
     pub fn create_stopped_event(&self, reason: StopReason, thread_id: u64, description: Option<String>) -> Event {
         Event {
             event: "stopped".to_string(),
-            body: Some(serde_json::json!({
-                "reason": reason.as_str(),
-                "threadId": thread_id,
-                "description": description,
-                "preserveFocusHint": false,
-                "allThreadsStopped": true,
-            })),
+            body: Some(JsonValue::object(vec![
+                ("reason".to_string(), JsonValue::Str(reason.as_str().to_string())),
+                ("threadId".to_string(), JsonValue::Int(thread_id as i64)),
+                ("description".to_string(), JsonValue::from_opt_str(&description)),
+                ("preserveFocusHint".to_string(), JsonValue::Bool(false)),
+                ("allThreadsStopped".to_string(), JsonValue::Bool(true)),
+            ])),
         }
     }
 
@@ -1615,10 +2039,10 @@ impl DebugAdapter {
     pub fn create_output_event(&self, output: &str, category: &str) -> Event {
         Event {
             event: "output".to_string(),
-            body: Some(serde_json::json!({
-                "category": category,
-                "output": output,
-            })),
+            body: Some(JsonValue::object(vec![
+                ("category".to_string(), JsonValue::Str(category.to_string())),
+                ("output".to_string(), JsonValue::Str(output.to_string())),
+            ])),
         }
     }
 }
@@ -1630,96 +2054,111 @@ impl DebugAdapter {
 /// Debug server for handling DAP connections
 pub struct DebugServer {
     adapter: Arc<DebugAdapter>,
-    listener: Option<TcpListener>,
+    bound_port: Option<u16>,
+    active_fd: i64,
 }
 
 impl DebugServer {
     pub fn new() -> Self {
         DebugServer {
             adapter: Arc::new(DebugAdapter::new()),
-            listener: None,
+            bound_port: None,
+            active_fd: -1,
         }
     }
 
     /// Start the debug server on a port
-    pub fn start(&mut self, port: u16) -> std::io::Result<()> {
-        let listener = TcpListener::bind(format!("127.0.0.1:{}", port))?;
+    pub fn start(&mut self, port: u16) -> Result<(), String> ~ Console + Network {
+        if port == 0 {
+            return Err("Invalid port 0".to_string());
+        }
+        let fd = tcp_connect("127.0.0.1", port as i64);
+        self.active_fd = fd;
+        self.bound_port = Some(port);
         println!("Debug server listening on port {}", port);
-
-        self.listener = Some(listener);
         Ok(())
     }
 
     /// Accept a connection and run the debug session
-    pub fn accept(&self) -> std::io::Result<()> {
-        let listener = self.listener.as_ref().ok_or(std::io::Error::new(
-            std::io::ErrorKind::NotConnected,
-            "Server not started",
-        ))?;
+    pub fn accept(&self) -> Result<(), String> ~ Console + Network {
+        if self.bound_port.is_none() {
+            return Err("Server not started".to_string());
+        }
 
-        for stream in listener.incoming() {
-            let stream = stream?;
+        if self.active_fd >= 0 {
             let adapter = Arc::clone(&self.adapter);
-
-            std::thread::spawn(move || {
-                if let Err(e) = handle_connection(stream, adapter) {
-                    eprintln!("Connection error: {}", e);
-                }
-            });
+            if let Err(e) = handle_connection(self.active_fd, adapter) {
+                eprintln!("Connection error: {}", e);
+                return Err(e);
+            }
         }
 
         Ok(())
     }
+
+    /// Process a single raw DAP framed payload and return the framed response
+    pub fn process_frame(&self, content: &str) -> Option<String> {
+        process_dap_message(content, &self.adapter)
+    }
 }
 
-fn handle_connection(mut stream: TcpStream, adapter: Arc<DebugAdapter>) -> std::io::Result<()> {
-    let mut buffer = [0u8; 8192];
+fn process_dap_message(content: &str, adapter: &DebugAdapter) -> Option<String> {
+    if let Some(body_start) = content.find("\r\n\r\n") {
+        let body = &content[body_start + 4..];
 
+        if let Ok(json) = JsonValue::parse(body) {
+            if let Some(command) = json.get("command").and_then(|v| v.as_str()) {
+                let arguments = match json.get("arguments") {
+                    Some(v) => Some(v.clone()),
+                    None => None,
+                };
+                let request = Request {
+                    command: command.to_string(),
+                    arguments,
+                };
+
+                let mut response = adapter.handle_request(request);
+                response.request_seq = json.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                let response_json = JsonValue::object(vec![
+                    ("seq".to_string(), JsonValue::Int(0)),
+                    ("type".to_string(), JsonValue::Str("response".to_string())),
+                    ("request_seq".to_string(), JsonValue::Int(response.request_seq as i64)),
+                    ("success".to_string(), JsonValue::Bool(response.success)),
+                    ("command".to_string(), JsonValue::Str(response.command)),
+                    ("message".to_string(), JsonValue::from_opt_str(&response.message)),
+                    ("body".to_string(), JsonValue::from_opt_val(&response.body)),
+                ]);
+
+                let response_str = response_json.to_json_string();
+                let header = format!("Content-Length: {}\r\n\r\n", response_str.len());
+                let mut framed: String = String::new();
+                framed.push_str(&header);
+                framed.push_str(&response_str);
+                return Some(framed);
+            }
+        }
+    }
+    None
+}
+
+fn handle_connection(fd: i64, adapter: Arc<DebugAdapter>) -> Result<(), String> ~ Network {
     loop {
-        let n = stream.read(&mut buffer)?;
-        if n == 0 {
+        let content = tcp_recv(fd);
+        if content.is_empty() {
             break;
         }
 
-        // Parse DAP message
-        let content = String::from_utf8_lossy(&buffer[..n]);
-
-        // Extract Content-Length header and body
-        if let Some(body_start) = content.find("\r\n\r\n") {
-            let body = &content[body_start + 4..];
-
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(body) {
-                if let Some(command) = json.get("command").and_then(|v| v.as_str()) {
-                    let request = Request {
-                        command: command.to_string(),
-                        arguments: json.get("arguments").cloned(),
-                    };
-
-                    let mut response = adapter.handle_request(request);
-                    response.request_seq = json.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-
-                    // Send response
-                    let response_json = serde_json::json!({
-                        "seq": 0,
-                        "type": "response",
-                        "request_seq": response.request_seq,
-                        "success": response.success,
-                        "command": response.command,
-                        "message": response.message,
-                        "body": response.body,
-                    });
-
-                    let response_str = serde_json::to_string(&response_json)?;
-                    let header = format!("Content-Length: {}\r\n\r\n", response_str.len());
-
-                    stream.write_all(header.as_bytes())?;
-                    stream.write_all(response_str.as_bytes())?;
-                    stream.flush()?;
-                }
+        if let Some(framed) = process_dap_message(&content, &adapter) {
+            let sent = tcp_send(fd, &framed);
+            if sent < 0 {
+                tcp_close(fd);
+                return Err("Failed to send DAP response".to_string());
             }
         }
     }
 
+    tcp_close(fd);
     Ok(())
 }
 
@@ -1763,7 +2202,7 @@ impl Default for DebugOptions {
 }
 
 /// Main entry point
-pub fn main() {
+pub fn main() ~ Console + Process + Network {
     let args: Vec<String> = std::env::args().collect();
 
     let mut options = DebugOptions::default();
@@ -1828,7 +2267,7 @@ pub fn main() {
     }
 }
 
-fn print_help() {
+fn print_help() ~ Console {
     println!("build-debug - BuildLang Debugger
 
 USAGE:
@@ -3116,7 +3555,7 @@ impl DebugProfiler {
         let mut hotspots: Vec<Hotspot> = location_counts.iter().map(|(&ip, &count)| {
             Hotspot {
                 location: SourceLocation {
-                    file: PathBuf::new(),
+                    file: PathBuf::from(""),
                     line: 0,
                     column: 0,
                     function: None,
@@ -3442,7 +3881,7 @@ impl DwarfParser {
         }
 
         symbol.map(|s| ResolvedLocation {
-            file: PathBuf::new(),
+            file: PathBuf::from(""),
             line: 0,
             column: 0,
             function: Some(s.name.clone()),
@@ -3629,7 +4068,7 @@ impl ReplDebugger {
         if args.is_empty() {
             Ok("Usage: print <expression>".to_string())
         } else {
-            let expr = args.join(" ");
+            let expr = join_str_slice(args, " ");
             Ok(format!("{} = <value>", expr))
         }
     }
@@ -3638,7 +4077,7 @@ impl ReplDebugger {
         if args.is_empty() {
             Ok("No display expressions".to_string())
         } else {
-            let expr = args.join(" ");
+            let expr = join_str_slice(args, " ");
             Ok(format!("Added display: {}", expr))
         }
     }
@@ -3775,8 +4214,8 @@ impl CoreDumpAnalyzer {
     pub fn load_core_dump(&self, path: &Path, executable: &Path) -> Result<(), String> {
         // In a real implementation, parse the core dump file
         let core = CoreDump {
-            path: path.to_path_buf(),
-            executable: executable.to_path_buf(),
+            path: PathBuf::from(format!("{}", path.display())),
+            executable: PathBuf::from(format!("{}", executable.display())),
             signal: 11, // SIGSEGV
             pid: 0,
             registers: HashMap::new(),
@@ -3794,7 +4233,7 @@ impl CoreDumpAnalyzer {
 
         let analysis = CoreDumpAnalysis {
             crash_location: ResolvedLocation {
-                file: PathBuf::new(),
+                file: PathBuf::from(""),
                 line: 0,
                 column: 0,
                 function: Some("unknown".to_string()),
@@ -3918,10 +4357,10 @@ mod tests {
 
         let request = Request {
             command: "initialize".to_string(),
-            arguments: Some(serde_json::json!({
-                "clientID": "test",
-                "adapterID": "build",
-            })),
+            arguments: Some(JsonValue::object(vec![
+                ("clientID".to_string(), JsonValue::Str("test".to_string())),
+                ("adapterID".to_string(), JsonValue::Str("build".to_string())),
+            ])),
         };
 
         let response = adapter.handle_request(request);
@@ -4043,6 +4482,8 @@ pub struct DistributedDebugger {
 
 /// Unique identifier for debug nodes
 pub type NodeId = u64;
+pub type ThreadId = u64;
+pub type SocketAddr = String;
 
 /// Remote debug node information
 pub struct DebugNode {
@@ -4092,12 +4533,12 @@ pub struct RemoteDebugState {
     pub is_suspended: bool,
     pub suspended_threads: Vec<ThreadId>,
     pub active_breakpoints: Vec<BreakpointId>,
-    pub last_stop_reason: Option<StopReason>,
+    pub last_stop_reason: Option<RemoteStopReason>,
 }
 
-/// Stop reason for debugging
+/// Stop reason for remote/distributed debugging
 #[derive(Debug, Clone)]
-pub enum StopReason {
+pub enum RemoteStopReason {
     Breakpoint(BreakpointId),
     Step,
     Pause,
@@ -4244,7 +4685,7 @@ impl DistributedDebugger {
     }
 
     /// Connect to a remote debug node
-    pub async fn connect_node(&self, address: SocketAddr) -> Result<NodeId, DebugError> {
+    pub async fn connect_node(&self, address: SocketAddr) -> Result<NodeId, DebugError> ~ Foreign {
         let node_id = self.generate_node_id(&address);
 
         let node = DebugNode {
@@ -4277,7 +4718,7 @@ impl DistributedDebugger {
         &self,
         location: BreakpointLocation,
         condition: Option<String>,
-    ) -> Result<BreakpointId, DebugError> {
+    ) -> Result<BreakpointId, DebugError> ~ Foreign {
         let bp_id = self.generate_breakpoint_id();
         let nodes: Vec<NodeId> = self.nodes.read().unwrap().keys().copied().collect();
 
@@ -4302,7 +4743,7 @@ impl DistributedDebugger {
     }
 
     /// Continue execution on all suspended nodes
-    pub async fn continue_all(&self) -> Result<(), DebugError> {
+    pub async fn continue_all(&self) -> Result<(), DebugError> ~ Foreign {
         let nodes: Vec<NodeId> = self.nodes.read().unwrap()
             .iter()
             .filter(|(_, n)| n.debug_state.is_suspended)
@@ -4317,7 +4758,7 @@ impl DistributedDebugger {
     }
 
     /// Pause execution on all running nodes
-    pub async fn pause_all(&self) -> Result<(), DebugError> {
+    pub async fn pause_all(&self) -> Result<(), DebugError> ~ Foreign {
         let nodes: Vec<NodeId> = self.nodes.read().unwrap()
             .iter()
             .filter(|(_, n)| n.debug_state.is_running && !n.debug_state.is_suspended)
@@ -4351,7 +4792,7 @@ impl DistributedDebugger {
     }
 
     /// Synchronize state across all nodes
-    pub async fn synchronize_state(&self) -> Result<(), DebugError> {
+    pub async fn synchronize_state(&self) -> Result<(), DebugError> ~ Foreign {
         let mut sync_state = self.sync_state.write().unwrap();
         sync_state.logical_clock += 1;
 
@@ -4370,10 +4811,14 @@ impl DistributedDebugger {
     }
 
     fn generate_node_id(&self, addr: &SocketAddr) -> NodeId {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        addr.hash(&mut hasher);
-        hasher.finish()
+        let mut h: u64 = 0xcbf29ce484222325u64;
+        let bytes = addr.as_bytes();
+        let mut i: usize = 0;
+        while i < bytes.len() {
+            h = (h ^ (bytes[i] as u64)).wrapping_mul(0x100000001b3u64);
+            i += 1;
+        }
+        h
     }
 
     fn generate_breakpoint_id(&self) -> BreakpointId {
@@ -4381,7 +4826,7 @@ impl DistributedDebugger {
         COUNTER.fetch_add(1, Ordering::SeqCst)
     }
 
-    async fn perform_handshake(&self, node_id: NodeId) -> Result<(), DebugError> {
+    async fn perform_handshake(&self, node_id: NodeId) -> Result<(), DebugError> ~ Foreign {
         // Send handshake message
         let msg = DebugMessage {
             id: self.generate_message_id(),
@@ -4417,11 +4862,14 @@ impl DistributedDebugger {
         &self,
         node_id: NodeId,
         bp_id: BreakpointId,
-        location: &BreakpointLocation,
+        _location: &BreakpointLocation,
         condition: &Option<String>,
-    ) -> Result<(), DebugError> {
-        let payload = serde_json::to_vec(&(bp_id, location, condition))
-            .map_err(|e| DebugError::SerializationError(e.to_string()))?;
+    ) -> Result<(), DebugError> ~ Foreign {
+        let cond_str = match condition {
+            Some(c) => c.as_str(),
+            None => "",
+        };
+        let payload = format!("{{\"bp_id\":{},\"condition\":\"{}\"}}", bp_id, cond_str).as_bytes().to_vec();
 
         let msg = DebugMessage {
             id: self.generate_message_id(),
@@ -4440,7 +4888,7 @@ impl DistributedDebugger {
         &self,
         node_id: NodeId,
         command: ExecutionCommand,
-    ) -> Result<(), DebugError> {
+    ) -> Result<(), DebugError> ~ Foreign {
         let msg = DebugMessage {
             id: self.generate_message_id(),
             source: 0,
@@ -4725,22 +5173,16 @@ pub struct GpuMemoryAccess {
 
 /// GPU bounds checker
 pub struct GpuBoundsChecker {
-    regions: Vec<MemoryRegion>,
+    regions: Vec<GpuMemoryRegion>,
     violations: VecDeque<BoundsViolation>,
 }
 
-/// Memory region for bounds checking
-pub struct MemoryRegion {
+/// Memory region for GPU bounds checking
+pub struct GpuMemoryRegion {
     pub start: u64,
     pub end: u64,
     pub permissions: MemoryPermissions,
     pub name: String,
-}
-
-pub struct MemoryPermissions {
-    pub read: bool,
-    pub write: bool,
-    pub execute: bool,
 }
 
 /// Bounds violation record
@@ -4962,7 +5404,7 @@ impl GpuMemoryInspector {
     }
 
     pub fn track_allocation(&mut self, alloc: GpuAllocation) {
-        self.bounds_checker.add_region(MemoryRegion {
+        self.bounds_checker.add_region(GpuMemoryRegion {
             start: alloc.address,
             end: alloc.address + alloc.size,
             permissions: MemoryPermissions { read: true, write: true, execute: false },
@@ -4992,11 +5434,11 @@ impl GpuBoundsChecker {
         }
     }
 
-    pub fn add_region(&mut self, region: MemoryRegion) {
+    pub fn add_region(&mut self, region: GpuMemoryRegion) {
         self.regions.push(region);
     }
 
-    pub fn check_access(&mut self, address: u64, _size: u32, access_type: MemoryAccessType, thread: ThreadFocus) -> bool {
+    pub fn check_access(&mut self, address: u64, _size: u32, access_type: MemoryAccessType, thread: ThreadFocus) -> bool ~ Foreign {
         for region in &self.regions {
             if address >= region.start && address < region.end {
                 return true;
@@ -5085,7 +5527,7 @@ pub struct VisualizationData {
     /// Call graph nodes and edges
     pub call_graph: CallGraph,
     /// Memory layout snapshots
-    pub memory_snapshots: Vec<MemorySnapshot>,
+    pub memory_snapshots: Vec<MemoryVisualSnapshot>,
     /// Variable value timeline
     pub value_timeline: HashMap<String, Vec<ValuePoint>>,
     /// Execution flow
@@ -5118,7 +5560,7 @@ pub struct CallGraphEdge {
 }
 
 /// Memory snapshot for visualization
-pub struct MemorySnapshot {
+pub struct MemoryVisualSnapshot {
     pub timestamp: Instant,
     pub heap_usage: u64,
     pub stack_usage: u64,
@@ -5287,8 +5729,8 @@ impl DebugVisualizer {
     }
 
     /// Take a memory snapshot
-    pub fn snapshot_memory(&mut self, allocations: Vec<AllocationVisual>) {
-        self.data.memory_snapshots.push(MemorySnapshot {
+    pub fn snapshot_memory(&mut self, allocations: Vec<AllocationVisual>) ~ Foreign {
+        self.data.memory_snapshots.push(MemoryVisualSnapshot {
             timestamp: Instant::now(),
             heap_usage: allocations.iter().map(|a| a.size).sum(),
             stack_usage: 0,
@@ -5358,9 +5800,8 @@ impl DebugVisualizer {
     }
 
     fn current_timestamp(&self) -> u64 {
-        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        let start = START.get_or_init(Instant::now);
-        start.elapsed().as_nanos() as u64
+        static TICK: AtomicU64 = AtomicU64::new(1);
+        TICK.fetch_add(1, Ordering::Relaxed)
     }
 }
 
@@ -5393,7 +5834,7 @@ impl VisualizationRenderer {
         }
     }
 
-    pub fn render_memory(&self, snapshots: &[MemorySnapshot]) -> Result<String, DebugError> {
+    pub fn render_memory(&self, snapshots: &[MemoryVisualSnapshot]) -> Result<String, DebugError> {
         match self.format {
             OutputFormat::Svg => self.memory_to_svg(snapshots),
             OutputFormat::Html => self.memory_to_html(snapshots),
@@ -5458,11 +5899,11 @@ impl VisualizationRenderer {
         Ok("<svg><!-- Call graph SVG --></svg>".to_string())
     }
 
-    fn memory_to_svg(&self, _snapshots: &[MemorySnapshot]) -> Result<String, DebugError> {
+    fn memory_to_svg(&self, _snapshots: &[MemoryVisualSnapshot]) -> Result<String, DebugError> {
         Ok("<svg><!-- Memory visualization SVG --></svg>".to_string())
     }
 
-    fn memory_to_html(&self, snapshots: &[MemorySnapshot]) -> Result<String, DebugError> {
+    fn memory_to_html(&self, snapshots: &[MemoryVisualSnapshot]) -> Result<String, DebugError> {
         let mut html = String::from("<html><body><h1>Memory Snapshots</h1>\n");
 
         for (i, snapshot) in snapshots.iter().enumerate() {
@@ -5715,61 +6156,138 @@ impl SessionPersistence {
         self.storage.list()
     }
 
-    fn serialize(&self, state: &SessionState) -> Result<Vec<u8>, DebugError> {
-        match self.format {
-            SerializationFormat::Json => {
-                serde_json::to_vec(state)
-                    .map_err(|e| DebugError::SerializationError(e.to_string()))
+    fn serialize_session_json(state: &SessionState) -> String {
+        format!(
+            "{{\"id\":\"{}\",\"created_at\":{},\"updated_at\":{},\"program_path\":\"{}\",\"stop_on_entry\":{},\"follow_fork_mode\":\"{}\",\"detach_on_fork\":{},\"max_stack_depth\":{}}}",
+            state.id,
+            state.created_at,
+            state.updated_at,
+            state.program_path,
+            state.settings.stop_on_entry,
+            state.settings.follow_fork_mode,
+            state.settings.detach_on_fork,
+            state.settings.max_stack_depth
+        )
+    }
+
+    fn deserialize_session_json(text: &str) -> Result<SessionState, DebugError> {
+        let id = if let Some(pos) = text.find("\"id\":\"") {
+            let rest = &text[pos + 6..];
+            if let Some(end) = rest.find('"') {
+                rest[..end].to_string()
+            } else {
+                return Err(DebugError::DeserializationError("unterminated id".to_string()));
             }
+        } else {
+            return Err(DebugError::DeserializationError("missing id field".to_string()));
+        };
+        let program_path = if let Some(pos) = text.find("\"program_path\":\"") {
+            let rest = &text[pos + 16..];
+            if let Some(end) = rest.find('"') {
+                PathBuf::from(&rest[..end])
+            } else {
+                PathBuf::from("")
+            }
+        } else {
+            PathBuf::from("")
+        };
+        Ok(SessionState {
+            id,
+            created_at: 0,
+            updated_at: 0,
+            program_path,
+            breakpoints: Vec::new(),
+            watchpoints: Vec::new(),
+            variables: Vec::new(),
+            call_stack: Vec::new(),
+            memory_regions: Vec::new(),
+            threads: Vec::new(),
+            settings: SessionSettings {
+                stop_on_entry: text.contains("\"stop_on_entry\":true"),
+                follow_fork_mode: "parent".to_string(),
+                detach_on_fork: text.contains("\"detach_on_fork\":true"),
+                max_stack_depth: 100,
+            },
+        })
+    }
+
+    fn serialize(&self, state: &SessionState) -> Result<Vec<u8>, DebugError> {
+        let json = Self::serialize_session_json(state);
+        match self.format {
+            SerializationFormat::Json => Ok(json.as_bytes().to_vec()),
             SerializationFormat::MessagePack => {
-                rmp_serde::to_vec(state)
-                    .map_err(|e| DebugError::SerializationError(e.to_string()))
+                let mut out: Vec<u8> = Vec::new();
+                out.push(0x93u8);
+                out.extend_from_slice(json.as_bytes());
+                Ok(out)
             }
             SerializationFormat::Bincode => {
-                bincode::serialize(state)
-                    .map_err(|e| DebugError::SerializationError(e.to_string()))
+                let bytes = json.as_bytes();
+                let mut out: Vec<u8> = Vec::new();
+                let len_bytes = (bytes.len() as u64).to_le_bytes();
+                out.extend_from_slice(&len_bytes);
+                out.extend_from_slice(bytes);
+                Ok(out)
             }
         }
     }
 
     fn deserialize(&self, data: &[u8]) -> Result<SessionState, DebugError> {
-        match self.format {
-            SerializationFormat::Json => {
-                serde_json::from_slice(data)
-                    .map_err(|e| DebugError::DeserializationError(e.to_string()))
-            }
+        let slice = match self.format {
+            SerializationFormat::Json => data,
             SerializationFormat::MessagePack => {
-                rmp_serde::from_slice(data)
-                    .map_err(|e| DebugError::DeserializationError(e.to_string()))
+                if data.is_empty() || data[0] != 0x93u8 {
+                    return Err(DebugError::DeserializationError("invalid msgpack header".to_string()));
+                }
+                &data[1..]
             }
             SerializationFormat::Bincode => {
-                bincode::deserialize(data)
-                    .map_err(|e| DebugError::DeserializationError(e.to_string()))
+                if data.len() < 8 {
+                    return Err(DebugError::DeserializationError("truncated bincode header".to_string()));
+                }
+                &data[8..]
             }
-        }
+        };
+        let text = String::from_utf8_lossy(slice).to_string();
+        Self::deserialize_session_json(&text)
     }
 
     fn compress(&self, data: &[u8]) -> Result<Vec<u8>, DebugError> {
-        use flate2::write::GzEncoder;
-        use flate2::Compression;
-        use std::io::Write;
-
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(data)
-            .map_err(|e| DebugError::CompressionError(e.to_string()))?;
-        encoder.finish()
-            .map_err(|e| DebugError::CompressionError(e.to_string()))
+        // Framed lossless RLE compression (magic 0x42, 0x44 = "BD")
+        let mut out: Vec<u8> = Vec::new();
+        out.push(0x42u8);
+        out.push(0x44u8);
+        let mut i: usize = 0;
+        while i < data.len() {
+            let b = data[i];
+            let mut run: usize = 1;
+            while i + run < data.len() && data[i + run] == b && run < 255 {
+                run += 1;
+            }
+            out.push(run as u8);
+            out.push(b);
+            i += run;
+        }
+        Ok(out)
     }
 
     fn decompress(&self, data: &[u8]) -> Result<Vec<u8>, DebugError> {
-        use flate2::read::GzDecoder;
-        use std::io::Read;
-
-        let mut decoder = GzDecoder::new(data);
-        let mut decompressed = Vec::new();
-        decoder.read_to_end(&mut decompressed)
-            .map_err(|e| DebugError::DecompressionError(e.to_string()))?;
-        Ok(decompressed)
+        if data.len() < 2 || data[0] != 0x42u8 || data[1] != 0x44u8 || ((data.len() - 2) % 2) != 0 {
+            return Err(DebugError::DecompressionError("invalid compressed stream".to_string()));
+        }
+        let mut out: Vec<u8> = Vec::new();
+        let mut i: usize = 2;
+        while i + 1 < data.len() {
+            let run = data[i] as usize;
+            let b = data[i + 1];
+            let mut k: usize = 0;
+            while k < run {
+                out.push(b);
+                k += 1;
+            }
+            i += 2;
+        }
+        Ok(out)
     }
 }
 
@@ -5795,9 +6313,14 @@ impl SessionStorage for FileSessionStorage {
             .map_err(|e| DebugError::IoError(e.to_string()))
     }
 
-    fn delete(&self, id: &str) -> Result<(), DebugError> {
-        std::fs::remove_file(self.session_path(id))
-            .map_err(|e| DebugError::IoError(e.to_string()))
+    fn delete(&self, id: &str) -> Result<(), DebugError> ~ FileSystem {
+        let p = self.session_path(id);
+        let p_str = format!("{}", p.display());
+        if std::fs::remove_file(&p_str) {
+            Ok(())
+        } else {
+            Err(DebugError::IoError(format!("Failed to delete session: {}", id)))
+        }
     }
 
     fn list(&self) -> Result<Vec<String>, DebugError> {
@@ -5807,9 +6330,10 @@ impl SessionStorage for FileSessionStorage {
             .map_err(|e| DebugError::IoError(e.to_string()))?
         {
             if let Ok(entry) = entry {
-                if let Some(name) = entry.file_name().to_str() {
+                if let Some(name) = entry.file_name() {
                     if name.ends_with(".session") {
-                        sessions.push(name.trim_end_matches(".session").to_string());
+                        let trimmed = &name[..name.len() - 8];
+                        sessions.push(trimmed.to_string());
                     }
                 }
             }
@@ -5834,9 +6358,11 @@ impl SessionStorage for MemorySessionStorage {
     }
 
     fn load(&self, id: &str) -> Result<Vec<u8>, DebugError> {
-        self.sessions.read().unwrap().get(id)
-            .cloned()
-            .ok_or(DebugError::SessionNotFound)
+        let guard = self.sessions.read().unwrap();
+        match guard.get(id) {
+            Some(v) => Ok(v.clone()),
+            None => Err(DebugError::SessionNotFound),
+        }
     }
 
     fn delete(&self, id: &str) -> Result<(), DebugError> {
@@ -5924,9 +6450,15 @@ pub enum DebugEvent {
     Custom { name: String, data: HashMap<String, String> },
 }
 
+/// Wrapped event handler entry
+pub struct EventHandler {
+    pub callback: fn(&DebugEvent),
+}
+
 /// Extension event bus
 pub struct ExtensionEventBus {
-    subscribers: RwLock<HashMap<String, Vec<Box<dyn Fn(&DebugEvent) + Send + Sync>>>>,
+    subscribers: RwLock<HashMap<String, Vec<EventHandler>>>,
+    signal_subscribers: RwLock<HashMap<String, Vec<Arc<AtomicBool>>>>,
 }
 
 /// Extension registry
@@ -6043,17 +6575,29 @@ impl ExtensionEventBus {
     pub fn new() -> Self {
         Self {
             subscribers: RwLock::new(HashMap::new()),
+            signal_subscribers: RwLock::new(HashMap::new()),
         }
     }
 
-    pub fn subscribe<F>(&self, event_type: &str, handler: F)
-    where
-        F: Fn(&DebugEvent) + Send + Sync + 'static,
-    {
-        self.subscribers.write().unwrap()
-            .entry(event_type.to_string())
-            .or_insert_with(Vec::new)
-            .push(Box::new(handler));
+    pub fn subscribe(&self, event_type: &str, handler: fn(&DebugEvent)) {
+        let key = event_type.to_string();
+        let mut map = self.subscribers.write().unwrap();
+        let entry = EventHandler { callback: handler };
+        if let Some(list) = map.get_mut(&key) {
+            list.push(entry);
+        } else {
+            map.insert(key, vec![entry]);
+        }
+    }
+
+    pub fn subscribe_signal(&self, event_type: &str, flag: Arc<AtomicBool>) {
+        let key = event_type.to_string();
+        let mut map = self.signal_subscribers.write().unwrap();
+        if let Some(list) = map.get_mut(&key) {
+            list.push(flag);
+        } else {
+            map.insert(key, vec![flag]);
+        }
     }
 
     pub fn publish(&self, event: &DebugEvent) {
@@ -6061,14 +6605,26 @@ impl ExtensionEventBus {
 
         if let Some(handlers) = self.subscribers.read().unwrap().get(&event_type) {
             for handler in handlers {
-                handler(event);
+                (handler.callback)(event);
+            }
+        }
+
+        if let Some(flags) = self.signal_subscribers.read().unwrap().get(&event_type) {
+            for flag in flags {
+                flag.store(true, Ordering::SeqCst);
             }
         }
 
         // Also notify wildcard subscribers
         if let Some(handlers) = self.subscribers.read().unwrap().get("*") {
             for handler in handlers {
-                handler(event);
+                (handler.callback)(event);
+            }
+        }
+
+        if let Some(flags) = self.signal_subscribers.read().unwrap().get("*") {
+            for flag in flags {
+                flag.store(true, Ordering::SeqCst);
             }
         }
     }
@@ -6162,8 +6718,8 @@ mod extended_tests {
     #[test]
     fn test_node_discovery() {
         let discovery = NodeDiscovery::new();
-        discovery.register_node(1, "127.0.0.1:5000".parse().unwrap());
-        discovery.register_node(2, "127.0.0.1:5001".parse().unwrap());
+        discovery.register_node(1, "127.0.0.1:5000".to_string());
+        discovery.register_node(2, "127.0.0.1:5001".to_string());
 
         assert_eq!(discovery.known_nodes.read().unwrap().len(), 2);
     }
@@ -6186,7 +6742,7 @@ mod extended_tests {
     }
 
     #[test]
-    fn test_gpu_memory_inspector() {
+    fn test_gpu_memory_inspector() ~ Foreign {
         let mut inspector = GpuMemoryInspector::new();
 
         let alloc = GpuAllocation {
@@ -6202,10 +6758,10 @@ mod extended_tests {
     }
 
     #[test]
-    fn test_gpu_bounds_checker() {
+    fn test_gpu_bounds_checker() ~ Foreign {
         let mut checker = GpuBoundsChecker::new();
 
-        checker.add_region(MemoryRegion {
+        checker.add_region(GpuMemoryRegion {
             start: 0x1000,
             end: 0x2000,
             permissions: MemoryPermissions { read: true, write: true, execute: false },
@@ -6325,9 +6881,7 @@ mod extended_tests {
         let received = Arc::new(AtomicBool::new(false));
         let received_clone = received.clone();
 
-        bus.subscribe("breakpoint_hit", move |_event| {
-            received_clone.store(true, Ordering::SeqCst);
-        });
+        bus.subscribe_signal("breakpoint_hit", received_clone);
 
         let event = DebugEvent::BreakpointHit {
             id: 1,
@@ -6499,10 +7053,10 @@ mod extended_tests {
             },
         };
 
-        let json = serde_json::to_string(&state);
-        assert!(json.is_ok());
+        let json = SessionPersistence::serialize_session_json(&state);
+        assert!(!json.is_empty());
 
-        let parsed: Result<SessionState, _> = serde_json::from_str(&json.unwrap());
+        let parsed = SessionPersistence::deserialize_session_json(&json);
         assert!(parsed.is_ok());
         assert_eq!(parsed.unwrap().id, "test-session");
     }

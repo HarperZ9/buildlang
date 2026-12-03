@@ -7,14 +7,13 @@
 
 module neutrino::inference;
 
-use super::{
+use lib::{
     Tensor, Shape, DataType, Device, Layer, StateDict, ModelFormat,
-    Float16, BFloat16, TensorStorage, MAX_DIMS,
+    Float16, BFloat16, MAX_DIMS, relu, sigmoid_act, tanh_act, gelu,
 };
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
 
 // ============================================================================
 // REGION: Inference Backend
@@ -478,7 +477,7 @@ impl InferenceSession {
     }
 
     /// Run inference with named inputs
-    pub fn run(&mut self, inputs: HashMap<String, Tensor>) -> Result<HashMap<String, Tensor>, String> {
+    pub fn run(&mut self, inputs: HashMap<String, Tensor>) -> Result<HashMap<String, Tensor>, String> ~ Clock {
         if self.state != SessionState::Initialized {
             return Err("Session not initialized".to_string());
         }
@@ -588,7 +587,7 @@ pub enum TensorRef {
 }
 
 /// Node attributes
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct NodeAttributes {
     pub ints: HashMap<String, i64>,
     pub floats: HashMap<String, f32>,
@@ -598,6 +597,15 @@ pub struct NodeAttributes {
 }
 
 impl NodeAttributes {
+    pub fn default() -> Self {
+        NodeAttributes {
+            ints: HashMap::new(),
+            floats: HashMap::new(),
+            strings: HashMap::new(),
+            int_arrays: HashMap::new(),
+            float_arrays: HashMap::new(),
+        }
+    }
     pub fn get_int(&self, name: &str) -> Option<i64> {
         self.ints.get(name).copied()
     }
@@ -1002,25 +1010,25 @@ impl Kernel for CPUKernel {
                 if inputs.is_empty() {
                     return Err("Relu requires 1 input".to_string());
                 }
-                Ok(vec![super::relu(inputs[0])])
+                Ok(vec![relu(inputs[0])])
             }
             OperatorType::Sigmoid => {
                 if inputs.is_empty() {
                     return Err("Sigmoid requires 1 input".to_string());
                 }
-                Ok(vec![super::sigmoid(inputs[0])])
+                Ok(vec![sigmoid_act(inputs[0])])
             }
             OperatorType::Tanh => {
                 if inputs.is_empty() {
                     return Err("Tanh requires 1 input".to_string());
                 }
-                Ok(vec![super::tanh(inputs[0])])
+                Ok(vec![tanh_act(inputs[0])])
             }
             OperatorType::Gelu => {
                 if inputs.is_empty() {
                     return Err("Gelu requires 1 input".to_string());
                 }
-                Ok(vec![super::gelu(inputs[0])])
+                Ok(vec![gelu(inputs[0])])
             }
             OperatorType::Softmax => {
                 if inputs.is_empty() {
@@ -1242,7 +1250,7 @@ impl MemoryAllocator {
 
     /// Free memory
     pub fn free(&mut self, ptr: *mut u8) {
-        let offset = unsafe { ptr.offset_from(self.arena.as_ptr()) as usize };
+        let offset = (ptr as usize).saturating_sub(self.arena.as_ptr() as usize);
 
         for alloc in &mut self.allocations {
             if alloc.offset == offset {
@@ -1276,7 +1284,7 @@ impl MemoryAllocator {
 /// Profiler for inference sessions
 pub struct Profiler {
     data: ProfilingData,
-    run_start: Option<Instant>,
+    run_start_ns: Option<i64>,
     node_timings: Vec<NodeTiming>,
 }
 
@@ -1295,8 +1303,8 @@ pub struct ProfilingData {
 /// Individual node timing
 struct NodeTiming {
     name: String,
-    start: Instant,
-    duration: Duration,
+    start_ns: i64,
+    duration_ns: i64,
 }
 
 impl Profiler {
@@ -1306,22 +1314,22 @@ impl Profiler {
                 min_time_ms: f64::MAX,
                 ..Default::default()
             },
-            run_start: None,
+            run_start_ns: None,
             node_timings: Vec::new(),
         }
     }
 
     /// Start a run
-    pub fn start_run(&mut self) {
-        self.run_start = Some(Instant::now());
+    pub fn start_run(&mut self) ~ Clock {
+        self.run_start_ns = Some(clock_ns());
         self.node_timings.clear();
     }
 
     /// End a run
-    pub fn end_run(&mut self) {
-        if let Some(start) = self.run_start.take() {
-            let duration = start.elapsed();
-            let time_ms = duration.as_secs_f64() * 1000.0;
+    pub fn end_run(&mut self) ~ Clock {
+        if let Some(start) = self.run_start_ns.take() {
+            let duration_ns = clock_ns() - start;
+            let time_ms = duration_ns as f64 / 1_000_000.0;
 
             self.data.total_runs += 1;
             self.data.total_time_ms += time_ms;
@@ -1332,22 +1340,23 @@ impl Profiler {
             // Aggregate node timings
             for timing in &self.node_timings {
                 let entry = self.data.node_times.entry(timing.name.clone()).or_insert(0.0);
-                *entry += timing.duration.as_secs_f64() * 1000.0;
+                *entry += timing.duration_ns as f64 / 1_000_000.0;
             }
         }
     }
 
     /// Start timing a node
-    pub fn start_node(&mut self, name: &str) -> Instant {
-        Instant::now()
+    pub fn start_node(&mut self, name: &str) -> i64 ~ Clock {
+        clock_ns()
     }
 
     /// End timing a node
-    pub fn end_node(&mut self, name: &str, start: Instant) {
+    pub fn end_node(&mut self, name: &str, start_ns: i64) ~ Clock {
+        let now = clock_ns();
         self.node_timings.push(NodeTiming {
             name: name.to_string(),
-            start,
-            duration: start.elapsed(),
+            start_ns,
+            duration_ns: now - start_ns,
         });
     }
 
@@ -1545,7 +1554,7 @@ pub struct DynamicBatcher {
 struct BatchRequest {
     id: u64,
     input: Tensor,
-    timestamp: Instant,
+    timestamp_ms: i64,
 }
 
 impl DynamicBatcher {
@@ -1560,16 +1569,16 @@ impl DynamicBatcher {
     }
 
     /// Add request to batch
-    pub fn add_request(&mut self, id: u64, input: Tensor) {
+    pub fn add_request(&mut self, id: u64, input: Tensor) ~ Clock {
         self.pending_requests.push(BatchRequest {
             id,
             input,
-            timestamp: Instant::now(),
+            timestamp_ms: clock_ms(),
         });
     }
 
     /// Check if batch is ready
-    pub fn is_ready(&self) -> bool {
+    pub fn is_ready(&self) -> bool ~ Clock {
         if self.pending_requests.is_empty() {
             return false;
         }
@@ -1582,7 +1591,8 @@ impl DynamicBatcher {
         }
 
         let oldest = self.pending_requests.first().unwrap();
-        oldest.timestamp.elapsed().as_millis() as u64 >= self.timeout_ms
+        let elapsed_ms = clock_ms() - oldest.timestamp_ms;
+        elapsed_ms >= 0 && (elapsed_ms as u64) >= self.timeout_ms
     }
 
     /// Get batched inputs
@@ -1729,7 +1739,7 @@ impl InferenceEngine {
     }
 
     /// Benchmark model
-    pub fn benchmark(&mut self, model_path: &str, input_shapes: &[Shape], iterations: usize) -> Result<BenchmarkResult, String> {
+    pub fn benchmark(&mut self, model_path: &str, input_shapes: &[Shape], iterations: usize) -> Result<BenchmarkResult, String> ~ Clock {
         // Generate random inputs
         let mut inputs = HashMap::new();
         for (i, shape) in input_shapes.iter().enumerate() {
@@ -1746,9 +1756,9 @@ impl InferenceEngine {
         // Benchmark
         let mut times = Vec::with_capacity(iterations);
         for _ in 0..iterations {
-            let start = Instant::now();
+            let start_ns = clock_ns();
             let _ = self.infer(model_path, inputs.clone());
-            times.push(start.elapsed().as_secs_f64() * 1000.0);
+            times.push((clock_ns() - start_ns) as f64 / 1_000_000.0);
         }
 
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -1816,10 +1826,11 @@ mod tests {
     }
 
     #[test]
-    fn test_profiler() {
+    fn test_profiler() ~ Clock {
         let mut profiler = Profiler::new();
         profiler.start_run();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        let wait_start = clock_ms();
+        while clock_ms() - wait_start < 10 {}
         profiler.end_run();
 
         assert_eq!(profiler.data.total_runs, 1);
@@ -1827,7 +1838,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dynamic_batcher() {
+    fn test_dynamic_batcher() ~ Clock {
         let mut batcher = DynamicBatcher::new(4, 100);
 
         let t1 = Tensor::zeros(Shape::d2(1, 10), DataType::Float32, Device::Cpu);

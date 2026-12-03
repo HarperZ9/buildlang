@@ -1,8 +1,8 @@
 // BUILD-UNIVERSE Prism: Screen-Space Reflections
 // Comprehensive SSR implementations including Hi-Z tracing, stochastic SSR, and hybrid approaches
 
-use prism::lib::*;
-use spectrum::color::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4, lerp};
+use prism::gpu_api::*;
 
 // ============================================================================
 // SSR CONFIGURATION
@@ -1010,7 +1010,7 @@ impl SSRSystem {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         };
 
         self.ssr_texture = device.create_texture(&desc);
@@ -1022,7 +1022,7 @@ impl SSRSystem {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create Hi-Z texture with mips
@@ -1032,7 +1032,7 @@ impl SSRSystem {
             format: TextureFormat::R32Float,
             mip_level_count: mip_levels,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Load blue noise
@@ -1050,7 +1050,10 @@ impl SSRSystem {
 
         self.hi_z_pipeline = device.create_compute_pipeline(HIZ_GENERATE_SHADER);
         self.resolve_pipeline = device.create_compute_pipeline(SSR_RESOLVE_SHADER);
-        self.apply_pipeline = device.create_render_pipeline(SSR_APPLY_SHADER);
+        self.apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            fragment: SSR_APPLY_SHADER,
+            ..Default::default()
+        });
     }
 
     fn generate_blue_noise(&self, device: &RenderDevice) -> Handle<Texture> {
@@ -1059,17 +1062,17 @@ impl SSRSystem {
         let mut data = vec![0u8; (size * size * 4) as usize];
 
         for i in 0..(size * size) as usize {
-            data[i * 4] = rand::random::<u8>();
-            data[i * 4 + 1] = rand::random::<u8>();
-            data[i * 4 + 2] = rand::random::<u8>();
-            data[i * 4 + 3] = rand::random::<u8>();
+            data[i * 4] = rand::random_u8();
+            data[i * 4 + 1] = rand::random_u8();
+            data[i * 4 + 2] = rand::random_u8();
+            data[i * 4 + 3] = rand::random_u8();
         }
 
         device.create_texture_with_data(&TextureDescriptor {
             size: Extent3d { width: size, height: size, depth: 1 },
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         }, &data)
     }
 
@@ -1119,7 +1122,7 @@ impl SSRSystem {
                     load_op: LoadOp::Load,
                     store_op: StoreOp::Store,
                 }],
-                ..default()
+                ..Default::default()
             });
 
             pass.set_pipeline(&self.apply_pipeline);

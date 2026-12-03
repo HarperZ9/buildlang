@@ -8,6 +8,243 @@
 
 module photon::gpu_culling
 
+use core::collections::HashMap;
+use core::math::{Vec2, Vec3, Vec4, Mat4};
+use photon::gpu::{GpuBuffer, GpuTexture};
+
+// =============================================================================
+// MATH & GPU SUPPORT HELPERS
+// =============================================================================
+
+pub fn vec3_min(a: Vec3, b: Vec3) -> Vec3 {
+    a.min(b)
+}
+
+pub fn vec3_max(a: Vec3, b: Vec3) -> Vec3 {
+    a.max(b)
+}
+
+pub fn length(v: Vec3) -> f32 {
+    v.length()
+}
+
+pub fn length_squared(v: Vec3) -> f32 {
+    v.length_squared()
+}
+
+pub fn dot(a: Vec3, b: Vec3) -> f32 {
+    a.dot(b)
+}
+
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    a.cross(b)
+}
+
+pub fn normalize(v: Vec3) -> Vec3 {
+    v.normalize()
+}
+
+fn leading_zeros_u32(mut v: u32) -> u32 {
+    if v == 0 {
+        return 32;
+    }
+    let mut n: u32 = 0;
+    while (v & 0x8000_0000) == 0 {
+        n = n + 1;
+        v = v << 1;
+    }
+    n
+}
+
+pub struct TextureFormat;
+impl TextureFormat {
+    pub const R32_FLOAT: u32 = 1;
+    pub const R32_UINT: u32 = 2;
+    pub const D32_FLOAT: u32 = 3;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TextureDimension {
+    Texture1D,
+    Texture2D,
+    Texture3D,
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const SAMPLED: u32 = 1;
+    pub const STORAGE: u32 = 2;
+    pub const RENDER_TARGET: u32 = 4;
+    pub const DEPTH_STENCIL: u32 = 8;
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const COPY_DST: u32 = 2;
+    pub const VERTEX: u32 = 4;
+    pub const INDIRECT: u32 = 8;
+    pub const UNIFORM: u32 = 16;
+}
+
+pub struct TextureDesc {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub array_layers: u32,
+    pub mip_levels: u32,
+    pub format: u32,
+    pub dimension: TextureDimension,
+    pub usage: u32,
+    pub sample_count: u32,
+    pub name: &str,
+}
+
+impl TextureDesc {
+    pub fn new_2d(width: u32, height: u32, format: u32) -> Self {
+        Self {
+            width,
+            height,
+            depth: 1,
+            array_layers: 1,
+            mip_levels: 1,
+            format,
+            dimension: TextureDimension::Texture2D,
+            usage: TextureUsage::SAMPLED,
+            sample_count: 1,
+            name: "",
+        }
+    }
+
+    pub fn with_usage(mut self, usage: u32) -> Self {
+        self.usage = usage;
+        self
+    }
+}
+
+pub struct TextureViewDesc {
+    pub base_mip_level: u32,
+    pub mip_level_count: u32,
+}
+
+pub struct TextureCopyInfo {
+    pub src_mip: u32,
+    pub dst_mip: u32,
+}
+
+pub struct BufferDesc {
+    pub size: u64,
+    pub usage: u32,
+    pub mapped_at_creation: bool,
+}
+
+pub struct GpuTextureView {
+    pub mip_level: u32,
+}
+
+fn create_texture_view(_tex: &GpuTexture, desc: TextureViewDesc) -> GpuTextureView {
+    GpuTextureView { mip_level: desc.base_mip_level }
+}
+
+fn create_texture_view_default(_tex: &GpuTexture) -> GpuTextureView {
+    GpuTextureView { mip_level: 0 }
+}
+
+pub struct GpuShader {
+    pub source_len: usize,
+}
+
+pub struct ComputePipelineDesc {
+    pub shader: GpuShader,
+    pub entry_point: &str,
+}
+
+pub struct GpuComputePipeline {
+    pub entry_point: String,
+}
+
+pub struct GpuRenderPipeline {
+    pub id: u32,
+}
+
+pub struct BindGroupEntry {
+    pub binding: u32,
+}
+
+impl BindGroupEntry {
+    pub fn texture_view(binding: u32, _view: &GpuTextureView) -> Self {
+        Self { binding }
+    }
+    pub fn storage_texture(binding: u32, _view: &GpuTextureView) -> Self {
+        Self { binding }
+    }
+    pub fn uniform_buffer(binding: u32, _buf: &GpuBuffer) -> Self {
+        Self { binding }
+    }
+    pub fn storage_buffer(binding: u32, _buf: &GpuBuffer) -> Self {
+        Self { binding }
+    }
+}
+
+pub struct BindGroupDesc {
+    pub entries: Vec<BindGroupEntry>,
+}
+
+pub struct GpuBindGroup {
+    pub entry_count: usize,
+}
+
+#[derive(Clone)]
+pub struct CullGpuDevice {
+    pub id: u32,
+}
+
+impl CullGpuDevice {
+    pub fn create_texture(&self, desc: TextureDesc) -> GpuTexture {
+        GpuTexture::new(desc.width, desc.height)
+    }
+
+    pub fn create_buffer(&self, desc: BufferDesc) -> GpuBuffer {
+        GpuBuffer::new(desc.size as usize, photon::gpu::BufferUsage::Storage)
+    }
+
+    pub fn create_shader(&self, src: &str) -> GpuShader {
+        GpuShader { source_len: src.len() }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: ComputePipelineDesc) -> GpuComputePipeline {
+        GpuComputePipeline { entry_point: desc.entry_point.to_string() }
+    }
+
+    pub fn create_bind_group(&self, desc: BindGroupDesc) -> GpuBindGroup {
+        GpuBindGroup { entry_count: desc.entries.len() }
+    }
+}
+
+pub struct CullGpuQueue {
+    pub id: u32,
+}
+
+impl CullGpuQueue {
+    pub fn write_buffer<T>(&self, _buffer: &GpuBuffer, _offset: u64, _data: &[T]) {}
+}
+
+pub struct GpuCommandEncoder {
+    pub dispatches: u32,
+}
+
+impl GpuCommandEncoder {
+    pub fn copy_texture_to_texture(&mut self, _src: &GpuTexture, _dst: &GpuTexture, _info: TextureCopyInfo) {}
+    pub fn set_pipeline(&mut self, _pipeline: &GpuComputePipeline) {}
+    pub fn set_bind_group(&mut self, _slot: u32, _group: &GpuBindGroup) {}
+    pub fn set_push_constants<T>(&mut self, _data: &T) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatches = self.dispatches + x * y * z;
+    }
+    pub fn write_buffer<T>(&mut self, _buffer: &GpuBuffer, _offset: u64, _data: &[T]) {}
+    pub fn clear_buffer(&mut self, _buffer: &GpuBuffer) {}
+}
+
 // =============================================================================
 // CULLING CONSTANTS
 // =============================================================================
@@ -23,19 +260,19 @@ const TILE_SIZE: u32 = 8;
 // =============================================================================
 
 /// Axis-aligned bounding box
-struct AABB {
-    min: vec3,
-    max: vec3,
+pub struct AABB {
+    pub min: Vec3,
+    pub max: Vec3,
 }
 
 impl AABB {
-    fn new(min: vec3, max: vec3) -> Self {
+    pub fn new(min: Vec3, max: Vec3) -> Self {
         AABB { min, max }
     }
 
-    fn from_points(points: &[vec3]) -> Self {
-        let mut min = vec3(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = vec3(f32::MIN, f32::MIN, f32::MIN);
+    pub fn from_points(points: &[Vec3]) -> Self {
+        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
 
         for p in points {
             min = vec3_min(min, *p);
@@ -45,33 +282,33 @@ impl AABB {
         AABB { min, max }
     }
 
-    fn center(&self) -> vec3 {
+    pub fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }
 
-    fn extents(&self) -> vec3 {
+    pub fn extents(&self) -> Vec3 {
         (self.max - self.min) * 0.5
     }
 
-    fn size(&self) -> vec3 {
+    pub fn size(&self) -> Vec3 {
         self.max - self.min
     }
 
-    fn transform(&self, matrix: &mat4) -> Self {
+    pub fn transform(&self, matrix: &Mat4) -> Self {
         // Transform all 8 corners
         let corners = [
-            vec3(self.min.x, self.min.y, self.min.z),
-            vec3(self.max.x, self.min.y, self.min.z),
-            vec3(self.min.x, self.max.y, self.min.z),
-            vec3(self.max.x, self.max.y, self.min.z),
-            vec3(self.min.x, self.min.y, self.max.z),
-            vec3(self.max.x, self.min.y, self.max.z),
-            vec3(self.min.x, self.max.y, self.max.z),
-            vec3(self.max.x, self.max.y, self.max.z),
+            Vec3::new(self.min.x, self.min.y, self.min.z),
+            Vec3::new(self.max.x, self.min.y, self.min.z),
+            Vec3::new(self.min.x, self.max.y, self.min.z),
+            Vec3::new(self.max.x, self.max.y, self.min.z),
+            Vec3::new(self.min.x, self.min.y, self.max.z),
+            Vec3::new(self.max.x, self.min.y, self.max.z),
+            Vec3::new(self.min.x, self.max.y, self.max.z),
+            Vec3::new(self.max.x, self.max.y, self.max.z),
         ];
 
-        let mut transformed_min = vec3(f32::MAX, f32::MAX, f32::MAX);
-        let mut transformed_max = vec3(f32::MIN, f32::MIN, f32::MIN);
+        let mut transformed_min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut transformed_max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
 
         for corner in &corners {
             let transformed = matrix.transform_point(*corner);
@@ -82,50 +319,50 @@ impl AABB {
         AABB { min: transformed_min, max: transformed_max }
     }
 
-    fn expand(&mut self, other: &AABB) {
+    pub fn expand(&mut self, other: &AABB) {
         self.min = vec3_min(self.min, other.min);
         self.max = vec3_max(self.max, other.max);
     }
 
-    fn contains_point(&self, point: vec3) -> bool {
+    pub fn contains_point(&self, point: Vec3) -> bool {
         point.x >= self.min.x && point.x <= self.max.x &&
         point.y >= self.min.y && point.y <= self.max.y &&
         point.z >= self.min.z && point.z <= self.max.z
     }
 
-    fn intersects(&self, other: &AABB) -> bool {
+    pub fn intersects(&self, other: &AABB) -> bool {
         self.min.x <= other.max.x && self.max.x >= other.min.x &&
         self.min.y <= other.max.y && self.max.y >= other.min.y &&
         self.min.z <= other.max.z && self.max.z >= other.min.z
     }
 
-    fn surface_area(&self) -> f32 {
+    pub fn surface_area(&self) -> f32 {
         let d = self.max - self.min;
         2.0 * (d.x * d.y + d.y * d.z + d.z * d.x)
     }
 }
 
 /// Bounding sphere
-struct BoundingSphere {
-    center: vec3,
-    radius: f32,
+pub struct BoundingSphere {
+    pub center: Vec3,
+    pub radius: f32,
 }
 
 impl BoundingSphere {
-    fn new(center: vec3, radius: f32) -> Self {
+    pub fn new(center: Vec3, radius: f32) -> Self {
         BoundingSphere { center, radius }
     }
 
-    fn from_aabb(aabb: &AABB) -> Self {
+    pub fn from_aabb(aabb: &AABB) -> Self {
         let center = aabb.center();
         let radius = length(aabb.extents());
         BoundingSphere { center, radius }
     }
 
-    fn from_points(points: &[vec3]) -> Self {
+    pub fn from_points(points: &[Vec3]) -> Self {
         // Ritter's algorithm for bounding sphere
         if points.is_empty() {
-            return BoundingSphere { center: vec3(0.0, 0.0, 0.0), radius: 0.0 };
+            return BoundingSphere { center: Vec3::new(0.0, 0.0, 0.0), radius: 0.0 };
         }
 
         // Find initial sphere from most separated pair along each axis
@@ -172,23 +409,23 @@ impl BoundingSphere {
         BoundingSphere { center, radius }
     }
 
-    fn transform(&self, matrix: &mat4) -> Self {
+    pub fn transform(&self, matrix: &Mat4) -> Self {
         let center = matrix.transform_point(self.center);
         // Scale radius by maximum scale factor
-        let scale = vec3(
-            length(vec3(matrix.m[0][0], matrix.m[0][1], matrix.m[0][2])),
-            length(vec3(matrix.m[1][0], matrix.m[1][1], matrix.m[1][2])),
-            length(vec3(matrix.m[2][0], matrix.m[2][1], matrix.m[2][2])),
+        let scale = Vec3::new(
+            length(Vec3::new(matrix.x_axis.x, matrix.x_axis.y, matrix.x_axis.z)),
+            length(Vec3::new(matrix.y_axis.x, matrix.y_axis.y, matrix.y_axis.z)),
+            length(Vec3::new(matrix.z_axis.x, matrix.z_axis.y, matrix.z_axis.z)),
         );
-        let max_scale = max(scale.x, max(scale.y, scale.z));
+        let max_scale = scale.x.max(scale.y.max(scale.z));
         BoundingSphere { center, radius: self.radius * max_scale }
     }
 
-    fn contains_point(&self, point: vec3) -> bool {
+    pub fn contains_point(&self, point: Vec3) -> bool {
         length_squared(point - self.center) <= self.radius * self.radius
     }
 
-    fn intersects_sphere(&self, other: &BoundingSphere) -> bool {
+    pub fn intersects_sphere(&self, other: &BoundingSphere) -> bool {
         let dist_sq = length_squared(other.center - self.center);
         let radius_sum = self.radius + other.radius;
         dist_sq <= radius_sum * radius_sum
@@ -200,17 +437,17 @@ impl BoundingSphere {
 // =============================================================================
 
 /// Frustum plane
-struct Plane {
-    normal: vec3,
-    distance: f32,
+pub struct Plane {
+    pub normal: Vec3,
+    pub distance: f32,
 }
 
 impl Plane {
-    fn new(normal: vec3, distance: f32) -> Self {
+    pub fn new(normal: Vec3, distance: f32) -> Self {
         Plane { normal, distance }
     }
 
-    fn from_points(p0: vec3, p1: vec3, p2: vec3) -> Self {
+    pub fn from_points(p0: Vec3, p1: Vec3, p2: Vec3) -> Self {
         let v1 = p1 - p0;
         let v2 = p2 - p0;
         let normal = normalize(cross(v1, v2));
@@ -218,57 +455,57 @@ impl Plane {
         Plane { normal, distance }
     }
 
-    fn normalize(&mut self) {
+    pub fn normalize(&mut self) {
         let len = length(self.normal);
-        self.normal /= len;
+        self.normal = self.normal / len;
         self.distance /= len;
     }
 
-    fn distance_to_point(&self, point: vec3) -> f32 {
+    pub fn distance_to_point(&self, point: Vec3) -> f32 {
         dot(self.normal, point) + self.distance
     }
 }
 
 /// View frustum for culling
-struct Frustum {
-    planes: [Plane; 6],  // Left, Right, Bottom, Top, Near, Far
+pub struct Frustum {
+    pub planes: [Plane; 6],  // Left, Right, Bottom, Top, Near, Far
 }
 
 impl Frustum {
-    fn from_view_projection(vp: &mat4) -> Self {
+    pub fn from_view_projection(vp: &Mat4) -> Self {
         let m = vp;
 
         // Extract frustum planes from view-projection matrix
         let mut planes = [
             // Left
             Plane::new(
-                vec3(m.m[0][3] + m.m[0][0], m.m[1][3] + m.m[1][0], m.m[2][3] + m.m[2][0]),
-                m.m[3][3] + m.m[3][0],
+                Vec3::new(m.x_axis.w + m.x_axis.x, m.y_axis.w + m.y_axis.x, m.z_axis.w + m.z_axis.x),
+                m.w_axis.w + m.w_axis.x,
             ),
             // Right
             Plane::new(
-                vec3(m.m[0][3] - m.m[0][0], m.m[1][3] - m.m[1][0], m.m[2][3] - m.m[2][0]),
-                m.m[3][3] - m.m[3][0],
+                Vec3::new(m.x_axis.w - m.x_axis.x, m.y_axis.w - m.y_axis.x, m.z_axis.w - m.z_axis.x),
+                m.w_axis.w - m.w_axis.x,
             ),
             // Bottom
             Plane::new(
-                vec3(m.m[0][3] + m.m[0][1], m.m[1][3] + m.m[1][1], m.m[2][3] + m.m[2][1]),
-                m.m[3][3] + m.m[3][1],
+                Vec3::new(m.x_axis.w + m.x_axis.y, m.y_axis.w + m.y_axis.y, m.z_axis.w + m.z_axis.y),
+                m.w_axis.w + m.w_axis.y,
             ),
             // Top
             Plane::new(
-                vec3(m.m[0][3] - m.m[0][1], m.m[1][3] - m.m[1][1], m.m[2][3] - m.m[2][1]),
-                m.m[3][3] - m.m[3][1],
+                Vec3::new(m.x_axis.w - m.x_axis.y, m.y_axis.w - m.y_axis.y, m.z_axis.w - m.z_axis.y),
+                m.w_axis.w - m.w_axis.y,
             ),
             // Near
             Plane::new(
-                vec3(m.m[0][3] + m.m[0][2], m.m[1][3] + m.m[1][2], m.m[2][3] + m.m[2][2]),
-                m.m[3][3] + m.m[3][2],
+                Vec3::new(m.x_axis.w + m.x_axis.z, m.y_axis.w + m.y_axis.z, m.z_axis.w + m.z_axis.z),
+                m.w_axis.w + m.w_axis.z,
             ),
             // Far
             Plane::new(
-                vec3(m.m[0][3] - m.m[0][2], m.m[1][3] - m.m[1][2], m.m[2][3] - m.m[2][2]),
-                m.m[3][3] - m.m[3][2],
+                Vec3::new(m.x_axis.w - m.x_axis.z, m.y_axis.w - m.y_axis.z, m.z_axis.w - m.z_axis.z),
+                m.w_axis.w - m.w_axis.z,
             ),
         ];
 
@@ -280,7 +517,7 @@ impl Frustum {
         Frustum { planes }
     }
 
-    fn contains_point(&self, point: vec3) -> bool {
+    pub fn contains_point(&self, point: Vec3) -> bool {
         for plane in &self.planes {
             if plane.distance_to_point(point) < 0.0 {
                 return false;
@@ -289,10 +526,10 @@ impl Frustum {
         true
     }
 
-    fn intersects_aabb(&self, aabb: &AABB) -> bool {
+    pub fn intersects_aabb(&self, aabb: &AABB) -> bool {
         for plane in &self.planes {
             // Find the point of the AABB most in the direction of the plane normal
-            let p = vec3(
+            let p = Vec3::new(
                 if plane.normal.x >= 0.0 { aabb.max.x } else { aabb.min.x },
                 if plane.normal.y >= 0.0 { aabb.max.y } else { aabb.min.y },
                 if plane.normal.z >= 0.0 { aabb.max.z } else { aabb.min.z },
@@ -305,7 +542,7 @@ impl Frustum {
         true
     }
 
-    fn intersects_sphere(&self, sphere: &BoundingSphere) -> bool {
+    pub fn intersects_sphere(&self, sphere: &BoundingSphere) -> bool {
         for plane in &self.planes {
             if plane.distance_to_point(sphere.center) < -sphere.radius {
                 return false;
@@ -320,10 +557,10 @@ impl Frustum {
 // =============================================================================
 
 /// HiZ pyramid for occlusion culling
-struct HierarchicalZBuffer {
-    device: GpuDevice,
+pub struct HierarchicalZBuffer {
+    device: CullGpuDevice,
     depth_pyramid: GpuTexture,
-    mip_views: Array<GpuTextureView>,
+    mip_views: Vec<GpuTextureView>,
     downsample_pipeline: GpuComputePipeline,
     width: u32,
     height: u32,
@@ -331,7 +568,7 @@ struct HierarchicalZBuffer {
 }
 
 impl HierarchicalZBuffer {
-    fn new(device: &GpuDevice, width: u32, height: u32) -> Self {
+    pub fn new(device: &CullGpuDevice, width: u32, height: u32) -> Self {
         let mip_count = calculate_mip_count(width, height).min(HIZ_MIP_LEVELS);
 
         let depth_pyramid = device.create_texture(TextureDesc {
@@ -347,12 +584,11 @@ impl HierarchicalZBuffer {
             name: "HiZ Pyramid",
         });
 
-        let mut mip_views = Array::with_capacity(mip_count as usize);
+        let mut mip_views = Vec::with_capacity(mip_count as usize);
         for mip in 0..mip_count {
-            let view = depth_pyramid.create_view(TextureViewDesc {
+            let view = create_texture_view(&depth_pyramid, TextureViewDesc {
                 base_mip_level: mip,
                 mip_level_count: 1,
-                ..Default::default()
             });
             mip_views.push(view);
         }
@@ -373,7 +609,7 @@ impl HierarchicalZBuffer {
         }
     }
 
-    fn build(&self, depth_buffer: &GpuTexture, encoder: &mut GpuCommandEncoder) {
+    pub fn build(&self, depth_buffer: &GpuTexture, encoder: &mut GpuCommandEncoder) {
         // Copy depth to mip 0
         encoder.copy_texture_to_texture(
             depth_buffer,
@@ -381,24 +617,23 @@ impl HierarchicalZBuffer {
             TextureCopyInfo {
                 src_mip: 0,
                 dst_mip: 0,
-                ..Default::default()
             },
         );
 
         // Generate mip chain using min reduction
         for mip in 1..self.mip_count {
-            let src_width = max(1, self.width >> (mip - 1));
-            let src_height = max(1, self.height >> (mip - 1));
-            let dst_width = max(1, self.width >> mip);
-            let dst_height = max(1, self.height >> mip);
+            let src_width = (self.width >> (mip - 1)).max(1);
+            let src_height = (self.height >> (mip - 1)).max(1);
+            let dst_width = (self.width >> mip).max(1);
+            let dst_height = (self.height >> mip).max(1);
 
             let uniforms = HizDownsampleUniforms {
-                src_size: vec2(src_width as f32, src_height as f32),
-                dst_size: vec2(dst_width as f32, dst_height as f32),
+                src_size: Vec2::new(src_width as f32, src_height as f32),
+                dst_size: Vec2::new(dst_width as f32, dst_height as f32),
             };
 
             let bind_group = self.device.create_bind_group(BindGroupDesc {
-                entries: [
+                entries: vec![
                     BindGroupEntry::texture_view(0, &self.mip_views[(mip - 1) as usize]),
                     BindGroupEntry::storage_texture(1, &self.mip_views[mip as usize]),
                 ],
@@ -411,23 +646,23 @@ impl HierarchicalZBuffer {
         }
     }
 
-    fn get_texture(&self) -> &GpuTexture {
+    pub fn get_texture(&self) -> &GpuTexture {
         &self.depth_pyramid
     }
 
-    fn get_mip_view(&self, mip: u32) -> &GpuTextureView {
+    pub fn get_mip_view(&self, mip: u32) -> &GpuTextureView {
         &self.mip_views[mip.min(self.mip_count - 1) as usize]
     }
 }
 
 struct HizDownsampleUniforms {
-    src_size: vec2,
-    dst_size: vec2,
+    src_size: Vec2,
+    dst_size: Vec2,
 }
 
 fn calculate_mip_count(width: u32, height: u32) -> u32 {
-    let max_dim = max(width, height);
-    (32 - max_dim.leading_zeros()) as u32
+    let max_dim = width.max(height);
+    32 - leading_zeros_u32(max_dim)
 }
 
 // =============================================================================
@@ -436,11 +671,11 @@ fn calculate_mip_count(width: u32, height: u32) -> u32 {
 
 /// Instance data for GPU culling
 #[repr(C)]
-struct CullInstanceData {
-    world_matrix: mat4,
-    aabb_min: vec3,
+pub struct CullInstanceData {
+    world_matrix: Mat4,
+    aabb_min: Vec3,
     padding0: f32,
-    aabb_max: vec3,
+    aabb_max: Vec3,
     padding1: f32,
     mesh_id: u32,
     material_id: u32,
@@ -450,7 +685,7 @@ struct CullInstanceData {
 
 /// Indirect draw command (matches GPU structure)
 #[repr(C)]
-struct IndirectDrawCommand {
+pub struct IndirectDrawCommand {
     vertex_count: u32,
     instance_count: u32,
     first_vertex: u32,
@@ -459,7 +694,7 @@ struct IndirectDrawCommand {
 
 /// Indexed indirect draw command
 #[repr(C)]
-struct IndirectDrawIndexedCommand {
+pub struct IndirectDrawIndexedCommand {
     index_count: u32,
     instance_count: u32,
     first_index: u32,
@@ -469,7 +704,7 @@ struct IndirectDrawIndexedCommand {
 
 /// Mesh LOD information
 #[repr(C)]
-struct MeshLodInfo {
+pub struct MeshLodInfo {
     index_count: u32,
     first_index: u32,
     vertex_offset: i32,
@@ -481,8 +716,8 @@ struct MeshLodInfo {
 struct GpuMeshDescriptor {
     lod_count: u32,
     base_lod_index: u32,
-    aabb_min: vec3,
-    aabb_max: vec3,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
 }
 
 /// Draw call batch
@@ -499,7 +734,8 @@ struct DrawBatch {
 // =============================================================================
 
 /// Culling mode
-enum CullingMode {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CullingMode {
     None,               // No culling
     FrustumOnly,        // Frustum culling only
     FrustumHiZ,         // Frustum + HiZ occlusion
@@ -507,17 +743,18 @@ enum CullingMode {
 }
 
 /// GPU culling configuration
-struct CullingConfig {
-    mode: CullingMode,
-    enable_lod: bool,
-    lod_scale: f32,
-    small_object_threshold: f32,    // Cull objects smaller than this in screen space
-    debug_freeze_culling: bool,
-    debug_show_bounds: bool,
+#[derive(Clone)]
+pub struct CullingConfig {
+    pub mode: CullingMode,
+    pub enable_lod: bool,
+    pub lod_scale: f32,
+    pub small_object_threshold: f32,    // Cull objects smaller than this in screen space
+    pub debug_freeze_culling: bool,
+    pub debug_show_bounds: bool,
 }
 
 impl CullingConfig {
-    fn default() -> Self {
+    pub fn default() -> Self {
         CullingConfig {
             mode: CullingMode::FrustumHiZ,
             enable_lod: true,
@@ -532,11 +769,11 @@ impl CullingConfig {
 /// GPU culling uniforms
 #[repr(C)]
 struct CullUniforms {
-    view_matrix: mat4,
-    proj_matrix: mat4,
-    view_proj_matrix: mat4,
-    frustum_planes: [vec4; 6],
-    camera_position: vec3,
+    view_matrix: Mat4,
+    proj_matrix: Mat4,
+    view_proj_matrix: Mat4,
+    frustum_planes: [Vec4; 6],
+    camera_position: Vec3,
     near_plane: f32,
     far_plane: f32,
     screen_width: f32,
@@ -549,8 +786,8 @@ struct CullUniforms {
 }
 
 /// GPU culling system
-struct GpuCullingSystem {
-    device: GpuDevice,
+pub struct GpuCullingSystem {
+    device: CullGpuDevice,
     config: CullingConfig,
 
     // HiZ
@@ -577,7 +814,7 @@ struct GpuCullingSystem {
 }
 
 impl GpuCullingSystem {
-    fn new(device: &GpuDevice, width: u32, height: u32, max_instances: u32) -> Self {
+    pub fn new(device: &CullGpuDevice, width: u32, height: u32, max_instances: u32) -> Self {
         let hiz = HierarchicalZBuffer::new(device, width, height);
 
         // Create buffers
@@ -665,22 +902,22 @@ impl GpuCullingSystem {
     }
 
     /// Upload instance data for culling
-    fn upload_instances(&mut self, instances: &[CullInstanceData], queue: &GpuQueue) {
+    pub fn upload_instances(&mut self, instances: &[CullInstanceData], queue: &CullGpuQueue) {
         self.current_instance_count = instances.len() as u32;
         queue.write_buffer(
             &self.instance_buffer,
             0,
-            bytemuck::cast_slice(instances),
+            instances,
         );
     }
 
     /// Build HiZ from depth buffer
-    fn build_hiz(&self, depth_buffer: &GpuTexture, encoder: &mut GpuCommandEncoder) {
+    pub fn build_hiz(&self, depth_buffer: &GpuTexture, encoder: &mut GpuCommandEncoder) {
         self.hiz.build(depth_buffer, encoder);
     }
 
     /// Perform GPU culling
-    fn cull(
+    pub fn cull(
         &self,
         camera: &CameraParams,
         encoder: &mut GpuCommandEncoder,
@@ -693,12 +930,12 @@ impl GpuCullingSystem {
             proj_matrix: camera.projection,
             view_proj_matrix: camera.view_proj,
             frustum_planes: [
-                vec4(frustum.planes[0].normal.x, frustum.planes[0].normal.y, frustum.planes[0].normal.z, frustum.planes[0].distance),
-                vec4(frustum.planes[1].normal.x, frustum.planes[1].normal.y, frustum.planes[1].normal.z, frustum.planes[1].distance),
-                vec4(frustum.planes[2].normal.x, frustum.planes[2].normal.y, frustum.planes[2].normal.z, frustum.planes[2].distance),
-                vec4(frustum.planes[3].normal.x, frustum.planes[3].normal.y, frustum.planes[3].normal.z, frustum.planes[3].distance),
-                vec4(frustum.planes[4].normal.x, frustum.planes[4].normal.y, frustum.planes[4].normal.z, frustum.planes[4].distance),
-                vec4(frustum.planes[5].normal.x, frustum.planes[5].normal.y, frustum.planes[5].normal.z, frustum.planes[5].distance),
+                Vec4::new(frustum.planes[0].normal.x, frustum.planes[0].normal.y, frustum.planes[0].normal.z, frustum.planes[0].distance),
+                Vec4::new(frustum.planes[1].normal.x, frustum.planes[1].normal.y, frustum.planes[1].normal.z, frustum.planes[1].distance),
+                Vec4::new(frustum.planes[2].normal.x, frustum.planes[2].normal.y, frustum.planes[2].normal.z, frustum.planes[2].distance),
+                Vec4::new(frustum.planes[3].normal.x, frustum.planes[3].normal.y, frustum.planes[3].normal.z, frustum.planes[3].distance),
+                Vec4::new(frustum.planes[4].normal.x, frustum.planes[4].normal.y, frustum.planes[4].normal.z, frustum.planes[4].distance),
+                Vec4::new(frustum.planes[5].normal.x, frustum.planes[5].normal.y, frustum.planes[5].normal.z, frustum.planes[5].distance),
             ],
             camera_position: camera.position,
             near_plane: camera.near,
@@ -712,7 +949,7 @@ impl GpuCullingSystem {
             instance_count: self.current_instance_count,
         };
 
-        encoder.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&[uniforms]));
+        encoder.write_buffer(&self.uniform_buffer, 0, &[uniforms]);
 
         // Clear draw count
         encoder.clear_buffer(&self.draw_count_buffer);
@@ -742,7 +979,7 @@ impl GpuCullingSystem {
 
     fn frustum_cull(&self, encoder: &mut GpuCommandEncoder) {
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
+            entries: vec![
                 BindGroupEntry::uniform_buffer(0, &self.uniform_buffer),
                 BindGroupEntry::storage_buffer(1, &self.instance_buffer),
                 BindGroupEntry::storage_buffer(2, &self.visible_instance_buffer),
@@ -756,11 +993,11 @@ impl GpuCullingSystem {
 
     fn hiz_cull(&self, encoder: &mut GpuCommandEncoder) {
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
+            entries: vec![
                 BindGroupEntry::uniform_buffer(0, &self.uniform_buffer),
                 BindGroupEntry::storage_buffer(1, &self.instance_buffer),
                 BindGroupEntry::storage_buffer(2, &self.visible_instance_buffer),
-                BindGroupEntry::texture_view(3, &self.hiz.get_texture().create_view_default()),
+                BindGroupEntry::texture_view(3, &create_texture_view_default(self.hiz.get_texture())),
             ],
         });
 
@@ -785,7 +1022,7 @@ impl GpuCullingSystem {
 
     fn compact_visible(&self, encoder: &mut GpuCommandEncoder) {
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
+            entries: vec![
                 BindGroupEntry::storage_buffer(0, &self.visible_instance_buffer),
                 BindGroupEntry::storage_buffer(1, &self.draw_count_buffer),
             ],
@@ -798,7 +1035,7 @@ impl GpuCullingSystem {
 
     fn generate_draw_commands(&self, encoder: &mut GpuCommandEncoder) {
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
+            entries: vec![
                 BindGroupEntry::storage_buffer(0, &self.visible_instance_buffer),
                 BindGroupEntry::storage_buffer(1, &self.instance_buffer),
                 BindGroupEntry::storage_buffer(2, &self.mesh_descriptor_buffer),
@@ -815,29 +1052,29 @@ impl GpuCullingSystem {
     }
 
     /// Get indirect draw buffer for rendering
-    fn get_draw_command_buffer(&self) -> &GpuBuffer {
+    pub fn get_draw_command_buffer(&self) -> &GpuBuffer {
         &self.draw_command_buffer
     }
 
     /// Get draw count buffer
-    fn get_draw_count_buffer(&self) -> &GpuBuffer {
+    pub fn get_draw_count_buffer(&self) -> &GpuBuffer {
         &self.draw_count_buffer
     }
 
     /// Get visible instance buffer
-    fn get_visible_instances(&self) -> &GpuBuffer {
+    pub fn get_visible_instances(&self) -> &GpuBuffer {
         &self.visible_instance_buffer
     }
 }
 
 /// Camera parameters for culling
-struct CameraParams {
-    view: mat4,
-    projection: mat4,
-    view_proj: mat4,
-    position: vec3,
-    near: f32,
-    far: f32,
+pub struct CameraParams {
+    pub view: Mat4,
+    pub projection: Mat4,
+    pub view_proj: Mat4,
+    pub position: Vec3,
+    pub near: f32,
+    pub far: f32,
 }
 
 // =============================================================================
@@ -881,23 +1118,33 @@ impl SoftwareOcclusionCuller {
     }
 
     fn clear(&mut self) {
-        self.depth_buffer.fill(1.0);
-        for level in &mut self.hierarchical_depth {
-            level.fill(1.0);
+        let mut i = 0;
+        while i < self.depth_buffer.len() {
+            self.depth_buffer[i] = 1.0;
+            i += 1;
+        }
+        let mut lvl = 0;
+        while lvl < self.hierarchical_depth.len() {
+            let mut j = 0;
+            while j < self.hierarchical_depth[lvl].len() {
+                self.hierarchical_depth[lvl][j] = 1.0;
+                j += 1;
+            }
+            lvl += 1;
         }
     }
 
     /// Rasterize an occluder triangle
-    fn rasterize_triangle(&mut self, v0: vec4, v1: vec4, v2: vec4, view_proj: &mat4) {
+    fn rasterize_triangle(&mut self, v0: Vec4, v1: Vec4, v2: Vec4, view_proj: &Mat4) {
         // Transform to clip space
         let p0 = *view_proj * v0;
         let p1 = *view_proj * v1;
         let p2 = *view_proj * v2;
 
         // Perspective divide
-        let ndc0 = vec3(p0.x / p0.w, p0.y / p0.w, p0.z / p0.w);
-        let ndc1 = vec3(p1.x / p1.w, p1.y / p1.w, p1.z / p1.w);
-        let ndc2 = vec3(p2.x / p2.w, p2.y / p2.w, p2.z / p2.w);
+        let ndc0 = Vec3::new(p0.x / p0.w, p0.y / p0.w, p0.z / p0.w);
+        let ndc1 = Vec3::new(p1.x / p1.w, p1.y / p1.w, p1.z / p1.w);
+        let ndc2 = Vec3::new(p2.x / p2.w, p2.y / p2.w, p2.z / p2.w);
 
         // To screen space
         let screen0 = self.ndc_to_screen(ndc0);
@@ -905,20 +1152,20 @@ impl SoftwareOcclusionCuller {
         let screen2 = self.ndc_to_screen(ndc2);
 
         // Compute bounding box
-        let min_x = max(0, min(screen0.x as i32, min(screen1.x as i32, screen2.x as i32)));
-        let max_x = min(self.width as i32 - 1, max(screen0.x as i32, max(screen1.x as i32, screen2.x as i32)));
-        let min_y = max(0, min(screen0.y as i32, min(screen1.y as i32, screen2.y as i32)));
-        let max_y = min(self.height as i32 - 1, max(screen0.y as i32, max(screen1.y as i32, screen2.y as i32)));
+        let min_x = (screen0.x as i32).min((screen1.x as i32).min(screen2.x as i32)).max(0);
+        let max_x = (screen0.x as i32).max((screen1.x as i32).max(screen2.x as i32)).min(self.width as i32 - 1);
+        let min_y = (screen0.y as i32).min((screen1.y as i32).min(screen2.y as i32)).max(0);
+        let max_y = (screen0.y as i32).max((screen1.y as i32).max(screen2.y as i32)).min(self.height as i32 - 1);
 
         // Edge functions
-        let edge01 = vec2(screen1.y - screen0.y, screen0.x - screen1.x);
-        let edge12 = vec2(screen2.y - screen1.y, screen1.x - screen2.x);
-        let edge20 = vec2(screen0.y - screen2.y, screen2.x - screen0.x);
+        let edge01 = Vec2::new(screen1.y - screen0.y, screen0.x - screen1.x);
+        let edge12 = Vec2::new(screen2.y - screen1.y, screen1.x - screen2.x);
+        let edge20 = Vec2::new(screen0.y - screen2.y, screen2.x - screen0.x);
 
         // Rasterize
         for y in min_y..=max_y {
             for x in min_x..=max_x {
-                let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
 
                 let w0 = edge_function(screen1.xy(), screen2.xy(), p);
                 let w1 = edge_function(screen2.xy(), screen0.xy(), p);
@@ -941,8 +1188,8 @@ impl SoftwareOcclusionCuller {
         }
     }
 
-    fn ndc_to_screen(&self, ndc: vec3) -> vec3 {
-        vec3(
+    fn ndc_to_screen(&self, ndc: Vec3) -> Vec3 {
+        Vec3::new(
             (ndc.x * 0.5 + 0.5) * self.width as f32,
             (ndc.y * 0.5 + 0.5) * self.height as f32,
             ndc.z * 0.5 + 0.5,
@@ -1011,17 +1258,17 @@ impl SoftwareOcclusionCuller {
     }
 
     /// Test AABB visibility against hierarchical depth
-    fn test_aabb(&self, aabb: &AABB, view_proj: &mat4) -> bool {
+    fn test_aabb(&self, aabb: &AABB, view_proj: &Mat4) -> bool {
         // Project AABB corners
         let corners = [
-            vec4(aabb.min.x, aabb.min.y, aabb.min.z, 1.0),
-            vec4(aabb.max.x, aabb.min.y, aabb.min.z, 1.0),
-            vec4(aabb.min.x, aabb.max.y, aabb.min.z, 1.0),
-            vec4(aabb.max.x, aabb.max.y, aabb.min.z, 1.0),
-            vec4(aabb.min.x, aabb.min.y, aabb.max.z, 1.0),
-            vec4(aabb.max.x, aabb.min.y, aabb.max.z, 1.0),
-            vec4(aabb.min.x, aabb.max.y, aabb.max.z, 1.0),
-            vec4(aabb.max.x, aabb.max.y, aabb.max.z, 1.0),
+            Vec4::new(aabb.min.x, aabb.min.y, aabb.min.z, 1.0),
+            Vec4::new(aabb.max.x, aabb.min.y, aabb.min.z, 1.0),
+            Vec4::new(aabb.min.x, aabb.max.y, aabb.min.z, 1.0),
+            Vec4::new(aabb.max.x, aabb.max.y, aabb.min.z, 1.0),
+            Vec4::new(aabb.min.x, aabb.min.y, aabb.max.z, 1.0),
+            Vec4::new(aabb.max.x, aabb.min.y, aabb.max.z, 1.0),
+            Vec4::new(aabb.min.x, aabb.max.y, aabb.max.z, 1.0),
+            Vec4::new(aabb.max.x, aabb.max.y, aabb.max.z, 1.0),
         ];
 
         let mut min_x = f32::MAX;
@@ -1036,7 +1283,7 @@ impl SoftwareOcclusionCuller {
                 return true; // Behind camera, assume visible
             }
 
-            let ndc = vec3(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
+            let ndc = Vec3::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
             let screen = self.ndc_to_screen(ndc);
 
             min_x = min_x.min(screen.x);
@@ -1065,7 +1312,7 @@ impl SoftwareOcclusionCuller {
         // Select appropriate mip level based on bounding box size
         let tile_width = tile_max_x - tile_min_x + 1;
         let tile_height = tile_max_y - tile_min_y + 1;
-        let mip_level = (max(tile_width, tile_height) as f32).log2().floor() as usize;
+        let mip_level = (tile_width.max(tile_height) as f32).log2().floor() as usize;
         let mip_level = mip_level.min(self.hierarchical_depth.len() - 1);
 
         // Sample hierarchical depth
@@ -1086,7 +1333,7 @@ impl SoftwareOcclusionCuller {
     }
 }
 
-fn edge_function(a: vec2, b: vec2, c: vec2) -> f32 {
+fn edge_function(a: Vec2, b: Vec2, c: Vec2) -> f32 {
     (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)
 }
 
@@ -1096,7 +1343,7 @@ fn edge_function(a: vec2, b: vec2, c: vec2) -> f32 {
 
 /// Visibility buffer for GPU-driven rendering
 struct VisibilityBuffer {
-    device: GpuDevice,
+    device: CullGpuDevice,
     vis_buffer: GpuTexture,         // R32_UINT: packed (instance_id, primitive_id)
     depth_buffer: GpuTexture,
     width: u32,
@@ -1106,7 +1353,7 @@ struct VisibilityBuffer {
 }
 
 impl VisibilityBuffer {
-    fn new(device: &GpuDevice, width: u32, height: u32) -> Self {
+    fn new(device: &CullGpuDevice, width: u32, height: u32) -> Self {
         let vis_buffer = device.create_texture(TextureDesc::new_2d(
             width, height, TextureFormat::R32_UINT,
         ).with_usage(TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED | TextureUsage::STORAGE));
@@ -1142,8 +1389,8 @@ impl VisibilityBuffer {
     /// Classify pixels by material for deferred shading
     fn classify(&self, encoder: &mut GpuCommandEncoder) {
         let bind_group = self.device.create_bind_group(BindGroupDesc {
-            entries: [
-                BindGroupEntry::texture_view(0, &self.vis_buffer.create_view_default()),
+            entries: vec![
+                BindGroupEntry::texture_view(0, &create_texture_view_default(&self.vis_buffer)),
             ],
         });
 
@@ -1612,24 +1859,24 @@ mod tests {
 
     #[test]
     fn test_aabb_creation() {
-        let aabb = AABB::new(vec3(-1.0, -1.0, -1.0), vec3(1.0, 1.0, 1.0));
-        assert_eq!(aabb.center(), vec3(0.0, 0.0, 0.0));
-        assert_eq!(aabb.extents(), vec3(1.0, 1.0, 1.0));
-        assert_eq!(aabb.size(), vec3(2.0, 2.0, 2.0));
+        let aabb = AABB::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
+        assert_eq!(aabb.center(), Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(aabb.extents(), Vec3::new(1.0, 1.0, 1.0));
+        assert_eq!(aabb.size(), Vec3::new(2.0, 2.0, 2.0));
     }
 
     #[test]
     fn test_aabb_contains_point() {
-        let aabb = AABB::new(vec3(0.0, 0.0, 0.0), vec3(2.0, 2.0, 2.0));
-        assert!(aabb.contains_point(vec3(1.0, 1.0, 1.0)));
-        assert!(!aabb.contains_point(vec3(3.0, 1.0, 1.0)));
+        let aabb = AABB::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 2.0));
+        assert!(aabb.contains_point(Vec3::new(1.0, 1.0, 1.0)));
+        assert!(!aabb.contains_point(Vec3::new(3.0, 1.0, 1.0)));
     }
 
     #[test]
     fn test_aabb_intersection() {
-        let aabb1 = AABB::new(vec3(0.0, 0.0, 0.0), vec3(2.0, 2.0, 2.0));
-        let aabb2 = AABB::new(vec3(1.0, 1.0, 1.0), vec3(3.0, 3.0, 3.0));
-        let aabb3 = AABB::new(vec3(5.0, 5.0, 5.0), vec3(6.0, 6.0, 6.0));
+        let aabb1 = AABB::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 2.0));
+        let aabb2 = AABB::new(Vec3::new(1.0, 1.0, 1.0), Vec3::new(3.0, 3.0, 3.0));
+        let aabb3 = AABB::new(Vec3::new(5.0, 5.0, 5.0), Vec3::new(6.0, 6.0, 6.0));
 
         assert!(aabb1.intersects(&aabb2));
         assert!(!aabb1.intersects(&aabb3));
@@ -1637,16 +1884,16 @@ mod tests {
 
     #[test]
     fn test_bounding_sphere() {
-        let sphere = BoundingSphere::new(vec3(0.0, 0.0, 0.0), 1.0);
-        assert!(sphere.contains_point(vec3(0.5, 0.5, 0.0)));
-        assert!(!sphere.contains_point(vec3(2.0, 0.0, 0.0)));
+        let sphere = BoundingSphere::new(Vec3::new(0.0, 0.0, 0.0), 1.0);
+        assert!(sphere.contains_point(Vec3::new(0.5, 0.5, 0.0)));
+        assert!(!sphere.contains_point(Vec3::new(2.0, 0.0, 0.0)));
     }
 
     #[test]
     fn test_sphere_intersection() {
-        let sphere1 = BoundingSphere::new(vec3(0.0, 0.0, 0.0), 1.0);
-        let sphere2 = BoundingSphere::new(vec3(1.5, 0.0, 0.0), 1.0);
-        let sphere3 = BoundingSphere::new(vec3(5.0, 0.0, 0.0), 1.0);
+        let sphere1 = BoundingSphere::new(Vec3::new(0.0, 0.0, 0.0), 1.0);
+        let sphere2 = BoundingSphere::new(Vec3::new(1.5, 0.0, 0.0), 1.0);
+        let sphere3 = BoundingSphere::new(Vec3::new(5.0, 0.0, 0.0), 1.0);
 
         assert!(sphere1.intersects_sphere(&sphere2));
         assert!(!sphere1.intersects_sphere(&sphere3));
@@ -1654,9 +1901,9 @@ mod tests {
 
     #[test]
     fn test_plane_distance() {
-        let plane = Plane::new(vec3(0.0, 1.0, 0.0), 0.0);
-        assert_eq!(plane.distance_to_point(vec3(0.0, 5.0, 0.0)), 5.0);
-        assert_eq!(plane.distance_to_point(vec3(0.0, -3.0, 0.0)), -3.0);
+        let plane = Plane::new(Vec3::new(0.0, 1.0, 0.0), 0.0);
+        assert_eq!(plane.distance_to_point(Vec3::new(0.0, 5.0, 0.0)), 5.0);
+        assert_eq!(plane.distance_to_point(Vec3::new(0.0, -3.0, 0.0)), -3.0);
     }
 
     #[test]
@@ -1675,15 +1922,15 @@ mod tests {
 
     #[test]
     fn test_surface_area() {
-        let aabb = AABB::new(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+        let aabb = AABB::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
         assert_eq!(aabb.surface_area(), 6.0); // 6 faces * 1.0 each
     }
 
     #[test]
     fn test_sphere_from_aabb() {
-        let aabb = AABB::new(vec3(-1.0, -1.0, -1.0), vec3(1.0, 1.0, 1.0));
+        let aabb = AABB::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
         let sphere = BoundingSphere::from_aabb(&aabb);
-        assert_eq!(sphere.center, vec3(0.0, 0.0, 0.0));
+        assert_eq!(sphere.center, Vec3::new(0.0, 0.0, 0.0));
         assert!((sphere.radius - 1.732).abs() < 0.01); // sqrt(3)
     }
 }

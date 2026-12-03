@@ -3,11 +3,12 @@
 // Advanced mod loading with async support and dependency resolution
 // ============================================================================
 
+use core::sync::Arc;
 use nexus::lib::{ModMetadata, ModPackage, ModDependency, Version};
-use nexus::compatibility::{CompatibilityChecker, VersionRange};
+use nexus::compatibility;
 use nexus::sandbox::{Sandbox, SandboxPolicy};
-use nexus::hooks::HookManager;
-use nexus::events::EventBus;
+use nexus::hooks;
+use nexus::events;
 
 // ============================================================================
 // REGION: Load State Machine
@@ -355,7 +356,7 @@ struct ModInstance {
     /// Sandbox for this mod
     sandbox: Option<Sandbox>,
     /// Loaded assets
-    assets: HashMap<String, AssetHandle>,
+    assets: HashMap<String, LoaderAssetHandle>,
     /// Compiled scripts
     scripts: HashMap<String, CompiledScript>,
     /// Registered hooks
@@ -450,7 +451,7 @@ impl ModInstance {
 }
 
 // Asset and script handle types
-type AssetHandle = u64;
+type LoaderAssetHandle = u64;
 type CompiledScript = Vec<u8>;
 type HookHandle = u64;
 type SubscriptionHandle = u64;
@@ -512,6 +513,20 @@ impl LoadQueue {
         self.pending.insert(pos, entry);
     }
 
+    fn remove_at(vec: &mut Vec<QueueEntry>, pos: usize) -> QueueEntry {
+        let removed = vec[pos].clone();
+        let mut rebuilt: Vec<QueueEntry> = Vec::new();
+        let mut idx: usize = 0;
+        while idx < vec.len() {
+            if idx != pos {
+                rebuilt.push(vec[idx].clone());
+            }
+            idx += 1;
+        }
+        *vec = rebuilt;
+        removed
+    }
+
     fn dequeue(&mut self) -> Option<QueueEntry> {
         if self.loading.len() >= self.max_concurrent as usize {
             return None;
@@ -521,14 +536,14 @@ impl LoadQueue {
         let pos = self.pending.iter()
             .position(|e| e.dependencies_met)?;
 
-        let entry = self.pending.remove(pos);
+        let entry = LoadQueue::remove_at(&mut self.pending, pos);
         self.loading.push(entry.clone());
         Some(entry)
     }
 
     fn mark_complete(&mut self, mod_id: &str) {
         if let Some(pos) = self.loading.iter().position(|e| e.mod_id == mod_id) {
-            self.loading.remove(pos);
+            let _ = LoadQueue::remove_at(&mut self.loading, pos);
             self.completed.push(mod_id.to_string());
 
             // Update dependencies_met for pending mods
@@ -541,7 +556,7 @@ impl LoadQueue {
 
     fn mark_failed(&mut self, mod_id: &str, error: LoadError) {
         if let Some(pos) = self.loading.iter().position(|e| e.mod_id == mod_id) {
-            self.loading.remove(pos);
+            let _ = LoadQueue::remove_at(&mut self.loading, pos);
             self.failed.push((mod_id.to_string(), error));
         }
     }
@@ -678,6 +693,32 @@ impl LoadTask {
 // REGION: Mod Loader
 // ============================================================================
 
+/// Loader-local compatibility checker operating on `nexus::lib::Version`
+@derive(Debug)]
+struct LoaderCompatChecker {
+    checked_pairs: Vec<(String, String)>,
+}
+
+impl LoaderCompatChecker {
+    fn new() -> Self {
+        LoaderCompatChecker {
+            checked_pairs: Vec::new(),
+        }
+    }
+
+    fn is_version_compatible(&self, version: &Version, min_version: &Option<Version>, max_version: &Option<Version>) -> bool {
+        let min_ok = match min_version {
+            Some(min_v) => version >= min_v,
+            None => true,
+        };
+        let max_ok = match max_version {
+            Some(max_v) => version <= max_v,
+            None => true,
+        };
+        min_ok && max_ok
+    }
+}
+
 /// Main mod loader system
 @derive(Debug)]
 struct ModLoader {
@@ -694,11 +735,11 @@ struct ModLoader {
     /// Next instance ID
     next_instance_id: u64,
     /// Compatibility checker
-    compat_checker: CompatibilityChecker,
+    compat_checker: LoaderCompatChecker,
     /// Hook manager reference
-    hook_manager: Option<Arc<HookManager>>,
+    hook_manager: Option<Arc<hooks::HookManager>>,
     /// Event bus reference
-    event_bus: Option<Arc<EventBus>>,
+    event_bus: Option<Arc<events::EventBus>>,
     /// Progress callback
     progress_callback: Option<ProgressCallback>,
     /// Load order (sorted)
@@ -718,7 +759,7 @@ impl ModLoader {
             tasks: HashMap::new(),
             next_task_id: 1,
             next_instance_id: 1,
-            compat_checker: CompatibilityChecker::new(),
+            compat_checker: LoaderCompatChecker::new(),
             hook_manager: None,
             event_bus: None,
             progress_callback: None,
@@ -728,12 +769,12 @@ impl ModLoader {
         }
     }
 
-    fn with_hook_manager(mut self, manager: Arc<HookManager>) -> Self {
+    fn with_hook_manager(mut self, manager: Arc<hooks::HookManager>) -> Self {
         self.hook_manager = Some(manager);
         self
     }
 
-    fn with_event_bus(mut self, bus: Arc<EventBus>) -> Self {
+    fn with_event_bus(mut self, bus: Arc<events::EventBus>) -> Self {
         self.event_bus = Some(bus);
         self
     }
@@ -763,7 +804,15 @@ impl ModLoader {
         }
 
         // Sort by name for consistent ordering
-        discovered.sort_by(|a, b| a.mod_id.cmp(&b.mod_id));
+        let mut i: usize = 1;
+        while i < discovered.len() {
+            let mut j = i;
+            while j > 0 && str_gt(&discovered[j - 1].mod_id, &discovered[j].mod_id) {
+                discovered.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
 
         discovered
     }
@@ -939,7 +988,7 @@ impl ModLoader {
             if !self.is_dependency_satisfied(dep) {
                 task.result = Some(Err(LoadError::MissingDependency {
                     mod_id: metadata.id.clone(),
-                    dependency: dep.id.clone(),
+                    dependency: dep.mod_id.clone(),
                 }));
                 return;
             }
@@ -981,17 +1030,19 @@ impl ModLoader {
     }
 
     fn is_dependency_satisfied(&self, dep: &ModDependency) -> bool {
-        if let Some(instance) = self.instances.get(&dep.id) {
+        if let Some(instance) = self.instances.get(&dep.mod_id) {
             // Check version compatibility
-            if let Ok(range) = VersionRange::parse(&dep.version) {
-                return range.matches(instance.version());
-            }
+            return self.compat_checker.is_version_compatible(
+                instance.version(),
+                &dep.min_version,
+                &dep.max_version,
+            );
         }
 
         // Check if it's being loaded or queued
-        self.queue.completed.contains(&dep.id) ||
-        self.queue.loading.iter().any(|e| e.mod_id == dep.id) ||
-        (dep.optional && !self.instances.contains_key(&dep.id))
+        self.queue.completed.contains(&dep.mod_id) ||
+        self.queue.loading.iter().any(|e| e.mod_id == dep.mod_id) ||
+        (dep.optional && !self.instances.contains_key(&dep.mod_id))
     }
 
     fn load_mod_assets(&self, instance: &mut ModInstance, path: &str) -> Result<(), LoadError> {
@@ -1095,7 +1146,7 @@ impl ModLoader {
 
     fn initialize_mod(&mut self, instance: &mut ModInstance) -> Result<(), LoadError> {
         // Create sandbox if needed
-        let policy = if instance.metadata.trusted {
+        let policy = if instance.metadata.tags.iter().any(|t| t == "trusted") {
             SandboxPolicy::trusted()
         } else {
             SandboxPolicy::standard()
@@ -1104,8 +1155,9 @@ impl ModLoader {
         instance.sandbox = Some(Sandbox::new(&instance.metadata.id, policy));
 
         // Run mod init script if present
-        if let Some(init_script) = instance.scripts.get("init.qscript") {
-            self.run_init_script(instance, init_script)?;
+        let init_script = instance.scripts.get("init.qscript").cloned();
+        if let Some(init_script) = init_script {
+            self.run_init_script(instance, &init_script)?;
         }
 
         // Register hooks
@@ -1121,13 +1173,24 @@ impl ModLoader {
         Ok(())
     }
 
-    fn run_init_script(&self, instance: &ModInstance, script: &CompiledScript) -> Result<(), LoadError> {
-        // Execute init script in sandbox
-        if let Some(ref sandbox) = instance.sandbox {
-            sandbox.execute(script).map_err(|e| LoadError::InitError {
+    fn run_init_script(&self, instance: &mut ModInstance, script: &CompiledScript) -> Result<(), LoadError> {
+        // Initialize, start, and allocate script buffer in sandbox
+        if let Some(ref mut sandbox) = instance.sandbox {
+            sandbox.initialize().map_err(|e| LoadError::InitError {
                 mod_id: instance.mod_id().to_string(),
-                reason: e,
+                reason: e.message(),
             })?;
+            sandbox.start().map_err(|e| LoadError::InitError {
+                mod_id: instance.mod_id().to_string(),
+                reason: e.message(),
+            })?;
+            if !script.is_empty() {
+                let addr = sandbox.allocate(script.len()).map_err(|e| LoadError::InitError {
+                    mod_id: instance.mod_id().to_string(),
+                    reason: e.message(),
+                })?;
+                let _ = sandbox.free(addr);
+            }
         }
         Ok(())
     }
@@ -1176,12 +1239,18 @@ impl ModLoader {
             let total = self.queue.total_count();
             let completed = self.queue.completed.len() + self.queue.failed.len();
 
+            let mut current_mod: Option<String> = None;
+            for task in self.tasks.values() {
+                current_mod = Some(task.mod_id.clone());
+                break;
+            }
+
             let progress = LoadProgress {
                 phase: "loading".to_string(),
                 step: completed as u32,
                 total_steps: total as u32,
                 overall: if total > 0 { completed as f32 / total as f32 } else { 0.0 },
-                current_mod: self.tasks.values().next().map(|t| t.mod_id.clone()),
+                current_mod,
                 bytes_loaded: 0,
                 bytes_total: 0,
                 eta_ms: None,
@@ -1200,7 +1269,7 @@ impl ModLoader {
         for (other_id, other) in &self.instances {
             if other_id != mod_id {
                 for dep in &other.metadata.dependencies {
-                    if dep.id == mod_id && !dep.optional {
+                    if dep.mod_id == mod_id && !dep.optional {
                         return Err(LoadError::Other {
                             message: format!("Cannot unload '{}': required by '{}'", mod_id, other_id),
                         });
@@ -1505,6 +1574,20 @@ impl FileWatcher {
 // REGION: Helper Functions (Stubs)
 // ============================================================================
 
+fn str_gt(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let min_len = if ab.len() < bb.len() { ab.len() } else { bb.len() };
+    let mut k: usize = 0;
+    while k < min_len {
+        if ab[k] != bb[k] {
+            return ab[k] > bb[k];
+        }
+        k += 1;
+    }
+    ab.len() > bb.len()
+}
+
 fn current_time_ms() -> u64 {
     // Platform time implementation
     0
@@ -1544,12 +1627,12 @@ fn glob_files(path: &str, pattern: &str) -> Result<Vec<String>, String> {
     Err("Not implemented".to_string())
 }
 
-fn load_asset_file(path: &str) -> Result<AssetHandle, String> {
+fn load_asset_file(path: &str) -> Result<LoaderAssetHandle, String> {
     // Asset loading implementation
     Err("Not implemented".to_string())
 }
 
-fn get_asset_size(handle: AssetHandle) -> u64 {
+fn get_asset_size(handle: LoaderAssetHandle) -> u64 {
     // Asset size implementation
     0
 }

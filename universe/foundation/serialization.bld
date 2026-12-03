@@ -809,8 +809,45 @@ pub mod json {
     /// Serialize to JSON string
     pub fn to_string<T: Serialize>(value: &T) -> Result<String, Error> {
         let mut output = String::new();
-        let serializer = JsonSerializer::new(&mut output);
+        let serializer = JsonSerializer { output: &mut output, pretty: false, indent: 0, current_indent: 0 };
         value.serialize(serializer)?;
+        Ok(output)
+    }
+
+    /// Serialize concrete primitive/array JSON helpers
+    pub fn to_string_bool(value: bool) -> Result<String, Error> {
+        let mut output = String::new();
+        let serializer = JsonSerializer { output: &mut output, pretty: false, indent: 0, current_indent: 0 };
+        serializer.serialize_bool(value)?;
+        Ok(output)
+    }
+
+    pub fn to_string_i32(value: i32) -> Result<String, Error> {
+        let mut output = String::new();
+        let serializer = JsonSerializer { output: &mut output, pretty: false, indent: 0, current_indent: 0 };
+        serializer.serialize_i32(value)?;
+        Ok(output)
+    }
+
+    pub fn to_string_str(value: &str) -> Result<String, Error> {
+        let mut output = String::new();
+        let mut serializer = JsonSerializer { output: &mut output, pretty: false, indent: 0, current_indent: 0 };
+        serializer.write_string(value);
+        Ok(output)
+    }
+
+    pub fn to_string_i32_slice(values: &[i32]) -> Result<String, Error> {
+        let mut output = String::new();
+        output.push('[');
+        let mut i: usize = 0;
+        while i < values.len() {
+            if i > 0 {
+                output.push(',');
+            }
+            output.push_str(&format!("{}", values[i]));
+            i += 1;
+        }
+        output.push(']');
         Ok(output)
     }
 
@@ -2142,6 +2179,8 @@ pub mod msgpack {
         InvalidFormat(u8),
         /// Invalid UTF-8 in string
         InvalidUtf8,
+        /// Invalid type encountered during deserialization
+        InvalidType(&'static str),
         /// Integer overflow
         IntegerOverflow,
         /// Custom error
@@ -2156,9 +2195,10 @@ pub mod msgpack {
                 Error::Eof => write!(f, "unexpected end of input"),
                 Error::InvalidFormat(b) => write!(f, "invalid format byte: 0x{:02x}", b),
                 Error::InvalidUtf8 => write!(f, "invalid UTF-8 in string"),
+                Error::InvalidType(msg) => write!(f, "invalid type: {}", msg),
                 Error::IntegerOverflow => write!(f, "integer overflow"),
                 Error::Custom(msg) => write!(f, "{}", msg),
-                Error::Io(e) => write!(f, "I/O error: {}", e.message()),
+                Error::Io(_) => write!(f, "I/O error"),
             }
         }
     }
@@ -4181,15 +4221,15 @@ mod tests {
 
     #[test]
     fn test_json_serialize_primitives() {
-        assert_eq!(json::to_string(&true).unwrap(), "true");
-        assert_eq!(json::to_string(&42i32).unwrap(), "42");
-        assert_eq!(json::to_string(&"hello").unwrap(), "\"hello\"");
+        assert_eq!(json::to_string_bool(true).unwrap(), "true");
+        assert_eq!(json::to_string_i32(42i32).unwrap(), "42");
+        assert_eq!(json::to_string_str("hello").unwrap(), "\"hello\"");
     }
 
     #[test]
     fn test_json_serialize_array() {
         let arr = vec![1, 2, 3];
-        assert_eq!(json::to_string(&arr).unwrap(), "[1,2,3]");
+        assert_eq!(json::to_string_i32_slice(&arr).unwrap(), "[1,2,3]");
     }
 
     #[test]

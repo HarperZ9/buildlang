@@ -4,7 +4,7 @@
 // ============================================================================
 
 use nexus::lib::{ModMetadata, Version};
-use nexus::config::{ModConfig, ConfigValue, ConfigSchema};
+use nexus::config;
 use nexus::loader::{ModLoader, ModInstance, LoadState};
 
 // ============================================================================
@@ -1137,7 +1137,11 @@ impl Widget for TextInput {
                 true
             }
             UIEvent::TextInput { text } if self.focused => {
-                self.value.insert_str(self.cursor_pos, text);
+                let mut updated = String::new();
+                updated.push_str(&self.value[..self.cursor_pos]);
+                updated.push_str(text);
+                updated.push_str(&self.value[self.cursor_pos..]);
+                self.value = updated;
                 self.cursor_pos += text.len();
 
                 if let Some(ref callback) = self.on_change {
@@ -1149,7 +1153,10 @@ impl Widget for TextInput {
                 match key {
                     Key::Backspace => {
                         if self.cursor_pos > 0 {
-                            self.value.remove(self.cursor_pos - 1);
+                            let mut updated = String::new();
+                            updated.push_str(&self.value[..self.cursor_pos - 1]);
+                            updated.push_str(&self.value[self.cursor_pos..]);
+                            self.value = updated;
                             self.cursor_pos -= 1;
                             if let Some(ref callback) = self.on_change {
                                 callback(&self.value);
@@ -1159,7 +1166,10 @@ impl Widget for TextInput {
                     }
                     Key::Delete => {
                         if self.cursor_pos < self.value.len() {
-                            self.value.remove(self.cursor_pos);
+                            let mut updated = String::new();
+                            updated.push_str(&self.value[..self.cursor_pos]);
+                            updated.push_str(&self.value[self.cursor_pos + 1..]);
+                            self.value = updated;
                             if let Some(ref callback) = self.on_change {
                                 callback(&self.value);
                             }
@@ -1405,7 +1415,7 @@ impl Widget for ModListWidget {
 struct ModDetailsPanel {
     id: String,
     entry: Option<ModListEntry>,
-    config: Option<ModConfig>,
+    config: Option<config::ModConfig>,
     bounds: Rect,
     scroll_offset: f32,
     widgets: Vec<Box<dyn Widget>>,
@@ -1423,7 +1433,7 @@ impl ModDetailsPanel {
         }
     }
 
-    fn set_mod(&mut self, entry: ModListEntry, config: Option<ModConfig>) {
+    fn set_mod(&mut self, entry: ModListEntry, config: Option<config::ModConfig>) {
         self.entry = Some(entry);
         self.config = config;
         self.rebuild_widgets();
