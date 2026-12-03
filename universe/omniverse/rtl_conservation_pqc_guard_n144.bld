@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// N144 Hardware RTL Module: Synchronous 2-stage pipelined Conservation,
+// Destroying-Delegate Alias, and Post-Quantum Hybrid Envelope Silicon Guard.
+// Emits synthesizable IEEE 1364-2001 Verilog-2001 (`--target verilog`) for
+// Yosys / Verilator / OpenLane GDSII open-silicon flows.
+
+pub fn rtl_guard_commit_mask(
+    supply_pre: i64,
+    supply_post: i64,
+    destroying_alias: i64,
+    fault_latched_in: i64,
+    pq_kem_ok: i64,
+    pq_dsa_ok: i64
+) -> i64 {
+    let supply_eq: bool = supply_pre == supply_post;
+    let no_alias: bool = destroying_alias == 0;
+    let no_prior_fault: bool = fault_latched_in == 0;
+    let pqc_ready: bool = (pq_kem_ok == 1) && (pq_dsa_ok == 1);
+    if supply_eq && no_alias && no_prior_fault && pqc_ready {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn rtl_next_sticky_fault(
+    supply_pre: i64,
+    supply_post: i64,
+    destroying_alias: i64,
+    fault_latched_in: i64
+) -> i64 {
+    if (fault_latched_in != 0) || (destroying_alias != 0) || (supply_pre != supply_post) {
+        1
+    } else {
+        0
+    }
+}
