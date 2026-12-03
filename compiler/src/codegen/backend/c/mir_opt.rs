@@ -745,7 +745,39 @@ fn inline_small_acyclic_helpers(module: &mut MirModule, swar_fns: &BTreeMap<Stri
                                 .map(|l| l.id)
                                 .collect();
                             let c_blocks = callee_fn.blocks.as_ref()?;
-                            if param_ids.len() == args.len()
+                            let args_match = param_ids.len() == args.len()
+                                && param_ids.iter().zip(args.iter()).all(|(pid, arg)| {
+                                    let Some(p_ty) =
+                                        callee_fn.locals.get(pid.0 as usize).map(|l| &l.ty)
+                                    else {
+                                        return false;
+                                    };
+                                    match arg {
+                                        MirValue::Local(aid) => func
+                                            .locals
+                                            .get(aid.0 as usize)
+                                            .is_some_and(|l| &l.ty == p_ty),
+                                        MirValue::Const(
+                                            MirConst::Int(_, ty)
+                                            | MirConst::Uint(_, ty)
+                                            | MirConst::Float(_, ty),
+                                        ) => ty == p_ty,
+                                        MirValue::Const(MirConst::Bool(_)) => {
+                                            matches!(p_ty, MirType::Bool)
+                                        }
+                                        MirValue::Const(MirConst::Unit) => {
+                                            matches!(p_ty, MirType::Void)
+                                        }
+                                        _ => false,
+                                    }
+                                });
+                            let ret_matches = dest.is_none_or(|d| {
+                                func.locals
+                                    .get(d.0 as usize)
+                                    .is_some_and(|l| l.ty == callee_fn.sig.ret)
+                            });
+                            if args_match
+                                && ret_matches
                                 && next_blocks.len() + c_blocks.len() <= 360
                             {
                                 Some((
@@ -2362,8 +2394,11 @@ fn compute_function_attributes(module: &MirModule, info: &mut ModuleOpt3Info) {
     // Build call graph to detect recursive SCCs.
     let mut calls_map: HashMap<String, HashSet<String>> = HashMap::new();
     for f in &module.functions {
+        let Some(blocks) = &f.blocks else {
+            continue;
+        };
         let mut cs = HashSet::new();
-        for b in f.blocks.iter().flatten() {
+        for b in blocks {
             if let Some(MirTerminator::Call { func: callee, .. }) = &b.terminator {
                 if let Some(cn) = CBackend::callee_name(callee) {
                     cs.insert(cn.to_string());

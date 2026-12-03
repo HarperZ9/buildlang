@@ -263,3 +263,66 @@ fn main() ~ Console {
         "expected __restrict hoisted pointers in -O 3 gemm C output"
     );
 }
+
+/// Regression test for multi-module forward declarations (`mod emitter; use emitter::*;`):
+/// When a cross-module callee pushes into a caller's `Vec<String>` (triggering reallocs),
+/// `module.functions` contains a `blocks: None` forward declaration before the real
+/// `blocks: Some(...)` body. `param_non_resizing_functions` and `vector_free_functions` MUST
+/// inspect the real body and MUST NOT latch stale `bl_lvp`/`bl_lvn` before the call at `-O 2`/`-O 3`.
+#[test]
+fn o2_and_o3_cross_module_vec_push_never_latches_stale_len_or_ptr() {
+    let dir = std::env::temp_dir().join(format!("bl-xmod-push-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = "\
+pub fn emit_many(out: Vec<String>, count: i32) -> i32 {
+    let mut i: i32 = 0;
+    while i < count {
+        out.push(format!(\"line_{}\", i));
+        i = i + 1;
+    }
+    0
+}
+";
+    let main_src = "\
+mod helper;
+use helper::*;
+
+fn main() ~ Console {
+    let out: Vec<String> = Vec::new();
+    out.push(\"header\".to_string());
+    let _ = emit_many(out, 40);
+    println!(\"{} {} {}\", out.len(), out[0], out[40]);
+}
+";
+    std::fs::write(dir.join("helper.bld"), helper).unwrap();
+    let main_file = dir.join("main.bld");
+    std::fs::write(&main_file, main_src).unwrap();
+    for opt in ["2", "3"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_buildc"))
+            .env("BUILDLANG_STDLIB", repo_root().join("stdlib"))
+            .arg("-O")
+            .arg(opt)
+            .arg("run")
+            .arg(&main_file)
+            .output()
+            .expect("buildc run executes");
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        if stderr.contains("no C compiler") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "-O {opt} failed: stderr={stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(
+            stdout.trim(),
+            "41 header line_39",
+            "-O {opt} read stale hoisted Vec len/ptr after cross-module push"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

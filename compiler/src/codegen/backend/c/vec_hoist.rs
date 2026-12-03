@@ -100,15 +100,20 @@ pub(super) fn vector_free_functions(
         let before = non_resizing.len();
         let snapshot = non_resizing.clone();
         non_resizing.retain(|name| {
-            let Some(f) = module.functions.iter().find(|f| f.name.as_ref() == name) else {
-                return false;
-            };
-            f.blocks.iter().flatten().all(|b| match &b.terminator {
-                Some(MirTerminator::Call { func, .. }) => {
-                    CBackend::callee_name(func).is_some_and(|n| is_allowed_call(n, &snapshot))
-                }
-                _ => true,
-            })
+            let mut found = false;
+            module
+                .functions
+                .iter()
+                .filter(|f| f.blocks.is_some() && f.name.as_ref() == name)
+                .all(|f| {
+                    found = true;
+                    f.blocks.iter().flatten().all(|b| match &b.terminator {
+                        Some(MirTerminator::Call { func, .. }) => CBackend::callee_name(func)
+                            .is_some_and(|n| is_allowed_call(n, &snapshot)),
+                        _ => true,
+                    })
+                })
+                && found
         });
         if non_resizing.len() == before {
             return non_resizing;
@@ -257,6 +262,7 @@ pub(super) fn param_non_resizing_functions(
     let fresh_map: HashMap<String, HashMap<LocalId, LocalId>> = module
         .functions
         .iter()
+        .filter(|f| f.blocks.is_some())
         .map(|f| (f.name.to_string(), collect_fresh_local_vec_roots(f)))
         .collect();
 
@@ -288,41 +294,47 @@ pub(super) fn param_non_resizing_functions(
         let before = non_resizing.len();
         let snapshot = non_resizing.clone();
         non_resizing.retain(|name| {
-            let Some(f) = module.functions.iter().find(|f| f.name.as_ref() == name) else {
-                return false;
-            };
             let fresh = fresh_map.get(name);
-            f.blocks.iter().flatten().all(|b| match &b.terminator {
-                Some(MirTerminator::Call {
-                    func: callee,
-                    args,
-                    dest,
-                    ..
-                }) => {
-                    let Some(cn) = CBackend::callee_name(callee) else {
-                        return false;
-                    };
-                    if is_allowed_call(cn, &snapshot) || IO_AND_CLOCK_CALLS.contains(&cn) {
-                        return true;
-                    }
-                    if is_new_vec_call(cn) {
-                        return dest.is_none_or(|d| {
-                            !f.locals
-                                .get(d.0 as usize)
-                                .is_some_and(|l| l.is_param && vec_param_kind(&l.ty).is_some())
-                        });
-                    }
-                    if cn.starts_with("build_hvec_push_") {
-                        return matches!(
-                            args.first(),
-                            Some(MirValue::Local(vid))
-                                if fresh.is_some_and(|m| m.contains_key(vid))
-                        );
-                    }
-                    false
-                }
-                _ => true,
-            })
+            let mut found = false;
+            module
+                .functions
+                .iter()
+                .filter(|f| f.blocks.is_some() && f.name.as_ref() == name)
+                .all(|f| {
+                    found = true;
+                    f.blocks.iter().flatten().all(|b| match &b.terminator {
+                        Some(MirTerminator::Call {
+                            func: callee,
+                            args,
+                            dest,
+                            ..
+                        }) => {
+                            let Some(cn) = CBackend::callee_name(callee) else {
+                                return false;
+                            };
+                            if is_allowed_call(cn, &snapshot) || IO_AND_CLOCK_CALLS.contains(&cn) {
+                                return true;
+                            }
+                            if is_new_vec_call(cn) {
+                                return dest.is_none_or(|d| {
+                                    !f.locals.get(d.0 as usize).is_some_and(|l| {
+                                        l.is_param && vec_param_kind(&l.ty).is_some()
+                                    })
+                                });
+                            }
+                            if cn.starts_with("build_hvec_push_") {
+                                return matches!(
+                                    args.first(),
+                                    Some(MirValue::Local(vid))
+                                        if fresh.is_some_and(|m| m.contains_key(vid))
+                                );
+                            }
+                            false
+                        }
+                        _ => true,
+                    })
+                })
+                && found
         });
         if non_resizing.len() == before {
             return non_resizing;

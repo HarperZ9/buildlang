@@ -7072,6 +7072,9 @@ pub(super) fn analyze_module(module: &MirModule) -> ModuleRangeInfo {
 
     // Non-closed functions start with TOP parameters and unknown (None) Vec lengths.
     for f in &module.functions {
+        if f.blocks.is_none() {
+            continue;
+        }
         if !closed_fns.contains(f.name.as_ref()) {
             let p_tops: Vec<Option<Interval>> = f
                 .locals
