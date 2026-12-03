@@ -471,6 +471,8 @@ pub enum CallingConv {
     Build,
     /// C calling convention.
     C,
+    /// WebAssembly host import/export calling convention.
+    Wasm,
     /// Fast calling convention.
     Fast,
     /// Cold calling convention (rarely called).

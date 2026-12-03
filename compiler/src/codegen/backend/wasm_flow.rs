@@ -6,7 +6,7 @@
 //! correct, including loops whose header is not block 0. Structured
 //! reconstruction is a later optimisation.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::super::wasm_bin::{self, ModuleSpec};
 use super::*;
@@ -28,6 +28,8 @@ pub(super) struct FlowState {
     local_decls: Vec<(String, &'static str)>,
     block_pos: HashMap<BlockId, usize>,
     fn_rets: HashMap<String, MirType>,
+    pub(super) extern_params: HashMap<String, Vec<&'static str>>,
+    extern_imports: Vec<(String, String, Vec<MirType>, MirType)>,
     strings: Vec<String>,
     pool: Vec<u8>,
     str_offsets: Vec<u32>,
@@ -45,12 +47,54 @@ impl WasmBackend {
             self.fl.fn_rets.insert(n, r);
         }
         self.plan_structs(mir);
+        let mut called = BTreeSet::new();
+        let mut defined_names = BTreeSet::new();
         for f in &mir.functions {
             if !f.is_declaration() {
+                defined_names.insert(f.name.to_string());
                 self.fl
                     .fn_rets
                     .insert(f.name.to_string(), f.sig.ret.clone());
+                for block in f.blocks.iter().flatten() {
+                    if let Some(MirTerminator::Call {
+                        func: MirValue::Function(n) | MirValue::Global(n),
+                        ..
+                    }) = &block.terminator
+                    {
+                        called.insert(n.to_string());
+                    }
+                }
             }
+        }
+        let mut seen_externs = BTreeSet::new();
+        for f in &mir.functions {
+            if !f.is_declaration() || f.sig.calling_conv != CallingConv::Wasm {
+                continue;
+            }
+            let name = f.name.as_ref();
+            if defined_names.contains(name)
+                || !called.contains(name)
+                || PRINT_IMPORTS.iter().any(|(p, _)| *p == name)
+                || super::rt::runtime_target(name).is_some()
+                || matches!(
+                    name,
+                    "build_string_new" | "build_sprintf" | "println" | "print"
+                )
+                || !seen_externs.insert(name.to_string())
+            {
+                continue;
+            }
+            let mod_name = f.link_lib.as_deref().unwrap_or("env").to_string();
+            let param_wasm: Vec<&'static str> =
+                f.sig.params.iter().map(|t| self.emit_type(t)).collect();
+            self.fl.fn_rets.insert(name.to_string(), f.sig.ret.clone());
+            self.fl.extern_params.insert(name.to_string(), param_wasm);
+            self.fl.extern_imports.push((
+                mod_name,
+                name.to_string(),
+                f.sig.params.clone(),
+                f.sig.ret.clone(),
+            ));
         }
         for s in &mir.strings {
             self.fl.strings.push(s.to_string());
@@ -507,6 +551,19 @@ impl WasmBackend {
                 p.join(" ")
             ));
         }
+        for (mod_name, fn_name, params, ret) in self.fl.extern_imports.clone() {
+            let mut sig = String::new();
+            for p in &params {
+                sig.push_str(&format!(" (param {})", self.emit_type(p)));
+            }
+            if ret != MirType::Void {
+                sig.push_str(&format!(" (result {})", self.emit_type(&ret)));
+            }
+            self.emit_line(&format!(
+                "(import \"{}\" \"{}\" (func ${}{}))",
+                mod_name, fn_name, fn_name, sig
+            ));
+        }
     }
 
     fn gen_data_section(&mut self) {
@@ -591,6 +648,18 @@ impl WasmBackend {
             let ty = spec.types.len() as u32 - 1;
             func_index.insert(format!("__env_{}", field), spec.imports.len() as u32);
             spec.imports.push(("env".into(), field.into(), ty));
+        }
+        for (mod_name, fn_name, params, ret) in self.fl.extern_imports.clone() {
+            let p = self.valtypes(&params)?;
+            let r = if ret == MirType::Void {
+                vec![]
+            } else {
+                self.valtypes(&[ret])?
+            };
+            spec.types.push((p, r));
+            let ty = spec.types.len() as u32 - 1;
+            func_index.insert(fn_name.clone(), spec.imports.len() as u32);
+            spec.imports.push((mod_name, fn_name, ty));
         }
         let defined: Vec<&MirFunction> = mir
             .functions

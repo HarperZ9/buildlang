@@ -721,6 +721,7 @@ fn calling_conv_name(calling_conv: CallingConv) -> &'static str {
     match calling_conv {
         CallingConv::Build => "Build",
         CallingConv::C => "C",
+        CallingConv::Wasm => "Wasm",
         CallingConv::Fast => "Fast",
         CallingConv::Cold => "Cold",
     }

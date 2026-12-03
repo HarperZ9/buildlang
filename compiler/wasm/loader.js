@@ -24,12 +24,48 @@ async function load(source, options = {}) {
   let instance = null;
   const bytesView = () => new Uint8Array(instance.exports.memory.buffer);
   const words = () => new DataView(instance.exports.memory.buffer);
+  const floats = () => new Float64Array(instance.exports.memory.buffer);
+  const u32s = () => new Uint32Array(instance.exports.memory.buffer);
+  const headerOf = (h, n) => {
+    const w = words();
+    return Array.from({ length: n }, (_, i) => w.getUint32(h + 4 * i, true));
+  };
+  const readStrRaw = (h) => {
+    const [p, l] = headerOf(h, 2);
+    return decoder.decode(bytesView().slice(p, p + l));
+  };
+  const readBytesRaw = (h) => {
+    const [p, l] = headerOf(h, 2);
+    return bytesView().slice(p, p + l);
+  };
+  const readF64VecRaw = (h) => {
+    const [p, l] = headerOf(h, 2);
+    return floats().slice(p >>> 3, (p >>> 3) + l);
+  };
+  const readU32VecRaw = (h) => {
+    const [p, l] = headerOf(h, 2);
+    return u32s().slice(p >>> 2, (p >>> 2) + l);
+  };
+  const hostHelpers = {
+    bytesView,
+    words,
+    readStr: readStrRaw,
+    readBytes: readBytesRaw,
+    readF64Vec: readF64VecRaw,
+    readU32Vec: readU32VecRaw,
+    getExports: () => (instance ? instance.exports : null),
+  };
+  const extraEnv =
+    typeof options.setupEnv === 'function'
+      ? options.setupEnv(hostHelpers)
+      : (options.env || {});
   const env = {
     print_i64: (v) => write(v.toString()),
     print_u64: (v) => write(BigInt.asUintN(64, v).toString()),
     print_f64: (v) => write(String(v)),
     print_bool: (v) => write(v ? 'true' : 'false'),
     print_str: (p, l) => write(decoder.decode(bytesView().subarray(p, p + l))),
+    ...extraEnv,
   };
   const result = await WebAssembly.instantiate(source, { env });
   instance = result.instance || result;
@@ -40,10 +76,7 @@ async function load(source, options = {}) {
     bytesView().set(bytes, p);
     return p;
   };
-  const header = (h, n) => {
-    const w = words();
-    return Array.from({ length: n }, (_, i) => w.getUint32(h + 4 * i, true));
-  };
+  const header = headerOf;
 
   return {
     exports: x,
@@ -69,8 +102,15 @@ async function load(source, options = {}) {
     },
     /** A copy of the bytes of a Vec<u8> handle. */
     readBytes(h) {
-      const [p, l] = header(h, 2);
-      return bytesView().slice(p, p + l);
+      return readBytesRaw(h);
+    },
+    /** A copy of the floats of a Vec<f64> handle. */
+    readF64Vec(h) {
+      return readF64VecRaw(h);
+    },
+    /** A copy of the u32 words of a Vec<u32> handle. */
+    readU32Vec(h) {
+      return readU32VecRaw(h);
     },
     /** A Vec handle of i32 handles (for Vec<Vec<u8>> and Vec<str>). */
     handles(list) {

@@ -1,0 +1,165 @@
+// BuildLang Standard Library - Zero-JS WebGPU, WebGL2, and DOM Surface SDK
+// Compiles directly via `buildc <app>.bld --target wasm -O 2` with zero handwritten JS app files.
+// Strings and Vec handles pass by value across the WASM boundary as zero-allocation linear-memory
+// descriptors (`{ptr: u32, len: u32}` for str, `{ptr: u32, len: u32, cap: u32}` for Vec<T>).
+
+extern "wasm" {
+    pub fn gl_init(canvas_id: str, width: i64, height: i64) -> i64;
+    pub fn gl_prog(ctx: i64, vert_src: str, frag_src: str) -> i64;
+    pub fn gl_fbo(ctx: i64, width: i64, height: i64, fmt: i64) -> i64;
+    pub fn gl_quad(ctx: i64, prog: i64, fbo: i64) -> i64;
+    pub fn gl_mesh(
+        ctx: i64,
+        prog: i64,
+        fbo: i64,
+        verts: Vec<f64>,
+        indices: Vec<u32>,
+        stride_floats: i64,
+        mode: i64,
+    ) -> i64;
+    pub fn gl_instanced(
+        ctx: i64,
+        prog: i64,
+        fbo: i64,
+        verts: Vec<f64>,
+        indices: Vec<u32>,
+        instances: Vec<f64>,
+        stride_floats: i64,
+        inst_floats: i64,
+        inst_count: i64,
+    ) -> i64;
+    pub fn gl_tex_rgba(ctx: i64, tex: i64, width: i64, height: i64, rgba: Vec<u8>) -> i64;
+    pub fn dom_text(el_id: str, text: str) -> i64;
+    pub fn dom_html(el_id: str, html: str) -> i64;
+    pub fn dom_attr(el_id: str, attr: str, value: str) -> i64;
+    pub fn dom_on(el_id: str, event_name: str, export_fn: str, tag: i64) -> i64;
+    pub fn dl_bytes(filename: str, mime: str, data: Vec<u8>) -> i64;
+    pub fn raf(export_fn: str) -> i64;
+    pub fn gl_clear(ctx: i64, fbo: i64, r: f64, g: f64, b: f64, a: f64) -> i64;
+    pub fn gl_u1i(ctx: i64, prog: i64, name: str, val: i64) -> i64;
+    pub fn gl_u1f(ctx: i64, prog: i64, name: str, x: f64) -> i64;
+    pub fn gl_u4f(ctx: i64, prog: i64, name: str, x: f64, y: f64, z: f64, w: f64) -> i64;
+    pub fn gl_bind_tex(ctx: i64, prog: i64, unit: i64, name: str, tex: i64) -> i64;
+    pub fn gl_fbo_tex(ctx: i64, fbo: i64) -> i64;
+    pub fn gpu_dispatch(
+        ctx: i64,
+        shader_id: i64,
+        uniforms: Vec<f64>,
+        wg_x: i64,
+        wg_y: i64,
+        wg_z: i64,
+    ) -> i64;
+    pub fn dom_val(el_id: str) -> f64;
+}
+
+pub fn ws_clamp_u8(v: i64) -> u8 {
+    if v < 0 {
+        0_u8
+    } else if v > 255 {
+        255_u8
+    } else {
+        v as u8
+    }
+}
+
+pub fn ws_write_rgba(buf: Vec<u8>, idx: usize, r: i64, g: i64, b: i64, a: i64) -> i64 {
+    let base: usize = idx * 4;
+    if base + 3 >= buf.len() {
+        return -1;
+    }
+    buf[base] = ws_clamp_u8(r);
+    buf[base + 1] = ws_clamp_u8(g);
+    buf[base + 2] = ws_clamp_u8(b);
+    buf[base + 3] = ws_clamp_u8(a);
+    0
+}
+
+pub fn ws_write_vec4(buf: Vec<f64>, offset: usize, x: f64, y: f64, z: f64, w: f64) -> i64 {
+    if offset + 3 >= buf.len() {
+        return -1;
+    }
+    buf[offset] = x;
+    buf[offset + 1] = y;
+    buf[offset + 2] = z;
+    buf[offset + 3] = w;
+    0
+}
+
+pub fn ws_write_vertex_p3n3uv2(
+    buf: Vec<f64>,
+    offset: usize,
+    px: f64,
+    py: f64,
+    pz: f64,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    u: f64,
+    v: f64,
+) -> i64 {
+    if offset + 7 >= buf.len() {
+        return -1;
+    }
+    buf[offset] = px;
+    buf[offset + 1] = py;
+    buf[offset + 2] = pz;
+    buf[offset + 3] = nx;
+    buf[offset + 4] = ny;
+    buf[offset + 5] = nz;
+    buf[offset + 6] = u;
+    buf[offset + 7] = v;
+    0
+}
+
+pub fn ws_write_tri(indices: Vec<u32>, offset: usize, a: u32, b: u32, c: u32) -> i64 {
+    if offset + 2 >= indices.len() {
+        return -1;
+    }
+    indices[offset] = a;
+    indices[offset + 1] = b;
+    indices[offset + 2] = c;
+    0
+}
+
+pub fn ws_mat4_identity_into(m: Vec<f64>, offset: usize) -> i64 {
+    if offset + 15 >= m.len() {
+        return -1;
+    }
+    let mut i: usize = 0;
+    while i < 16 {
+        m[offset + i] = 0.0;
+        i = i + 1;
+    }
+    m[offset] = 1.0;
+    m[offset + 5] = 1.0;
+    m[offset + 10] = 1.0;
+    m[offset + 15] = 1.0;
+    0
+}
+
+pub fn ws_mat4_perspective_into(
+    m: Vec<f64>,
+    offset: usize,
+    tan_half_fovy: f64,
+    aspect: f64,
+    near_z: f64,
+    far_z: f64,
+) -> i64 {
+    if offset + 15 >= m.len() || tan_half_fovy <= 0.0 || aspect <= 0.0 || far_z <= near_z {
+        return -1;
+    }
+    let mut i: usize = 0;
+    while i < 16 {
+        m[offset + i] = 0.0;
+        i = i + 1;
+    }
+    let fy: f64 = 1.0 / tan_half_fovy;
+    let fx: f64 = fy / aspect;
+    let nf: f64 = 1.0 / (near_z - far_z);
+    m[offset] = fx;
+    m[offset + 5] = fy;
+    m[offset + 10] = (far_z + near_z) * nf;
+    m[offset + 11] = -1.0;
+    m[offset + 14] = (2.0 * far_z * near_z) * nf;
+    0
+}

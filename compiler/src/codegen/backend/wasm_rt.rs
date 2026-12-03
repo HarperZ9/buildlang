@@ -317,7 +317,8 @@ impl WasmBackend {
             .funcs
             .iter()
             .find(|rf| rf.name == callee)
-            .map(|rf| rf.params.clone());
+            .map(|rf| rf.params.clone())
+            .or_else(|| self.fl.extern_params.get(callee).cloned());
         for (i, arg) in args.iter().enumerate() {
             self.gen_value(arg, func)?;
             let want = params.as_ref().and_then(|p| p.get(i)).copied();

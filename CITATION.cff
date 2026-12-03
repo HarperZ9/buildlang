@@ -2,9 +2,9 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it using these metadata."
 type: software
 title: "BuildLang"
-abstract: "BuildLang (buildc v2.1.0) is a self-hosting deterministic systems, scientific compute, and GPU language (Stage-2 zero-C 5-ISA self-compilation across x64-pe, x64-elf, rv64-elf, aarch64-elf, and WebAssembly, GAPS=0). It compiles across 15 CPU, GPU, WASM, and Verilog RTL targets with Polonius CFG plus Austral linear ownership (strict-ownership), N106 unified 5-backend Host-GPU Shader IR and bounded-fuel VM, N97 fused GPU Ozaki-II RNS-CRT precision, N104 HyperSym-SDM sequence modeling, N105 7-domain 0-ULP standard library, N93/N95 Debuild binary lifter, Superopt V7 certified e-graph rewrites, and offline-verifiable receipts."
-version: "2.1.0"
-date-released: "2026-12-01"
+abstract: "BuildLang (buildc v2.2.0) is a self-hosting deterministic systems, scientific compute, WebAssembly, OS microkernel, database, and GPU language (Stage-2 zero-C 5-ISA self-compilation across x64-pe, x64-elf, rv64-elf, aarch64-elf, and WebAssembly, GAPS=0). It compiles across 15 CPU, GPU, WASM, and Verilog RTL targets with Polonius CFG plus Austral linear ownership (strict-ownership), zero-JS stdlib/web_surface bindings, BuildOS v2 + BuildDB/BuildWorkspace, 7-module Lean 4.36.0 --trust=0 proofs, N106 unified 5-backend Host-GPU Shader IR, N97 fused GPU Ozaki-II, N104 HyperSym-SDM, N93/N95 Debuild, Superopt V7 certified e-graph rewrites, and offline-verifiable receipts."
+version: "2.2.0"
+date-released: "2026-12-02"
 authors:
  - family-names: "Harper"
   given-names: "Zain Dana"

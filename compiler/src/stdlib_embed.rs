@@ -48,6 +48,7 @@ pub const FILES: &[(&str, &str)] = &[
     ),
     ("strings.bld", include_str!("../stdlib/strings.bld")),
     ("test.bld", include_str!("../stdlib/test.bld")),
+    ("web_surface.bld", include_str!("../stdlib/web_surface.bld")),
 ];
 
 /// Write the embedded modules to `dir` (created if missing). A file that
