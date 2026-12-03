@@ -23,9 +23,11 @@ mod gpu_receipt;
 mod lsp_dispatch;
 mod mcp;
 mod memory_layout;
+mod migrate_cli;
 mod mir_representation;
 mod model_receipt;
 mod module_graph;
+mod pch_cache;
 mod pkg_check;
 mod pkg_cli;
 mod scientific_runtime;
@@ -335,6 +337,36 @@ enum Commands {
         /// Compare failures against an expected-failure list (CHECK-FAILS.txt format)
         #[arg(long, value_name = "FILE")]
         fail_list: Option<PathBuf>,
+    },
+
+    /// Migrate a polyglot codebase, COBOL/mainframe asset, binary IP, or exabyte dataset to any target language
+    Migrate {
+        /// Input directory, source file, COBOL/Fortran module, binary IP, or streaming dataset
+        input: PathBuf,
+
+        /// Target language to emit: bld, rust, c, js, ts, go, bend, python, zig, verilog
+        #[arg(long, default_value = "bld", value_name = "LANG")]
+        to: String,
+
+        /// Output source file (or executable base path when --compile is passed)
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+
+        /// Immediately compile the migrated output into an optimized native executable
+        #[arg(long)]
+        compile: bool,
+
+        /// Number of parallel migration worker threads (defaults to available CPU cores)
+        #[arg(short = 'j', long, value_name = "N")]
+        jobs: Option<usize>,
+
+        /// Bounded streaming ring-buffer chunk size in MiB (O(1) RAM for TB/PB/EB streams)
+        #[arg(long, default_value_t = 8)]
+        chunk_mb: usize,
+
+        /// Emit machine-readable buildlang.migrate-checkpoint/v1 JSON summary to stdout
+        #[arg(long)]
+        json: bool,
     },
 
     /// Explain a diagnostic code such as BL0301, or list every code
@@ -1038,6 +1070,47 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             json,
             fail_list,
         }) => check_dir_cli::cmd_check_dir(&dir, jobs, json, fail_list.as_deref()),
+        Some(Commands::Migrate {
+            input,
+            to,
+            output,
+            compile,
+            jobs,
+            chunk_mb,
+            json,
+        }) => {
+            let (out_src, target_lang) = migrate_cli::run_migrate_command(
+                &input,
+                output.as_deref(),
+                &to,
+                jobs,
+                chunk_mb,
+                json,
+            )?;
+            if compile {
+                if target_lang == migrate_cli::EmitLang::BuildLang {
+                    let exe_out = out_src.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                    cmd_compile(
+                        &out_src,
+                        Some(&exe_out),
+                        3,
+                        false,
+                        None,
+                        None,
+                        StdioMode::Native,
+                        false,
+                        None,
+                        None,
+                        true,
+                        true,
+                        false,
+                    )?;
+                } else {
+                    migrate_cli::compile_external_target(target_lang, &out_src)?;
+                }
+            }
+            Ok(())
+        }
         Some(Commands::Explain { code }) => cmd_explain(code.as_deref()),
         Some(Commands::Build {
             path,
@@ -7402,9 +7475,16 @@ fn cmd_check(
 ///
 /// Returns the compiler command name if found.
 fn find_c_compiler() -> Option<String> {
-    // First: try compilers already in PATH
+    if let Ok(cc_override) = std::env::var("BUILDC_CC") {
+        let trimmed = cc_override.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    // First: try compilers already in PATH (prefer gcc/clang on Windows to avoid
+    // slow cmd.exe/vcvars overhead and enable PCH + -O3 vectorization).
     let candidates: &[&str] = if cfg!(windows) {
-        &["cl.exe", "cl", "gcc", "clang"]
+        &["gcc", "clang", "cl.exe", "cl"]
     } else {
         &["cc", "gcc", "clang"]
     };
@@ -7728,33 +7808,45 @@ fn invoke_c_compiler_with(
         }
     } else {
         // GCC / Clang / cc - POSIX-style flags
-        cmd.arg(c_file);
-        cmd.arg("-o");
-        cmd.arg(exe_file);
-        cmd.arg("-std=c99");
-        cmd.args(c_fp_flags(false));
+        let mut c_flags: Vec<&str> = Vec::with_capacity(16);
+        c_flags.push("-std=c99");
+        c_flags.extend_from_slice(c_fp_flags(false));
         match opt_level {
             0 => {
-                cmd.arg("-g");
+                c_flags.push("-g");
             }
             1 => {
-                cmd.arg("-O1");
+                c_flags.push("-O1");
             }
             2 => {
-                cmd.arg("-O2");
-                cmd.args(c_vector_flags(compiler));
+                c_flags.push("-O2");
+                c_flags.extend_from_slice(c_vector_flags(compiler));
             }
             _ => {
-                cmd.arg("-O3");
-                cmd.args(c_vector_flags(compiler));
-                cmd.args(c_o3_extra_flags(compiler, native_cpu));
+                c_flags.push("-O3");
+                c_flags.extend_from_slice(c_vector_flags(compiler));
+                c_flags.extend(c_o3_extra_flags(compiler, native_cpu));
             }
         }
         if native_cpu && opt_level < 3 {
-            cmd.args(c_native_cpu_flags(compiler));
+            c_flags.extend_from_slice(c_native_cpu_flags(compiler));
         }
-        cmd.args(host_c_link_libraries(false));
-        cmd.args(user_link_flags(user_libs, false));
+        let mut all_link_libs: Vec<String> = host_c_link_libraries(false)
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        all_link_libs.extend(user_link_flags(user_libs, false));
+
+        if pch_cache::try_fast_pch_compile(compiler, c_file, exe_file, &c_flags, &all_link_libs) {
+            return Ok(());
+        }
+
+        cmd.arg("-pipe");
+        cmd.arg(c_file);
+        cmd.arg("-o");
+        cmd.arg(exe_file);
+        cmd.args(&c_flags);
+        cmd.args(&all_link_libs);
     }
 
     let output = cmd.output().map_err(|e| {

@@ -65,13 +65,13 @@ BuildLang grows directly out of shipped native graphics, audio, verification, an
 ## Why BuildLang Separates From Existing Toolchains
 
 - **Typed Capability Effects & Sovereign Safety Gates:** Calling `read_file` requires `~ FileSystem`, `tcp_connect` requires `~ Network`, and C FFI requires `~ Foreign`. Effects propagate across closures, struct fields, async blocks, and `par_for` parallel loops. `buildc check --sovereign-audit --no-ub-arith --strict-ownership` statically verifies capability bounds, transitive stack-frame byte limits (`--max-stack-bytes`), constant-time secret taint (`--constant-time`), integer UB freedom (`#420`), and CFG linear ownership (`#435`).
-- **Measured Performance With `0`-ULP Determinism & Honest Boundaries:** Tuned via `-O 3 --native-cpu` (`#436` inter-procedural `int_range`, `Vec` bounds elision, and `__restrict` hoisting) while preserving `DETMATH` (`-ffp-contract=off -fno-fast-math`), BuildLang matches or beats `gcc -O3 -march=native` and `rustc -C opt-level=3 -C target-cpu=native` on scalar/deterministic kernels (`mandelbrot` `1.03x`/`1.06x`, `spectral_norm` `1.02x` vs gcc, `fannkuch` `1.05x` vs rustc, `detmath_0ulp` `1.05x` vs gcc, plus `1.02x` SPSC lock-free ring and `1.04x` 512-bit SWAR Kanerva SDM in the 15-category suite), emits **`2.0x-2.7x` smaller executables** than `rustc`, beats **stock SQLite 3 by `9.12x-15.44x`** on WAND retrieval and **`1.32x`** on TPC-H columnar OLAP, and runs **`16.3x-155.6x` faster than Python 3.12**. Where bounds-checked `Vec<f64>` loops still trail unchecked raw-pointer C/Rust (`PolyBench` `0.50x-0.80x`, `nbody` `0.24x-0.26x`), we publish the exact numbers in [`reproduce/LATEST_VERIFIED_RESULTS.md`](reproduce/LATEST_VERIFIED_RESULTS.md).
+- **Measured Performance With `0`-ULP Determinism, `2.90x` Faster PCH Compilation & Honest Boundaries:** Tuned via `-O 3 --native-cpu` (`#436` inter-procedural `int_range`, `__restrict` `bl_vchk` typed slice indexing, `<fn>__bl_rec` self-recursive worker splitting, and content-hashed `.h.gch` precompiled runtime headers cutting C compile latency by **`2.16x-2.90x`**) while preserving `DETMATH` (`-ffp-contract=off -fno-fast-math`), BuildLang matches or beats `gcc -O3 -march=native` and `rustc -C opt-level=3 -C target-cpu=native` across **all 5/5 PolyBench/C 4.2.1 kernels** (`1.00x-1.04x` vs `gcc`, `1.02x-1.11x` vs `rustc`), `mandelbrot` (`1.05x`/`1.05x`), `wand_topk` (`1.02x`/`1.07x`), and `detmath_0ulp` (`1.04x`/`1.00x`), emits **`2.0x-2.7x` smaller executables** than `rustc`, beats **stock SQLite 3 by `12.01x`** on WAND retrieval and **`1.59x`** on TPC-H columnar OLAP (with dynamic `BuildDB/qdb` accelerated `1.52x` to `24.75 ms`, including full disk load + 4 KiB page CRC checks), and runs **`16.3x-155.6x` faster than Python 3.12**. Where bounds-checked combinatorial permutations still trail unchecked C/Rust (`nbody` `0.98x`/`0.91x`, `spectral_norm` `0.97x`, `fannkuch` `0.77x`/`0.92x`, `costas` `0.73x`/`0.83x`), we publish every number in [`reproduce/LATEST_VERIFIED_RESULTS.md`](reproduce/LATEST_VERIFIED_RESULTS.md).
 - **Unified Host + 5-Backend GPU Shader IR (`N106`, `#442`):** One `.bld` source compiles to native CPU and all five GPU shader backends (`SPIR-V` validated by `spirv-val`, `WGSL`, `HLSL`, `GLSL`, and `Apple Metal MSL 3.1`) with compile-time cross-ABI struct layout proofs (`std140`, `std430`, `hlsl_cbuffer`, `metal_packed`), static SSA barrier uniformity verification, and a **`3.88M` invocations/s** bounded-fuel shader VM.
 - **Frontier GPU Precision, Zero-VRAM Sequence Intelligence & Procedural Art:**
   - **`N97` Fused GPU Ozaki-II RNS-CRT (`#432`):** **`8.29x` faster** and **`120x` lower relative error** than native consumer RTX 4090 hardware `FP64` (consumer Ada Lovelace FP64 runs at `1:64` of FP32 throughput; see [`reproduce/METHODOLOGY_AND_BASELINES.md`](reproduce/METHODOLOGY_AND_BASELINES.md) for datacenter A100/H100 `1:2` FP64 context).
   - **`N104` `HyperSym-SDM Pass 4` (`#441`):** **`1.799` BPB** (`67.94%` top-1, `88.75%` top-5) trained on `10.60 MB` multi-domain code/prose in **`45.2 s` on CPU with `0 MB` VRAM**, beating a `3.28M`-parameter RTX 4090 Causal Transformer (`3.014` BPB).
   - **`N101` + `N107` Multimodal Code Ontology & `Art-into-Code` (`#439`, `#443`):** `465,147` media/text records indexed as typed `bld_code`, plus 1:1 procedural image-to-`.bld` reconstruction (`28.80 dB` PSNR, `27.42x` compression) and `1.06M` px/s clean-room estuary marbling.
-- **Direct 12-Language Transpilation (`port/`) & `192K` funcs/s Binary Lifting (`debuild`):** Deterministic source migration from C, C++, Rust, Python, TypeScript, JavaScript, Go, Zig, Lua, SQL, HLSL/GLSL/WGSL, and Verilog, plus `PE64`/`ELF64`/`Mach-O`/`WASM` binary lifting (`0.556 ms` VM devirtualizer `N93`, lifted *Zero Parades* x86-64 code running **`1.43x` faster** than original machine code).
+- **Open-Ecosystem Any-to-Any Rosetta Hub (`buildc migrate`), 12-Language `port/`, Legacy COBOL `COMP-3` & `192K` funcs/s Binary Lifting (`debuild`):** Zero ecosystem lock-in: `buildc migrate <dir|stream> --to <bld|rust|c|js|ts|go|bend|python|zig|verilog> [--compile]` ingests mixed-language codebases (`COBOL`, `Fortran`, `Ada`, `C`, `C++`, `Rust`, `Java`, `C#`, `Python`, `TS`/`JS`, `Go`, `Bend`, `Zig`, `Lua`, `Ruby`, `SQL`, shaders, `Verilog`), `PE64`/`ELF64`/`Mach-O`/`WASM` binary IP, and multi-terabyte/exabyte streaming datasets (`.csv`, `.jsonl`, `.vsam`, `.comp3`) in **`O(1)` ring-buffer RAM** with exact `COMP-3` scaled-integer cent conservation (`Lean 4 --trust=0` proven in `ExabytePolyglotMigrationSoundness.lean`), alongside `debuild` (`0.556 ms` VM devirtualizer `N93`, **`1.43x`** speedup on lifted *Zero Parades* x86-64 code).
 - **One Complete Toolchain Binary:** `buildc` ships the compiler, runner, contract prover (`verify`), superoptimizer certificate verifier (`verify-cert`), BuildDB/BuildQL engine (`bql` / `qdb`), test runner, formatter, linter, package manager, LSP server, and stdio MCP server.
 
 ---
@@ -125,10 +125,18 @@ buildc examples/quickstart/ledger.bld --target verilog -O 3 -o ledger.v
 
 ---
 
-## Language Transpilers (`port` + `debuild`) & Domain Migration
+## Open-Ecosystem Any-to-Any Rosetta Migration (`buildc migrate`), `port` & `debuild`
 
 Full recipes, flags, and fail-closed diagnostics live in [**docs/MIGRATION-AND-TRANSPILER-GUIDE.md**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md).
 
+- **Any-to-Any Polyglot, Legacy COBOL/Fortran & Exabyte Streaming Hub (`buildc migrate` + `N145`):**
+  ```bash
+  # Migrate a mixed COBOL + Fortran + C + Rust + Python + binary + dataset repo to BuildLang, Rust, C, Go, JS, or Bend
+  buildc migrate ./legacy-repo --to bld --compile -o migrated.bld
+  buildc migrate ./legacy-repo --to rust --compile -o migrated.rs
+  buildc migrate ./legacy-repo --to c --compile -o migrated.c
+  buildc migrate ./legacy-repo --to bend -o migrated.bend
+  ```
 - **12-Language Deterministic Source Porting (`port/` & `port/universal/`):**
   ```bash
   buildc build --release port

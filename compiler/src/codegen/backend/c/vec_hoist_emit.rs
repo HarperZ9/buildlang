@@ -826,7 +826,14 @@ impl CBackend {
                 format!("{name}.inner")
             };
             self.write_indent();
-            if self.opt_level >= 2 {
+            if self.current_self_rec_hoist.is_some() {
+                writeln!(
+                    self.output,
+                    "char* __restrict const bl_vp_{id} = (char*)bl_vtp_{id};",
+                    id = p.0
+                )
+                .unwrap();
+            } else if self.opt_level >= 2 {
                 let restrict_kw = if plan.restrict_params.contains(&p) {
                     "__restrict "
                 } else {
@@ -980,6 +987,18 @@ impl CBackend {
                         id = p.0
                     ));
                 }
+                if self.current_self_rec_hoist.is_some() {
+                    return Some(format!(
+                        "(bl_vtp_{id}[bl_vchk_fast(bl_vn_{id}, (size_t)({index_str}))])",
+                        id = p.0
+                    ));
+                }
+                if self.opt_level >= 2 {
+                    return Some(format!(
+                        "(bl_vtp_{id}[bl_vchk(bl_vv_{id}, bl_vn_{id}, sizeof({ct}), (size_t)({index_str}))])",
+                        id = p.0
+                    ));
+                }
                 return Some(format!(
                     "(*({ct}*)bl_vat(bl_vv_{id}, bl_vp_{id}, bl_vn_{id}, sizeof({ct}), (size_t)({index_str})))",
                     id = p.0
@@ -1008,6 +1027,11 @@ impl CBackend {
                     }
                     return Some(format!(
                         "(bl_lvp_{id}[bl_idx_chk((long long)({index_str}), bl_lvn_{id})])"
+                    ));
+                }
+                if self.opt_level >= 2 {
+                    return Some(format!(
+                        "(bl_lvp_{id}[bl_vchk(bl_lvv_{id}, bl_lvn_{id}, sizeof({ct}), (size_t)({index_str}))])"
                     ));
                 }
                 return Some(format!(
@@ -1176,6 +1200,28 @@ impl CBackend {
                     id = p.0
                 ));
             }
+            if self.current_self_rec_hoist.is_some() {
+                let chk = if Self::vec_elem_needs_sized_wrapper(elem_ty) {
+                    "bl_vchk_fast_set"
+                } else {
+                    "bl_vchk_fast"
+                };
+                return Some(format!(
+                    "bl_vtp_{id}[{chk}(bl_vn_{id}, (size_t)({index_str}))] = {rvalue};\n",
+                    id = p.0
+                ));
+            }
+            if self.opt_level >= 2 {
+                let chk = if Self::vec_elem_needs_sized_wrapper(elem_ty) {
+                    "bl_vchk_set"
+                } else {
+                    "bl_vchk"
+                };
+                return Some(format!(
+                    "bl_vtp_{id}[{chk}(bl_vv_{id}, bl_vn_{id}, sizeof({ct}), (size_t)({index_str}))] = {rvalue};\n",
+                    id = p.0
+                ));
+            }
             let at = if Self::vec_elem_needs_sized_wrapper(elem_ty) {
                 "bl_vat_set"
             } else {
@@ -1205,6 +1251,16 @@ impl CBackend {
             if lplan.sra_cap.is_some() {
                 return Some(format!(
                     "bl_lvp_{id}[bl_idx_chk((long long)({index_str}), bl_lvn_{id})] = {rhs_cast};\n"
+                ));
+            }
+            if self.opt_level >= 2 {
+                let chk = if Self::vec_elem_needs_sized_wrapper(elem_ty) {
+                    "bl_vchk_set"
+                } else {
+                    "bl_vchk"
+                };
+                return Some(format!(
+                    "bl_lvp_{id}[{chk}(bl_lvv_{id}, bl_lvn_{id}, sizeof({ct}), (size_t)({index_str}))] = {rvalue};\n"
                 ));
             }
             let at = if Self::vec_elem_needs_sized_wrapper(elem_ty) {
