@@ -1089,7 +1089,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             )?;
             if compile {
                 if target_lang == migrate_cli::EmitLang::BuildLang {
-                    let exe_out = out_src.with_extension(if cfg!(windows) { "exe" } else { "bin" });
+                    let exe_out = out_src.with_extension("exe");
                     cmd_compile(
                         &out_src,
                         Some(&exe_out),

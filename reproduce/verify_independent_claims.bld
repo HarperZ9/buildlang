@@ -540,7 +540,7 @@ fn verify_tpch_sql(
     let nul = null_dev(is_win);
 
     let bdb_src = "bdb/db.bld".to_string();
-    let qdb_bin = dup(work) + "/qdb" + dup(&ext);
+    let qdb_bin = dup(work) + "/qdb.exe";
     let qdb_bin_q = quote_path(&qdb_bin, is_win);
     let c_qdb = dup(bc_q) + " " + quote_path(&bdb_src, is_win)
         + " -O 3 --native-cpu -o " + dup(&qdb_bin_q) + " > " + dup(&nul) + " 2>&1";
