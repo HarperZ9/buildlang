@@ -28,6 +28,7 @@ mod globals;
 mod header;
 mod int_range;
 pub(crate) mod lowlevel;
+mod mir_opt;
 mod parallel;
 mod places;
 mod vec_hoist;
@@ -77,8 +78,22 @@ pub struct CBackend {
     current_safe_vec_stmts: std::collections::HashSet<(u32, usize)>,
     /// Proven-in-bounds Vec get/set Call blocks for the current function.
     current_safe_vec_calls: std::collections::HashSet<u32>,
+    /// Pre-reserve capacity hints for non-loop-allocated `Vec::new()` calls (`-O 3`).
+    current_vec_reserve_caps: std::collections::HashMap<LocalId, usize>,
+    /// Hoisted-Vec RMW struct field elisions and dead handle-reload skips (`-O 2..3`).
+    current_hoist_emit_opt: vec_hoist_emit::HoistEmitOptPlan,
+    /// Statement index currently being emitted within `current_block_id`.
+    current_stmt_idx: usize,
+    /// Vec statement reads proven safe to speculate into predecessor `If` blocks.
+    current_speculatable_vec_stmts: std::collections::HashSet<(u32, usize)>,
+    /// Vec get Call blocks proven safe to speculate into predecessor `If` blocks.
+    current_speculatable_vec_calls: std::collections::HashSet<u32>,
     /// Proven-safe lowering for the statement currently being emitted.
     current_stmt_safe: Option<int_range::SafeOp>,
+    /// Whether the statement currently being emitted uses `uint64_t` modular wrapping (`-O 3`).
+    current_stmt_wrap_u64: bool,
+    /// `Some(keep_left)` when the `BitAnd` statement currently being emitted has its Mersenne mask sunk to loop exit (`-O 3`).
+    current_stmt_elide_mask: Option<bool>,
     /// Whether the Vec access currently being emitted is proven `0 <= idx < len`.
     current_vec_bounds_safe: bool,
     /// Whether the current module calls any `build_args_*` / `args*` runtime helper.
@@ -129,8 +144,14 @@ pub struct CBackend {
     current_fn_flag_owners: Vec<LocalId>,
     /// Vector accesses hoisted to plain C array reads in the current function.
     current_vec_hoist: Option<vec_hoist::VecHoist>,
+    /// Basic block ID currently being emitted (for frozen-region local `Vec` hoisting).
+    current_block_id: u32,
     /// User functions that cannot resize any vector (see `c/vec_hoist.rs`).
     vector_free_fns: std::collections::HashSet<String>,
+    /// User functions that cannot resize any caller parameter vector (`-O 2..3`).
+    param_non_resizing_fns: std::collections::HashSet<String>,
+    /// Post-superopt `-O 3` function attributes and hardware idiom info.
+    opt3_info: mir_opt::ModuleOpt3Info,
     /// Structs of plain numbers: storing one cannot replace a vector handle.
     plain_structs: std::collections::HashSet<String>,
     /// Increment 5: guarded frees at block START for flag owners, keyed by
@@ -179,7 +200,14 @@ impl CBackend {
             current_safe_ops: std::collections::HashMap::new(),
             current_safe_vec_stmts: std::collections::HashSet::new(),
             current_safe_vec_calls: std::collections::HashSet::new(),
+            current_vec_reserve_caps: std::collections::HashMap::new(),
+            current_hoist_emit_opt: vec_hoist_emit::HoistEmitOptPlan::default(),
+            current_stmt_idx: 0,
+            current_speculatable_vec_stmts: std::collections::HashSet::new(),
+            current_speculatable_vec_calls: std::collections::HashSet::new(),
             current_stmt_safe: None,
+            current_stmt_wrap_u64: false,
+            current_stmt_elide_mask: None,
             current_vec_bounds_safe: false,
             module_uses_args: false,
             inline_hint_fns: std::collections::HashSet::new(),
@@ -195,7 +223,10 @@ impl CBackend {
             current_fn_block_frees: std::collections::HashMap::new(),
             current_fn_flag_owners: Vec::new(),
             current_vec_hoist: None,
+            current_block_id: 0,
             vector_free_fns: std::collections::HashSet::new(),
+            param_non_resizing_fns: std::collections::HashSet::new(),
+            opt3_info: mir_opt::ModuleOpt3Info::default(),
             plain_structs: std::collections::HashSet::new(),
             struct_fields: aggregates::StructFields::new(),
             current_fn_flag_block_frees: std::collections::HashMap::new(),
@@ -1172,6 +1203,16 @@ impl CBackend {
     // =========================================================================
 
     fn generate_module(&mut self, module: &MirModule) -> CodegenResult<()> {
+        let mut opt_module_storage: Option<MirModule> = None;
+        if self.opt_level >= 3 {
+            let mut m_clone = module.clone();
+            self.opt3_info = mir_opt::optimize_module_o3(&mut m_clone);
+            opt_module_storage = Some(m_clone);
+        } else {
+            self.opt3_info = mir_opt::ModuleOpt3Info::default();
+        }
+        let module = opt_module_storage.as_ref().unwrap_or(module);
+
         self.string_literals = module.strings.clone();
         // A mutable global that could hold a heap string alias disables the
         // experimental drop analysis module-wide (see the field docs).
@@ -1224,6 +1265,11 @@ impl CBackend {
         // DETMATH: no contraction into fused multiply-add, whoever compiles
         // this file. buildc also passes -ffp-contract=off or /fp:precise.
         self.output.push_str(DETMATH_PRAGMAS);
+        if self.opt_level >= 3 {
+            self.output.push_str(
+                "#if defined(__GNUC__) || defined(__clang__)\n#define BL_ATTR(...) __attribute__((__VA_ARGS__))\n#else\n#define BL_ATTR(...)\n#endif\n",
+            );
+        }
         self.output.push('\n');
 
         // FFI headers named by extern blocks' `header "..."` clauses. These let
@@ -1291,6 +1337,24 @@ impl CBackend {
         // Embedded runtime library
         self.output.push_str(runtime::runtime_header());
         self.output.push('\n');
+        if self.opt_level >= 3 {
+            self.output.push_str(
+                "static inline BuildVec build_vec_with_cap(size_t elem_size, size_t cap) {\n\
+    BuildVec v;\n\
+    v.ptr = cap > 0 ? malloc(cap * elem_size) : NULL;\n\
+    v.len = 0;\n\
+    v.cap = v.ptr ? cap : 0;\n\
+    v.elem_size = elem_size;\n\
+    return v;\n\
+}\n\
+static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {\n\
+    BuildVecHandle h;\n\
+    h.inner = (BuildVec*)malloc(sizeof(BuildVec));\n\
+    *h.inner = build_vec_with_cap(elem_size, cap);\n\
+    return h;\n\
+}\n\n",
+            );
+        }
         if self.stdio_mode == StdioMode::PortableLf {
             self.output.push_str(runtime::portable_lf_stdio_support());
             self.output.push('\n');
@@ -1429,6 +1493,27 @@ impl CBackend {
 
         // Global variables
         self.generate_globals(&module.globals)?;
+
+        // Precompute inline hints before forward declarations so prototypes and definitions match.
+        self.inline_hint_fns = if self.opt_level >= 2 {
+            module
+                .functions
+                .iter()
+                .filter(|f| {
+                    f.linkage == Linkage::Internal
+                        && !f.is_c_export
+                        && f.shader_stage.is_none()
+                        && f.name.as_ref() != "main"
+                        && (self.opt3_info.always_inline_fns.contains(f.name.as_ref())
+                            || f.blocks
+                                .as_ref()
+                                .is_some_and(|bs| !bs.is_empty() && bs.len() <= 8))
+                })
+                .map(|f| f.name.to_string())
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
 
         // Forward declarations
         self.generate_forward_declarations(&module.functions)?;
@@ -1660,6 +1745,11 @@ impl CBackend {
         // Function definitions
         self.plain_structs = vec_hoist_stores::plain_structs(module);
         self.vector_free_fns = vec_hoist::vector_free_functions(module, &self.plain_structs);
+        self.param_non_resizing_fns = if self.opt_level >= 2 {
+            vec_hoist::param_non_resizing_functions(module, &self.plain_structs)
+        } else {
+            self.vector_free_fns.clone()
+        };
         self.struct_fields = aggregates::struct_fields(module);
         self.module_uses_args = module.functions.iter().any(|f| {
             f.blocks.iter().flatten().any(|b| {
@@ -1676,24 +1766,6 @@ impl CBackend {
                 }
             })
         });
-        self.inline_hint_fns = if self.opt_level >= 2 {
-            module
-                .functions
-                .iter()
-                .filter(|f| {
-                    f.linkage == Linkage::Internal
-                        && !f.is_c_export
-                        && f.shader_stage.is_none()
-                        && f.name.as_ref() != "main"
-                        && f.blocks
-                            .as_ref()
-                            .is_some_and(|bs| !bs.is_empty() && bs.len() <= 8)
-                })
-                .map(|f| f.name.to_string())
-                .collect()
-        } else {
-            std::collections::HashSet::new()
-        };
         self.module_range_info = if self.opt_level >= 1 {
             int_range::analyze_module(module)
         } else {
@@ -2739,10 +2811,51 @@ impl CBackend {
         // By-value array parameters get a private copy (see `c/array_params.rs`).
         self.emit_array_param_copies(func);
 
+        // Fast-path: exact 31-bit SWAR popcount hardware intrinsic (`-O 3`).
+        if self.opt_level >= 3 {
+            if let Some(&param_id) = self.opt3_info.swar_popcnt31_fns.get(func.name.as_ref()) {
+                let pname = self.local_name(param_id, &func.locals);
+                self.write_indent();
+                writeln!(
+                    self.output,
+                    "#if defined(__GNUC__) || defined(__clang__)\n    return (int64_t)__builtin_popcount((uint32_t)(({pname}) & 2147483647LL));\n#else\n    uint32_t __x = (uint32_t)(({pname}) & 2147483647LL);\n    __x = __x - ((__x >> 1) & 0x55555555U);\n    __x = (__x & 0x33333333U) + ((__x >> 2) & 0x33333333U);\n    return (int64_t)((((__x + (__x >> 4)) & 0x0F0F0F0FU) * 0x01010101U) >> 24);\n#endif"
+                )
+                .unwrap();
+                self.indent -= 1;
+                self.output.push_str("}\n\n");
+                return Ok(());
+            }
+        }
+
+        let has_any_drops = !self.current_fn_freeable.is_empty()
+            || !self.current_fn_block_frees.is_empty()
+            || !self.current_fn_flag_owners.is_empty()
+            || !self.current_fn_flag_block_frees.is_empty();
+        let empty_max_lens = std::collections::HashMap::new();
+        let empty_narrow_w = std::collections::HashMap::new();
+        let fn_max_lens = self
+            .module_range_info
+            .vec_max_lens
+            .get(func.name.as_ref())
+            .unwrap_or(&empty_max_lens);
+        let fn_narrow_w = self
+            .module_range_info
+            .vec_narrow_widths
+            .get(func.name.as_ref())
+            .unwrap_or(&empty_narrow_w);
+
         // Vector buffers and lengths loaded once, when nothing in the function
         // can resize or replace a vector (see `c/vec_hoist.rs`).
-        self.current_vec_hoist =
-            vec_hoist::VecHoist::plan(func, &self.vector_free_fns, &self.plain_structs);
+        self.current_vec_hoist = vec_hoist::VecHoist::plan_with_opt(
+            func,
+            &self.vector_free_fns,
+            &self.param_non_resizing_fns,
+            &self.plain_structs,
+            self.opt_level,
+            has_any_drops,
+            fn_max_lens,
+            fn_narrow_w,
+        );
         if let Some(plan) = self.current_vec_hoist.clone() {
             self.emit_vec_hoist_decls(&plan, &func.locals);
         }
@@ -2770,13 +2883,124 @@ impl CBackend {
             .get(func.name.as_ref())
             .cloned()
             .unwrap_or_default();
+        self.current_vec_reserve_caps = self
+            .module_range_info
+            .vec_reserve_caps
+            .get(func.name.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        self.current_hoist_emit_opt = if let Some(hoist) = self.current_vec_hoist.as_ref() {
+            vec_hoist_emit::compute_hoist_emit_opt_plan(
+                func,
+                hoist,
+                &self.current_safe_vec_stmts,
+                &self.current_safe_vec_calls,
+                &self.struct_fields,
+                self.opt_level,
+            )
+        } else {
+            vec_hoist_emit::HoistEmitOptPlan::default()
+        };
+        self.current_stmt_idx = 0;
+        self.current_speculatable_vec_stmts = self
+            .module_range_info
+            .speculatable_vec_stmts
+            .get(func.name.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        self.current_speculatable_vec_calls = self
+            .module_range_info
+            .speculatable_vec_calls
+            .get(func.name.as_ref())
+            .cloned()
+            .unwrap_or_default();
         self.current_stmt_safe = None;
+        self.current_stmt_wrap_u64 = false;
+        self.current_stmt_elide_mask = None;
         self.current_vec_bounds_safe = false;
 
-        // Generate basic blocks (all labels emitted; trivial goto→label pairs
+        let empty_const_params = std::collections::HashMap::new();
+        let fn_const_params = self
+            .module_range_info
+            .const_params
+            .get(func.name.as_ref())
+            .unwrap_or(&empty_const_params);
+        let loop_plan = if self.opt_level >= 3 {
+            mir_opt::plan_structured_loops(
+                func,
+                self.current_vec_hoist.as_ref(),
+                &self.opt3_info.swar_popcnt31_fns,
+                has_any_drops,
+                fn_const_params,
+                &self.current_safe_ops,
+                &self.current_safe_vec_stmts,
+                &self.current_safe_vec_calls,
+            )
+        } else {
+            mir_opt::FnLoopPlan::default()
+        };
+
+        // Generate basic blocks (all labels emitted; trivial goto->label pairs
         // are cleaned up by eliminate_trivial_gotos after generation).
         if let Some(blocks) = &func.blocks {
-            for (i, block) in blocks.iter().enumerate() {
+            let bidx: std::collections::HashMap<u32, usize> = blocks
+                .iter()
+                .enumerate()
+                .map(|(idx, b)| (b.id.0, idx))
+                .collect();
+            let mut in_deg: std::collections::HashMap<u32, usize> =
+                std::collections::HashMap::new();
+            if self.opt_level >= 3 {
+                if let Some(first) = blocks.first() {
+                    in_deg.insert(first.id.0, 1);
+                }
+                for b in blocks {
+                    let mut inc = |id: u32| {
+                        *in_deg.entry(id).or_insert(0) += 1;
+                    };
+                    match &b.terminator {
+                        Some(MirTerminator::Goto(t)) => inc(t.0),
+                        Some(MirTerminator::If {
+                            then_block,
+                            else_block,
+                            ..
+                        }) => {
+                            inc(then_block.0);
+                            inc(else_block.0);
+                        }
+                        Some(MirTerminator::Switch {
+                            targets, default, ..
+                        }) => {
+                            for (_, t) in targets {
+                                inc(t.0);
+                            }
+                            inc(default.0);
+                        }
+                        Some(MirTerminator::Call { target, unwind, .. }) => {
+                            if let Some(t) = target {
+                                inc(t.0);
+                            }
+                            if let Some(u) = unwind {
+                                inc(u.0);
+                            }
+                        }
+                        Some(MirTerminator::Drop { target, unwind, .. }) => {
+                            inc(target.0);
+                            if let Some(u) = unwind {
+                                inc(u.0);
+                            }
+                        }
+                        Some(MirTerminator::Assert { target, .. }) => inc(target.0),
+                        _ => {}
+                    }
+                }
+            }
+
+            let mut i = 0usize;
+            while i < blocks.len() {
+                let block = &blocks[i];
+                self.current_block_id = block.id.0;
+
                 // Generate label (except for entry block)
                 if i > 0 || block.label.is_some() {
                     let label = block
@@ -2785,6 +3009,255 @@ impl CBackend {
                         .map(|l| l.to_string())
                         .unwrap_or_else(|| format!("bb{}", block.id.0));
                     write!(self.output, "{}:\n", label).unwrap();
+                }
+
+                // Latch any post-growth local Vec pointers entering their frozen region here.
+                self.emit_block_entry_vec_latches(block.id.0, &func.locals);
+
+                // Apply any sunk Mersenne bitmasks exiting a structured loop onto this block.
+                if let Some(exits) = loop_plan.exit_masks.get(&block.id.0) {
+                    for &(acc_id, mask_i64) in exits {
+                        let aname = self.local_name(acc_id, &func.locals);
+                        self.write_indent();
+                        writeln!(self.output, "{aname} = ({aname} & {mask_i64}LL);").unwrap();
+                    }
+                }
+
+                // Open structured loop header if `i` starts a structured loop (`-O 3`).
+                let structured_hdr = loop_plan.by_hdr.get(&i);
+
+                // Sound fail-closed loop bounds-check versioning for branchless innermost loops (`-O 3`).
+                if let Some(sl) = structured_hdr {
+                    if let Some(vp) = &sl.version {
+                        let guard_str = vp
+                            .guards
+                            .iter()
+                            .map(|g| self.loop_guard_to_c(g, &func.locals))
+                            .collect::<Vec<_>>()
+                            .join(" && ");
+                        self.write_indent();
+                        writeln!(self.output, "if (!BL_UNLIKELY(!({guard_str}))) {{").unwrap();
+                        self.indent += 1;
+                        for is_fast in [true, false] {
+                            if !is_fast {
+                                self.indent -= 1;
+                                self.writeln("} else {");
+                                self.indent += 1;
+                            }
+                            self.writeln("{");
+                            if is_fast && (sl.ivdep || sl.unroll.is_some()) {
+                                self.output
+                                    .push_str("#if defined(__GNUC__) && !defined(__clang__)\n");
+                                if let Some(u) = sl.unroll {
+                                    writeln!(self.output, "#pragma GCC unroll {u}").unwrap();
+                                }
+                                if sl.ivdep {
+                                    self.output.push_str("#pragma GCC ivdep\n");
+                                }
+                                self.output.push_str("#elif defined(__clang__)\n");
+                                if let Some(u) = sl.unroll {
+                                    writeln!(self.output, "#pragma clang loop unroll_count({u})")
+                                        .unwrap();
+                                }
+                                if sl.ivdep {
+                                    self.output
+                                        .push_str("#pragma clang loop vectorize(assume_safety)\n");
+                                }
+                                self.output.push_str("#endif\n");
+                            }
+                            if let Some(cf) = &sl.for_loop {
+                                let iv_c = self.local_name(cf.iv, &func.locals);
+                                let op_c = if cf.op == BinOp::Le { "<=" } else { "<" };
+                                let iv_is_i64 = matches!(
+                                    func.locals.get(cf.iv.0 as usize).map(|l| &l.ty),
+                                    Some(MirType::Int(IntSize::I64 | IntSize::ISize, true))
+                                );
+                                let lim_c = match (cf.limit_const, iv_is_i64) {
+                                    (Some(c), true) => format!("{c}LL"),
+                                    _ => self.value_to_c(&cf.limit, &func.locals),
+                                };
+                                let step_sfx = if iv_is_i64 { "LL" } else { "" };
+                                self.write_indent();
+                                writeln!(
+                                    self.output,
+                                    "for (; {iv_c} {op_c} ({lim_c}); {iv_c} += {}{step_sfx}) {{",
+                                    cf.step
+                                )
+                                .unwrap();
+                            } else {
+                                self.writeln("while (1) {");
+                            }
+                            self.indent += 1;
+                            if sl.for_loop.is_none() {
+                                self.current_block_id = block.id.0;
+                                for (si, stmt) in block.stmts.iter().enumerate() {
+                                    if self
+                                        .current_hoist_emit_opt
+                                        .skip_stmts
+                                        .contains(&(block.id.0, si))
+                                    {
+                                        continue;
+                                    }
+                                    self.current_stmt_idx = si;
+                                    self.current_stmt_safe =
+                                        self.current_safe_ops.get(&(block.id.0, si)).copied();
+                                    self.current_stmt_wrap_u64 =
+                                        loop_plan.wrapping_u64_stmts.contains(&(block.id.0, si));
+                                    self.current_stmt_elide_mask = loop_plan
+                                        .elided_mask_keep_left
+                                        .get(&(block.id.0, si))
+                                        .copied();
+                                    self.current_vec_bounds_safe =
+                                        self.current_safe_vec_stmts.contains(&(block.id.0, si));
+                                    self.generate_statement(stmt, &func.locals)?;
+                                }
+                                let cond_c = self.value_to_c(&sl.cond, &func.locals);
+                                self.write_indent();
+                                writeln!(self.output, "if (!({cond_c})) break;").unwrap();
+                            }
+                            for bi in (i + 1)..=sl.back_idx {
+                                let body_blk = &blocks[bi];
+                                self.current_block_id = body_blk.id.0;
+                                self.emit_block_entry_vec_latches(body_blk.id.0, &func.locals);
+                                for (si, stmt) in body_blk.stmts.iter().enumerate() {
+                                    if self
+                                        .current_hoist_emit_opt
+                                        .skip_stmts
+                                        .contains(&(body_blk.id.0, si))
+                                    {
+                                        continue;
+                                    }
+                                    if bi == sl.back_idx
+                                        && sl
+                                            .for_loop
+                                            .as_ref()
+                                            .is_some_and(|cf| cf.skip_back_stmts.contains(&si))
+                                    {
+                                        continue;
+                                    }
+                                    self.current_stmt_idx = si;
+                                    self.current_stmt_safe = if is_fast {
+                                        vp.fast_safe_ops.get(&(body_blk.id.0, si)).copied().or_else(
+                                            || {
+                                                self.current_safe_ops
+                                                    .get(&(body_blk.id.0, si))
+                                                    .copied()
+                                            },
+                                        )
+                                    } else {
+                                        self.current_safe_ops.get(&(body_blk.id.0, si)).copied()
+                                    };
+                                    self.current_stmt_wrap_u64 =
+                                        loop_plan.wrapping_u64_stmts.contains(&(body_blk.id.0, si));
+                                    self.current_stmt_elide_mask = loop_plan
+                                        .elided_mask_keep_left
+                                        .get(&(body_blk.id.0, si))
+                                        .copied();
+                                    self.current_vec_bounds_safe =
+                                        self.current_safe_vec_stmts.contains(&(body_blk.id.0, si))
+                                            || (is_fast
+                                                && vp
+                                                    .fast_safe_vec_stmts
+                                                    .contains(&(body_blk.id.0, si)));
+                                    self.generate_statement(stmt, &func.locals)?;
+                                }
+                                if bi < sl.back_idx {
+                                    if let Some(MirTerminator::Call {
+                                        func: callee,
+                                        args,
+                                        dest,
+                                        ..
+                                    }) = &body_blk.terminator
+                                    {
+                                        self.current_vec_bounds_safe = self
+                                            .current_safe_vec_calls
+                                            .contains(&body_blk.id.0)
+                                            || (is_fast
+                                                && vp.fast_safe_vec_calls.contains(&body_blk.id.0));
+                                        let func_str = self.value_to_c(callee, &func.locals);
+                                        if let Some(code) = self.hoisted_get_call(
+                                            &func_str,
+                                            args,
+                                            *dest,
+                                            &func.locals,
+                                        ) {
+                                            self.write_indent();
+                                            self.output.push_str(&code);
+                                        } else if let Some(code) = self.hoisted_set_call(
+                                            &func_str,
+                                            args,
+                                            *dest,
+                                            &func.locals,
+                                        ) {
+                                            self.output.push_str(&code);
+                                        }
+                                    }
+                                }
+                            }
+                            self.indent -= 1;
+                            self.writeln("}");
+                            self.writeln("}");
+                        }
+                        self.indent -= 1;
+                        self.writeln("}");
+                        self.current_stmt_safe = None;
+                        self.current_stmt_wrap_u64 = false;
+                        self.current_stmt_elide_mask = None;
+                        self.current_vec_bounds_safe = false;
+                        if bidx.get(&sl.else_block.0) != Some(&(sl.back_idx + 1)) {
+                            let exit_lbl = self.block_label(&sl.else_block, blocks);
+                            self.write_indent();
+                            writeln!(self.output, "goto {exit_lbl};").unwrap();
+                        }
+                        i = sl.back_idx + 1;
+                        continue;
+                    }
+                    if let Some(uj) = &sl.unroll_jam {
+                        self.emit_unroll_jam_fma4(uj, &func.locals);
+                    }
+                    self.writeln("{");
+                    if sl.ivdep || sl.unroll.is_some() {
+                        self.output
+                            .push_str("#if defined(__GNUC__) && !defined(__clang__)\n");
+                        if let Some(u) = sl.unroll {
+                            writeln!(self.output, "#pragma GCC unroll {u}").unwrap();
+                        }
+                        if sl.ivdep {
+                            self.output.push_str("#pragma GCC ivdep\n");
+                        }
+                        self.output.push_str("#elif defined(__clang__)\n");
+                        if let Some(u) = sl.unroll {
+                            writeln!(self.output, "#pragma clang loop unroll_count({u})").unwrap();
+                        }
+                        if sl.ivdep {
+                            self.output
+                                .push_str("#pragma clang loop vectorize(assume_safety)\n");
+                        }
+                        self.output.push_str("#endif\n");
+                    }
+                    if let Some(cf) = &sl.for_loop {
+                        let iv_c = self.local_name(cf.iv, &func.locals);
+                        let op_c = if cf.op == BinOp::Le { "<=" } else { "<" };
+                        let iv_is_i64 = matches!(
+                            func.locals.get(cf.iv.0 as usize).map(|l| &l.ty),
+                            Some(MirType::Int(IntSize::I64 | IntSize::ISize, true))
+                        );
+                        let lim_c = match (cf.limit_const, iv_is_i64) {
+                            (Some(c), true) => format!("{c}LL"),
+                            _ => self.value_to_c(&cf.limit, &func.locals),
+                        };
+                        let step_sfx = if iv_is_i64 { "LL" } else { "" };
+                        self.write_indent();
+                        writeln!(
+                            self.output,
+                            "for (; {iv_c} {op_c} ({lim_c}); {iv_c} += {}{step_sfx}) {{",
+                            cf.step
+                        )
+                        .unwrap();
+                    } else {
+                        self.writeln("while (1) {");
+                    }
+                    self.indent += 1;
                 }
 
                 // Block-scoped drops: free owned heap locals at the START of this
@@ -2810,15 +3283,99 @@ impl CBackend {
                     }
                 }
 
+                let closing_hdrs = loop_plan.closing_at.get(&i);
+                let closing_for_skip: Option<&[usize]> = closing_hdrs.and_then(|hs| {
+                    if hs.len() == 1 {
+                        loop_plan
+                            .by_hdr
+                            .get(&hs[0])
+                            .and_then(|sl| sl.for_loop.as_ref())
+                            .map(|cf| cf.skip_back_stmts.as_slice())
+                    } else {
+                        None
+                    }
+                });
+
                 // Generate statements
                 for (si, stmt) in block.stmts.iter().enumerate() {
+                    if self
+                        .current_hoist_emit_opt
+                        .skip_stmts
+                        .contains(&(block.id.0, si))
+                    {
+                        continue;
+                    }
+                    if structured_hdr
+                        .and_then(|sl| sl.for_loop.as_ref())
+                        .is_some_and(|cf| cf.skip_hdr_stmt == si)
+                    {
+                        continue;
+                    }
+                    if closing_for_skip.is_some_and(|sk| sk.contains(&si)) {
+                        continue;
+                    }
+                    self.current_stmt_idx = si;
                     self.current_stmt_safe = self.current_safe_ops.get(&(block.id.0, si)).copied();
+                    self.current_stmt_wrap_u64 =
+                        loop_plan.wrapping_u64_stmts.contains(&(block.id.0, si));
+                    self.current_stmt_elide_mask = loop_plan
+                        .elided_mask_keep_left
+                        .get(&(block.id.0, si))
+                        .copied();
                     self.current_vec_bounds_safe =
                         self.current_safe_vec_stmts.contains(&(block.id.0, si));
                     self.generate_statement(stmt, &func.locals)?;
                 }
                 self.current_stmt_safe = None;
+                self.current_stmt_wrap_u64 = false;
+                self.current_stmt_elide_mask = None;
                 self.current_vec_bounds_safe = self.current_safe_vec_calls.contains(&block.id.0);
+
+                if let Some(sl) = structured_hdr {
+                    if sl.for_loop.is_none() {
+                        let cond_c = self.value_to_c(&sl.cond, &func.locals);
+                        let exit_lbl = self.block_label(&sl.else_block, blocks);
+                        let body_lbl = self.block_label(&sl.then_block, blocks);
+                        self.write_indent();
+                        writeln!(self.output, "if (!({cond_c})) goto {exit_lbl};").unwrap();
+                        self.write_indent();
+                        writeln!(self.output, "goto {body_lbl};").unwrap();
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                if let Some(next_i) = self.try_emit_branchless_diamond(
+                    i,
+                    blocks,
+                    &bidx,
+                    &in_deg,
+                    &func.locals,
+                    &loop_plan,
+                    has_any_drops,
+                ) {
+                    i = next_i;
+                    continue;
+                }
+
+                if let Some(hdr_list) = closing_hdrs {
+                    // `block` ends in `Goto(innermost_hdr)`, which is accomplished by closing `for`/`while (1)`!
+                    for &h_idx in hdr_list {
+                        self.indent -= 1;
+                        self.writeln("}");
+                        self.writeln("}");
+                        if let Some(sl) = loop_plan.by_hdr.get(&h_idx) {
+                            if sl.for_loop.is_some() && bidx.get(&sl.else_block.0) != Some(&(i + 1))
+                            {
+                                let exit_lbl = self.block_label(&sl.else_block, blocks);
+                                self.write_indent();
+                                writeln!(self.output, "goto {exit_lbl};").unwrap();
+                            }
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
 
                 // Generate terminator
                 if let Some(term) = &block.terminator {
@@ -2827,6 +3384,7 @@ impl CBackend {
                     self.write_indent();
                     self.output.push_str("(void)0;\n");
                 }
+                i += 1;
             }
         }
 
@@ -3228,6 +3786,7 @@ impl CBackend {
             Linkage::Weak => self.output.push_str("__attribute__((weak)) "),
             Linkage::LinkOnce => self.output.push_str("static inline "),
         }
+        self.emit_o3_fn_attributes(func);
 
         // Escape user-defined function names that conflict with C macros/stdlib.
         let func_name = Self::user_fn_emit_name(func.name.as_ref());
@@ -3644,7 +4203,31 @@ impl CBackend {
                     _ => false,
                 };
                 if base_is_vec {
-                    if let Some(w) = self.hoisted_vec_write(base, &index_str, elem_ty, &rvalue) {
+                    if let Some(writes) = self
+                        .current_hoist_emit_opt
+                        .stmt_rmw
+                        .get(&(self.current_block_id, self.current_stmt_idx))
+                    {
+                        if let Some(w) =
+                            self.emit_rmw_struct_fields(base, &index_str, writes, locals)
+                        {
+                            self.output.push_str(&w);
+                        } else if let Some(w) =
+                            self.hoisted_vec_write(base, &index_str, elem_ty, &rvalue)
+                        {
+                            self.output.push_str(&w);
+                        } else {
+                            let suffix = Self::hvec_elem_suffix(elem_ty);
+                            write!(
+                                self.output,
+                                "build_hvec_set_{}({}, {}, {});\n",
+                                suffix, base_str, index_str, rvalue
+                            )
+                            .unwrap();
+                        }
+                    } else if let Some(w) =
+                        self.hoisted_vec_write(base, &index_str, elem_ty, &rvalue)
+                    {
                         self.output.push_str(&w);
                     } else {
                         let suffix = Self::hvec_elem_suffix(elem_ty);
@@ -3775,7 +4358,59 @@ impl CBackend {
                     }
                 }
 
-                // An element load/store on a hoisted vector (see `c/vec_hoist.rs`).
+                // An element load/store/len/SRA-new/SRA-push on a hoisted vector (see `c/vec_hoist.rs`).
+                if let Some(code) = self.hoisted_new_call(&func_str, args, *dest, locals) {
+                    self.output.push_str(&code);
+                    if let Some(target) = target {
+                        self.write_indent();
+                        write!(self.output, "goto bb{};\n", target.0).unwrap();
+                    }
+                    return Ok(());
+                }
+                if self.opt_level >= 3
+                    && args.is_empty()
+                    && (func_str == "Vec_new" || func_str.starts_with("build_hvec_new_"))
+                {
+                    if let Some(dest_local) = dest {
+                        if let Some(&cap) = self.current_vec_reserve_caps.get(dest_local) {
+                            if let Some(MirType::Vec(elem)) =
+                                locals.get(dest_local.0 as usize).map(|l| &l.ty)
+                            {
+                                if vec_hoist::hoistable_elem(elem) {
+                                    let ct = self.type_to_c(elem);
+                                    let dest_name = self.local_name(*dest_local, locals);
+                                    write!(
+                                        self.output,
+                                        "{} = build_hvec_with_cap(sizeof({}), {}ULL);\n",
+                                        dest_name, ct, cap
+                                    )
+                                    .unwrap();
+                                    if let Some(target) = target {
+                                        self.write_indent();
+                                        write!(self.output, "goto bb{};\n", target.0).unwrap();
+                                    }
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(code) = self.hoisted_push_call(&func_str, args, *dest, locals) {
+                    self.output.push_str(&code);
+                    if let Some(target) = target {
+                        self.write_indent();
+                        write!(self.output, "goto bb{};\n", target.0).unwrap();
+                    }
+                    return Ok(());
+                }
+                if let Some(code) = self.hoisted_len_call(&func_str, args, *dest, locals) {
+                    self.output.push_str(&code);
+                    if let Some(target) = target {
+                        self.write_indent();
+                        write!(self.output, "goto bb{};\n", target.0).unwrap();
+                    }
+                    return Ok(());
+                }
                 if let Some(code) = self.hoisted_get_call(&func_str, args, *dest, locals) {
                     self.write_indent();
                     self.output.push_str(&code);
@@ -3785,7 +4420,7 @@ impl CBackend {
                     }
                     return Ok(());
                 }
-                if let Some(code) = self.hoisted_set_call(&func_str, args, dest.is_some(), locals) {
+                if let Some(code) = self.hoisted_set_call(&func_str, args, *dest, locals) {
                     self.output.push_str(&code);
                     if let Some(target) = target {
                         self.write_indent();
@@ -5093,21 +5728,65 @@ impl CBackend {
                         return Ok(format!("{}({}, {})", f, l, r));
                     }
                 }
+                if *op == BinOp::BitAnd {
+                    if let Some(keep_left) = self.current_stmt_elide_mask {
+                        return Ok(if keep_left {
+                            format!("({})", l)
+                        } else {
+                            format!("({})", r)
+                        });
+                    }
+                }
                 if let Some((size, signed)) = self.preferred_int_type(left, right, locals) {
                     if let Some(stem) = Self::explicit_int_binop_helper(*op, signed) {
                         let suffix = Self::int_runtime_suffix(size, signed);
                         return Ok(format!("{}{}({}, {})", stem, suffix, l, r));
                     }
                     if let Some(stem) = Self::checked_int_binop_helper(*op, signed) {
-                        if self.current_stmt_safe == Some(int_range::SafeOp::PlainArith) {
+                        if self.current_stmt_wrap_u64
+                            && matches!(size, IntSize::I64)
+                            && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                        {
                             let op_str = self.binop_to_c(*op)?;
-                            return Ok(match size {
-                                IntSize::I8 | IntSize::I16 => {
-                                    let ct = self.type_to_c(&MirType::Int(size, signed));
-                                    format!("(({})({} {} {}))", ct, l, op_str, r)
-                                }
-                                _ => format!("({} {} {})", l, op_str, r),
-                            });
+                            return Ok(format!(
+                                "((int64_t)((uint64_t)({}) {} (uint64_t)({})))",
+                                l, op_str, r
+                            ));
+                        }
+                        match self.current_stmt_safe {
+                            Some(int_range::SafeOp::NarrowU32Mul)
+                                if self.opt_level >= 3 && *op == BinOp::Mul =>
+                            {
+                                let ct = self.type_to_c(&MirType::Int(size, signed));
+                                return Ok(format!(
+                                    "(({})((uint32_t)({}) * (uint32_t)({})))",
+                                    ct, l, r
+                                ));
+                            }
+                            Some(int_range::SafeOp::NarrowI32Mul)
+                                if self.opt_level >= 3 && *op == BinOp::Mul =>
+                            {
+                                let ct = self.type_to_c(&MirType::Int(size, signed));
+                                return Ok(format!(
+                                    "(({})(int32_t)((uint32_t)({}) * (uint32_t)({})))",
+                                    ct, l, r
+                                ));
+                            }
+                            Some(
+                                int_range::SafeOp::PlainArith
+                                | int_range::SafeOp::NarrowU32Mul
+                                | int_range::SafeOp::NarrowI32Mul,
+                            ) => {
+                                let op_str = self.binop_to_c(*op)?;
+                                return Ok(match size {
+                                    IntSize::I8 | IntSize::I16 => {
+                                        let ct = self.type_to_c(&MirType::Int(size, signed));
+                                        format!("(({})({} {} {}))", ct, l, op_str, r)
+                                    }
+                                    _ => format!("({} {} {})", l, op_str, r),
+                                });
+                            }
+                            _ => {}
                         }
                         let suffix = Self::int_runtime_suffix(size, signed);
                         return Ok(format!("{}{}({}, {})", stem, suffix, l, r));
@@ -5142,6 +5821,7 @@ impl CBackend {
                 // handled by the fmod block above, so neither reaches here.
                 if *op == BinOp::Div || *op == BinOp::Rem {
                     if let Some((size, signed)) = self.preferred_int_type(left, right, locals) {
+                        let ct = self.type_to_c(&MirType::Int(size, signed));
                         match self.current_stmt_safe {
                             Some(int_range::SafeOp::UnsignedShiftDiv(shift))
                                 if *op == BinOp::Div && signed =>
@@ -5159,6 +5839,63 @@ impl CBackend {
                                     _ => format!("({} / {})", l, r),
                                 });
                             }
+                            Some(int_range::SafeOp::NarrowU32Div)
+                                if self.opt_level >= 3 && signed =>
+                            {
+                                let op_str = if *op == BinOp::Div { "/" } else { "%" };
+                                return Ok(format!(
+                                    "(({})((uint32_t)({}) {} (uint32_t)({})))",
+                                    ct, l, op_str, r
+                                ));
+                            }
+                            Some(int_range::SafeOp::NarrowI32Div)
+                                if self.opt_level >= 3 && signed =>
+                            {
+                                let op_str = if *op == BinOp::Div { "/" } else { "%" };
+                                return Ok(format!(
+                                    "(({})((int32_t)({}) {} (int32_t)({})))",
+                                    ct, l, op_str, r
+                                ));
+                            }
+                            Some(int_range::SafeOp::UnsignedDiv)
+                                if self.opt_level >= 3 && signed =>
+                            {
+                                let op_str = if *op == BinOp::Div { "/" } else { "%" };
+                                return Ok(match size {
+                                    IntSize::I64 => format!(
+                                        "((int64_t)((uint64_t)({}) {} (uint64_t)({})))",
+                                        l, op_str, r
+                                    ),
+                                    IntSize::ISize => format!(
+                                        "((intptr_t)((uintptr_t)({}) {} (uintptr_t)({})))",
+                                        l, op_str, r
+                                    ),
+                                    _ => format!("({} {} {})", l, op_str, r),
+                                });
+                            }
+                            Some(int_range::SafeOp::IdentityLeft)
+                                if self.opt_level >= 3 && *op == BinOp::Rem && signed =>
+                            {
+                                return Ok(format!("({})", l));
+                            }
+                            Some(int_range::SafeOp::NarrowU32ConstRem(c))
+                                if *op == BinOp::Rem && signed =>
+                            {
+                                if self.opt_level >= 3 {
+                                    return Ok(format!("(({})((uint32_t)({}) % {}U))", ct, l, c));
+                                }
+                                return Ok(match size {
+                                    IntSize::I64 => {
+                                        format!("((int64_t)((uint64_t)({}) % {}ULL))", l, c)
+                                    }
+                                    _ => format!("({} % {})", l, r),
+                                });
+                            }
+                            Some(int_range::SafeOp::NarrowI32ConstRem(c))
+                                if self.opt_level >= 3 && *op == BinOp::Rem && signed =>
+                            {
+                                return Ok(format!("(({})((int32_t)({}) % {}))", ct, l, c));
+                            }
                             Some(int_range::SafeOp::UnsignedConstRem(c))
                                 if *op == BinOp::Rem && signed =>
                             {
@@ -5172,7 +5909,14 @@ impl CBackend {
                                     _ => format!("({} % {})", l, r),
                                 });
                             }
-                            Some(int_range::SafeOp::PlainDivRem) => {
+                            Some(
+                                int_range::SafeOp::PlainDivRem
+                                | int_range::SafeOp::UnsignedDiv
+                                | int_range::SafeOp::NarrowU32Div
+                                | int_range::SafeOp::NarrowI32Div
+                                | int_range::SafeOp::IdentityLeft
+                                | int_range::SafeOp::NarrowI32ConstRem(_),
+                            ) => {
                                 let op_str = if *op == BinOp::Div { "/" } else { "%" };
                                 return Ok(format!("({} {} {})", l, op_str, r));
                             }

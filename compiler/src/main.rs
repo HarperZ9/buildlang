@@ -7826,9 +7826,23 @@ fn c_vector_flags_for(compiler: &str, target_os: &str) -> &'static [&'static str
 /// Extra C compiler flags at `-O 3` plus optional host-native ISA tuning
 /// (`--native-cpu`). Preserves DETMATH 0-ULP determinism (`-ffp-contract=off -fno-fast-math`).
 fn c_o3_extra_flags(compiler: &str, native_cpu: bool) -> Vec<&'static str> {
-    let mut flags = Vec::new();
+    c_o3_extra_flags_for(compiler, std::env::consts::OS, native_cpu)
+}
+
+fn c_o3_extra_flags_for(compiler: &str, target_os: &str, native_cpu: bool) -> Vec<&'static str> {
+    let lower = std::path::Path::new(compiler)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(compiler)
+        .to_ascii_lowercase();
+    let is_clang = lower.contains("clang") || (target_os == "macos" && !lower.contains("gcc"));
+    let mut flags = vec!["-fomit-frame-pointer", "-funroll-loops", "-fno-math-errno"];
     if native_cpu {
-        flags.extend_from_slice(c_native_cpu_flags(compiler));
+        flags.extend_from_slice(c_native_cpu_flags_for(compiler, target_os));
+        flags.push("-flto");
+        if !is_clang {
+            flags.push("-fipa-pta");
+        }
     }
     flags
 }
@@ -13197,6 +13211,36 @@ mod tests {
         );
         assert_eq!(c_native_cpu_flags_for("gcc", "linux"), &["-march=native"]);
         assert_eq!(c_native_cpu_flags_for("clang", "macos"), &["-mcpu=native"]);
+    }
+
+    #[test]
+    fn o3_native_cpu_enables_lto_and_gcc_ipa_pta() {
+        assert_eq!(
+            c_o3_extra_flags_for("gcc", "linux", false),
+            vec!["-fomit-frame-pointer", "-funroll-loops", "-fno-math-errno"]
+        );
+        assert_eq!(
+            c_o3_extra_flags_for("gcc", "windows", true),
+            vec![
+                "-fomit-frame-pointer",
+                "-funroll-loops",
+                "-fno-math-errno",
+                "-march=native",
+                "-Wa,-muse-unaligned-vector-move",
+                "-flto",
+                "-fipa-pta",
+            ]
+        );
+        assert_eq!(
+            c_o3_extra_flags_for("clang", "macos", true),
+            vec![
+                "-fomit-frame-pointer",
+                "-funroll-loops",
+                "-fno-math-errno",
+                "-mcpu=native",
+                "-flto"
+            ]
+        );
     }
 }
 

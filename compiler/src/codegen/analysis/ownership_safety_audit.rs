@@ -237,6 +237,147 @@ fn is_tracked_move_local(func: &MirFunction, id: LocalId, module: &MirModule) ->
     local_type(func, id).is_some_and(|ty| is_owned_type(ty, module))
 }
 
+/// Compiler-synthesized unnamed temporary handles (`_11 = *a`, `_14 = _11`) created by
+/// dereferencing a `&Vec<T>` / `&mut Vec<T>` / `&Map<K, V>` parameter or reference and
+/// passed exclusively to non-consuming runtime intrinsics (`build_hvec_get_*`,
+/// `build_hvec_set_*`, `build_hvec_len`, `build_hvec_push_*`, etc.).
+///
+/// Under `--superopt`, CSE shares a single `_11 = *a` across multiple `_14 = Use(_11)`
+/// temporaries in the same block; those handle copies borrow `*a` (whose reference
+/// lifetime and aliasing are already audited via `loans` and `check_dangling_ref_use`)
+/// rather than moving an owned heap allocation.
+fn compute_deref_borrow_handle_temps(
+    func: &MirFunction,
+    blocks: &[MirBlock],
+    module: &MirModule,
+) -> BTreeSet<u32> {
+    let mut cands: BTreeSet<u32> = func
+        .locals
+        .iter()
+        .filter(|l| {
+            !l.is_param
+                && l.name.is_none()
+                && !is_linear_local(func, l.id)
+                && matches!(l.ty, MirType::Vec(_) | MirType::Map(_, _))
+        })
+        .map(|l| l.id.0)
+        .collect();
+
+    if cands.is_empty() {
+        return cands;
+    }
+
+    let mut changed = true;
+    while changed && !cands.is_empty() {
+        changed = false;
+        let snapshot = cands.clone();
+        for &cid in &snapshot {
+            let lid = LocalId(cid);
+            let mut def_count = 0usize;
+            let mut valid = true;
+
+            for b in blocks {
+                for st in &b.stmts {
+                    match &st.kind {
+                        MirStmtKind::Assign { dest, value } if *dest == lid => {
+                            def_count += 1;
+                            let ok_rhs = match value {
+                                MirRValue::Deref { .. } => true,
+                                MirRValue::Use(MirValue::Local(src)) => cands.contains(&src.0),
+                                _ => false,
+                            };
+                            if !ok_rhs {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        MirStmtKind::Assign { dest, value } => {
+                            let ok_use = match value {
+                                MirRValue::Use(MirValue::Local(src)) if *src == lid => {
+                                    cands.contains(&dest.0)
+                                }
+                                MirRValue::Len(place)
+                                    if place.local == lid && place.projections.is_empty() =>
+                                {
+                                    *dest != lid
+                                }
+                                MirRValue::IndexAccess {
+                                    base: MirValue::Local(base_id),
+                                    index,
+                                    elem_ty,
+                                } if *base_id == lid => {
+                                    *dest != lid
+                                        && !matches!(index, MirValue::Local(ix) if *ix == lid)
+                                        && !is_owned_type(elem_ty, module)
+                                }
+                                _ => !stmt_uses_local(&st.kind, lid),
+                            };
+                            if !ok_use {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        MirStmtKind::IndexStore {
+                            base: MirValue::Local(base_id),
+                            index,
+                            elem_ty,
+                            value,
+                        } if *base_id == lid => {
+                            let mut val_uses = Vec::new();
+                            collect_rvalue_reads(value, &mut val_uses);
+                            collect_rvalue_moves(value, &mut val_uses);
+                            if matches!(index, MirValue::Local(ix) if *ix == lid)
+                                || val_uses.contains(&lid)
+                                || is_owned_type(elem_ty, module)
+                            {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        MirStmtKind::StorageLive(_) | MirStmtKind::StorageDead(_) => {}
+                        _ => {
+                            if stmt_uses_local(&st.kind, lid) {
+                                valid = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !valid {
+                    break;
+                }
+                if terminator_uses_local(&b.terminator, lid) {
+                    let ok_term = match &b.terminator {
+                        Some(MirTerminator::Call {
+                            func: callee, dest, ..
+                        }) => {
+                            dest.as_ref().is_none_or(|d| *d != lid)
+                                && is_borrowing_runtime_call(callee)
+                        }
+                        _ => false,
+                    };
+                    if !ok_term {
+                        valid = false;
+                        break;
+                    }
+                } else if let Some(MirTerminator::Call { dest: Some(d), .. }) = &b.terminator {
+                    if *d == lid {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+
+            if !valid || def_count == 0 {
+                cands.remove(&cid);
+                changed = true;
+            }
+        }
+    }
+
+    cands
+}
+
 /// True when a MIR runtime intrinsic borrows container/string handles by pointer
 /// rather than consuming ownership (e.g. `build_vec_push`, `build_vec_get`,
 /// `build_hmap_get`, `build_string_len`). Destructors (`*_free`, `*_drop`,
@@ -619,11 +760,15 @@ fn analyze_function_direct(func: &MirFunction, module: &MirModule) -> Vec<Direct
         }
     }
 
-    // Tracked move locals (owned types + #[linear] locals).
+    // Tracked move locals (owned types + #[linear] locals, excluding compiler-synthesized
+    // unnamed deref-borrow Vec/Map handle temporaries shared by superopt CSE).
+    let deref_borrow_temps = compute_deref_borrow_handle_temps(func, blocks, module);
     let tracked: BTreeSet<u32> = func
         .locals
         .iter()
-        .filter(|l| is_tracked_move_local(func, l.id, module))
+        .filter(|l| {
+            !deref_borrow_temps.contains(&l.id.0) && is_tracked_move_local(func, l.id, module)
+        })
         .map(|l| l.id.0)
         .collect();
     let linear_locals: BTreeSet<u32> = func

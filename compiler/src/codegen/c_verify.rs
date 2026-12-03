@@ -56,6 +56,10 @@ const C_KEYWORDS: &[&str] = &[
     "alignof",
     "__attribute__",
     "__declspec",
+    "__builtin_popcount",
+    "__builtin_popcountll",
+    "__builtin_clz",
+    "__builtin_ctz",
     "defined",
 ];
 
