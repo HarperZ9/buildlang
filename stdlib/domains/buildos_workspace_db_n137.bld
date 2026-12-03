@@ -1,0 +1,1267 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// BuildLang Unified Domain Standard Library: BuildOS Microkernel v2 & BuildDB/BuildWorkspace
+// Single-source dual-target module (Native PE64/ELF64 -O 3 --superopt AND WebAssembly --target wasm -O 2).
+//
+// Components:
+//   1. BuildOS Capability Microkernel v2:
+//      - O(1) 64-bit capability badge encoding & lookup
+//      - O(1) generation-counter capability revocation (zero CNode CDT tree walk)
+//      - Attenuated capability derivation (no authority amplification)
+//      - Deterministic register-passed 8-word IPC fastpath
+//      - Earliest-Deadline-First (EDF) real-time budget scheduler & Liu-Layland admission
+//      - Zero-copy shared-memory io_uring-style SQ/CQ ring buffer
+//      - Strict W^X page-table memory region enforcement
+//   2. BuildDB + BuildWorkspace Engine:
+//      - Dictionary-coded columnar storage
+//      - 2-level Roaring-style 64-bit hierarchical bitset predicate pushdown
+//      - MVCC snapshot isolation (visibility, First-Committer-Wins conflict abort, tamper seal)
+//      - Cross-graph BuildWorkspace traversal (tasks, commits, CAD/CAE specs, receipts, ideas)
+
+// ============================================================================
+// Deterministic Digest & Bitwise Primitives
+// ============================================================================
+
+fn osdb_fnv_init() -> u64 {
+    14695981039346656037u64
+}
+
+fn osdb_fnv_u64(h: u64, v: u64) -> u64 {
+    let p: u64 = 1099511628211u64;
+    let mut cur: u64 = h;
+    cur = (cur ^ (v & 255u64)).wrapping_mul(p);
+    cur = (cur ^ ((v >> 8) & 255u64)).wrapping_mul(p);
+    cur = (cur ^ ((v >> 16) & 255u64)).wrapping_mul(p);
+    cur = (cur ^ ((v >> 24) & 255u64)).wrapping_mul(p);
+    cur = (cur ^ ((v >> 32) & 255u64)).wrapping_mul(p);
+    cur = (cur ^ ((v >> 40) & 255u64)).wrapping_mul(p);
+    cur = (cur ^ ((v >> 48) & 255u64)).wrapping_mul(p);
+    (cur ^ ((v >> 56) & 255u64)).wrapping_mul(p)
+}
+
+fn osdb_fnv_i64(h: u64, v: i64) -> u64 {
+    osdb_fnv_u64(h, v as u64)
+}
+
+fn osdb_popcnt64(x: u64) -> i64 {
+    let mut v: u64 = x;
+    let mut c: i64 = 0;
+    while v != 0u64 {
+        v = v & (v - 1u64);
+        c = c + 1;
+    }
+    c
+}
+
+fn osdb_ctz64(x: u64) -> i64 {
+    if x == 0u64 {
+        return 64;
+    }
+    let mut v: u64 = x;
+    let mut n: i64 = 0;
+    if (v & 0xffffffffu64) == 0u64 { n = n + 32; v = v >> 32; }
+    if (v & 0xffffu64) == 0u64 { n = n + 16; v = v >> 16; }
+    if (v & 0xffu64) == 0u64 { n = n + 8; v = v >> 8; }
+    if (v & 0xfu64) == 0u64 { n = n + 4; v = v >> 4; }
+    if (v & 0x3u64) == 0u64 { n = n + 2; v = v >> 2; }
+    if (v & 0x1u64) == 0u64 { n = n + 1; }
+    n
+}
+
+// ============================================================================
+// 1. BuildOS Capability Microkernel v2 (O(1) Badge, Gen Revocation, IPC, EDF, W^X)
+// ============================================================================
+
+fn osdb_right_read() -> i64 { 1 }
+fn osdb_right_write() -> i64 { 2 }
+fn osdb_right_exec() -> i64 { 4 }
+fn osdb_right_grant() -> i64 { 8 }
+fn osdb_right_ipc() -> i64 { 16 }
+fn osdb_right_dma() -> i64 { 32 }
+
+struct OsCapObj {
+    obj_id: i64,
+    owner_dom: i64,
+    gen_epoch: i64,
+    value: i64,
+    kind: i64,
+}
+
+struct OsCapSlot {
+    dom_id: i64,
+    obj_id: i64,
+    rights: i64,
+    gen_tag: i64,
+    badge64: u64,
+    active: i64,
+}
+
+struct OsIpcReply {
+    rc: i64,
+    out_w0: i64,
+    out_w1: i64,
+    xfer_badge: u64,
+    trace_hash: u64,
+}
+
+struct OsEdfTask {
+    task_id: i64,
+    dom_id: i64,
+    period_us: i64,
+    wcet_us: i64,
+    abs_deadline_us: i64,
+    rem_budget_us: i64,
+    completed: i64,
+    misses: i64,
+}
+
+struct OsSqe {
+    op: i64,
+    dom_id: i64,
+    badge64: u64,
+    buf_off: i64,
+    len_words: i64,
+    user_data: i64,
+}
+
+struct OsCqe {
+    user_data: i64,
+    status_rc: i64,
+    words_done: i64,
+}
+
+struct OsIoRing {
+    meta: Vec<i64>,
+    mask: i64,
+    sq: Vec<OsSqe>,
+    cq: Vec<OsCqe>,
+    shm: Vec<i64>,
+}
+
+struct OsWxRegion {
+    dom_id: i64,
+    vpage: i64,
+    npages: i64,
+    perms: i64,
+    active: i64,
+}
+
+fn osdb_badge_encode(dom_id: i64, slot_idx: i64, gen_tag: i64) -> u64 {
+    let d: u64 = ((dom_id as u64) & 16777215u64) << 40;
+    let s: u64 = ((slot_idx as u64) & 65535u64) << 24;
+    let g: u64 = (gen_tag as u64) & 16777215u64;
+    (d | s) | g
+}
+
+fn osdb_badge_slot(badge64: u64) -> i64 {
+    ((badge64 >> 24) & 65535u64) as i64
+}
+
+fn osdb_badge_dom(badge64: u64) -> i64 {
+    ((badge64 >> 40) & 16777215u64) as i64
+}
+
+fn osdb_cap_mint(
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+    slot_idx: i64,
+    dom_id: i64,
+    obj_id: i64,
+    rights: i64,
+) -> u64 {
+    if slot_idx < 0 || (slot_idx as usize) >= cspace.len() {
+        return 0u64;
+    }
+    if obj_id < 0 || (obj_id as usize) >= objs.len() {
+        return 0u64;
+    }
+    let obj: OsCapObj = objs[obj_id as usize];
+    let badge: u64 = osdb_badge_encode(dom_id, slot_idx, obj.gen_epoch);
+    cspace[slot_idx as usize] = OsCapSlot {
+        dom_id: dom_id,
+        obj_id: obj_id,
+        rights: rights,
+        gen_tag: obj.gen_epoch,
+        badge64: badge,
+        active: 1,
+    };
+    badge
+}
+
+// O(1) capability lookup and verification: rejects stale generation, wrong domain, or missing rights.
+fn osdb_cap_lookup(
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+    caller_dom: i64,
+    badge64: u64,
+    req_rights: i64,
+) -> i64 {
+    let slot_idx: i64 = osdb_badge_slot(badge64);
+    if slot_idx < 0 || (slot_idx as usize) >= cspace.len() {
+        return -13701;
+    }
+    let sl: OsCapSlot = cspace[slot_idx as usize];
+    if sl.active != 1 || sl.dom_id != caller_dom || sl.badge64 != badge64 {
+        return -13701;
+    }
+    if sl.obj_id < 0 || (sl.obj_id as usize) >= objs.len() {
+        return -13701;
+    }
+    let obj: OsCapObj = objs[sl.obj_id as usize];
+    if sl.gen_tag != obj.gen_epoch {
+        return -13701;
+    }
+    if (sl.rights & req_rights) != req_rights {
+        return -13702;
+    }
+    sl.obj_id
+}
+
+// O(1) bulk revocation via monotonic generation epoch increment.
+fn osdb_cap_revoke_obj(objs: Vec<OsCapObj>, obj_id: i64) -> i64 {
+    if obj_id < 0 || (obj_id as usize) >= objs.len() {
+        return -13701;
+    }
+    let mut obj: OsCapObj = objs[obj_id as usize];
+    obj.gen_epoch = obj.gen_epoch + 1;
+    objs[obj_id as usize] = obj;
+    obj.gen_epoch
+}
+
+// Attenuated capability derivation (never amplifies rights beyond parent).
+fn osdb_cap_derive(
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+    caller_dom: i64,
+    src_badge: u64,
+    dst_slot: i64,
+    dst_dom: i64,
+    mask: i64,
+) -> i64 {
+    let slot_idx: i64 = osdb_badge_slot(src_badge);
+    if slot_idx < 0 || (slot_idx as usize) >= cspace.len() {
+        return -13701;
+    }
+    let src: OsCapSlot = cspace[slot_idx as usize];
+    if src.active != 1 || src.dom_id != caller_dom || src.badge64 != src_badge {
+        return -13701;
+    }
+    if src.obj_id < 0 || (src.obj_id as usize) >= objs.len() {
+        return -13701;
+    }
+    let obj: OsCapObj = objs[src.obj_id as usize];
+    if src.gen_tag != obj.gen_epoch {
+        return -13701;
+    }
+    let req_grant: i64 = osdb_right_grant();
+    if (src.rights & req_grant) != req_grant {
+        return -13702;
+    }
+    if dst_slot < 0 || (dst_slot as usize) >= cspace.len() {
+        return -13701;
+    }
+    if (mask & src.rights) != mask {
+        return -13707;
+    }
+    let new_rights: i64 = src.rights & mask;
+    let new_badge: u64 = osdb_badge_encode(dst_dom, dst_slot, obj.gen_epoch);
+    cspace[dst_slot as usize] = OsCapSlot {
+        dom_id: dst_dom,
+        obj_id: src.obj_id,
+        rights: new_rights,
+        gen_tag: obj.gen_epoch,
+        badge64: new_badge,
+        active: 1,
+    };
+    0
+}
+
+// Capability-checked object read and write enforcing confinement across domains.
+fn osdb_cap_read_obj(
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+    caller_dom: i64,
+    badge64: u64,
+) -> i64 {
+    let slot_idx: i64 = osdb_badge_slot(badge64);
+    if slot_idx < 0 || (slot_idx as usize) >= cspace.len() {
+        return -13701;
+    }
+    let sl: OsCapSlot = cspace[slot_idx as usize];
+    if sl.active != 1 || sl.dom_id != caller_dom || sl.badge64 != badge64 {
+        return -13701;
+    }
+    if sl.obj_id < 0 || (sl.obj_id as usize) >= objs.len() {
+        return -13701;
+    }
+    let obj: OsCapObj = objs[sl.obj_id as usize];
+    if sl.gen_tag != obj.gen_epoch {
+        return -13701;
+    }
+    let req_r: i64 = osdb_right_read();
+    if (sl.rights & req_r) != req_r {
+        return -13702;
+    }
+    obj.value
+}
+
+fn osdb_cap_write_obj(
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+    caller_dom: i64,
+    badge64: u64,
+    new_val: i64,
+) -> i64 {
+    let slot_idx: i64 = osdb_badge_slot(badge64);
+    if slot_idx < 0 || (slot_idx as usize) >= cspace.len() {
+        return -13701;
+    }
+    let sl: OsCapSlot = cspace[slot_idx as usize];
+    if sl.active != 1 || sl.dom_id != caller_dom || sl.badge64 != badge64 {
+        return -13701;
+    }
+    if sl.obj_id < 0 || (sl.obj_id as usize) >= objs.len() {
+        return -13701;
+    }
+    let mut obj: OsCapObj = objs[sl.obj_id as usize];
+    if sl.gen_tag != obj.gen_epoch {
+        return -13701;
+    }
+    let req_w: i64 = osdb_right_write();
+    if (sl.rights & req_w) != req_w {
+        return -13702;
+    }
+    obj.value = new_val;
+    objs[sl.obj_id as usize] = obj;
+    0
+}
+
+// Deterministic register-passed capability IPC fastpath.
+fn osdb_ipc_call(
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+    caller_dom: i64,
+    ep_badge: u64,
+    w0: i64,
+    w1: i64,
+    w2: i64,
+    w3: i64,
+    xfer_badge: u64,
+    dst_slot: i64,
+    xfer_mask: i64,
+) -> OsIpcReply {
+    let ep_slot_idx: i64 = osdb_badge_slot(ep_badge);
+    if ep_slot_idx < 0 || (ep_slot_idx as usize) >= cspace.len() {
+        return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+    }
+    let ep_sl: OsCapSlot = cspace[ep_slot_idx as usize];
+    if ep_sl.active != 1 || ep_sl.dom_id != caller_dom || ep_sl.badge64 != ep_badge {
+        return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+    }
+    if ep_sl.obj_id < 0 || (ep_sl.obj_id as usize) >= objs.len() {
+        return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+    }
+    let ep_obj: OsCapObj = objs[ep_sl.obj_id as usize];
+    if ep_sl.gen_tag != ep_obj.gen_epoch {
+        return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+    }
+    let req_ipc: i64 = osdb_right_ipc();
+    if (ep_sl.rights & req_ipc) != req_ipc {
+        return OsIpcReply { rc: -13702, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+    }
+    let target_dom: i64 = ep_obj.owner_dom;
+    let mut out_badge: u64 = 0u64;
+    if dst_slot >= 0 {
+        let src_idx: i64 = osdb_badge_slot(xfer_badge);
+        if src_idx < 0 || (src_idx as usize) >= cspace.len() || (dst_slot as usize) >= cspace.len() {
+            return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+        }
+        let src: OsCapSlot = cspace[src_idx as usize];
+        if src.active != 1 || src.dom_id != caller_dom || src.badge64 != xfer_badge {
+            return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+        }
+        if src.obj_id < 0 || (src.obj_id as usize) >= objs.len() {
+            return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+        }
+        let xobj: OsCapObj = objs[src.obj_id as usize];
+        if src.gen_tag != xobj.gen_epoch {
+            return OsIpcReply { rc: -13701, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+        }
+        let req_g: i64 = osdb_right_grant();
+        if (src.rights & req_g) != req_g {
+            return OsIpcReply { rc: -13702, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+        }
+        if (xfer_mask & src.rights) != xfer_mask {
+            return OsIpcReply { rc: -13707, out_w0: 0, out_w1: 0, xfer_badge: 0u64, trace_hash: 0u64 };
+        }
+        out_badge = osdb_badge_encode(target_dom, dst_slot, xobj.gen_epoch);
+        cspace[dst_slot as usize] = OsCapSlot {
+            dom_id: target_dom,
+            obj_id: src.obj_id,
+            rights: src.rights & xfer_mask,
+            gen_tag: xobj.gen_epoch,
+            badge64: out_badge,
+            active: 1,
+        };
+    }
+    let r0: i64 = (w0 ^ w2) + w1;
+    let r1: i64 = (w1.wrapping_mul(31)) ^ w3;
+    let mut h: u64 = osdb_fnv_init();
+    h = osdb_fnv_i64(h, caller_dom);
+    h = osdb_fnv_i64(h, target_dom);
+    h = osdb_fnv_i64(h, r0);
+    h = osdb_fnv_i64(h, r1);
+    h = osdb_fnv_u64(h, out_badge);
+    OsIpcReply {
+        rc: 0,
+        out_w0: r0,
+        out_w1: r1,
+        xfer_badge: out_badge,
+        trace_hash: h,
+    }
+}
+
+// Liu-Layland EDF real-time admission check (utilization <= 1,000,000 ppm).
+fn osdb_edf_admit(tasks: Vec<OsEdfTask>) -> i64 {
+    let mut util_ppm: i64 = 0;
+    let mut i: usize = 0;
+    while i < tasks.len() {
+        let t: OsEdfTask = tasks[i];
+        if t.period_us <= 0 || t.wcet_us <= 0 || t.wcet_us > t.period_us {
+            return -13706;
+        }
+        util_ppm = util_ppm + ((t.wcet_us * 1000000) / t.period_us);
+        i = i + 1;
+    }
+    if util_ppm > 1000000 {
+        return -13706;
+    }
+    util_ppm
+}
+
+fn osdb_edf_step_quantum(tasks: Vec<OsEdfTask>, now_us: i64, quantum_us: i64) -> i64 {
+    let mut best_idx: i64 = -1;
+    let mut best_dl: i64 = 9223372036854775807;
+    let mut i: usize = 0;
+    while i < tasks.len() {
+        let t: OsEdfTask = tasks[i];
+        if t.rem_budget_us > 0 && t.abs_deadline_us < best_dl {
+            best_dl = t.abs_deadline_us;
+            best_idx = i as i64;
+        }
+        i = i + 1;
+    }
+    if best_idx < 0 {
+        return 0;
+    }
+    let mut sel: OsEdfTask = tasks[best_idx as usize];
+    let run_us: i64 = if sel.rem_budget_us < quantum_us { sel.rem_budget_us } else { quantum_us };
+    sel.rem_budget_us = sel.rem_budget_us - run_us;
+    if now_us + run_us > sel.abs_deadline_us {
+        sel.misses = sel.misses + 1;
+    }
+    if sel.rem_budget_us == 0 {
+        sel.completed = sel.completed + 1;
+        sel.abs_deadline_us = sel.abs_deadline_us + sel.period_us;
+        sel.rem_budget_us = sel.wcet_us;
+    }
+    tasks[best_idx as usize] = sel;
+    sel.task_id
+}
+
+// Strict W^X Memory Region Table (R=1, W=2, X=4; W|X == 6 forbidden fail-closed).
+fn osdb_wx_map(
+    regions: Vec<OsWxRegion>,
+    dom_id: i64,
+    vpage: i64,
+    npages: i64,
+    perms: i64,
+) -> i64 {
+    if npages <= 0 || perms <= 0 || perms > 7 {
+        return -13703;
+    }
+    if (perms & 6) == 6 {
+        return -13703;
+    }
+    let vend: i64 = vpage + npages;
+    let mut i: usize = 0;
+    while i < regions.len() {
+        let r: OsWxRegion = regions[i];
+        if r.active == 1 {
+            let rend: i64 = r.vpage + r.npages;
+            if vpage < rend && vend > r.vpage {
+                return -13703;
+            }
+        }
+        i = i + 1;
+    }
+    regions.push(OsWxRegion {
+        dom_id: dom_id,
+        vpage: vpage,
+        npages: npages,
+        perms: perms,
+        active: 1,
+    });
+    0
+}
+
+fn osdb_wx_access(regions: Vec<OsWxRegion>, dom_id: i64, vpage: i64, req_perm: i64) -> i64 {
+    let mut i: usize = 0;
+    while i < regions.len() {
+        let r: OsWxRegion = regions[i];
+        if r.active == 1 && vpage >= r.vpage && vpage < (r.vpage + r.npages) {
+            if r.dom_id != dom_id {
+                return -13702;
+            }
+            if (r.perms & req_perm) != req_perm {
+                return -13703;
+            }
+            return 0;
+        }
+        i = i + 1;
+    }
+    -13702
+}
+
+// Zero-copy SQ/CQ io_uring-style shared memory submission and batch completion.
+fn osdb_ring_create(cap_pow2: i64, shm_words: i64) -> OsIoRing {
+    let mut meta: Vec<i64> = Vec::new();
+    meta.push(0);
+    meta.push(0);
+    meta.push(0);
+    meta.push(0);
+    let mut sq: Vec<OsSqe> = Vec::new();
+    let mut cq: Vec<OsCqe> = Vec::new();
+    let mut shm: Vec<i64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < cap_pow2 {
+        sq.push(OsSqe { op: 0, dom_id: 0, badge64: 0u64, buf_off: 0, len_words: 0, user_data: 0 });
+        cq.push(OsCqe { user_data: 0, status_rc: 0, words_done: 0 });
+        i = i + 1;
+    }
+    let mut j: i64 = 0;
+    while j < shm_words {
+        shm.push((j.wrapping_mul(17)) ^ 91);
+        j = j + 1;
+    }
+    OsIoRing {
+        meta: meta,
+        mask: cap_pow2 - 1,
+        sq: sq,
+        cq: cq,
+        shm: shm,
+    }
+}
+
+fn osdb_ring_submit(ring: OsIoRing, sqe: OsSqe) -> i64 {
+    let sq_head: i64 = ring.meta[0];
+    let sq_tail: i64 = ring.meta[1];
+    let next_tail: i64 = (sq_tail + 1) & ring.mask;
+    if next_tail == sq_head {
+        return -13708;
+    }
+    ring.sq[sq_tail as usize] = sqe;
+    ring.meta[1] = next_tail;
+    0
+}
+
+fn osdb_ring_drain(
+    ring: OsIoRing,
+    cspace: Vec<OsCapSlot>,
+    objs: Vec<OsCapObj>,
+) -> i64 {
+    let mut drained: i64 = 0;
+    let shm_len: i64 = ring.shm.len() as i64;
+    while ring.meta[0] != ring.meta[1] {
+        let sq_head: i64 = ring.meta[0];
+        let sqe: OsSqe = ring.sq[sq_head as usize];
+        ring.meta[0] = (sq_head + 1) & ring.mask;
+        let sl_idx: i64 = osdb_badge_slot(sqe.badge64);
+        let mut oid: i64 = -13701;
+        if sl_idx >= 0 && (sl_idx as usize) < cspace.len() {
+            let sl: OsCapSlot = cspace[sl_idx as usize];
+            if sl.active == 1 && sl.dom_id == sqe.dom_id && sl.badge64 == sqe.badge64
+                && sl.obj_id >= 0 && (sl.obj_id as usize) < objs.len()
+            {
+                let obj: OsCapObj = objs[sl.obj_id as usize];
+                if sl.gen_tag != obj.gen_epoch {
+                    oid = -13701;
+                } else if (sl.rights & osdb_right_dma()) != osdb_right_dma() {
+                    oid = -13702;
+                } else {
+                    oid = sl.obj_id;
+                }
+            }
+        }
+        let mut rc: i64 = 0;
+        let mut done: i64 = 0;
+        if oid < 0 {
+            rc = oid;
+        } else if sqe.buf_off < 0 || sqe.len_words <= 0 || sqe.buf_off + sqe.len_words > shm_len {
+            rc = -13703;
+        } else {
+            let mut acc: i64 = 0;
+            let mut k: i64 = 0;
+            while k < sqe.len_words {
+                acc = acc ^ ring.shm[(sqe.buf_off + k) as usize];
+                k = k + 1;
+            }
+            done = sqe.len_words;
+            rc = acc & 1048575;
+        }
+        let cq_tail: i64 = ring.meta[3];
+        let next_cq: i64 = (cq_tail + 1) & ring.mask;
+        if next_cq != ring.meta[2] {
+            ring.cq[cq_tail as usize] = OsCqe {
+                user_data: sqe.user_data,
+                status_rc: rc,
+                words_done: done,
+            };
+            ring.meta[3] = next_cq;
+        }
+        drained = drained + 1;
+    }
+    drained
+}
+
+// ============================================================================
+// 2. BuildDB + BuildWorkspace (Dictionary Columnar, Roaring Bitset, MVCC, Graph)
+// ============================================================================
+
+struct DbColumnTable {
+    nrows: i64,
+    nwords: i64,
+    col_dom: Vec<i64>,
+    col_prio: Vec<i64>,
+    col_score: Vec<i64>,
+    col_feas: Vec<i64>,
+    col_flagship: Vec<i64>,
+    bm_p1: Vec<u64>,
+    bm_hi_score: Vec<u64>,
+    bm_dom_0_3: Vec<u64>,
+    sum_p1: u64,
+    sum_hi_score: u64,
+    sum_dom_0_3: u64,
+}
+
+struct DbQueryOut {
+    matched: i64,
+    sum_score: i64,
+    sum_feas: i64,
+    digest: u64,
+}
+
+struct DbMvccTuple {
+    row_key: i64,
+    version_id: i64,
+    writer_tx: i64,
+    begin_ts: i64,
+    end_ts: i64,
+    val: i64,
+    seal: u64,
+}
+
+struct DbWorkspaceEdge {
+    src_kind: i64,
+    src_id: i64,
+    dst_kind: i64,
+    dst_id: i64,
+    rel_kind: i64,
+    weight_q10: i64,
+}
+
+fn osdb_mvcc_seal_tuple(row_key: i64, version_id: i64, writer_tx: i64, begin_ts: i64, val: i64) -> u64 {
+    let mut h: u64 = osdb_fnv_init();
+    h = osdb_fnv_i64(h, row_key);
+    h = osdb_fnv_i64(h, version_id);
+    h = osdb_fnv_i64(h, writer_tx);
+    h = osdb_fnv_i64(h, begin_ts);
+    osdb_fnv_i64(h, val) ^ 0x4d5643435345414cu64
+}
+
+fn osdb_build_column_table(nrows: i64) -> DbColumnTable {
+    let nwords: i64 = (nrows + 63) / 64;
+    let mut col_dom: Vec<i64> = Vec::new();
+    let mut col_prio: Vec<i64> = Vec::new();
+    let mut col_score: Vec<i64> = Vec::new();
+    let mut col_feas: Vec<i64> = Vec::new();
+    let mut col_flagship: Vec<i64> = Vec::new();
+    let mut bm_p1: Vec<u64> = Vec::new();
+    let mut bm_hi: Vec<u64> = Vec::new();
+    let mut bm_d03: Vec<u64> = Vec::new();
+
+    let mut w: i64 = 0;
+    while w < nwords {
+        bm_p1.push(0u64);
+        bm_hi.push(0u64);
+        bm_d03.push(0u64);
+        w = w + 1;
+    }
+
+    let mut sum_p1: u64 = 0u64;
+    let mut sum_hi: u64 = 0u64;
+    let mut sum_d03: u64 = 0u64;
+
+    let mut r: i64 = 0;
+    while r < nrows {
+        let dom: i64 = (r * 7 + 3) % 10;
+        let prio: i64 = if (r % 5) == 0 || (r % 7) == 0 { 1 } else { 0 };
+        let score: i64 = 5 + ((r * 13 + dom) % 6);
+        let feas: i64 = 4 + ((r * 11 + 2) % 7);
+        let flag: i64 = (r + dom) % 6;
+
+        col_dom.push(dom);
+        col_prio.push(prio);
+        col_score.push(score);
+        col_feas.push(feas);
+        col_flagship.push(flag);
+
+        let wi: usize = (r / 64) as usize;
+        let bit: u64 = 1u64 << ((r % 64) as u64);
+        let sum_bit: u64 = 1u64 << (((r / 64) & 63) as u64);
+        if prio == 1 {
+            bm_p1[wi] = bm_p1[wi] | bit;
+            sum_p1 = sum_p1 | sum_bit;
+        }
+        if score >= 8 {
+            bm_hi[wi] = bm_hi[wi] | bit;
+            sum_hi = sum_hi | sum_bit;
+        }
+        if dom <= 3 {
+            bm_d03[wi] = bm_d03[wi] | bit;
+            sum_d03 = sum_d03 | sum_bit;
+        }
+        r = r + 1;
+    }
+
+    DbColumnTable {
+        nrows: nrows,
+        nwords: nwords,
+        col_dom: col_dom,
+        col_prio: col_prio,
+        col_score: col_score,
+        col_feas: col_feas,
+        col_flagship: col_flagship,
+        bm_p1: bm_p1,
+        bm_hi_score: bm_hi,
+        bm_dom_0_3: bm_d03,
+        sum_p1: sum_p1,
+        sum_hi_score: sum_hi,
+        sum_dom_0_3: sum_d03,
+    }
+}
+
+// Baseline full columnar scan: prio == 1 && score >= 8 && dom <= 3.
+fn osdb_columnar_scan_baseline(tbl: DbColumnTable) -> DbQueryOut {
+    let n: usize = tbl.nrows as usize;
+    let mut matched: i64 = 0;
+    let mut s_sc: i64 = 0;
+    let mut s_fe: i64 = 0;
+    let mut h: u64 = osdb_fnv_init();
+    let mut i: usize = 0;
+    while i < n {
+        if tbl.col_prio[i] == 1 && tbl.col_score[i] >= 8 && tbl.col_dom[i] <= 3 {
+            matched = matched + 1;
+            s_sc = s_sc + tbl.col_score[i];
+            s_fe = s_fe + tbl.col_feas[i];
+            h = osdb_fnv_i64(h, i as i64);
+        }
+        i = i + 1;
+    }
+    DbQueryOut {
+        matched: matched,
+        sum_score: s_sc,
+        sum_feas: s_fe,
+        digest: h,
+    }
+}
+
+// Roaring-style 2-level 64-bit bitset predicate pushdown query.
+fn osdb_roaring_pushdown_query(tbl: DbColumnTable) -> DbQueryOut {
+    let mut matched: i64 = 0;
+    let mut s_sc: i64 = 0;
+    let mut s_fe: i64 = 0;
+    let mut h: u64 = osdb_fnv_init();
+    let active_summary: u64 = (tbl.sum_p1 & tbl.sum_hi_score) & tbl.sum_dom_0_3;
+    if active_summary == 0u64 {
+        return DbQueryOut { matched: 0, sum_score: 0, sum_feas: 0, digest: h };
+    }
+    let mut w: usize = 0;
+    let nw: usize = tbl.nwords as usize;
+    while w < nw {
+        let sb: u64 = 1u64 << ((w & 63) as u64);
+        if (active_summary & sb) != 0u64 {
+            let mut word: u64 = (tbl.bm_p1[w] & tbl.bm_hi_score[w]) & tbl.bm_dom_0_3[w];
+            let base: i64 = (w as i64) * 64;
+            while word != 0u64 {
+                let tz: i64 = osdb_ctz64(word);
+                let row: usize = (base + tz) as usize;
+                matched = matched + 1;
+                s_sc = s_sc + tbl.col_score[row];
+                s_fe = s_fe + tbl.col_feas[row];
+                h = osdb_fnv_i64(h, row as i64);
+                word = word & (word - 1u64);
+            }
+        }
+        w = w + 1;
+    }
+    DbQueryOut {
+        matched: matched,
+        sum_score: s_sc,
+        sum_feas: s_fe,
+        digest: h,
+    }
+}
+
+// MVCC Snapshot Isolation read with tamper-evident seal & upper timestamp bound check.
+fn osdb_mvcc_read(
+    tuples: Vec<DbMvccTuple>,
+    row_key: i64,
+    snap_ts: i64,
+    committed_tip: i64,
+) -> i64 {
+    if snap_ts < 0 || snap_ts > committed_tip {
+        return -13705;
+    }
+    let mut found: i64 = 0;
+    let mut out_val: i64 = -13705;
+    let mut i: usize = 0;
+    while i < tuples.len() {
+        let t: DbMvccTuple = tuples[i];
+        if t.row_key == row_key {
+            let exp_seal: u64 = osdb_mvcc_seal_tuple(t.row_key, t.version_id, t.writer_tx, t.begin_ts, t.val);
+            if exp_seal != t.seal {
+                return -13705;
+            }
+            if t.begin_ts <= snap_ts && snap_ts < t.end_ts {
+                if found != 0 {
+                    return -13705;
+                }
+                found = 1;
+                out_val = t.val;
+            }
+        }
+        i = i + 1;
+    }
+    out_val
+}
+
+// MVCC First-Committer-Wins transactional write: rejects write-write conflict fail-closed.
+fn osdb_mvcc_commit_write(
+    tuples: Vec<DbMvccTuple>,
+    row_key: i64,
+    tx_id: i64,
+    snap_ts: i64,
+    commit_ts: i64,
+    new_val: i64,
+) -> i64 {
+    if snap_ts < 0 || commit_ts <= snap_ts {
+        return -13705;
+    }
+    let inf_ts: i64 = 9223372036854775807;
+    let mut active_idx: i64 = -1;
+    let mut max_ver: i64 = 0;
+    let mut i: usize = 0;
+    while i < tuples.len() {
+        let t: DbMvccTuple = tuples[i];
+        if t.row_key == row_key {
+            let exp_seal: u64 = osdb_mvcc_seal_tuple(t.row_key, t.version_id, t.writer_tx, t.begin_ts, t.val);
+            if exp_seal != t.seal {
+                return -13705;
+            }
+            if t.version_id > max_ver {
+                max_ver = t.version_id;
+            }
+            if t.begin_ts > snap_ts {
+                return -13705;
+            }
+            if t.end_ts == inf_ts {
+                active_idx = i as i64;
+            }
+        }
+        i = i + 1;
+    }
+    if active_idx >= 0 {
+        let mut prev: DbMvccTuple = tuples[active_idx as usize];
+        prev.end_ts = commit_ts;
+        tuples[active_idx as usize] = prev;
+    }
+    let next_ver: i64 = max_ver + 1;
+    let seal: u64 = osdb_mvcc_seal_tuple(row_key, next_ver, tx_id, commit_ts, new_val);
+    tuples.push(DbMvccTuple {
+        row_key: row_key,
+        version_id: next_ver,
+        writer_tx: tx_id,
+        begin_ts: commit_ts,
+        end_ts: inf_ts,
+        val: new_val,
+        seal: seal,
+    });
+    0
+}
+
+// Sub-millisecond 2-hop BuildWorkspace cross-graph traversal.
+fn osdb_workspace_traverse_k2(edges: Vec<DbWorkspaceEdge>, seed_kind: i64, seed_id: i64) -> i64 {
+    let mut total_weight: i64 = 0;
+    let n: usize = edges.len();
+    let mut i: usize = 0;
+    while i < n {
+        let e1: DbWorkspaceEdge = edges[i];
+        if e1.src_kind == seed_kind && e1.src_id == seed_id {
+            total_weight = total_weight + e1.weight_q10;
+            let mut j: usize = 0;
+            while j < n {
+                let e2: DbWorkspaceEdge = edges[j];
+                if e2.src_kind == e1.dst_kind && e2.src_id == e1.dst_id {
+                    total_weight = total_weight + e2.weight_q10;
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    total_weight
+}
+
+// ============================================================================
+// 3. Linear-Ownership State Wrappers (--strict-ownership + Dual Native/WASM)
+// ============================================================================
+
+struct OsCapState {
+    objs: Vec<OsCapObj>,
+    cspace: Vec<OsCapSlot>,
+    rc: i64,
+    badge: u64,
+    out_w0: i64,
+    out_w1: i64,
+    trace_hash: u64,
+}
+
+struct DbQueryStep {
+    tbl: DbColumnTable,
+    out: DbQueryOut,
+}
+
+struct DbMvccState {
+    tuples: Vec<DbMvccTuple>,
+    rc: i64,
+}
+
+fn osdb_cap_state_new(objs: Vec<OsCapObj>, num_slots: i64) -> OsCapState {
+    let mut cspace: Vec<OsCapSlot> = Vec::new();
+    let mut i: i64 = 0;
+    while i < num_slots {
+        cspace.push(OsCapSlot {
+            dom_id: 0,
+            obj_id: 0,
+            rights: 0,
+            gen_tag: 0,
+            badge64: 0u64,
+            active: 0,
+        });
+        i = i + 1;
+    }
+    OsCapState {
+        objs: objs,
+        cspace: cspace,
+        rc: 0,
+        badge: 0u64,
+        out_w0: 0,
+        out_w1: 0,
+        trace_hash: 0u64,
+    }
+}
+
+fn osdb_cap_mint_st(
+    st_in: OsCapState,
+    slot_idx: i64,
+    dom_id: i64,
+    obj_id: i64,
+    rights: i64,
+) -> OsCapState {
+    let mut st: OsCapState = st_in;
+    if slot_idx < 0 || (slot_idx as usize) >= st.cspace.len() || obj_id < 0 || (obj_id as usize) >= st.objs.len() {
+        st.rc = -13701;
+        st.badge = 0u64;
+        return st;
+    }
+    let obj: OsCapObj = st.objs[obj_id as usize];
+    let badge: u64 = osdb_badge_encode(dom_id, slot_idx, obj.gen_epoch);
+    st.cspace[slot_idx as usize] = OsCapSlot {
+        dom_id: dom_id,
+        obj_id: obj_id,
+        rights: rights,
+        gen_tag: obj.gen_epoch,
+        badge64: badge,
+        active: 1,
+    };
+    st.rc = 0;
+    st.badge = badge;
+    st
+}
+
+fn osdb_cap_read_st(st_in: OsCapState, caller_dom: i64, badge64: u64) -> OsCapState {
+    let mut st: OsCapState = st_in;
+    let slot_idx: i64 = osdb_badge_slot(badge64);
+    if slot_idx < 0 || (slot_idx as usize) >= st.cspace.len() {
+        st.rc = -13701;
+        return st;
+    }
+    let sl: OsCapSlot = st.cspace[slot_idx as usize];
+    if sl.active != 1 || sl.dom_id != caller_dom || sl.badge64 != badge64
+        || sl.obj_id < 0 || (sl.obj_id as usize) >= st.objs.len()
+    {
+        st.rc = -13701;
+        return st;
+    }
+    let obj: OsCapObj = st.objs[sl.obj_id as usize];
+    if sl.gen_tag != obj.gen_epoch {
+        st.rc = -13701;
+        return st;
+    }
+    let req_r: i64 = osdb_right_read();
+    if (sl.rights & req_r) != req_r {
+        st.rc = -13702;
+        return st;
+    }
+    st.rc = obj.value;
+    st
+}
+
+fn osdb_cap_write_st(st_in: OsCapState, caller_dom: i64, badge64: u64, new_val: i64) -> OsCapState {
+    let mut st: OsCapState = st_in;
+    let slot_idx: i64 = osdb_badge_slot(badge64);
+    if slot_idx < 0 || (slot_idx as usize) >= st.cspace.len() {
+        st.rc = -13701;
+        return st;
+    }
+    let sl: OsCapSlot = st.cspace[slot_idx as usize];
+    if sl.active != 1 || sl.dom_id != caller_dom || sl.badge64 != badge64
+        || sl.obj_id < 0 || (sl.obj_id as usize) >= st.objs.len()
+    {
+        st.rc = -13701;
+        return st;
+    }
+    let mut obj: OsCapObj = st.objs[sl.obj_id as usize];
+    if sl.gen_tag != obj.gen_epoch {
+        st.rc = -13701;
+        return st;
+    }
+    let req_w: i64 = osdb_right_write();
+    if (sl.rights & req_w) != req_w {
+        st.rc = -13702;
+        return st;
+    }
+    obj.value = new_val;
+    st.objs[sl.obj_id as usize] = obj;
+    st.rc = 0;
+    st
+}
+
+fn osdb_cap_revoke_st(st_in: OsCapState, obj_id: i64) -> OsCapState {
+    let mut st: OsCapState = st_in;
+    if obj_id < 0 || (obj_id as usize) >= st.objs.len() {
+        st.rc = -13701;
+        return st;
+    }
+    let mut obj: OsCapObj = st.objs[obj_id as usize];
+    obj.gen_epoch = obj.gen_epoch + 1;
+    st.objs[obj_id as usize] = obj;
+    st.rc = obj.gen_epoch;
+    st
+}
+
+fn osdb_cap_derive_st(
+    st_in: OsCapState,
+    caller_dom: i64,
+    src_badge: u64,
+    dst_slot: i64,
+    dst_dom: i64,
+    mask: i64,
+) -> OsCapState {
+    let mut st: OsCapState = st_in;
+    let slot_idx: i64 = osdb_badge_slot(src_badge);
+    if slot_idx < 0 || (slot_idx as usize) >= st.cspace.len() {
+        st.rc = -13701;
+        return st;
+    }
+    let src: OsCapSlot = st.cspace[slot_idx as usize];
+    if src.active != 1 || src.dom_id != caller_dom || src.badge64 != src_badge
+        || src.obj_id < 0 || (src.obj_id as usize) >= st.objs.len()
+    {
+        st.rc = -13701;
+        return st;
+    }
+    let obj: OsCapObj = st.objs[src.obj_id as usize];
+    if src.gen_tag != obj.gen_epoch {
+        st.rc = -13701;
+        return st;
+    }
+    let req_g: i64 = osdb_right_grant();
+    if (src.rights & req_g) != req_g {
+        st.rc = -13702;
+        return st;
+    }
+    if dst_slot < 0 || (dst_slot as usize) >= st.cspace.len() {
+        st.rc = -13701;
+        return st;
+    }
+    if (mask & src.rights) != mask {
+        st.rc = -13707;
+        return st;
+    }
+    let new_badge: u64 = osdb_badge_encode(dst_dom, dst_slot, obj.gen_epoch);
+    st.cspace[dst_slot as usize] = OsCapSlot {
+        dom_id: dst_dom,
+        obj_id: src.obj_id,
+        rights: src.rights & mask,
+        gen_tag: obj.gen_epoch,
+        badge64: new_badge,
+        active: 1,
+    };
+    st.rc = 0;
+    st.badge = new_badge;
+    st
+}
+
+fn osdb_columnar_scan_st(tbl: DbColumnTable) -> DbQueryStep {
+    let n: usize = tbl.nrows as usize;
+    let mut matched: i64 = 0;
+    let mut s_sc: i64 = 0;
+    let mut s_fe: i64 = 0;
+    let mut h: u64 = osdb_fnv_init();
+    let mut i: usize = 0;
+    while i < n {
+        if tbl.col_prio[i] == 1 && tbl.col_score[i] >= 8 && tbl.col_dom[i] <= 3 {
+            matched = matched + 1;
+            s_sc = s_sc + tbl.col_score[i];
+            s_fe = s_fe + tbl.col_feas[i];
+            h = osdb_fnv_i64(h, i as i64);
+        }
+        i = i + 1;
+    }
+    DbQueryStep {
+        tbl: tbl,
+        out: DbQueryOut { matched: matched, sum_score: s_sc, sum_feas: s_fe, digest: h },
+    }
+}
+
+fn osdb_roaring_pushdown_st(tbl: DbColumnTable) -> DbQueryStep {
+    let mut matched: i64 = 0;
+    let mut s_sc: i64 = 0;
+    let mut s_fe: i64 = 0;
+    let mut h: u64 = osdb_fnv_init();
+    let active_summary: u64 = (tbl.sum_p1 & tbl.sum_hi_score) & tbl.sum_dom_0_3;
+    if active_summary != 0u64 {
+        let mut w: usize = 0;
+        let nw: usize = tbl.nwords as usize;
+        while w < nw {
+            let sb: u64 = 1u64 << ((w & 63) as u64);
+            if (active_summary & sb) != 0u64 {
+                let mut word: u64 = (tbl.bm_p1[w] & tbl.bm_hi_score[w]) & tbl.bm_dom_0_3[w];
+                let base: i64 = (w as i64) * 64;
+                while word != 0u64 {
+                    let tz: i64 = osdb_ctz64(word);
+                    let row: usize = (base + tz) as usize;
+                    matched = matched + 1;
+                    s_sc = s_sc + tbl.col_score[row];
+                    s_fe = s_fe + tbl.col_feas[row];
+                    h = osdb_fnv_i64(h, row as i64);
+                    word = word & (word - 1u64);
+                }
+            }
+            w = w + 1;
+        }
+    }
+    DbQueryStep {
+        tbl: tbl,
+        out: DbQueryOut { matched: matched, sum_score: s_sc, sum_feas: s_fe, digest: h },
+    }
+}
+
+fn osdb_mvcc_commit_st(
+    tuples_in: Vec<DbMvccTuple>,
+    row_key: i64,
+    tx_id: i64,
+    snap_ts: i64,
+    commit_ts: i64,
+    new_val: i64,
+) -> DbMvccState {
+    let mut tuples: Vec<DbMvccTuple> = tuples_in;
+    if snap_ts < 0 || commit_ts <= snap_ts {
+        return DbMvccState { tuples: tuples, rc: -13705 };
+    }
+    let inf_ts: i64 = 9223372036854775807;
+    let mut active_idx: i64 = -1;
+    let mut max_ver: i64 = 0;
+    let mut i: usize = 0;
+    while i < tuples.len() {
+        let t: DbMvccTuple = tuples[i];
+        if t.row_key == row_key {
+            let exp_seal: u64 = osdb_mvcc_seal_tuple(t.row_key, t.version_id, t.writer_tx, t.begin_ts, t.val);
+            if exp_seal != t.seal {
+                return DbMvccState { tuples: tuples, rc: -13705 };
+            }
+            if t.version_id > max_ver {
+                max_ver = t.version_id;
+            }
+            if t.begin_ts > snap_ts {
+                return DbMvccState { tuples: tuples, rc: -13705 };
+            }
+            if t.end_ts == inf_ts {
+                active_idx = i as i64;
+            }
+        }
+        i = i + 1;
+    }
+    if active_idx >= 0 {
+        let mut prev: DbMvccTuple = tuples[active_idx as usize];
+        prev.end_ts = commit_ts;
+        tuples[active_idx as usize] = prev;
+    }
+    let next_ver: i64 = max_ver + 1;
+    let seal: u64 = osdb_mvcc_seal_tuple(row_key, next_ver, tx_id, commit_ts, new_val);
+    tuples.push(DbMvccTuple {
+        row_key: row_key,
+        version_id: next_ver,
+        writer_tx: tx_id,
+        begin_ts: commit_ts,
+        end_ts: inf_ts,
+        val: new_val,
+        seal: seal,
+    });
+    DbMvccState { tuples: tuples, rc: 0 }
+}
+
+fn osdb_mvcc_read_st(
+    tuples: Vec<DbMvccTuple>,
+    row_key: i64,
+    snap_ts: i64,
+    committed_tip: i64,
+) -> DbMvccState {
+    if snap_ts < 0 || snap_ts > committed_tip {
+        return DbMvccState { tuples: tuples, rc: -13705 };
+    }
+    let mut found: i64 = 0;
+    let mut out_val: i64 = -13705;
+    let mut i: usize = 0;
+    while i < tuples.len() {
+        let t: DbMvccTuple = tuples[i];
+        if t.row_key == row_key {
+            let exp_seal: u64 = osdb_mvcc_seal_tuple(t.row_key, t.version_id, t.writer_tx, t.begin_ts, t.val);
+            if exp_seal != t.seal {
+                return DbMvccState { tuples: tuples, rc: -13705 };
+            }
+            if t.begin_ts <= snap_ts && snap_ts < t.end_ts {
+                if found != 0 {
+                    return DbMvccState { tuples: tuples, rc: -13705 };
+                }
+                found = 1;
+                out_val = t.val;
+            }
+        }
+        i = i + 1;
+    }
+    DbMvccState { tuples: tuples, rc: out_val }
+}

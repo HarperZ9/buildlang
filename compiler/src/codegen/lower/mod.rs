@@ -1478,27 +1478,44 @@ impl<'ctx> MirLowerer<'ctx> {
     /// as a declaration-only `MirFunction` so that call-site return-type
     /// resolution works and the C backend emits proper forward declarations.
     fn collect_extern_block(&mut self, eb: &ast::ExternBlockDef) -> CodegenResult<()> {
+        let is_wasm = eb.abi.as_deref() == Some("wasm");
         for foreign_item in &eb.items {
             if let ast::ForeignItemKind::Fn(f) = &foreign_item.kind {
                 // Build parameter types.  For extern "C" functions, map `&str`
                 // directly to `Ptr(i8)` (i.e. `const char*`) rather than
-                // `Ptr(BuildString)`.
+                // `Ptr(BuildString)`. For extern "wasm", preserve BuildLang WASM ABI types.
                 let params: Vec<MirType> = f
                     .sig
                     .params
                     .iter()
-                    .map(|p| self.lower_ffi_type(&p.ty))
+                    .map(|p| {
+                        if is_wasm {
+                            self.lower_type_from_ast(&p.ty)
+                        } else {
+                            self.lower_ffi_type(&p.ty)
+                        }
+                    })
                     .collect();
 
                 let ret = f
                     .sig
                     .return_ty
                     .as_ref()
-                    .map(|t| self.lower_ffi_type(t))
+                    .map(|t| {
+                        if is_wasm {
+                            self.lower_type_from_ast(t)
+                        } else {
+                            self.lower_ffi_type(t)
+                        }
+                    })
                     .unwrap_or(MirType::Void);
 
                 let mut sig = MirFnSig::new(params, ret);
-                sig.calling_conv = CallingConv::C;
+                sig.calling_conv = if is_wasm {
+                    CallingConv::Wasm
+                } else {
+                    CallingConv::C
+                };
                 // Carry the parsed `...` variadic marker (e.g. `printf`) so the
                 // C backend emits a trailing `, ...` in the declaration.
                 sig.is_variadic = f.sig.is_variadic;
@@ -1510,7 +1527,7 @@ impl<'ctx> MirLowerer<'ctx> {
                 // and skip synthesizing a prototype for it.
                 func.link_header = eb.header.as_deref().map(Arc::from);
                 // Carry the `link "..."` clause so the build driver can pass
-                // the library to the C compiler.
+                // the library to the C compiler (or WASM import module name).
                 func.link_lib = eb.link.as_deref().map(Arc::from);
                 // Carry the `source "..."` clause so the C backend can compile
                 // the binding into the same translation unit.
@@ -1523,7 +1540,11 @@ impl<'ctx> MirLowerer<'ctx> {
                         let local = MirLocal {
                             id: LocalId(i as u32),
                             name: Some(name.name.clone()),
-                            ty: self.lower_ffi_type(&param.ty),
+                            ty: if is_wasm {
+                                self.lower_type_from_ast(&param.ty)
+                            } else {
+                                self.lower_ffi_type(&param.ty)
+                            },
                             is_mut: false,
                             is_param: true,
                             annotations: Vec::new(),

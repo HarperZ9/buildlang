@@ -52,6 +52,7 @@ jobs:
 
           for f in proofs/lean4/BuildLang/SuperoptSoundness.lean \
                    proofs/lean4/BuildOS/MicrokernelRefinement.lean \
+                   proofs/lean4/OS/CapabilityAndWorkspaceSoundness.lean \
                    proofs/lean4/Sciences/MathPhysicsSuite.lean \
                    proofs/lean4/Security/PostQuantumHotShield.lean \
                    proofs/lean4/AI/SealKVPocketRLSoundness.lean \
@@ -70,6 +71,7 @@ jobs:
           mkdir -p proofs/out
           lean --trust=0 proofs/lean4/BuildLang/SuperoptSoundness.lean
           lean --trust=0 proofs/lean4/BuildOS/MicrokernelRefinement.lean
+          lean --trust=0 proofs/lean4/OS/CapabilityAndWorkspaceSoundness.lean
           lean --trust=0 proofs/lean4/Sciences/MathPhysicsSuite.lean
           lean --trust=0 proofs/lean4/Security/PostQuantumHotShield.lean
           lean --trust=0 proofs/lean4/AI/SealKVPocketRLSoundness.lean
@@ -78,6 +80,7 @@ jobs:
           sha256sum \
             proofs/lean4/BuildLang/SuperoptSoundness.lean \
             proofs/lean4/BuildOS/MicrokernelRefinement.lean \
+            proofs/lean4/OS/CapabilityAndWorkspaceSoundness.lean \
             proofs/lean4/Sciences/MathPhysicsSuite.lean \
             proofs/lean4/Security/PostQuantumHotShield.lean \
             proofs/lean4/AI/SealKVPocketRLSoundness.lean \

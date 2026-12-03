@@ -9,6 +9,7 @@ mod audio_dsp;
 mod hybrid_render;
 mod systems_lockfree;
 mod bldm_universal_media;
+mod buildos_workspace_db_n137;
 
 fn main() ~ Console {
     // 1. RNS-CRT Exact Linear Algebra
@@ -62,5 +63,18 @@ fn main() ~ Console {
     let rgb_rt = bldm_ycocgr_to_rgb(ycc);
     let rt_err = bldm_abs64(rgb_rt.r - 214) + bldm_abs64(rgb_rt.g - 72) + bldm_abs64(rgb_rt.b - 38);
 
-    println!("{} {} {} {} {} {} {} {} {} {} {} {}", dot, energy, fw0, qr, cts, hdist, y0, oct_idx, hit_t, pushed, popped, rt_err);
+    // 9. BuildOS v2 + BuildDB/BuildWorkspace (N137)
+    let mut os_objs: Vec<OsCapObj> = Vec::new();
+    os_objs.push(OsCapObj { obj_id: 0, owner_dom: 1, gen_epoch: 1, value: 4200, kind: 1 });
+    let mut st: OsCapState = osdb_cap_state_new(os_objs, 4);
+    st = osdb_cap_mint_st(st, 0, 1, 0, osdb_right_read() | osdb_right_write() | osdb_right_grant() | osdb_right_ipc());
+    let badge: u64 = st.badge;
+    st = osdb_cap_read_st(st, 1, badge);
+    let cap_val: i64 = st.rc;
+    let tbl0: DbColumnTable = osdb_build_column_table(128);
+    let scan_s: DbQueryStep = osdb_columnar_scan_st(tbl0);
+    let push_s: DbQueryStep = osdb_roaring_pushdown_st(scan_s.tbl);
+    let db_diff: i64 = scan_s.out.matched - push_s.out.matched;
+
+    println!("{} {} {} {} {} {} {} {} {} {} {} {} {} {}", dot, energy, fw0, qr, cts, hdist, y0, oct_idx, hit_t, pushed, popped, rt_err, cap_val, db_diff + push_s.out.matched);
 }

@@ -2793,7 +2793,7 @@ impl LlvmBackend {
     fn llvm_calling_conv(&self, conv: CallingConv) -> &'static str {
         match conv {
             CallingConv::Build => "",
-            CallingConv::C => "ccc",
+            CallingConv::C | CallingConv::Wasm => "ccc",
             CallingConv::Fast => "fastcc",
             CallingConv::Cold => "coldcc",
         }

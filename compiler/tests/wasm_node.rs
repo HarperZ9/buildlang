@@ -395,3 +395,174 @@ load(fs.readFileSync(process.argv[2]), { write: () => {} }).then((m) => {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `stdlib/web_surface.bld` compiles a pure-BuildLang browser app under
+/// `--target wasm -O 2` with zero JS app code, importing all 12 core WebGL2/DOM
+/// bindings and passing strings + typed Vec handles zero-copy via `loader.js`.
+#[test]
+fn web_surface_bindings_compile_and_invoke_zero_copy_in_node() {
+    if !node_available() {
+        eprintln!("SKIP wasm_node: `node` is not on PATH; nothing was run");
+        return;
+    }
+    let source = r#"mod web_surface;
+
+pub fn on_frame(time_ms: f64) -> i64 ~ Foreign {
+    let rc: i64 = dom_text("fps", "60");
+    if time_ms >= 16.0 { rc + 1 } else { rc }
+}
+
+fn main() ~ Console + Foreign {
+    let ctx: i64 = gl_init("viewport", 1280, 720);
+    let prog: i64 = gl_prog(ctx, "vs_main", "fs_main");
+    let fbo: i64 = gl_fbo(ctx, 1280, 720, 1);
+    let qrc: i64 = gl_quad(ctx, prog, fbo);
+
+    let mut verts: Vec<f64> = Vec::new();
+    let mut i: i64 = 0;
+    while i < 8 {
+        verts.push(0.0);
+        i = i + 1;
+    }
+    let _w: i64 = ws_write_vertex_p3n3uv2(verts, 0, 1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.5, 0.25);
+
+    let mut idx: Vec<u32> = Vec::new();
+    idx.push(0_u32);
+    idx.push(1_u32);
+    idx.push(2_u32);
+
+    let mut inst: Vec<f64> = Vec::new();
+    inst.push(4.0);
+    inst.push(5.0);
+    inst.push(6.0);
+    inst.push(1.0);
+
+    let mrc: i64 = gl_mesh(ctx, prog, 0, verts, idx, 8, 0);
+    let irc: i64 = gl_instanced(ctx, prog, 0, verts, idx, inst, 8, 4, 1);
+
+    let mut tex_buf: Vec<u8> = Vec::new();
+    let mut p: i64 = 0;
+    while p < 4 {
+        tex_buf.push(0_u8);
+        p = p + 1;
+    }
+    let _trc: i64 = ws_write_rgba(tex_buf, 0, 11, 22, 33, 255);
+    let tex: i64 = gl_tex_rgba(ctx, 0, 1, 1, tex_buf);
+
+    let _dt: i64 = dom_text("status", "ready");
+    let _da: i64 = dom_attr("status", "data-mode", "webgpu");
+    let _do: i64 = dom_on("btn", "click", "on_frame", 7);
+    let _dl: i64 = dl_bytes("scene.bimg", "application/octet-stream", tex_buf);
+    let _rf: i64 = raf("on_frame");
+    println("ws_ok {} {} {} {} {} {}", ctx, prog, fbo, qrc, mrc + irc, tex);
+}
+"#;
+    let host = r#"
+const { load } = require(process.argv[1]);
+const fs = require('fs');
+let log = [];
+let outBuf = '';
+let rafFn = null;
+load(fs.readFileSync(process.argv[2]), {
+  write: (s) => { outBuf += s; },
+  setupEnv: (h) => ({
+    gl_init: (cid, w, ht) => { log.push('gl_init:' + h.readStr(cid) + ':' + w + 'x' + ht); return 11n; },
+    gl_prog: (ctx, vs, fsSrc) => { log.push('gl_prog:' + ctx + ':' + h.readStr(vs) + ':' + h.readStr(fsSrc)); return 22n; },
+    gl_fbo: (ctx, w, ht, fmt) => { log.push('gl_fbo:' + ctx + ':' + w + 'x' + ht + ':' + fmt); return 33n; },
+    gl_quad: (ctx, p, f) => { log.push('gl_quad:' + ctx + ':' + p + ':' + f); return 1n; },
+    gl_mesh: (ctx, p, f, v, idx, st, mode) => {
+      const vs = h.readF64Vec(v);
+      const ix = h.readU32Vec(idx);
+      log.push('gl_mesh:' + vs[0] + ',' + vs[1] + ',' + vs[6] + ':' + ix.join(','));
+      return 2n;
+    },
+    gl_instanced: (ctx, p, f, v, idx, inst, st, isz, cnt) => {
+      const ins = h.readF64Vec(inst);
+      log.push('gl_instanced:' + cnt + ':' + ins.join(','));
+      return 3n;
+    },
+    gl_tex_rgba: (ctx, tex, w, ht, rgba) => {
+      const px = h.readBytes(rgba);
+      log.push('gl_tex_rgba:' + w + 'x' + ht + ':' + Array.from(px).join(','));
+      return 44n;
+    },
+    dom_text: (id, txt) => { log.push('dom_text:' + h.readStr(id) + '=' + h.readStr(txt)); return 5n; },
+    dom_attr: (id, a, v) => { log.push('dom_attr:' + h.readStr(id) + '.' + h.readStr(a) + '=' + h.readStr(v)); return 1n; },
+    dom_on: (id, ev, fn, tag) => { log.push('dom_on:' + h.readStr(id) + ':' + h.readStr(ev) + '->' + h.readStr(fn) + '#' + tag); return 1n; },
+    dl_bytes: (fn, mime, data) => {
+      const bytes = h.readBytes(data);
+      log.push('dl_bytes:' + h.readStr(fn) + ':' + h.readStr(mime) + ':' + bytes.length);
+      return 1n;
+    },
+    raf: (fn) => { rafFn = h.readStr(fn); log.push('raf:' + rafFn); return 1n; },
+  }),
+}).then((m) => {
+  m.main();
+  const frameRc = m.exports[rafFn](16.5);
+  log.push('OUT:' + outBuf.trim());
+  log.push('frameRc=' + frameRc);
+  process.stdout.write(log.join('\n') + '\n');
+}).catch((e) => { console.error(String(e)); process.exit(1); });
+"#;
+    let dir = std::env::temp_dir().join(format!("bl-wasm-websurface-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create dir");
+    let src = dir.join("app.bld");
+    let wasm = dir.join("app.wasm");
+    fs::write(&src, source).expect("write source");
+    let build = Command::new(env!("CARGO_BIN_EXE_buildc"))
+        .env(
+            "BUILDLANG_STDLIB",
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .join("stdlib"),
+        )
+        .arg(&src)
+        .args(["--target", "wasm", "-O", "2", "-o"])
+        .arg(&wasm)
+        .output()
+        .expect("run buildc");
+    assert!(
+        build.status.success(),
+        "web_surface wasm build failed: {}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let out = Command::new("node")
+        .arg("-e")
+        .arg(host)
+        .arg(LOADER)
+        .arg(&wasm)
+        .output()
+        .expect("spawn node");
+    assert!(
+        out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    for expected_line in [
+        "gl_init:viewport:1280x720",
+        "gl_prog:11:vs_main:fs_main",
+        "gl_fbo:11:1280x720:1",
+        "gl_quad:11:22:33",
+        "gl_mesh:1,2,0.5:0,1,2",
+        "gl_instanced:1:4,5,6,1",
+        "gl_tex_rgba:1x1:11,22,33,255",
+        "dom_text:status=ready",
+        "dom_attr:status.data-mode=webgpu",
+        "dom_on:btn:click->on_frame#7",
+        "dl_bytes:scene.bimg:application/octet-stream:4",
+        "raf:on_frame",
+        "OUT:ws_ok 11 22 33 1 5 44",
+        "dom_text:fps=60",
+        "frameRc=6",
+    ] {
+        assert!(
+            stdout.contains(expected_line),
+            "missing `{expected_line}` in:\n{stdout}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
