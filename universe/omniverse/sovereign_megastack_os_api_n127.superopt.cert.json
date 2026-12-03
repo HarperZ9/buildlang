@@ -1,0 +1,1555 @@
+{
+  "schema": "buildlang.superopt-cert/v1",
+  "target": "c",
+  "mir_before_sha256": "799e6299576d9c0ec0bb61c700153aa816c0f64dfb10b1093e46bbde0444ed33",
+  "mir_after_sha256": "bc038b6b651bb23d69646774be6ee2f506b269d07b81750500792be557f7b8b9",
+  "functions_visited": 91,
+  "rewrites_applied": 32,
+  "total_cost_before": 63,
+  "total_cost_after": 11,
+  "verified": true,
+  "steps": [
+    {
+      "function": "verify_capability_access",
+      "block_id": 26,
+      "stmt_index": 3,
+      "dest_local": 45,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 2
+          },
+          "field_name": "rights_mask"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 42,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 2
+              },
+              "field_name": "rights_mask"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "verify_capability_access",
+      "block_id": 30,
+      "stmt_index": 3,
+      "dest_local": 51,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 2
+          },
+          "field_name": "industry_mask"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 48,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 2
+              },
+              "field_name": "industry_mask"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module1_buildos_kernel",
+      "block_id": 3,
+      "stmt_index": 1,
+      "dest_local": 18,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 17
+          },
+          "right": {
+            "Int": [
+              1048576,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 17
+          },
+          "right": {
+            "Int": [
+              20,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module1_buildos_kernel",
+      "block_id": 5,
+      "stmt_index": 1,
+      "dest_local": 25,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 18
+          },
+          "right": {
+            "Int": [
+              4096,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 22,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 18
+              },
+              "right": {
+                "Int": [
+                  4096,
+                  {
+                    "Int": [
+                      "I64",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module1_buildos_kernel",
+      "block_id": 61,
+      "stmt_index": 2,
+      "dest_local": 121,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "BitOr",
+          "left": {
+            "Local": 6
+          },
+          "right": {
+            "Local": 7
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 112,
+          "equivalent": {
+            "BinOp": {
+              "op": "BitOr",
+              "left": {
+                "Local": 6
+              },
+              "right": {
+                "Local": 7
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module1_buildos_kernel",
+      "block_id": 100,
+      "stmt_index": 0,
+      "dest_local": 190,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 186
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 188,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 186
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_owned_app_packager",
+      "block_id": 0,
+      "stmt_index": 4,
+      "dest_local": 6,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Uint": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              30,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          1073741824,
+          {
+            "Int": [
+              "I64",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_owned_app_packager",
+      "block_id": 0,
+      "stmt_index": 6,
+      "dest_local": 8,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Uint": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              31,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          2147483648,
+          {
+            "Int": [
+              "I64",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_owned_app_packager",
+      "block_id": 0,
+      "stmt_index": 8,
+      "dest_local": 10,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitOr",
+          "left": {
+            "Uint": [
+              1073741824,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              2147483648,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          3221225472,
+          {
+            "Int": [
+              "I64",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_owned_app_packager",
+      "block_id": 0,
+      "stmt_index": 10,
+      "dest_local": 12,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitOr",
+          "left": {
+            "Uint": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              2,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          3,
+          {
+            "Int": [
+              "I64",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_owned_app_packager",
+      "block_id": 0,
+      "stmt_index": 11,
+      "dest_local": 13,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitOr",
+          "left": {
+            "Uint": [
+              3,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              4,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          7,
+          {
+            "Int": [
+              "I64",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_self_owned_app_packager",
+      "block_id": 1,
+      "stmt_index": 0,
+      "dest_local": 18,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitOr",
+          "left": {
+            "Uint": [
+              7,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              1073741824,
+              {
+                "Int": [
+                  "I64",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          1073741831,
+          {
+            "Int": [
+              "I64",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 53,
+      "stmt_index": 0,
+      "dest_local": 98,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 94
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 96,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 94
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 59,
+      "stmt_index": 3,
+      "dest_local": 113,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 108
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 110,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 108
+              },
+              "right": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I64",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 71,
+      "stmt_index": 0,
+      "dest_local": 143,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 127
+          },
+          "right": {
+            "Local": 132
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 134,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 127
+              },
+              "right": {
+                "Local": 132
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 95,
+      "stmt_index": 0,
+      "dest_local": 187,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 183
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 185,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 183
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 102,
+      "stmt_index": 1,
+      "dest_local": 204,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 203
+          },
+          "right": {
+            "Int": [
+              1024,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 203
+          },
+          "right": {
+            "Int": [
+              10,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 102,
+      "stmt_index": 6,
+      "dest_local": 209,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 208
+          },
+          "right": {
+            "Int": [
+              1024,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 208
+          },
+          "right": {
+            "Int": [
+              10,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 102,
+      "stmt_index": 14,
+      "dest_local": 217,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Int": [
+              4096,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Local": 216
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 216
+          },
+          "right": {
+            "Int": [
+              12,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 102,
+      "stmt_index": 19,
+      "dest_local": 222,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 197
+          },
+          "right": {
+            "Int": [
+              4096,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 197
+          },
+          "right": {
+            "Int": [
+              12,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 102,
+      "stmt_index": 22,
+      "dest_local": 225,
+      "rule": "R9_INT_MUL_POW2_SHL",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 198
+          },
+          "right": {
+            "Int": [
+              1024,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Local": 198
+          },
+          "right": {
+            "Int": [
+              10,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 137,
+      "stmt_index": 0,
+      "dest_local": 297,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 288
+          },
+          "right": {
+            "Int": [
+              29,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 290,
+          "equivalent": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 288
+              },
+              "right": {
+                "Int": [
+                  29,
+                  {
+                    "Int": [
+                      "I64",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 137,
+      "stmt_index": 2,
+      "dest_local": 299,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 288
+          },
+          "right": {
+            "Int": [
+              13,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 292,
+          "equivalent": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 288
+              },
+              "right": {
+                "Int": [
+                  13,
+                  {
+                    "Int": [
+                      "I64",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 157,
+      "stmt_index": 0,
+      "dest_local": 328,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Add",
+          "left": {
+            "Local": 317
+          },
+          "right": {
+            "Int": [
+              1,
+              {
+                "Int": [
+                  "I32",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 325,
+          "equivalent": {
+            "BinOp": {
+              "op": "Add",
+              "left": {
+                "Local": 317
+              },
+              "right": {
+                "Int": [
+                  1,
+                  {
+                    "Int": [
+                      "I32",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 213,
+      "stmt_index": 0,
+      "dest_local": 396,
+      "rule": "R27_INT_ASSOC_CONST_FOLD",
+      "before": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "BinOp": {
+              "op": "Mul",
+              "left": {
+                "Local": 385
+              },
+              "right": {
+                "Int": [
+                  7,
+                  {
+                    "Int": [
+                      "I64",
+                      true
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Int": [
+              3,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Mul",
+          "left": {
+            "Local": 385
+          },
+          "right": {
+            "Int": [
+              21,
+              {
+                "Int": [
+                  "I64",
+                  true
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 6,
+      "cost_after": 3,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "run_module2_twelve_industries",
+      "block_id": 246,
+      "stmt_index": 0,
+      "dest_local": 464,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "FieldLoad": {
+          "base": {
+            "Local": 460
+          },
+          "field_name": "rc"
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 462,
+          "equivalent": {
+            "FieldLoad": {
+              "base": {
+                "Local": 460
+              },
+              "field_name": "rc"
+            }
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "encode_cobol_comp3_10b",
+      "block_id": 26,
+      "stmt_index": 0,
+      "dest_local": 74,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "Shl",
+          "left": {
+            "Uint": [
+              10,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              4,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          160,
+          {
+            "Int": [
+              "I8",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "encode_cobol_comp3_10b",
+      "block_id": 26,
+      "stmt_index": 1,
+      "dest_local": 75,
+      "rule": "R1_CONST_FOLD_INT",
+      "before": {
+        "BinOp": {
+          "op": "BitOr",
+          "left": {
+            "Uint": [
+              160,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          },
+          "right": {
+            "Uint": [
+              5,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "Uint": [
+          165,
+          {
+            "Int": [
+              "I8",
+              false
+            ]
+          }
+        ]
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "decode_cobol_comp3",
+      "block_id": 7,
+      "stmt_index": 2,
+      "dest_local": 13,
+      "rule": "R39_UINT_SHIFT_MASK_SIMPLIFY",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "BinOp": {
+              "op": "Shr",
+              "left": {
+                "Local": 11
+              },
+              "right": {
+                "Uint": [
+                  4,
+                  {
+                    "Int": [
+                      "I8",
+                      false
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Uint": [
+              15,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shr",
+          "left": {
+            "Local": 11
+          },
+          "right": {
+            "Uint": [
+              4,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "decode_cobol_comp3",
+      "block_id": 7,
+      "stmt_index": 4,
+      "dest_local": 15,
+      "rule": "R29_REDUNDANT_LOAD_FOLD",
+      "before": {
+        "IndexLoad": {
+          "base": {
+            "Local": 0
+          },
+          "index": {
+            "Local": 8
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 11,
+          "equivalent": {
+            "IndexLoad": {
+              "base": {
+                "Local": 0
+              },
+              "index": {
+                "Local": 8
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 3,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "decode_cobol_comp3",
+      "block_id": 8,
+      "stmt_index": 4,
+      "dest_local": 34,
+      "rule": "R39_UINT_SHIFT_MASK_SIMPLIFY",
+      "before": {
+        "BinOp": {
+          "op": "BitAnd",
+          "left": {
+            "BinOp": {
+              "op": "Shr",
+              "left": {
+                "Local": 31
+              },
+              "right": {
+                "Uint": [
+                  4,
+                  {
+                    "Int": [
+                      "I8",
+                      false
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "right": {
+            "Uint": [
+              15,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "BinOp": {
+          "op": "Shr",
+          "left": {
+            "Local": 31
+          },
+          "right": {
+            "Uint": [
+              4,
+              {
+                "Int": [
+                  "I8",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "cost_before": 2,
+      "cost_after": 1,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    },
+    {
+      "function": "fortran_colmajor_vs_lifted",
+      "block_id": 20,
+      "stmt_index": 6,
+      "dest_local": 46,
+      "rule": "R28_PURE_CSE",
+      "before": {
+        "BinOp": {
+          "op": "Sub",
+          "left": {
+            "Local": 38
+          },
+          "right": {
+            "Uint": [
+              1,
+              {
+                "Int": [
+                  "ISize",
+                  false
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "after": {
+        "ReuseLocal": {
+          "local": 42,
+          "equivalent": {
+            "BinOp": {
+              "op": "Sub",
+              "left": {
+                "Local": 38
+              },
+              "right": {
+                "Uint": [
+                  1,
+                  {
+                    "Int": [
+                      "ISize",
+                      false
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "cost_before": 1,
+      "cost_after": 0,
+      "error_witness": {
+        "kind": "bit_exact"
+      }
+    }
+  ],
+  "cert_sha256": "1518a75831f7e6535287e18139b92569933ed5a6052f11059f3e53385d0c03d2"
+}
