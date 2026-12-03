@@ -21,11 +21,37 @@ bench/heldout-2026-11-08/** -text
 
 # GitHub Linguist attribution: BuildLang is self-hosted; Stage-0 bootstrap sources are vendored.
 *.bld text eol=lf
+# GitHub Linguist language attribution: BuildLang (.bld) + GPU/Lean4/Hardware targets primary; legacy bootstrap vendored.
+*.bld text eol=lf
 *.bld linguist-detectable=true
-*.bld linguist-language=BuildLang
-compiler/** linguist-vendored
-*.rs linguist-vendored
-*.py linguist-vendored
-*.js linguist-vendored
-*.ts linguist-vendored
-*.sh linguist-vendored
+**/*.bld linguist-detectable=true
+*.rs linguist-vendored=true
+**/*.rs linguist-vendored=true
+*.py linguist-vendored=true
+**/*.py linguist-vendored=true
+*.js linguist-vendored=true
+**/*.js linguist-vendored=true
+*.mjs linguist-vendored=true
+**/*.mjs linguist-vendored=true
+*.ts linguist-vendored=true
+**/*.ts linguist-vendored=true
+*.tsx linguist-vendored=true
+**/*.tsx linguist-vendored=true
+*.c linguist-vendored=true
+**/*.c linguist-vendored=true
+*.sh linguist-vendored=true
+**/*.sh linguist-vendored=true
+*.ps1 linguist-vendored=true
+**/*.ps1 linguist-vendored=true
+*.bat linguist-vendored=true
+**/*.bat linguist-vendored=true
+*.rb linguist-vendored=true
+**/*.rb linguist-vendored=true
+*.lua linguist-vendored=true
+**/*.lua linguist-vendored=true
+*.zig linguist-vendored=true
+**/*.zig linguist-vendored=true
+*.go linguist-vendored=true
+**/*.go linguist-vendored=true
+*.dart linguist-vendored=true
+**/*.dart linguist-vendored=true
