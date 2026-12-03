@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Standalone Zero-Trust Verifier for `buildlang.superopt-cert/v1` (`< 250` LOC).
+// Mirrors the operational semantics, rewrite step table, and cost monotonicity
+// machine-checked in `proofs/lean4/BuildLang/SuperoptSoundness.lean`.
+
+struct MirNode {
+    op: i64,
+    val: i64,
+    lhs: i64,
+    rhs: i64,
+    acc: i64,
+}
+
+fn node_const(c: i64) -> MirNode { MirNode { op: 0, val: c, lhs: -1, rhs: -1, acc: -1 } }
+fn node_var(r: i64) -> MirNode { MirNode { op: 1, val: r, lhs: -1, rhs: -1, acc: -1 } }
+fn node_add(l: i64, r: i64) -> MirNode { MirNode { op: 2, val: 0, lhs: l, rhs: r, acc: -1 } }
+fn node_sub(l: i64, r: i64) -> MirNode { MirNode { op: 3, val: 0, lhs: l, rhs: r, acc: -1 } }
+fn node_mul(l: i64, r: i64) -> MirNode { MirNode { op: 4, val: 0, lhs: l, rhs: r, acc: -1 } }
+fn node_fma(a: i64, b: i64, c: i64) -> MirNode { MirNode { op: 5, val: 0, lhs: a, rhs: b, acc: c } }
+
+fn eval_arena(nodes: &Vec<MirNode>, root: i64, r0: i64, r1: i64, r2: i64) -> i64 {
+    let idx = root as usize;
+    let op = nodes[idx].op;
+    let val = nodes[idx].val;
+    let lhs = nodes[idx].lhs;
+    let rhs = nodes[idx].rhs;
+    let acc = nodes[idx].acc;
+    if op == 0 { return val; }
+    if op == 1 {
+        if val == 0 { return r0; }
+        if val == 1 { return r1; }
+        return r2;
+    }
+    if op == 2 {
+        return eval_arena(nodes, lhs, r0, r1, r2) + eval_arena(nodes, rhs, r0, r1, r2);
+    }
+    if op == 3 {
+        return eval_arena(nodes, lhs, r0, r1, r2) - eval_arena(nodes, rhs, r0, r1, r2);
+    }
+    if op == 4 {
+        return eval_arena(nodes, lhs, r0, r1, r2) * eval_arena(nodes, rhs, r0, r1, r2);
+    }
+    eval_arena(nodes, lhs, r0, r1, r2) * eval_arena(nodes, rhs, r0, r1, r2)
+        + eval_arena(nodes, acc, r0, r1, r2)
+}
+
+fn cost_arena(nodes: &Vec<MirNode>, root: i64) -> i64 {
+    let idx = root as usize;
+    let op = nodes[idx].op;
+    let lhs = nodes[idx].lhs;
+    let rhs = nodes[idx].rhs;
+    let acc = nodes[idx].acc;
+    if op == 0 || op == 1 { return 1; }
+    if op == 2 || op == 3 {
+        return 2 + cost_arena(nodes, lhs) + cost_arena(nodes, rhs);
+    }
+    if op == 4 {
+        return 4 + cost_arena(nodes, lhs) + cost_arena(nodes, rhs);
+    }
+    4 + cost_arena(nodes, lhs) + cost_arena(nodes, rhs) + cost_arena(nodes, acc)
+}
+
+// Rule codes: 1=addZeroRight, 2=mulOneRight, 3=fuseMulAdd, 99=unsoundSubSwap
+fn verify_step(nodes: &mut Vec<MirNode>, root: i64, rule: i64) -> i64 {
+    let idx = root as usize;
+    let op = nodes[idx].op;
+    let lhs = nodes[idx].lhs;
+    let rhs = nodes[idx].rhs;
+    if rule == 1 {
+        if op == 2 && nodes[rhs as usize].op == 0 && nodes[rhs as usize].val == 0 {
+            return lhs;
+        }
+        return -1;
+    }
+    if rule == 2 {
+        if op == 4 && nodes[rhs as usize].op == 0 && nodes[rhs as usize].val == 1 {
+            return lhs;
+        }
+        return -1;
+    }
+    if rule == 3 {
+        if op == 2 && nodes[lhs as usize].op == 4 {
+            let a = nodes[lhs as usize].lhs;
+            let b = nodes[lhs as usize].rhs;
+            let idx = nodes.len() as i64;
+            nodes.push(node_fma(a, b, rhs));
+            return idx;
+        }
+        return -1;
+    }
+    -1
+}
+
+fn verify_cert_trace(
+    schema_ok: bool,
+    sha_match: bool,
+    claimed_before_cost: i64,
+    claimed_after_cost: i64,
+    nodes: &mut Vec<MirNode>,
+    init_root: i64,
+    rules: &Vec<i64>,
+) -> i64 {
+    if !schema_ok { return -101; }
+    if !sha_match { return -102; }
+    let c_before = cost_arena(nodes, init_root);
+    if c_before != claimed_before_cost { return -103; }
+
+    let mut cur_root = init_root;
+    let mut i: usize = 0;
+    while i < rules.len() {
+        let next = verify_step(nodes, cur_root, rules[i]);
+        if next < 0 { return -104; }
+        cur_root = next;
+        i = i + 1;
+    }
+    let c_after = cost_arena(nodes, cur_root);
+    if c_after != claimed_after_cost { return -105; }
+    if c_after > c_before { return -106; }
+
+    let mut env_idx: i64 = -4;
+    while env_idx <= 4 {
+        let r0 = env_idx * 7 + 3;
+        let r1 = env_idx * 11 - 5;
+        let r2 = env_idx * 13 + 9;
+        if eval_arena(nodes, init_root, r0, r1, r2) != eval_arena(nodes, cur_root, r0, r1, r2) {
+            return -107;
+        }
+        env_idx = env_idx + 1;
+    }
+    cur_root
+}
+
+fn build_sample_arena() -> Vec<MirNode> {
+    // ((r0 * 1) * r1 + 0) + r2  -> cost: mul(r0,1)=6, mul(_,r1)=11, add(_,0)=14, add(_,r2)=17
+    let mut nodes: Vec<MirNode> = Vec::new();
+    nodes.push(node_var(0));      // 0: r0
+    nodes.push(node_const(1));    // 1: 1
+    nodes.push(node_mul(0, 1));   // 2: r0 * 1 (cost 6)
+    nodes.push(node_var(1));      // 3: r1
+    nodes.push(node_mul(2, 3));   // 4: (r0 * 1) * r1 (cost 11)
+    nodes.push(node_const(0));    // 5: 0
+    nodes.push(node_add(4, 5));   // 6: ((r0 * 1) * r1) + 0 (cost 14)
+    nodes.push(node_var(2));      // 7: r2
+    nodes.push(node_add(6, 7));   // 8: (((r0 * 1) * r1) + 0) + r2 (cost 17)
+    nodes
+}
+
+fn main() -> i32 ~ Console {
+    // Valid trace on node 6 -> 4 (addZeroRight), then rebuild top add(4, 7) -> fuseMulAdd -> fma(2, 3, 7)
+    let mut nodes: Vec<MirNode> = Vec::new();
+    nodes.push(node_var(0));      // 0: r0
+    nodes.push(node_var(1));      // 1: r1
+    nodes.push(node_mul(0, 1));   // 2: r0 * r1 (cost 6)
+    nodes.push(node_var(2));      // 3: r2
+    nodes.push(node_add(2, 3));   // 4: (r0 * r1) + r2 (cost 9)
+    nodes.push(node_const(0));    // 5: 0
+    nodes.push(node_add(4, 5));   // 6: ((r0 * r1) + r2) + 0 (cost 12)
+
+    let rules_ok: Vec<i64> = vec![1, 3]; // addZeroRight (12->9), fuseMulAdd (9->7)
+    let res_ok = verify_cert_trace(true, true, 12, 7, &mut nodes, 6, &rules_ok);
+
+    // 5 Planted Negative Controls
+    let empty_rules: Vec<i64> = Vec::new();
+    let bad_rules: Vec<i64> = vec![99];
+    let mut n_c1 = build_sample_arena();
+    let c1 = verify_cert_trace(false, true, 17, 17, &mut n_c1, 8, &empty_rules);
+    let mut n_c2 = build_sample_arena();
+    let c2 = verify_cert_trace(true, false, 17, 17, &mut n_c2, 8, &empty_rules);
+    let mut n_c3 = build_sample_arena();
+    let c3 = verify_cert_trace(true, true, 999, 17, &mut n_c3, 8, &empty_rules);
+    let mut n_c4 = build_sample_arena();
+    let c4 = verify_cert_trace(true, true, 17, 17, &mut n_c4, 8, &bad_rules);
+    let mut n_c5 = build_sample_arena();
+    let c5 = verify_cert_trace(true, true, 17, 3, &mut n_c5, 8, &empty_rules);
+
+    let ok = res_ok >= 0 && c1 == -101 && c2 == -102 && c3 == -103 && c4 == -104 && c5 == -105;
+    if ok {
+        println!(
+            "PASS: check_superopt_cert_standalone verified trace (12->7) & rejected 5/5 tampered certs"
+        );
+        0
+    } else {
+        println!("FAIL: check_superopt_cert_standalone {} {} {} {} {} {}", res_ok, c1, c2, c3, c4, c5);
+        2
+    }
+}
