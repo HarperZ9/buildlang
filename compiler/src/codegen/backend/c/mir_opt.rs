@@ -177,6 +177,13 @@ pub(super) fn optimize_module_o3(module: &mut MirModule) -> ModuleOpt3Info {
     }
 
     // 2. Clean pure void/nop statements first, then inline small internal helpers (up to 3 bottom-up rounds).
+    let total_blocks: usize = module
+        .functions
+        .iter()
+        .filter_map(|f| f.blocks.as_ref().map(|b| b.len()))
+        .sum();
+    let is_massive = total_blocks > 1_500;
+
     for func in &mut module.functions {
         if func.blocks.is_some() && !info.swar_popcnt31_fns.contains_key(func.name.as_ref()) {
             strip_void_and_nop_stmts(func);
@@ -184,31 +191,47 @@ pub(super) fn optimize_module_o3(module: &mut MirModule) -> ModuleOpt3Info {
             compact_and_renumber_blocks(func);
         }
     }
-    inline_small_acyclic_helpers(module, &info.swar_popcnt31_fns);
+    inline_small_acyclic_helpers(module, &info.swar_popcnt31_fns, is_massive);
 
     // 3. Per-function CFG canonicalization: forward ref-deref copies, thread empty/copy
     //    trampolines, fold pure boolean short-circuits, lower >=4-arm equality chains to
     //    `MirTerminator::Switch`, and lay out natural loops contiguously.
+    let max_cfg_rounds = if is_massive { 2 } else { 6 };
     for func in &mut module.functions {
         if func.blocks.is_none() || info.swar_popcnt31_fns.contains_key(func.name.as_ref()) {
             continue;
         }
         fold_trivial_ref_deref(func);
         strip_void_and_nop_stmts(func);
-        for _round in 0..6 {
+        let fn_large = is_massive && func.blocks.as_ref().is_some_and(|b| b.len() > 160);
+        for _round in 0..max_cfg_rounds {
             let changed_tr = thread_empty_goto_blocks(func);
-            let changed_mg = forward_merge_goto_chains(func);
-            let changed_bl = fold_pure_bool_short_circuits(func);
-            let changed_sw = lower_eq_chains_to_switch(func);
+            let changed_mg = if fn_large {
+                false
+            } else {
+                forward_merge_goto_chains(func)
+            };
+            let changed_bl = if fn_large {
+                false
+            } else {
+                fold_pure_bool_short_circuits(func)
+            };
+            let changed_sw = if fn_large {
+                false
+            } else {
+                lower_eq_chains_to_switch(func)
+            };
             compact_and_renumber_blocks(func);
             if !changed_tr && !changed_mg && !changed_bl && !changed_sw {
                 break;
             }
         }
-        reorder_blocks_loop_contiguous(func);
-        let _ = thread_empty_goto_blocks(func);
-        compact_and_renumber_blocks(func);
-        reorder_blocks_loop_contiguous(func);
+        if !fn_large {
+            reorder_blocks_loop_contiguous(func);
+            let _ = thread_empty_goto_blocks(func);
+            compact_and_renumber_blocks(func);
+            reorder_blocks_loop_contiguous(func);
+        }
     }
 
     // 4. Infer `always_inline`, `const`, `pure`, and `hot` function attributes.
@@ -697,14 +720,23 @@ fn remap_stmt(stmt: &MirStmt, offset: u32) -> MirStmt {
     MirStmt { kind }
 }
 
-fn inline_small_acyclic_helpers(module: &mut MirModule, swar_fns: &BTreeMap<String, LocalId>) {
-    for _round in 0..3 {
+fn inline_small_acyclic_helpers(
+    module: &mut MirModule,
+    swar_fns: &BTreeMap<String, LocalId>,
+    is_massive: bool,
+) {
+    let max_rounds = if is_massive { 1 } else { 3 };
+    let caller_cap = if is_massive { 96 } else { 360 };
+    for _round in 0..max_rounds {
         // Snapshot currently inlineable leaf/DAG callees whose own bodies have no calls to other inlineable callees
         // (or inline bottom-up so inner helpers expand first).
         let inlineable: BTreeMap<String, MirFunction> = module
             .functions
             .iter()
-            .filter(|f| is_inlineable_acyclic_callee(f, swar_fns))
+            .filter(|f| {
+                (!is_massive || f.blocks.as_ref().is_some_and(|b| b.len() <= 4))
+                    && is_inlineable_acyclic_callee(f, swar_fns)
+            })
             .map(|f| (f.name.to_string(), f.clone()))
             .collect();
         if inlineable.is_empty() {
@@ -723,7 +755,7 @@ fn inline_small_acyclic_helpers(module: &mut MirModule, swar_fns: &BTreeMap<Stri
             let mut changed_fn = false;
 
             for mut blk in cur_blocks.drain(..) {
-                if next_blocks.len() > 360 {
+                if next_blocks.len() > caller_cap {
                     next_blocks.push(blk);
                     continue;
                 }
@@ -778,7 +810,7 @@ fn inline_small_acyclic_helpers(module: &mut MirModule, swar_fns: &BTreeMap<Stri
                             });
                             if args_match
                                 && ret_matches
-                                && next_blocks.len() + c_blocks.len() <= 360
+                                && next_blocks.len() + c_blocks.len() <= caller_cap
                             {
                                 Some((
                                     callee_fn.clone(),

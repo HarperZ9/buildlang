@@ -7110,8 +7110,16 @@ pub(super) fn analyze_module(module: &MirModule) -> ModuleRangeInfo {
         }
     }
 
+    let total_module_blocks: usize = module
+        .functions
+        .iter()
+        .filter_map(|f| f.blocks.as_ref().map(|b| b.len()))
+        .sum();
+    let is_massive = total_module_blocks > 1_500;
+    let max_ipa_rounds = if is_massive { 0 } else { 24 };
+
     let mut converged = false;
-    for round in 0..24 {
+    for round in 0..max_ipa_rounds {
         let allow_unanalyzed_top = round >= 16;
         let mut next_param_in = param_in.clone();
         let mut next_vec_param_in = vec_param_in.clone();
@@ -7241,8 +7249,13 @@ pub(super) fn analyze_module(module: &MirModule) -> ModuleRangeInfo {
     let mut out = ModuleRangeInfo::default();
     let empty_rets = HashMap::new();
     let empty_vouts = HashMap::new();
+    let empty_leafs = HashMap::new();
+    let active_leafs = if is_massive { &empty_leafs } else { &leaf_fns };
     for f in &module.functions {
-        if f.blocks.is_none() {
+        let Some(ref f_blocks) = f.blocks else {
+            continue;
+        };
+        if is_massive && f_blocks.len() > 200 {
             continue;
         }
         let summary = if converged {
@@ -7258,7 +7271,7 @@ pub(super) fn analyze_module(module: &MirModule) -> ModuleRangeInfo {
                 &vec_param_out,
                 &closed_fns,
                 &non_resizing_fns,
-                &leaf_fns,
+                active_leafs,
                 true,
                 true,
             )
@@ -7272,7 +7285,7 @@ pub(super) fn analyze_module(module: &MirModule) -> ModuleRangeInfo {
                 &empty_vouts,
                 &closed_fns,
                 &non_resizing_fns,
-                &leaf_fns,
+                active_leafs,
                 true,
                 true,
             )

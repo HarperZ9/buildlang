@@ -540,15 +540,11 @@ fn verify_tpch_sql(
     let nul = null_dev(is_win);
 
     let bdb_src = "bdb/db.bld".to_string();
-    let qdb_c = dup(work) + "/qdb.c";
-    let qdb_bin = dup(work) + "/qdb" + dup(&ext);
+    let qdb_bin = dup(work) + "/qdb.exe";
     let qdb_bin_q = quote_path(&qdb_bin, is_win);
-    let c_qdb = dup(bc_q) + " " + quote_path(&bdb_src, is_win) + " --target c -o "
-        + quote_path(&qdb_c, is_win) + " > " + dup(&nul) + " 2>&1";
-    let g_qdb = "gcc -O2 -w ".to_string() + quote_path(&qdb_c, is_win) + " -lm -o "
-        + dup(&qdb_bin_q) + " > " + dup(&nul) + " 2>&1";
+    let c_qdb = dup(bc_q) + " " + quote_path(&bdb_src, is_win)
+        + " -O 3 --native-cpu -o " + dup(&qdb_bin_q) + " > " + dup(&nul) + " 2>&1";
     if exec_cmd(&c_qdb, is_win) != 0 { println("FAIL: buildc bdb/db.bld"); exit(1); }
-    if exec_cmd(&g_qdb, is_win) != 0 { println("FAIL: gcc bdb/db.bld"); exit(1); }
 
     let tpch_bld_src = "reproduce/tpch_sql/main.bld".to_string();
     let tpch_bld_bin = dup(work) + "/tpch_bld.exe";

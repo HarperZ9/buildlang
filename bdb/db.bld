@@ -600,9 +600,20 @@ fn sp_add(d: &mut DB, text: String) -> i32 {
     let id = d.pn;
     // Copy when non-empty so pool entries never alias stmt_trash buffers.
     let owned = if n > 0 { text.substring(0, n) } else { "" };
+    let mut nk = 3;
+    let mut num = 0.0;
+    if n == 1 && owned == "\x01" {
+        nk = 2;
+    } else if n > 0 {
+        let c0 = owned.as_bytes()[0];
+        if c0 == 45 || (c0 >= 48 && c0 <= 57) {
+            num = owned.parse_float();
+            nk = numeric_bytes(owned);
+        }
+    }
     vec_push(d.pool, owned);
-    vec_push(d.pool_nk, 0);
-    vec_push(d.pool_num, 0.0);
+    vec_push(d.pool_nk, nk);
+    vec_push(d.pool_num, num);
     d.pn = d.pn + 1;
     if n <= 32 && d.pn <= 2048 {
         map_insert(d.pool_intern, owned, id as f64);
@@ -1422,38 +1433,59 @@ fn db_load(d: &mut DB) ~ Console + FileSystem + Process {
                 }
                 d.tbl_col_counts = new_cc;
             } else if clean.starts_with("ROW ") {
-                let row_str = clean.substring(4, clen2 - 4);
-                let rlen = row_str.len();
-                let mut rp: i64 = 0;
+                let cb2 = clean.as_bytes();
+                let mut rp: i64 = 4;
                 let mut cell_count_in_row = 0;
-                let mut rgo = true;
-                while rgo {
-                    if rp >= rlen { rgo = false; }
-                    else {
-                        let mut cell_val = "";
-                        let mut cgo = true;
-                        while cgo {
-                            if rp >= rlen { cgo = false; }
-                            else {
-                                let rc = row_str.char_at(rp);
-                                if rc == "|" { rp = rp + 1; cgo = false; }
-                                else if rc == "\\" && d.fmt_escaped && rp + 1 < rlen {
-                                    cell_val = cell_val + rc + row_str.char_at(rp + 1);
-                                    rp = rp + 2;
+                while rp < clen2 {
+                    let cstart = rp;
+                    let mut cend = rp;
+                    let mut has_esc = false;
+                    let mut all_digits = true;
+                    let mut iv: i64 = 0;
+                    let mut cgo = true;
+                    while cgo {
+                        if rp >= clen2 {
+                            cend = rp;
+                            cgo = false;
+                        } else {
+                            let bch = cb2[rp];
+                            if bch == 124 {
+                                cend = rp;
+                                rp = rp + 1;
+                                cgo = false;
+                            } else if bch == 92 && d.fmt_escaped && rp + 1 < clen2 {
+                                has_esc = true;
+                                all_digits = false;
+                                rp = rp + 2;
+                            } else {
+                                if all_digits {
+                                    if bch >= 48 && bch <= 57 && (rp - cstart) < 10 {
+                                        iv = iv * 10 + ((bch - 48) as i64);
+                                    } else {
+                                        all_digits = false;
+                                    }
                                 }
-                                else { cell_val = cell_val + rc; rp = rp + 1; }
+                                rp = rp + 1;
                             }
                         }
-                        // Format 2 writes NULL as \N; formats 0 and 1 had one empty
-                        // cell for NULL and '', read as NULL, which IS NULL matched.
-                        let cell_text = if d.fmt_nulls {
-                            if cell_val == "\\N" { nullv() } else { unescape_text(cell_val) }
-                        } else if cell_val.len() == 0 { nullv() }
-                        else if d.fmt_escaped { unescape_text(cell_val) } else { cell_val };
-                        let cid = sp_add(d, cell_text);
-                        vec_push(d.cells, cid);
-                        cell_count_in_row = cell_count_in_row + 1;
                     }
+                    let clen_cell = cend - cstart;
+                    let mut cid = 0;
+                    if !has_esc && all_digits && clen_cell >= 1 && clen_cell <= 10 && (clen_cell == 1 || cb2[cstart] != 48) && iv <= 1073741823 {
+                        cid = 1073741824 + (iv as i32);
+                    } else {
+                        let cell_val = clean.substring(cstart, clen_cell);
+                        let cell_text = if d.fmt_nulls {
+                            if has_esc && cell_val == "\\N" { nullv() }
+                            else if has_esc { unescape_text(cell_val) }
+                            else { cell_val }
+                        } else if clen_cell == 0 { nullv() }
+                        else if has_esc && d.fmt_escaped { unescape_text(cell_val) }
+                        else { cell_val };
+                        cid = sp_add(d, cell_text);
+                    }
+                    vec_push(d.cells, cid);
+                    cell_count_in_row = cell_count_in_row + 1;
                 }
                 // Pad with empty cells if row has fewer cells than schema columns
                 // (handles trailing pipe for NULL/empty values)
@@ -1466,17 +1498,9 @@ fn db_load(d: &mut DB) ~ Console + FileSystem + Process {
                     vec_push(d.cells, empty_id);
                     pad_i = pad_i + 1;
                 }
-                // Increment row count for current table
-                let tidx = d.tbl_count - 1;
-                let old_rc = vec_get(d.tbl_row_counts, tidx);
-                let mut new_rc: Vec<i32> = vec![];
-                let mut ri = 0;
-                while ri < d.tbl_count {
-                    if ri == tidx { vec_push(new_rc, old_rc + 1); }
-                    else { vec_push(new_rc, vec_get(d.tbl_row_counts, ri)); }
-                    ri = ri + 1;
-                }
-                d.tbl_row_counts = new_rc;
+                // Increment row count for current table in O(1)
+                let rcs = d.tbl_row_counts;
+                rcs[tidx] = vec_get(rcs, tidx) + 1;
             // Parse INDEX lines: INDEX idx_name ON table_name (col_name)
             } else if clean.starts_with("INDEX ") {
                 let idx_rest = clean.substring(6, clen2 - 6);
@@ -4391,6 +4415,19 @@ fn resolve_col(d: &DB, cs: i32, cc: i32, tname: String, alias: i32, ref_str: Str
     find_col(d, cs, cc, ref_str)
 }
 
+// Fast pool-id column lookup: matches interned exact column names in O(cc) integer
+// comparisons before falling back to case-insensitive / dotted resolve_col.
+fn resolve_col_id(d: &DB, cs: i32, cc: i32, tname: String, alias: i32, lid: i32) -> i32 {
+    if lid >= 0 && lid < 1073741824 {
+        let mut k = 0;
+        while k < cc {
+            if vec_get(d.col_names, cs + k) == lid { return k; }
+            k = k + 1;
+        }
+    }
+    resolve_col(d, cs, cc, tname, alias, sp_get(d, lid))
+}
+
 // Fail closed when a WHERE clause names a column the target table does not
 // have. Every leaf condition stores its left side as a column ref (see
 // parse_condition -> read_col_ref), and resolve_col returns -1 for a ref that
@@ -4498,14 +4535,15 @@ fn eval_cond_val(d: &DB, ci: i32, op: i32, cv: String) -> i32 {
 // Evaluate DNF condition ci for a single-table row, applying its negate flag.
 fn eval_cond_row(d: &DB, ci: i32, cs: i32, cc: i32, rs: i32, row: i32,
                  tname: String, alias: i32) -> i32 {
-    let wl = sp_get(d, vec_get(d.wc_left, ci));
-    let wcol = resolve_col(d, cs, cc, tname, alias, wl);
+    let wcol = resolve_col_id(d, cs, cc, tname, alias, vec_get(d.wc_left, ci));
     let op = vec_get(d.wc_op, ci);
     let mut res = 0;
     if wcol >= 0 {
         let cid = vec_get(d.cells, rs + row * cc + wcol);
         let rid = vec_get(d.wc_right, ci);
-        if op >= 0 && op <= 5 && cid >= 1073741824 && rid >= 1073741824 {
+        let c_inl = cid >= 1073741824;
+        let r_inl = rid >= 1073741824;
+        if op >= 0 && op <= 5 && c_inl && r_inl {
             let lv = cid - 1073741824;
             let rv = rid - 1073741824;
             if op == 0 { if lv == rv { res = 1; } }
@@ -4514,14 +4552,26 @@ fn eval_cond_row(d: &DB, ci: i32, cs: i32, cc: i32, rs: i32, row: i32,
             else if op == 3 { if lv <= rv { res = 1; } }
             else if op == 4 { if lv >= rv { res = 1; } }
             else { if lv != rv { res = 1; } }
-        } else if op == 8 && cid >= 1073741824 {
+        } else if op >= 0 && op <= 5
+            && (c_inl || vec_get(d.pool_nk, cid) == 1 || vec_get(d.pool_nk, cid) == 4)
+            && (r_inl || vec_get(d.pool_nk, rid) == 1 || vec_get(d.pool_nk, rid) == 4)
+        {
+            let lv = if c_inl { (cid - 1073741824) as f64 } else { vec_get(d.pool_num, cid) };
+            let rv = if r_inl { (rid - 1073741824) as f64 } else { vec_get(d.pool_num, rid) };
+            if op == 0 { if lv == rv { res = 1; } }
+            else if op == 1 { if lv < rv { res = 1; } }
+            else if op == 2 { if lv > rv { res = 1; } }
+            else if op == 3 { if lv <= rv { res = 1; } }
+            else if op == 4 { if lv >= rv { res = 1; } }
+            else { if lv != rv { res = 1; } }
+        } else if op == 8 && c_inl {
             res = 0;
-        } else if op == 9 && cid >= 1073741824 {
+        } else if op == 9 && c_inl {
             res = 1;
         } else {
             let cv = sp_get(d, cid);
             res = eval_cond_val(d, ci, op, cv);
-            if cid >= 1073741824 && (cid - 1073741824) >= 64 { cv.release(); }
+            if c_inl && (cid - 1073741824) >= 64 { cv.release(); }
         }
     } else {
         // Column not found (where_cols_ok refuses these before a scan).
@@ -4670,30 +4720,10 @@ fn exec_select(d: &mut DB) ~ Console + Process {
     // range). A NOT-wrapped leaf has wn_count>1 and must fall to the full scan,
     // as do LIKE / IN / IS NULL and any multi-condition WHERE.
     let mut used_index = false;
-    if d.has_where == 1 {
-        if d.wc_count == 1 {
-            if d.wn_count == 1 {
-                if vec_get(d.wc_neg, 0) == 0 {
-                    let op0 = vec_get(d.wc_op, 0);
-                    if op0 >= 0 {
-                        if op0 <= 5 {
-                            let wl = sp_get(d, vec_get(d.wc_left, 0));
-                            let wcol = resolve_col(d, cs, cc, tname, d.alias1, wl);
-                            if wcol >= 0 {
-                                let ix_id = find_index_for(d, tidx, wcol);
-                                if ix_id >= 0 {
-                                    refresh_index(d, ix_id);
-                                    let wr = sp_get(d, vec_get(d.wc_right, 0));
-                                    match_rows = index_scan(d, ix_id, op0, wr);
-                                    match_count = vec_len(match_rows);
-                                    used_index = true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    let ix_cnt = try_where_index_rows(d, tidx, cs, cc, tname, d.alias1, match_rows);
+    if ix_cnt >= 0 {
+        match_count = ix_cnt;
+        used_index = true;
     }
 
     if !used_index {
@@ -5413,14 +5443,18 @@ fn exec_select_agg_no_group(d: &mut DB, tidx: i32) ~ Console {
     let mut vid = 0;
     let mut hid = 0;
 
-    // Single while loop: gather rows, then compute aggs, all sequential in one loop scope
-    // Phase 1: gather matching rows
-    while r < rc {
-        if eval_compound_where(d, cs, cc, rs, r, tname, alias_val) {
-            vec_push(match_rows, r);
-            match_count = match_count + 1;
+    // Phase 1: gather matching rows (via index range/point lookup when available, else scan)
+    let ix_agg_cnt = try_where_index_rows(d, tidx, cs, cc, tname, alias_val, match_rows);
+    if ix_agg_cnt >= 0 {
+        match_count = ix_agg_cnt;
+    } else {
+        while r < rc {
+            if eval_compound_where(d, cs, cc, rs, r, tname, alias_val) {
+                vec_push(match_rows, r);
+                match_count = match_count + 1;
+            }
+            r = r + 1;
         }
-        r = r + 1;
     }
 
     // Phase 2: compute aggregates (second while in same function - compile workaround)
@@ -5521,24 +5555,48 @@ fn compute_single_agg(d: &mut DB, af: i32, ac_name_id: i32, cs: i32, cc: i32,
     let mut max_str = "";
     let mut cnt = 0;
     let mut mi = 0;
-    while mi < match_count {
-        let row = vec_get(match_rows, mi);
-        let cellv = if col_idx >= 0 { sp_get(d, vec_get(d.cells, rs + row * cc + col_idx)) } else { nullv() };
-        if !is_null(cellv) {
-            let nv = cellv.parse_float();
-            sum_val = sum_val + nv;
-            if cnt == 0 || nv < min_val { min_val = nv; }
-            if cnt == 0 || nv > max_val { max_val = nv; }
-            if ct == 2 {
-                if cnt == 0 { min_str = cellv; max_str = cellv; }
-                else {
-                    if compare_vals(cellv, min_str, ct) < 0 { min_str = cellv; }
-                    if compare_vals(cellv, max_str, ct) > 0 { max_str = cellv; }
+    if ct != 2 && col_idx >= 0 {
+        while mi < match_count {
+            let row = vec_get(match_rows, mi);
+            let cid = vec_get(d.cells, rs + row * cc + col_idx);
+            if cid >= 1073741824 {
+                let nv = (cid - 1073741824) as f64;
+                sum_val = sum_val + nv;
+                if cnt == 0 || nv < min_val { min_val = nv; }
+                if cnt == 0 || nv > max_val { max_val = nv; }
+                cnt = cnt + 1;
+            } else {
+                let nk = sp_kind(d, cid);
+                if nk != 2 {
+                    let nv = vec_get(d.pool_num, cid);
+                    sum_val = sum_val + nv;
+                    if cnt == 0 || nv < min_val { min_val = nv; }
+                    if cnt == 0 || nv > max_val { max_val = nv; }
+                    cnt = cnt + 1;
                 }
             }
-            cnt = cnt + 1;
+            mi = mi + 1;
         }
-        mi = mi + 1;
+    } else {
+        while mi < match_count {
+            let row = vec_get(match_rows, mi);
+            let cellv = if col_idx >= 0 { sp_get(d, vec_get(d.cells, rs + row * cc + col_idx)) } else { nullv() };
+            if !is_null(cellv) {
+                let nv = cellv.parse_float();
+                sum_val = sum_val + nv;
+                if cnt == 0 || nv < min_val { min_val = nv; }
+                if cnt == 0 || nv > max_val { max_val = nv; }
+                if ct == 2 {
+                    if cnt == 0 { min_str = cellv; max_str = cellv; }
+                    else {
+                        if compare_vals(cellv, min_str, ct) < 0 { min_str = cellv; }
+                        if compare_vals(cellv, max_str, ct) > 0 { max_str = cellv; }
+                    }
+                }
+                cnt = cnt + 1;
+            }
+            mi = mi + 1;
+        }
     }
     // SUM/AVG/MIN/MAX over no non-NULL value are NULL; COUNT stays 0.
     if cnt == 0 { return sp_add(d, nullv()); }
@@ -5667,13 +5725,18 @@ fn exec_select_group(d: &mut DB) ~ Console {
     let mut gk_existing = "";
     while mi < match_count {
         gk_row = vec_get(match_rows, mi);
-        gk_val = sp_get(d, vec_get(d.cells, rs + gk_row * cc + gcol));
-        gk_id = sp_add(d, gk_val);
+        gk_id = vec_get(d.cells, rs + gk_row * cc + gcol);
         gk_found = false;
         gk_gi = 0;
         while gk_gi < group_count {
-            gk_existing = sp_get(d, vec_get(group_keys, gk_gi));
-            if gk_existing == gk_val { gk_found = true; }
+            let ek_id = vec_get(group_keys, gk_gi);
+            if ek_id == gk_id {
+                gk_found = true;
+            } else {
+                gk_existing = sp_get(d, ek_id);
+                gk_val = sp_get(d, gk_id);
+                if gk_existing == gk_val { gk_found = true; }
+            }
             gk_gi = gk_gi + 1;
         }
         if !gk_found {
@@ -6152,29 +6215,53 @@ fn compute_group_numeric(d: &mut DB, af: i32, ac_name: String, gk: String,
     let mut max_str = "";
     let mut cnt = 0;
     let mut si = 0;
-    while si < match_count {
-        let srow = vec_get(match_rows, si);
-        let sgv = sp_get(d, vec_get(d.cells, rs + srow * cc + gcol));
-        if sgv == gk {
-            if col_idx >= 0 {
-                let sv = sp_get(d, vec_get(d.cells, rs + srow * cc + col_idx));
-                if !is_null(sv) {
-                let nv = sv.parse_float();
-                sum_v = sum_v + nv;
-                if cnt == 0 || nv < min_v { min_v = nv; }
-                if cnt == 0 || nv > max_v { max_v = nv; }
-                if ct == 2 {
-                    if cnt == 0 { min_str = sv; max_str = sv; }
-                    else {
-                        if compare_vals(sv, min_str, ct) < 0 { min_str = sv; }
-                        if compare_vals(sv, max_str, ct) > 0 { max_str = sv; }
-                    }
-                }
-                cnt = cnt + 1;
+    if ct != 2 && col_idx >= 0 {
+        while si < match_count {
+            let srow = vec_get(match_rows, si);
+            let sgv = sp_get(d, vec_get(d.cells, rs + srow * cc + gcol));
+            if sgv == gk {
+                let scid = vec_get(d.cells, rs + srow * cc + col_idx);
+                if scid >= 1073741824 {
+                    let nv = (scid - 1073741824) as f64;
+                    sum_v = sum_v + nv;
+                    if cnt == 0 || nv < min_v { min_v = nv; }
+                    if cnt == 0 || nv > max_v { max_v = nv; }
+                    cnt = cnt + 1;
+                } else if sp_kind(d, scid) != 2 {
+                    let nv = vec_get(d.pool_num, scid);
+                    sum_v = sum_v + nv;
+                    if cnt == 0 || nv < min_v { min_v = nv; }
+                    if cnt == 0 || nv > max_v { max_v = nv; }
+                    cnt = cnt + 1;
                 }
             }
+            si = si + 1;
         }
-        si = si + 1;
+    } else {
+        while si < match_count {
+            let srow = vec_get(match_rows, si);
+            let sgv = sp_get(d, vec_get(d.cells, rs + srow * cc + gcol));
+            if sgv == gk {
+                if col_idx >= 0 {
+                    let sv = sp_get(d, vec_get(d.cells, rs + srow * cc + col_idx));
+                    if !is_null(sv) {
+                    let nv = sv.parse_float();
+                    sum_v = sum_v + nv;
+                    if cnt == 0 || nv < min_v { min_v = nv; }
+                    if cnt == 0 || nv > max_v { max_v = nv; }
+                    if ct == 2 {
+                        if cnt == 0 { min_str = sv; max_str = sv; }
+                        else {
+                            if compare_vals(sv, min_str, ct) < 0 { min_str = sv; }
+                            if compare_vals(sv, max_str, ct) > 0 { max_str = sv; }
+                        }
+                    }
+                    cnt = cnt + 1;
+                    }
+                }
+            }
+            si = si + 1;
+        }
     }
     // SUM/AVG/MIN/MAX over no non-NULL value are NULL; COUNT stays 0.
     if cnt == 0 { return nullv(); }
@@ -8799,6 +8886,129 @@ fn index_eq_num(d: &mut DB, ix_id: i32, x: f64) -> Vec<i32> {
     result
 }
 
+// Binary-searched numeric range scan on d.idx_num over [lo_val, hi_val]
+// (lo_inc/hi_inc = 1 for inclusive <=/>=, 0 for strict </>). Skips NULLs (-inf).
+fn index_range_num_into(d: &mut DB, ix_id: i32, lo_val: f64, lo_inc: i32, hi_val: f64, hi_inc: i32, out: Vec<i32>) -> i32 {
+    if !d.idx_num_ok { idx_num_rebuild(d); }
+    let ks = vec_get(d.idx_key_starts, ix_id);
+    let kc = vec_get(d.idx_key_counts, ix_id);
+    let nums = d.idx_num;
+    let mut lo = ks;
+    let mut hi = ks + kc;
+    if lo_inc == 1 {
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if vec_get(nums, mid) < lo_val { lo = mid + 1; } else { hi = mid; }
+        }
+    } else {
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if vec_get(nums, mid) <= lo_val { lo = mid + 1; } else { hi = mid; }
+        }
+    }
+    let end = ks + kc;
+    let null_cut = 0.0 - 1.0e307;
+    let mut j = lo;
+    while j < end && vec_get(nums, j) < null_cut {
+        j = j + 1;
+    }
+    let mut n = 0;
+    let mut go = true;
+    while go && j < end {
+        let v = vec_get(nums, j);
+        let ok = if hi_inc == 1 { v <= hi_val } else { v < hi_val };
+        if ok {
+            vset_i32(out, n, vec_get(d.idx_rowids, j));
+            n = n + 1;
+            j = j + 1;
+        } else {
+            go = false;
+        }
+    }
+    n
+}
+
+// General single-leaf and compound 2-bound AND range index resolver for SELECT & aggregates.
+// Returns matching row count (>= 0) written into `out`, or -1 when no index applies.
+fn try_where_index_rows(d: &mut DB, tidx: i32, cs: i32, cc: i32, tname: String, alias: i32, out: Vec<i32>) -> i32 {
+    if d.has_where == 0 { return 0 - 1; }
+    // Case 1: Single un-negated comparison leaf on an indexed column.
+    if d.wc_count == 1 && d.wn_count == 1 && vec_get(d.wc_neg, 0) == 0 {
+        let op0 = vec_get(d.wc_op, 0);
+        if op0 >= 0 && op0 <= 5 {
+            let wcol = resolve_col_id(d, cs, cc, tname, alias, vec_get(d.wc_left, 0));
+            if wcol >= 0 {
+                let ix_id = find_index_for(d, tidx, wcol);
+                if ix_id >= 0 {
+                    refresh_index(d, ix_id);
+                    let col_type = vec_get(d.col_types, cs + wcol);
+                    let rid0 = vec_get(d.wc_right, 0);
+                    let rnk0 = sp_kind(d, rid0);
+                    if (col_type == 0 || col_type == 1) && (rnk0 == 1 || rnk0 == 4) && op0 != 5 {
+                        let rv0 = ix_key_num(d, rid0);
+                        if op0 == 0 { return index_eq_num_into(d, ix_id, rv0, out); }
+                        if op0 == 1 { return index_range_num_into(d, ix_id, 0.0 - 1.0e306, 1, rv0, 0, out); }
+                        if op0 == 2 { return index_range_num_into(d, ix_id, rv0, 0, 1.0e306, 1, out); }
+                        if op0 == 3 { return index_range_num_into(d, ix_id, 0.0 - 1.0e306, 1, rv0, 1, out); }
+                        if op0 == 4 { return index_range_num_into(d, ix_id, rv0, 1, 1.0e306, 1, out); }
+                    }
+                    let scanned = index_scan(d, ix_id, op0, sp_get(d, rid0));
+                    let sn = vec_len(scanned);
+                    let mut si = 0;
+                    while si < sn {
+                        vset_i32(out, si, vec_get(scanned, si));
+                        si = si + 1;
+                    }
+                    return sn;
+                }
+            }
+        }
+        return 0 - 1;
+    }
+    // Case 2: Compound 2-leaf AND range (`WHERE col >= lo AND col <= hi`) on an indexed numeric column.
+    if d.wc_count == 2 && d.wn_count == 3 && d.wc_root >= 0 && vec_get(d.wn_kind, d.wc_root) == 1 {
+        let na = vec_get(d.wn_a, d.wc_root);
+        let nb = vec_get(d.wn_b, d.wc_root);
+        if vec_get(d.wn_kind, na) == 0 && vec_get(d.wn_kind, nb) == 0 {
+            let ca = vec_get(d.wn_a, na);
+            let cb = vec_get(d.wn_a, nb);
+            if vec_get(d.wc_neg, ca) == 0 && vec_get(d.wc_neg, cb) == 0 {
+                let col_a = resolve_col_id(d, cs, cc, tname, alias, vec_get(d.wc_left, ca));
+                let col_b = resolve_col_id(d, cs, cc, tname, alias, vec_get(d.wc_left, cb));
+                if col_a >= 0 && col_a == col_b {
+                    let col_type = vec_get(d.col_types, cs + col_a);
+                    let ix_id = find_index_for(d, tidx, col_a);
+                    if (col_type == 0 || col_type == 1) && ix_id >= 0 {
+                        let opa = vec_get(d.wc_op, ca);
+                        let opb = vec_get(d.wc_op, cb);
+                        let rida = vec_get(d.wc_right, ca);
+                        let ridb = vec_get(d.wc_right, cb);
+                        let nka = sp_kind(d, rida);
+                        let nkb = sp_kind(d, ridb);
+                        if (nka == 1 || nka == 4) && (nkb == 1 || nkb == 4) {
+                            let va = ix_key_num(d, rida);
+                            let vb = ix_key_num(d, ridb);
+                            if (opa == 2 || opa == 4) && (opb == 1 || opb == 3) {
+                                refresh_index(d, ix_id);
+                                let lo_inc = if opa == 4 { 1 } else { 0 };
+                                let hi_inc = if opb == 3 { 1 } else { 0 };
+                                return index_range_num_into(d, ix_id, va, lo_inc, vb, hi_inc, out);
+                            }
+                            if (opb == 2 || opb == 4) && (opa == 1 || opa == 3) {
+                                refresh_index(d, ix_id);
+                                let lo_inc = if opb == 4 { 1 } else { 0 };
+                                let hi_inc = if opa == 3 { 1 } else { 0 };
+                                return index_range_num_into(d, ix_id, vb, lo_inc, va, hi_inc, out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0 - 1
+}
+
 // Mark indexes for a full rebuild after a mutation that moves or rewrites
 // existing rows (ALTER TABLE).
 // UPDATE and DELETE keep the indexes current in place instead (P20). The rebuild runs on the next index
@@ -9824,6 +10034,96 @@ fn x_col(d: &DB, e: i32, fs: Vec<i32>, nf: i32) -> String ~ Console + Process {
     x_frame_val(d, fs, k, vec_get(r, 1))
 }
 
+// Zero-allocation cell pool-id lookup for single-frame expression queries (`nf == 1`).
+// Returns >= 0 cell id when exact interned column name matches, or -1 to fall back.
+fn x_col_cid_fast1(d: &DB, e: i32, fs: Vec<i32>) -> i32 {
+    let lid = vec_get(d.x_s, e);
+    if lid < 0 || lid >= 1073741824 { return 0 - 1; }
+    let t = vec_get(fs, 0);
+    let row = vec_get(fs, 2);
+    if row < 0 { return 0 - 1; }
+    let cs0 = vec_get(d.tbl_col_starts, t);
+    let cc0 = vec_get(d.tbl_col_counts, t);
+    let mut j = 0;
+    while j < cc0 {
+        if vec_get(d.col_names, cs0 + j) == lid {
+            let rs0 = vec_get(d.tbl_row_starts, t);
+            return vec_get(d.cells, rs0 + row * cc0 + j);
+        }
+        j = j + 1;
+    }
+    0 - 1
+}
+
+// Fast numeric conjunct evaluator for single-table WHERE expressions (`col <op> literal`).
+// Returns 1 (true), 0 (false), 2 (NULL), or -1 to fall back to `x_eval`.
+fn x_try_fast_cmp(d: &DB, e: i32, fs: Vec<i32>, nf: i32) -> i32 {
+    if nf != 1 || vec_get(d.x_kind, e) != 4 { return 0 - 1; }
+    let ea = vec_get(d.x_a, e);
+    let eb = vec_get(d.x_b, e);
+    let op = vec_get(d.x_c, e);
+    if op < 0 || op > 5 || vec_get(d.x_kind, ea) != 1 || vec_get(d.x_kind, eb) != 0 {
+        return 0 - 1;
+    }
+    let cid = x_col_cid_fast1(d, ea, fs);
+    let rid = vec_get(d.x_s, eb);
+    if cid < 0 || rid < 0 { return 0 - 1; }
+    let c_inl = cid >= 1073741824;
+    let r_inl = rid >= 1073741824;
+    if c_inl && r_inl {
+        let lv = cid - 1073741824;
+        let rv = rid - 1073741824;
+        let r = if op == 0 { lv == rv } else if op == 1 { lv < rv } else if op == 2 { lv > rv }
+                else if op == 3 { lv <= rv } else if op == 4 { lv >= rv } else { lv != rv };
+        return if r { 1 } else { 0 };
+    }
+    let cnk = if c_inl { 1 } else { vec_get(d.pool_nk, cid) };
+    let rnk = if r_inl { 1 } else { vec_get(d.pool_nk, rid) };
+    if cnk == 2 || rnk == 2 { return 2; }
+    if (cnk == 1 || cnk == 4) && (rnk == 1 || rnk == 4) {
+        let lv = if c_inl { (cid - 1073741824) as f64 } else { vec_get(d.pool_num, cid) };
+        let rv = if r_inl { (rid - 1073741824) as f64 } else { vec_get(d.pool_num, rid) };
+        let r = if op == 0 { lv == rv } else if op == 1 { lv < rv } else if op == 2 { lv > rv }
+                else if op == 3 { lv <= rv } else if op == 4 { lv >= rv } else { lv != rv };
+        return if r { 1 } else { 0 };
+    }
+    0 - 1
+}
+
+// Fast exact-integer arithmetic expression evaluator for single-table aggregates
+// (e.g. `SUM(l_extendedprice * l_discount)`). Returns sentinel -4611686018427387904 on fallback/NULL.
+fn x_fast_int_sentinel() -> i64 { 0 - 4611686018427387904 }
+
+fn x_try_fast_int_expr(d: &DB, e: i32, fs: Vec<i32>) -> i64 {
+    let sentinel = x_fast_int_sentinel();
+    let k = vec_get(d.x_kind, e);
+    if k == 0 {
+        let id = vec_get(d.x_s, e);
+        if id >= 1073741824 { return (id - 1073741824) as i64; }
+        return sentinel;
+    }
+    if k == 1 {
+        let cid = x_col_cid_fast1(d, e, fs);
+        if cid >= 1073741824 { return (cid - 1073741824) as i64; }
+        return sentinel;
+    }
+    if k == 2 {
+        let op = vec_get(d.x_c, e);
+        if op < 0 || op > 2 { return sentinel; }
+        let va = x_try_fast_int_expr(d, vec_get(d.x_a, e), fs);
+        if va == sentinel { return sentinel; }
+        let vb = x_try_fast_int_expr(d, vec_get(d.x_b, e), fs);
+        if vb == sentinel { return sentinel; }
+        if va > 2000000000 || va < -2000000000 || vb > 2000000000 || vb < -2000000000 {
+            return sentinel;
+        }
+        if op == 0 { return va + vb; }
+        if op == 1 { return va - vb; }
+        return va * vb;
+    }
+    sentinel
+}
+
 fn x_no_agg() -> Vec<i32> {
     let mut v: Vec<i32> = vec![];
     vec_push(v, -1);
@@ -9999,11 +10299,13 @@ fn x_agg(d: &mut DB, e: i32, fs: Vec<i32>, nf: i32, ag: Vec<i32>) -> String ~ Co
     let mut gc: Vec<String> = vec![];
     let seen: HashMap<String, f64> = map_new();
     let none = x_no_agg();
+    let mut f2: Vec<i32> = vec![];
+    let mut i0 = 0;
+    while i0 < nf * 3 { vec_push(f2, vec_get(fs, i0)); i0 = i0 + 1; }
+    let fast_sum_avg = nf == 1 && dist == 0 && arg >= 0 && (name == "SUM" || name == "AVG" || name == "TOTAL");
+    let sentinel = x_fast_int_sentinel();
     let mut t = 0;
     while t < count {
-        let mut f2: Vec<i32> = vec![];
-        let mut i = 0;
-        while i < nf * 3 { vec_push(f2, vec_get(fs, i)); i = i + 1; }
         let mut j = 0;
         while j < width {
             f2[(base + j) * 3 + 2] = vec_get(ag, 3 + t * width + j);
@@ -10012,27 +10314,33 @@ fn x_agg(d: &mut DB, e: i32, fs: Vec<i32>, nf: i32, ag: Vec<i32>) -> String ~ Co
         if arg < 0 {
             cnt = cnt + 1;
         } else {
-            let v = x_eval(d, arg, f2, nf, none);
-            let mut take = !is_null(v);
-            if take && dist == 1 {
-                let key = con_part(v);
-                if map_contains(seen, key) { take = false; }
-                else { map_insert(seen, key, 1.0); }
-            }
-            if take {
+            let fv = if fast_sum_avg { x_try_fast_int_expr(d, arg, f2) } else { sentinel };
+            if fv != sentinel {
                 cnt = cnt + 1;
-                sum = sum + xv_num(v);
-                if !xv_is_intlike(v) { all_int = false; }
-                if name == "MIN" { if is_null(best) || xv_cmp_nn(v, best) < 0 { best = v; } }
-                if name == "MAX" { if is_null(best) || xv_cmp_nn(v, best) > 0 { best = v; } }
-                if name == "GROUP_CONCAT" {
-                    // SQLite puts the row's separator before every value but the first.
-                    if cnt > 1 {
-                        let mut sv = ",";
-                        if sepx >= 0 { sv = disp_or_empty(x_eval(d, sepx, f2, nf, none)); }
-                        vec_push(gc, sv);
+                sum = sum + (fv as f64);
+            } else {
+                let v = x_eval(d, arg, f2, nf, none);
+                let mut take = !is_null(v);
+                if take && dist == 1 {
+                    let key = con_part(v);
+                    if map_contains(seen, key) { take = false; }
+                    else { map_insert(seen, key, 1.0); }
+                }
+                if take {
+                    cnt = cnt + 1;
+                    sum = sum + xv_num(v);
+                    if !xv_is_intlike(v) { all_int = false; }
+                    if name == "MIN" { if is_null(best) || xv_cmp_nn(v, best) < 0 { best = v; } }
+                    if name == "MAX" { if is_null(best) || xv_cmp_nn(v, best) > 0 { best = v; } }
+                    if name == "GROUP_CONCAT" {
+                        // SQLite puts the row's separator before every value but the first.
+                        if cnt > 1 {
+                            let mut sv = ",";
+                            if sepx >= 0 { sv = disp_or_empty(x_eval(d, sepx, f2, nf, none)); }
+                            vec_push(gc, sv);
+                        }
+                        vec_push(gc, v);
                     }
-                    vec_push(gc, v);
                 }
             }
         }
@@ -10199,7 +10507,12 @@ fn xq_run(d: &mut DB, q: i32, outer: Vec<i32>, onf: i32, want: i32) -> Vec<i32> 
                 let mut ci = 0;
                 while ci < nc && ok {
                     if vec_get(cdepth, ci) == level {
-                        if xv_truth(x_eval(d, vec_get(conj, ci), fs, nf, none)) != 1 { ok = false; }
+                        let fc = x_try_fast_cmp(d, vec_get(conj, ci), fs, nf);
+                        if fc >= 0 {
+                            if fc != 1 { ok = false; }
+                        } else if xv_truth(x_eval(d, vec_get(conj, ci), fs, nf, none)) != 1 {
+                            ok = false;
+                        }
                     }
                     ci = ci + 1;
                 }

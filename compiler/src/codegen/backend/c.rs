@@ -31,6 +31,7 @@ pub(crate) mod lowlevel;
 mod mir_opt;
 mod parallel;
 mod places;
+mod rec_fastpath;
 mod vec_hoist;
 mod vec_hoist_emit;
 mod vec_hoist_stores;
@@ -144,6 +145,8 @@ pub struct CBackend {
     current_fn_flag_owners: Vec<LocalId>,
     /// Vector accesses hoisted to plain C array reads in the current function.
     current_vec_hoist: Option<vec_hoist::VecHoist>,
+    /// Active self-recursive hoisted-vector worker plan (`-O 3`), if any.
+    current_self_rec_hoist: Option<rec_fastpath::SelfRecHoistPlan>,
     /// Basic block ID currently being emitted (for frozen-region local `Vec` hoisting).
     current_block_id: u32,
     /// User functions that cannot resize any vector (see `c/vec_hoist.rs`).
@@ -223,6 +226,7 @@ impl CBackend {
             current_fn_block_frees: std::collections::HashMap::new(),
             current_fn_flag_owners: Vec::new(),
             current_vec_hoist: None,
+            current_self_rec_hoist: None,
             current_block_id: 0,
             vector_free_fns: std::collections::HashSet::new(),
             param_non_resizing_fns: std::collections::HashSet::new(),
@@ -1337,6 +1341,31 @@ impl CBackend {
         // Embedded runtime library
         self.output.push_str(runtime::runtime_header());
         self.output.push('\n');
+        if self.opt_level >= 2 {
+            self.output.push_str(
+                "#if defined(__GNUC__) || defined(__clang__)\n\
+#define BL_FORCEINLINE static inline __attribute__((always_inline))\n\
+#else\n\
+#define BL_FORCEINLINE static inline\n\
+#endif\n\
+BL_FORCEINLINE size_t bl_vchk(const BuildVec* v, size_t n, size_t es, size_t i) {\n\
+    if (BL_UNLIKELY(i >= n)) bl_vat_fail(v, es, i, 0);\n\
+    return i;\n\
+}\n\
+BL_FORCEINLINE size_t bl_vchk_set(const BuildVec* v, size_t n, size_t es, size_t i) {\n\
+    if (BL_UNLIKELY(i >= n)) bl_vat_fail(v, es, i, 1);\n\
+    return i;\n\
+}\n\
+BL_FORCEINLINE size_t bl_vchk_fast(size_t n, size_t i) {\n\
+    if (BL_UNLIKELY(i >= n)) bl_index_oob((long long)i, n);\n\
+    return i;\n\
+}\n\
+BL_FORCEINLINE size_t bl_vchk_fast_set(size_t n, size_t i) {\n\
+    if (BL_UNLIKELY(i >= n)) { fprintf(stderr, \"Vec index out of bounds: %zu >= %zu\\n\", i, n); exit(101); }\n\
+    return i;\n\
+}\n\n",
+            );
+        }
         if self.opt_level >= 3 {
             self.output.push_str(
                 "static inline BuildVec build_vec_with_cap(size_t elem_size, size_t cap) {\n\
@@ -2709,8 +2738,56 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
             self.current_fn_flag_owners = flag_frees.owners;
             self.current_fn_flag_block_frees = flag_frees.block_frees;
         }
+        let has_any_drops = !self.current_fn_freeable.is_empty()
+            || !self.current_fn_block_frees.is_empty()
+            || !self.current_fn_flag_owners.is_empty()
+            || !self.current_fn_flag_block_frees.is_empty();
+        let empty_max_lens = std::collections::HashMap::new();
+        let empty_narrow_w = std::collections::HashMap::new();
+        let fn_max_lens = self
+            .module_range_info
+            .vec_max_lens
+            .get(func.name.as_ref())
+            .unwrap_or(&empty_max_lens);
+        let fn_narrow_w = self
+            .module_range_info
+            .vec_narrow_widths
+            .get(func.name.as_ref())
+            .unwrap_or(&empty_narrow_w);
+
+        let pre_swar = self.opt_level >= 3
+            && self
+                .opt3_info
+                .swar_popcnt31_fns
+                .contains_key(func.name.as_ref());
+        self.current_vec_hoist = if pre_swar {
+            None
+        } else {
+            vec_hoist::VecHoist::plan_with_opt(
+                func,
+                &self.vector_free_fns,
+                &self.param_non_resizing_fns,
+                &self.plain_structs,
+                self.opt_level,
+                has_any_drops,
+                fn_max_lens,
+                fn_narrow_w,
+            )
+        };
+        self.current_self_rec_hoist = self
+            .current_vec_hoist
+            .as_ref()
+            .and_then(|h| rec_fastpath::plan_self_rec_hoist(self, func, h, has_any_drops));
+
         let fn_body_start = self.output.len();
-        self.generate_function_signature(func)?;
+        if let (Some(rec), Some(hoist)) = (
+            self.current_self_rec_hoist.clone(),
+            self.current_vec_hoist.clone(),
+        ) {
+            self.emit_self_rec_worker_signature(func, &rec, &hoist)?;
+        } else {
+            self.generate_function_signature(func)?;
+        }
         self.output.push_str(" {\n");
         self.indent += 1;
 
@@ -2827,35 +2904,6 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
             }
         }
 
-        let has_any_drops = !self.current_fn_freeable.is_empty()
-            || !self.current_fn_block_frees.is_empty()
-            || !self.current_fn_flag_owners.is_empty()
-            || !self.current_fn_flag_block_frees.is_empty();
-        let empty_max_lens = std::collections::HashMap::new();
-        let empty_narrow_w = std::collections::HashMap::new();
-        let fn_max_lens = self
-            .module_range_info
-            .vec_max_lens
-            .get(func.name.as_ref())
-            .unwrap_or(&empty_max_lens);
-        let fn_narrow_w = self
-            .module_range_info
-            .vec_narrow_widths
-            .get(func.name.as_ref())
-            .unwrap_or(&empty_narrow_w);
-
-        // Vector buffers and lengths loaded once, when nothing in the function
-        // can resize or replace a vector (see `c/vec_hoist.rs`).
-        self.current_vec_hoist = vec_hoist::VecHoist::plan_with_opt(
-            func,
-            &self.vector_free_fns,
-            &self.param_non_resizing_fns,
-            &self.plain_structs,
-            self.opt_level,
-            has_any_drops,
-            fn_max_lens,
-            fn_narrow_w,
-        );
         if let Some(plan) = self.current_vec_hoist.clone() {
             self.emit_vec_hoist_decls(&plan, &func.locals);
         }
@@ -3412,6 +3460,10 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
         // Post-process optimizations on generated C output:
         // 1. Trivial goto elimination: remove goto→label pairs for sequential blocks
         // 2. Copy propagation: inline single-use temporaries
+        let finished_rec = self.current_self_rec_hoist.take();
+        if let (Some(rec), Some(hoist)) = (finished_rec, self.current_vec_hoist.clone()) {
+            self.emit_self_rec_entry_wrapper(func, &rec, &hoist)?;
+        }
         self.eliminate_trivial_gotos();
         // Copy propagation needs MIR-level dataflow analysis to be correct.
         // Text-based approach fails on reassigned temps and cross-block values.
@@ -4899,7 +4951,7 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                 // `void*`, which C converts to any object pointer; GCC 14 makes
                 // the mismatch an error (-Wincompatible-pointer-types).
                 let is_extern_c = self.extern_decl_fns.contains(func_str.as_str());
-                let args_str: Vec<_> = args
+                let mut args_str: Vec<_> = args
                     .iter()
                     .enumerate()
                     .map(|(i, a)| {
@@ -4979,6 +5031,17 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                     })
                     .collect();
 
+                let call_fn_str = if let Some(ref rec) = self.current_self_rec_hoist {
+                    if !is_extern_c && func_str == rec.fn_c_name {
+                        args_str.extend(rec.extra_call_args.iter().cloned());
+                        rec.worker_c_name.as_str()
+                    } else {
+                        func_str.as_str()
+                    }
+                } else {
+                    func_str.as_str()
+                };
+
                 if func_str == "eprintf" {
                     write!(self.output, "fprintf(stderr").unwrap();
                     if !args_str.is_empty() {
@@ -5009,22 +5072,22 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                         let dest_name = self.local_name(*dest_local, locals);
                         let mut all_args = args_str.clone();
                         all_args.push(format!("&{}", dest_name));
-                        write!(self.output, "{}({});\n", func_str, all_args.join(", ")).unwrap();
+                        write!(self.output, "{}({});\n", call_fn_str, all_args.join(", ")).unwrap();
                     } else if dest_is_void || fn_returns_void {
-                        write!(self.output, "{}({});\n", func_str, args_str.join(", ")).unwrap();
+                        write!(self.output, "{}({});\n", call_fn_str, args_str.join(", ")).unwrap();
                     } else {
                         let dest_name = self.local_name(*dest_local, locals);
                         write!(
                             self.output,
                             "{} = {}({});\n",
                             dest_name,
-                            func_str,
+                            call_fn_str,
                             args_str.join(", ")
                         )
                         .unwrap();
                     }
                 } else {
-                    write!(self.output, "{}({});\n", func_str, args_str.join(", ")).unwrap();
+                    write!(self.output, "{}({});\n", call_fn_str, args_str.join(", ")).unwrap();
                 }
 
                 // Increment 5: def-site flag set for an allocating-Call dest.

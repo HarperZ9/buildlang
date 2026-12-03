@@ -1,9 +1,31 @@
-# BuildLang v2.1.0 Migration, Transpiler, Binary Lifter, and Peer-Comparison Guide
+# BuildLang v2.3.0 Open-Ecosystem Any-to-Any Migration, Legacy COBOL/Binary Rosetta Hub, and Peer-Comparison Guide
 
-Migration into a safer, faster language only succeeds when adoption is deterministic, verifiable, and free of silent semantic drift. BuildLang v2.1.0 provides **two deterministic translation engines** (both written in native BuildLang with zero LLM guesswork in the translation loop) alongside **six domain migration playbooks** and a **reproducible 15-category plus frontier peer-comparison benchmark suite**:
+Migration only earns trust when there is **zero ecosystem lock-in**, **zero silent precision drift**, and **bounded memory at petabyte/exabyte scale**. BuildLang v2.3.0 serves as an **Open Polyglot Rosetta Hub** where every language is welcome both inbound and outbound:
 
+0. **Open Any-to-Any Polyglot, COBOL/Mainframe & Exabyte Streaming Hub (`buildc migrate` + `N145`):** Ingest mixed-language repositories (`COBOL` `.cbl`/`.cob`/`.cpy`, `Fortran`, `Ada`, `PL/I`, `RPG`, `C`, `C++`, `Rust`, `Java`, `C#`, `Python`, `TypeScript`, `JavaScript`, `Go`, `Bend`, `Zig`, `Lua`, `Ruby`, `SQL`, `HLSL`/`GLSL`/`WGSL`, `Verilog`), compiled binaries (`PE64`, `ELF64`, `Mach-O`, `WASM`), and multi-terabyte/exabyte streaming datasets (`.csv`, `.tsv`, `.jsonl`, `.vsam`, `.comp3`) in **`O(1)` ring-buffer RAM (`--chunk-mb 8`)** across all CPU cores, and emit verified code to **BuildLang (`bld`), Rust (`rust`), ISO C99 (`c`), JavaScript (`js`), TypeScript (`ts`), Go (`go`), Bend (`bend`), Python (`python`), Zig (`zig`), or Verilog-2001 (`verilog`)** with sealed `buildlang.migrate-checkpoint/v1` receipts and `Lean 4 --trust=0` machine-checked proofs ([`ExabytePolyglotMigrationSoundness.lean`](../proofs/lean4/Migration/ExabytePolyglotMigrationSoundness.lean)).
 1. **Source-to-BuildLang Transpilation (`port/` & `port/universal/`):** One-command deterministic source migration across **12 languages and hardware/shader dialects** (`C`, `C++`, `Rust`, `Python`, `TypeScript`, `JavaScript`, `Go`, `Zig`, `Lua`, `SQL / BuildQL`, `HLSL / GLSL / WGSL`, and `Verilog` / `WAT` / `RISC-V` / `Ruby`), paired with exact line-numbered fail-closed refusals (`exit 2`, nothing written) whenever an unmodeled unsafe escape appears.
-2. **Binary-to-BuildLang Lifting (`debuild` / `N93` / `N94` / `N95`):** Deterministic machine-binary analysis, VM devirtualization (`0.556 ms`), cryptographic envelope inspection, and SSA lifting for `PE64`, `ELF64`, `Mach-O`, and `WASM` executables at **`192,797` functions/second**, producing superoptimized `.bld` code that runs **`1.43x` faster than original x86-64 machine code** on real production game binaries (*Zero Parades*).
+2. **Binary-to-BuildLang Lifting (`debuild` / `N93` / `N94` / `N95`):** Deterministic machine-binary analysis, VM devirtualizer (`0.556 ms`), cryptographic envelope inspection, and SSA lifting for `PE64`, `ELF64`, `Mach-O`, and `WASM` executables at **`192,797` functions/second**, producing superoptimized `.bld` code that runs **`1.43x` faster than original x86-64 machine code** on real production game binaries (*Zero Parades*).
+
+---
+
+## Part 0: Any-to-Any Rosetta Hub (`buildc migrate --to <lang>`) & Exabyte Streaming
+
+Teams modernizing legacy **COBOL** (`PIC S9(13)V99 COMP-3` packed BCD), **Fortran**, **C/C++**, or **compiled binaries** can emit directly to **Rust**, **C**, **Go**, **JavaScript/TypeScript**, **Bend** (HVM2 interaction nets), **Python**, **Zig**, **Verilog**, or **BuildLang** from one verified pipeline:
+
+```bash
+# Migrate a mixed COBOL + Fortran + C + Rust + Python + binary + streaming directory to BuildLang, Rust, C, JS, Go, or Bend
+buildc migrate ./legacy-enterprise-repo --to bld --compile -o migrated.bld
+buildc migrate ./legacy-enterprise-repo --to rust --compile -o migrated.rs
+buildc migrate ./legacy-enterprise-repo --to c --compile -o migrated.c
+buildc migrate ./legacy-enterprise-repo --to go -o migrated.go
+buildc migrate ./legacy-enterprise-repo --to js -o migrated.mjs
+buildc migrate ./legacy-enterprise-repo --to bend -o migrated.bend
+
+# Stream multi-TB / PB / EB tabular or mainframe COMP-3 datasets in fixed O(1) 8 MiB ring-buffer chunks
+buildc migrate /mnt/archive/ledger_stream.comp3 --to rust --chunk-mb 8 --json -o ledger_rosetta.rs
+```
+
+Every run writes a crash-resumable `buildlang.migrate-checkpoint/v1` manifest recording exact committed bytes, row/line counts, `COMP-3` fixed-point decimal fields, refusal diagnostics (such as COBOL `ALTER ... TO PROCEED TO`), throughput, and a 64-bit FNV-1a Merkle root identical across all target languages.
 
 ---
 
