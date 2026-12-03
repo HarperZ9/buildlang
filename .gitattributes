@@ -18,3 +18,14 @@ bench/heldout-2026-11-08/** -text
 
 # Run by bash on every runner, the Windows one included: a CR would end each line.
 .github/test-only.sh text eol=lf
+
+# GitHub Linguist attribution: BuildLang is self-hosted; Stage-0 bootstrap sources are vendored.
+*.bld text eol=lf
+*.bld linguist-detectable=true
+*.bld linguist-language=BuildLang
+compiler/** linguist-vendored
+*.rs linguist-vendored
+*.py linguist-vendored
+*.js linguist-vendored
+*.ts linguist-vendored
+*.sh linguist-vendored
