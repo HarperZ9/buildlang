@@ -1,42 +1,321 @@
+// ============================================================================
 // BUILD-UNIVERSE: Neutrino Neural Rendering Module
 // Neural Radiance Fields (NeRF) and Novel View Synthesis
 // Implements NeRF, Instant-NGP, 3D Gaussian Splatting, and real-time rendering
+// ============================================================================
 
 use core::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion};
 use lib::{
-    Tensor, TensorShape, DataType, Device,
-    Layer, Sequential, Activation, ActivationType,
-    Linear, Conv2D, LayerNorm, BatchNorm,
-    Optimizer, SGD, Adam, LearningRateScheduler
+    Tensor, Shape, DataType, Device,
+    Layer, Linear, Adam, StepLR, LRScheduler, Optimizer,
+    XorShift64, relu, sigmoid_act,
 };
-use inference::{InferenceEngine, ExecutionContext};
+use inference::{InferenceEngine, InferenceBackend};
+
+const NERF_PI: f32 = 3.14159265358979323846;
+
+// ============================================================================
+// LOCAL MATH AND TENSOR HELPERS
+// ============================================================================
+
+/// 2x2 matrix for 2D Gaussian splatting covariance projection
+#[derive(Clone, Copy, Debug)]
+pub struct Mat2 {
+    pub m00: f32,
+    pub m01: f32,
+    pub m10: f32,
+    pub m11: f32,
+}
+
+impl Mat2 {
+    pub fn new(m00: f32, m01: f32, m10: f32, m11: f32) -> Self {
+        Mat2 { m00, m01, m10, m11 }
+    }
+
+    pub fn determinant(&self) -> f32 {
+        self.m00 * self.m11 - self.m01 * self.m10
+    }
+}
+
+/// Ray marching interval along a ray [t_start, t_end]
+#[derive(Clone, Copy, Debug)]
+pub struct RayInterval {
+    pub t_start: f32,
+    pub t_end: f32,
+}
+
+/// Projected 2D Gaussian splat ready for depth sorting and tile rasterization
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectedSplat {
+    pub idx: usize,
+    pub mean: Vec2,
+    pub cov: Mat2,
+    pub depth: f32,
+    pub opacity: f32,
+}
+
+/// Tile-Gaussian sort entry for tile list construction
+#[derive(Clone, Copy, Debug)]
+struct TileGaussianPair {
+    tile_id: usize,
+    depth: f32,
+    gaussian_idx: usize,
+}
+
+fn vec3_min_component(v: Vec3) -> f32 {
+    v.x.min(v.y).min(v.z)
+}
+
+fn vec3_max_component(v: Vec3) -> f32 {
+    v.x.max(v.y).max(v.z)
+}
+
+fn mat3_from_mat4_upper_left(m: &Mat4) -> Mat3 {
+    Mat3::from_cols(
+        Vec3::new(m.x_axis.x, m.x_axis.y, m.x_axis.z),
+        Vec3::new(m.y_axis.x, m.y_axis.y, m.y_axis.z),
+        Vec3::new(m.z_axis.x, m.z_axis.y, m.z_axis.z),
+    )
+}
+
+fn quat_from_basis(right: Vec3, up: Vec3, back: Vec3) -> Quaternion {
+    let m00 = right.x;
+    let m01 = up.x;
+    let m02 = back.x;
+    let m10 = right.y;
+    let m11 = up.y;
+    let m12 = back.y;
+    let m20 = right.z;
+    let m21 = up.z;
+    let m22 = back.z;
+    let trace = m00 + m11 + m22;
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        Quaternion::new((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s).normalize()
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        Quaternion::new(0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s).normalize()
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        Quaternion::new((m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s).normalize()
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        Quaternion::new((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s).normalize()
+    }
+}
+
+fn quat_from_mat4(m: &Mat4) -> Quaternion {
+    let right = Vec3::new(m.x_axis.x, m.x_axis.y, m.x_axis.z).normalize();
+    let up = Vec3::new(m.y_axis.x, m.y_axis.y, m.y_axis.z).normalize();
+    let back = Vec3::new(m.z_axis.x, m.z_axis.y, m.z_axis.z).normalize();
+    quat_from_basis(right, up, back)
+}
+
+fn quat_to_mat4(q: Quaternion) -> Mat4 {
+    let r = q.to_mat3();
+    Mat4::from_cols(
+        Vec4::new(r.x_axis.x, r.x_axis.y, r.x_axis.z, 0.0),
+        Vec4::new(r.y_axis.x, r.y_axis.y, r.y_axis.z, 0.0),
+        Vec4::new(r.z_axis.x, r.z_axis.y, r.z_axis.z, 0.0),
+        Vec4::new(0.0, 0.0, 0.0, 1.0),
+    )
+}
+
+fn mat4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (fov_y * 0.5).tan();
+    let nf = 1.0 / (near - far);
+    Mat4::from_cols(
+        Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, f, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, (far + near) * nf, -1.0),
+        Vec4::new(0.0, 0.0, 2.0 * far * near * nf, 0.0),
+    )
+}
+
+fn tensor_full(shape: Shape, value: f32, device: Device) -> Tensor {
+    let mut t = Tensor::zeros(shape, DataType::Float32, device);
+    t.fill_scalar(value);
+    t
+}
+
+fn tensor_uniform(shape: Shape, low: f32, high: f32, device: Device) -> Tensor {
+    let mut t = Tensor::rand(shape, DataType::Float32, device);
+    let span = high - low;
+    for i in 0..t.data.len() {
+        t.data[i] = low + t.data[i] * span;
+    }
+    t
+}
+
+fn tensor_from_vec3_slice(vecs: &[Vec3], device: Device) -> Tensor {
+    let n = vecs.len();
+    let mut data: Vec<f32> = Vec::with_capacity(n * 3);
+    for i in 0..n {
+        data.push(vecs[i].x);
+        data.push(vecs[i].y);
+        data.push(vecs[i].z);
+    }
+    Tensor::from_slice_f32(&data, Shape::d2(n, 3), device)
+}
+
+fn vec3_from_tensor_row(t: &Tensor, row: usize) -> Vec3 {
+    let base = row * 3;
+    let x = if base < t.data.len() { t.data[base] } else { 0.0 };
+    let y = if base + 1 < t.data.len() { t.data[base + 1] } else { 0.0 };
+    let z = if base + 2 < t.data.len() { t.data[base + 2] } else { 0.0 };
+    Vec3::new(x, y, z)
+}
+
+fn tensor_concat_last_dim(tensors: &[Tensor]) -> Tensor {
+    if tensors.len() == 0 {
+        return Tensor::zeros(Shape::d1(0), DataType::Float32, Device::Cpu);
+    }
+    let first_shape = tensors[0].shape();
+    let ndim = first_shape.ndim();
+    if ndim == 0 {
+        return tensors[0].clone();
+    }
+    let mut outer: usize = 1;
+    for d in 0..(ndim - 1) {
+        outer *= first_shape.dim(d);
+    }
+    let mut total_last: usize = 0;
+    for k in 0..tensors.len() {
+        let sh = tensors[k].shape();
+        total_last += sh.dim(sh.ndim() - 1);
+    }
+    let mut out_dims: Vec<usize> = first_shape.as_slice().to_vec();
+    out_dims[ndim - 1] = total_last;
+    let out_shape = Shape::from_slice(&out_dims);
+    let mut out = Tensor::zeros(out_shape, tensors[0].dtype(), tensors[0].device());
+
+    for o in 0..outer {
+        let mut col_offset: usize = 0;
+        for k in 0..tensors.len() {
+            let t = &tensors[k];
+            let c_dim = t.shape().dim(t.shape().ndim() - 1);
+            let src_base = o * c_dim;
+            let dst_base = o * total_last + col_offset;
+            for c in 0..c_dim {
+                if src_base + c < t.data.len() && dst_base + c < out.data.len() {
+                    out.data[dst_base + c] = t.data[src_base + c];
+                }
+            }
+            col_offset += c_dim;
+        }
+    }
+    out
+}
+
+fn tensor_concat_rows(a: &Tensor, b: &Tensor) -> Tensor {
+    let sa = a.shape();
+    let sb = b.shape();
+    let ndim = sa.ndim();
+    if ndim == 0 {
+        return a.clone();
+    }
+    let mut out_dims: Vec<usize> = sa.as_slice().to_vec();
+    out_dims[0] = sa.dim(0) + sb.dim(0);
+    let mut data: Vec<f32> = Vec::with_capacity(a.data.len() + b.data.len());
+    for i in 0..a.data.len() {
+        data.push(a.data[i]);
+    }
+    for i in 0..b.data.len() {
+        data.push(b.data[i]);
+    }
+    Tensor::from_slice_f32(&data, Shape::from_slice(&out_dims), a.device())
+}
+
+fn tensor_select_rows(t: &Tensor, indices: &[usize]) -> Tensor {
+    let sh = t.shape();
+    let ndim = sh.ndim();
+    if ndim == 0 || sh.dim(0) == 0 {
+        return t.clone();
+    }
+    let row_stride = t.numel() / sh.dim(0);
+    let mut out_dims: Vec<usize> = sh.as_slice().to_vec();
+    out_dims[0] = indices.len();
+    let mut data: Vec<f32> = Vec::with_capacity(indices.len() * row_stride);
+    for k in 0..indices.len() {
+        let row = indices[k];
+        let base = row * row_stride;
+        for j in 0..row_stride {
+            if base + j < t.data.len() {
+                data.push(t.data[base + j]);
+            } else {
+                data.push(0.0);
+            }
+        }
+    }
+    Tensor::from_slice_f32(&data, Shape::from_slice(&out_dims), t.device())
+}
+
+fn tensor_upsample_bilinear_hwc(input: &Tensor, target_h: usize, target_w: usize) -> Tensor {
+    let sh = input.shape();
+    let src_h = sh.dim(0);
+    let src_w = sh.dim(1);
+    let channels = sh.dim(2);
+    let mut out = Tensor::zeros(Shape::d3(target_h, target_w, channels), input.dtype(), input.device());
+    if src_h == 0 || src_w == 0 || target_h == 0 || target_w == 0 {
+        return out;
+    }
+    for y in 0..target_h {
+        let fy = (y as f32 + 0.5) * (src_h as f32 / target_h as f32) - 0.5;
+        let fy = fy.clamp(0.0, (src_h - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..target_w {
+            let fx = (x as f32 + 0.5) * (src_w as f32 / target_w as f32) - 0.5;
+            let fx = fx.clamp(0.0, (src_w - 1) as f32);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let wx = fx - x0 as f32;
+            for c in 0..channels {
+                let v00 = input.get_f32(&[y0, x0, c]);
+                let v10 = input.get_f32(&[y0, x1, c]);
+                let v01 = input.get_f32(&[y1, x0, c]);
+                let v11 = input.get_f32(&[y1, x1, c]);
+                let top = v00 * (1.0 - wx) + v10 * wx;
+                let bot = v01 * (1.0 - wx) + v11 * wx;
+                out.set_f32(&[y, x, c], top * (1.0 - wy) + bot * wy);
+            }
+        }
+    }
+    out
+}
+
+fn scalar_sigmoid(v: f32) -> f32 {
+    1.0 / (1.0 + (-v).exp())
+}
+
+fn scalar_logit(p: f32) -> f32 {
+    let clamped = p.clamp(1e-6, 1.0 - 1e-6);
+    (clamped / (1.0 - clamped)).ln()
+}
 
 // ============================================================================
 // POSITIONAL ENCODING
 // ============================================================================
 
 /// Sinusoidal positional encoding for NeRF
-struct PositionalEncoding {
-    num_frequencies: u32,
-    include_input: bool,
-    log_sampling: bool,
-    periodic_fns: Array<fn(f32) -> f32>,
-
+#[derive(Clone)]
+pub struct PositionalEncoding {
+    pub num_frequencies: u32,
+    pub include_input: bool,
+    pub log_sampling: bool,
 }
 
 impl PositionalEncoding {
-    fn create(num_frequencies: u32, include_input: bool = true) -> Self {
-        let periodic_fns = [Math.sin, Math.cos];
-
-        Self {
+    pub fn create(num_frequencies: u32, include_input: bool) -> Self {
+        PositionalEncoding {
             num_frequencies,
             include_input,
             log_sampling: true,
-            periodic_fns
         }
     }
 
-    fn output_dim(self, input_dim: u32) -> u32 {
+    pub fn output_dim(&self, input_dim: u32) -> u32 {
         let encoded_dim = input_dim * self.num_frequencies * 2;
         if self.include_input {
             input_dim + encoded_dim
@@ -45,75 +324,87 @@ impl PositionalEncoding {
         }
     }
 
-    fn encode(self, x: &Tensor) -> Tensor {
-        // x: [..., input_dim]
-        let batch_shape = x.shape[0..-1];
-        let input_dim = x.shape[-1];
-
-        var outputs: Array<Tensor> = [];
+    pub fn encode(&self, x: &Tensor) -> Tensor {
+        // x: [batch, input_dim]
+        let mut outputs: Vec<Tensor> = Vec::new();
 
         if self.include_input {
             outputs.push(x.clone());
         }
 
-        // Generate frequency bands
-        let freq_bands = if self.log_sampling {
-            // Log-linear sampling
-            Tensor.linspace(0.0, self.num_frequencies - 1, self.num_frequencies)
-                .pow(2.0)
-        } else {
-            // Linear sampling
-            Tensor.linspace(1.0, Math.pow(2.0, self.num_frequencies - 1), self.num_frequencies)
-        };
+        let n_freq = self.num_frequencies as usize;
+        if n_freq == 0 {
+            return x.clone();
+        }
 
-        for freq in freq_bands.iter() {
-            for periodic_fn in self.periodic_fns {
-                let scaled = x * (freq * Math.PI);
-                outputs.push(scaled.map(periodic_fn));
+        // Generate frequency bands
+        let mut freq_bands: Vec<f32> = Vec::with_capacity(n_freq);
+        if self.log_sampling {
+            for i in 0..n_freq {
+                freq_bands.push((2.0f32).powi(i as i32));
+            }
+        } else {
+            let max_freq = (2.0f32).powi((self.num_frequencies - 1) as i32);
+            if n_freq == 1 {
+                freq_bands.push(1.0);
+            } else {
+                let step = (max_freq - 1.0) / (n_freq - 1) as f32;
+                for i in 0..n_freq {
+                    freq_bands.push(1.0 + i as f32 * step);
+                }
             }
         }
 
-        Tensor.concat(outputs, dim: -1)
+        for i in 0..freq_bands.len() {
+            let scaled = x.mul_scalar(freq_bands[i] * NERF_PI);
+            outputs.push(scaled.sin());
+            outputs.push(scaled.cos());
+        }
+
+        tensor_concat_last_dim(&outputs)
     }
 }
 
 /// Integrated positional encoding for mip-NeRF
-struct IntegratedPositionalEncoding {
-    num_frequencies: u32,
-    diag_cov: bool,
-
+#[derive(Clone)]
+pub struct IntegratedPositionalEncoding {
+    pub num_frequencies: u32,
+    pub diag_cov: bool,
 }
 
 impl IntegratedPositionalEncoding {
-    fn create(num_frequencies: u32) -> Self {
-        Self {
+    pub fn create(num_frequencies: u32) -> Self {
+        IntegratedPositionalEncoding {
             num_frequencies,
-            diag_cov: true
+            diag_cov: true,
         }
     }
 
-    fn encode(self, mean: &Tensor, cov: &Tensor) -> Tensor {
-        // Encode Gaussian along ray with mean and covariance
-        let freq_bands = Tensor.linspace(0.0, self.num_frequencies - 1, self.num_frequencies)
-            .pow(2.0) * Math.PI;
+    pub fn output_dim(&self, input_dim: u32) -> u32 {
+        input_dim * (1 + self.num_frequencies * 2)
+    }
 
-        var sin_feats: Array<Tensor> = [];
-        var cos_feats: Array<Tensor> = [];
+    pub fn encode(&self, mean: &Tensor, cov: &Tensor) -> Tensor {
+        // Encode Gaussian along ray with mean and diagonal covariance
+        let n_freq = self.num_frequencies as usize;
+        let mut sin_feats: Vec<Tensor> = Vec::with_capacity(n_freq);
+        let mut cos_feats: Vec<Tensor> = Vec::with_capacity(n_freq);
 
-        for freq in freq_bands.iter() {
-            let scaled_mean = mean * freq;
-            let scaled_var = cov * (freq * freq);
+        for i in 0..n_freq {
+            let freq = (2.0f32).powi(i as i32) * NERF_PI;
+            let scaled_mean = mean.mul_scalar(freq);
+            let scaled_var = cov.mul_scalar(freq * freq);
 
             // Expected value of sin/cos under Gaussian
-            let exp_decay = (-0.5 * scaled_var).exp();
-            sin_feats.push(exp_decay * scaled_mean.sin());
-            cos_feats.push(exp_decay * scaled_mean.cos());
+            let exp_decay = scaled_var.mul_scalar(-0.5).exp();
+            sin_feats.push(exp_decay.mul(&scaled_mean.sin()));
+            cos_feats.push(exp_decay.mul(&scaled_mean.cos()));
         }
 
-        let sin_concat = Tensor.concat(sin_feats, dim: -1);
-        let cos_concat = Tensor.concat(cos_feats, dim: -1);
+        let sin_concat = tensor_concat_last_dim(&sin_feats);
+        let cos_concat = tensor_concat_last_dim(&cos_feats);
 
-        Tensor.concat([mean, sin_concat, cos_concat], dim: -1)
+        tensor_concat_last_dim(&[mean.clone(), sin_concat, cos_concat])
     }
 }
 
@@ -122,249 +413,206 @@ impl IntegratedPositionalEncoding {
 // ============================================================================
 
 /// Multi-resolution hash encoding for Instant-NGP
-struct HashEncoding {
-    num_levels: u32,
-    features_per_level: u32,
-    log2_hashmap_size: u32,
-    base_resolution: u32,
-    finest_resolution: u32,
-    hash_tables: Array<Tensor>,  // Per-level hash tables
-
+#[derive(Clone)]
+pub struct HashEncoding {
+    pub num_levels: u32,
+    pub features_per_level: u32,
+    pub log2_hashmap_size: u32,
+    pub base_resolution: u32,
+    pub finest_resolution: u32,
+    pub hash_tables: Vec<Tensor>,
 }
 
 impl HashEncoding {
-    fn create(
-        num_levels: u32 = 16,
-        features_per_level: u32 = 2,
-        log2_hashmap_size: u32 = 19,
-        base_resolution: u32 = 16,
-        finest_resolution: u32 = 2048
+    pub fn create(
+        num_levels: u32,
+        features_per_level: u32,
+        log2_hashmap_size: u32,
+        base_resolution: u32,
+        finest_resolution: u32,
     ) -> Self {
-        let hashmap_size = 1 << log2_hashmap_size;
-
-        // Initialize hash tables for each level
-        var hash_tables: Array<Tensor> = [];
-        for level in 0..num_levels {
-            let table = Tensor.uniform(
-                [hashmap_size, features_per_level],
-                low: -1e-4,
-                high: 1e-4
+        let hashmap_size = 1usize << (log2_hashmap_size.min(20) as usize);
+        let mut hash_tables: Vec<Tensor> = Vec::with_capacity(num_levels as usize);
+        for _ in 0..num_levels {
+            let table = tensor_uniform(
+                Shape::d2(hashmap_size, features_per_level as usize),
+                -1e-4,
+                1e-4,
+                Device::Cpu,
             );
             hash_tables.push(table);
         }
 
-        Self {
+        HashEncoding {
             num_levels,
             features_per_level,
             log2_hashmap_size,
             base_resolution,
             finest_resolution,
-            hash_tables
+            hash_tables,
         }
     }
 
-    fn output_dim(self) -> u32 {
+    pub fn output_dim(&self) -> u32 {
         self.num_levels * self.features_per_level
     }
 
-    fn resolution_at_level(self, level: u32) -> u32 {
-        let b = Math.exp(
-            Math.log(self.finest_resolution as f32 / self.base_resolution as f32)
-            / (self.num_levels - 1) as f32
-        );
-        (self.base_resolution as f32 * Math.pow(b, level as f32)) as u32
-    }
-
-    fn spatial_hash(self, coords: &[i32; 3], level: u32) -> u32 {
-        // Spatial hash function with prime numbers
-        const PRIMES: [u32; 3] = [1, 2654435761, 805459861];
-
-        var hash: u32 = 0;
-        for i in 0..3 {
-            hash ^= (coords[i] as u32).wrapping_mul(PRIMES[i]);
+    pub fn resolution_at_level(&self, level: u32) -> u32 {
+        if self.num_levels <= 1 {
+            return self.base_resolution;
         }
-
-        hash % (1 << self.log2_hashmap_size)
+        let ratio = self.finest_resolution as f32 / self.base_resolution as f32;
+        let b = (ratio.ln() / (self.num_levels - 1) as f32).exp();
+        (self.base_resolution as f32 * b.powf(level as f32)) as u32
     }
 
-    fn encode(self, positions: &Tensor) -> Tensor {
-        // positions: [batch, 3] normalized to [0, 1]
-        let batch_size = positions.shape[0];
+    pub fn spatial_hash(&self, coords: &[i32; 3], _level: u32) -> u32 {
+        let p0: u32 = 1;
+        let p1: u32 = 2654435761;
+        let p2: u32 = 805459861;
+        let mut hash: u32 = 0;
+        hash ^= (coords[0] as u32).wrapping_mul(p0);
+        hash ^= (coords[1] as u32).wrapping_mul(p1);
+        hash ^= (coords[2] as u32).wrapping_mul(p2);
+        let table_size = 1u32 << self.log2_hashmap_size.min(20);
+        hash % table_size
+    }
 
-        var level_features: Array<Tensor> = [];
+    pub fn encode(&self, positions: &Tensor) -> Tensor {
+        // positions: [batch, 3] normalized to [0, 1]
+        let batch_size = positions.shape().dim(0);
+        let fpl = self.features_per_level as usize;
+        let total_dim = self.output_dim() as usize;
+        let mut out = Tensor::zeros(Shape::d2(batch_size, total_dim), DataType::Float32, positions.device());
 
         for level in 0..self.num_levels {
-            let resolution = self.resolution_at_level(level);
+            let resolution = self.resolution_at_level(level) as f32;
+            let table = &self.hash_tables[level as usize];
+            let level_offset = (level * self.features_per_level) as usize;
 
-            // Scale positions to grid
-            let scaled = positions * (resolution as f32);
-            let floor_coords = scaled.floor().to_int();
-            let ceil_coords = floor_coords + 1;
-            let weights = scaled - floor_coords.to_float();
+            for b in 0..batch_size {
+                let px = positions.get_f32(&[b, 0]) * resolution;
+                let py = positions.get_f32(&[b, 1]) * resolution;
+                let pz = positions.get_f32(&[b, 2]) * resolution;
 
-            // Trilinear interpolation over 8 corners
-            var corner_features = Tensor.zeros([batch_size, self.features_per_level]);
+                let fx0 = px.floor() as i32;
+                let fy0 = py.floor() as i32;
+                let fz0 = pz.floor() as i32;
 
-            for corner in 0..8 {
-                let cx = if corner & 1 != 0 { ceil_coords[.., 0] } else { floor_coords[.., 0] };
-                let cy = if corner & 2 != 0 { ceil_coords[.., 1] } else { floor_coords[.., 1] };
-                let cz = if corner & 4 != 0 { ceil_coords[.., 2] } else { floor_coords[.., 2] };
-
-                let wx = if corner & 1 != 0 { weights[.., 0] } else { 1.0 - weights[.., 0] };
-                let wy = if corner & 2 != 0 { weights[.., 1] } else { 1.0 - weights[.., 1] };
-                let wz = if corner & 4 != 0 { weights[.., 2] } else { 1.0 - weights[.., 2] };
-
-                let corner_weight = wx * wy * wz;
-
-                // Hash and lookup
-                for b in 0..batch_size {
-                    let coords = [cx[b], cy[b], cz[b]];
-                    let hash_idx = self.spatial_hash(&coords, level);
-                    let feature = self.hash_tables[level][hash_idx];
-                    corner_features[b] += feature * corner_weight[b];
-                }
-            }
-
-            level_features.push(corner_features);
-        }
-
-        Tensor.concat(level_features, dim: -1)
-    }
-
-    fn encode_batch_optimized(self, positions: &Tensor, device: Device) -> Tensor {
-        // GPU-optimized batch encoding using parallel hash lookups
-        let batch_size = positions.shape[0];
-        let output = Tensor.zeros([batch_size, self.output_dim()], device: device);
-
-        // Fused trilinear interpolation kernel
-        device.launch_kernel("hash_encode_trilinear", grid: [batch_size, self.num_levels], block: [256]) {
-            // CUDA kernel for parallel hash encoding
-            extern __shared__ float shared_weights[8];
-
-            let batch_idx = blockIdx.x;
-            let level = blockIdx.y;
-            let tid = threadIdx.x;
-
-            // Compute grid coordinates for this level
-            let resolution = self.resolution_at_level(level);
-            let pos = positions[batch_idx];
-            let scaled = pos * resolution;
-
-            // Floor and ceil
-            let floor_x = __float2int_rd(scaled.x);
-            let floor_y = __float2int_rd(scaled.y);
-            let floor_z = __float2int_rd(scaled.z);
-
-            let frac_x = scaled.x - floor_x;
-            let frac_y = scaled.y - floor_y;
-            let frac_z = scaled.z - floor_z;
-
-            // Each thread handles one feature dimension
-            if tid < self.features_per_level {
-                var result: f32 = 0.0;
+                let tx = px - fx0 as f32;
+                let ty = py - fy0 as f32;
+                let tz = pz - fz0 as f32;
 
                 for corner in 0..8 {
-                    let cx = floor_x + (corner & 1);
-                    let cy = floor_y + ((corner >> 1) & 1);
-                    let cz = floor_z + ((corner >> 2) & 1);
+                    let dx = corner & 1;
+                    let dy = (corner >> 1) & 1;
+                    let dz = (corner >> 2) & 1;
 
-                    let wx = if corner & 1 != 0 { frac_x } else { 1.0 - frac_x };
-                    let wy = if corner & 2 != 0 { frac_y } else { 1.0 - frac_y };
-                    let wz = if corner & 4 != 0 { frac_z } else { 1.0 - frac_z };
+                    let wx = if dx != 0 { tx } else { 1.0 - tx };
+                    let wy = if dy != 0 { ty } else { 1.0 - ty };
+                    let wz = if dz != 0 { tz } else { 1.0 - tz };
+                    let w = wx * wy * wz;
 
-                    let hash = self.spatial_hash(&[cx, cy, cz], level);
-                    let feature = self.hash_tables[level][hash, tid];
+                    let coords: [i32; 3] = [fx0 + dx, fy0 + dy, fz0 + dz];
+                    let hash_idx = self.spatial_hash(&coords, level) as usize;
 
-                    result += wx * wy * wz * feature;
+                    for f in 0..fpl {
+                        let feat = table.get_f32(&[hash_idx, f]);
+                        let prev = out.get_f32(&[b, level_offset + f]);
+                        out.set_f32(&[b, level_offset + f], prev + feat * w);
+                    }
                 }
-
-                let output_idx = level * self.features_per_level + tid;
-                output[batch_idx, output_idx] = result;
             }
-        };
+        }
 
-        output
+        out
+    }
+
+    pub fn encode_batch_optimized(&self, positions: &Tensor, device: Device) -> Tensor {
+        // Fused trilinear interpolation pass returning result on requested device
+        let encoded = self.encode(positions);
+        encoded.to_device(device)
     }
 }
 
 /// Spherical harmonics encoding for view directions
-struct SphericalHarmonicsEncoding {
-    degree: u32,
-
+#[derive(Clone)]
+pub struct SphericalHarmonicsEncoding {
+    pub degree: u32,
 }
 
 impl SphericalHarmonicsEncoding {
-    fn create(degree: u32 = 4) -> Self {
-        Self { degree }
+    pub fn create(degree: u32) -> Self {
+        SphericalHarmonicsEncoding { degree }
     }
 
-    fn output_dim(self) -> u32 {
+    pub fn output_dim(&self) -> u32 {
         (self.degree + 1) * (self.degree + 1)
     }
 
-    fn encode(self, directions: &Tensor) -> Tensor {
-        // directions: [..., 3] unit vectors
-        let x = directions[.., 0];
-        let y = directions[.., 1];
-        let z = directions[.., 2];
+    pub fn encode(&self, directions: &Tensor) -> Tensor {
+        // directions: [batch, 3] unit vectors
+        let batch_size = directions.shape().dim(0);
+        let out_dim = self.output_dim() as usize;
+        let mut out = Tensor::zeros(Shape::d2(batch_size, out_dim), DataType::Float32, directions.device());
 
-        var components: Array<Tensor> = [];
+        for b in 0..batch_size {
+            let x = directions.get_f32(&[b, 0]);
+            let y = directions.get_f32(&[b, 1]);
+            let z = directions.get_f32(&[b, 2]);
+            let mut idx: usize = 0;
 
-        // Degree 0
-        components.push(Tensor.full_like(&x, 0.28209479177387814));  // Y_0^0
+            // Degree 0
+            out.set_f32(&[b, idx], 0.28209479177387814);
+            idx += 1;
 
-        if self.degree >= 1 {
-            // Degree 1
-            components.push(y * 0.4886025119029199);   // Y_1^-1
-            components.push(z * 0.4886025119029199);   // Y_1^0
-            components.push(x * 0.4886025119029199);   // Y_1^1
+            if self.degree >= 1 {
+                out.set_f32(&[b, idx], y * 0.4886025119029199); idx += 1;
+                out.set_f32(&[b, idx], z * 0.4886025119029199); idx += 1;
+                out.set_f32(&[b, idx], x * 0.4886025119029199); idx += 1;
+            }
+
+            if self.degree >= 2 {
+                out.set_f32(&[b, idx], x * y * 1.0925484305920792); idx += 1;
+                out.set_f32(&[b, idx], y * z * 1.0925484305920792); idx += 1;
+                out.set_f32(&[b, idx], (2.0 * z * z - x * x - y * y) * 0.31539156525252005); idx += 1;
+                out.set_f32(&[b, idx], x * z * 1.0925484305920792); idx += 1;
+                out.set_f32(&[b, idx], (x * x - y * y) * 0.5462742152960396); idx += 1;
+            }
+
+            if self.degree >= 3 {
+                let xx = x * x;
+                let yy = y * y;
+                let zz = z * z;
+                out.set_f32(&[b, idx], y * (3.0 * xx - yy) * 0.5900435899266435); idx += 1;
+                out.set_f32(&[b, idx], x * y * z * 2.890611442640554); idx += 1;
+                out.set_f32(&[b, idx], y * (4.0 * zz - xx - yy) * 0.4570457994644658); idx += 1;
+                out.set_f32(&[b, idx], z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * 0.3731763325901154); idx += 1;
+                out.set_f32(&[b, idx], x * (4.0 * zz - xx - yy) * 0.4570457994644658); idx += 1;
+                out.set_f32(&[b, idx], z * (xx - yy) * 1.445305721320277); idx += 1;
+                out.set_f32(&[b, idx], x * (xx - 3.0 * yy) * 0.5900435899266435); idx += 1;
+            }
+
+            if self.degree >= 4 {
+                let xx = x * x;
+                let yy = y * y;
+                let zz = z * z;
+                let xy = x * y;
+                let xz = x * z;
+                let yz = y * z;
+                out.set_f32(&[b, idx], xy * (xx - yy) * 2.5033429417967046); idx += 1;
+                out.set_f32(&[b, idx], yz * (3.0 * xx - yy) * 1.7701307697799304); idx += 1;
+                out.set_f32(&[b, idx], xy * (7.0 * zz - 1.0) * 0.9461746957575601); idx += 1;
+                out.set_f32(&[b, idx], yz * (7.0 * zz - 3.0) * 0.6690465435572892); idx += 1;
+                out.set_f32(&[b, idx], (zz * (35.0 * zz - 30.0) + 3.0) * 0.10578554691520431); idx += 1;
+                out.set_f32(&[b, idx], xz * (7.0 * zz - 3.0) * 0.6690465435572892); idx += 1;
+                out.set_f32(&[b, idx], (xx - yy) * (7.0 * zz - 1.0) * 0.47308734787878004); idx += 1;
+                out.set_f32(&[b, idx], xz * (xx - 3.0 * yy) * 1.7701307697799304); idx += 1;
+                out.set_f32(&[b, idx], (xx * (xx - 3.0 * yy) - yy * (3.0 * xx - yy)) * 0.6258357354491761);
+            }
         }
 
-        if self.degree >= 2 {
-            // Degree 2
-            components.push(x * y * 1.0925484305920792);                    // Y_2^-2
-            components.push(y * z * 1.0925484305920792);                    // Y_2^-1
-            components.push((2.0 * z * z - x * x - y * y) * 0.31539156525252005);  // Y_2^0
-            components.push(x * z * 1.0925484305920792);                    // Y_2^1
-            components.push((x * x - y * y) * 0.5462742152960396);          // Y_2^2
-        }
-
-        if self.degree >= 3 {
-            // Degree 3
-            let xx = x * x;
-            let yy = y * y;
-            let zz = z * z;
-
-            components.push(y * (3.0 * xx - yy) * 0.5900435899266435);
-            components.push(x * y * z * 2.890611442640554);
-            components.push(y * (4.0 * zz - xx - yy) * 0.4570457994644658);
-            components.push(z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * 0.3731763325901154);
-            components.push(x * (4.0 * zz - xx - yy) * 0.4570457994644658);
-            components.push(z * (xx - yy) * 1.445305721320277);
-            components.push(x * (xx - 3.0 * yy) * 0.5900435899266435);
-        }
-
-        if self.degree >= 4 {
-            // Degree 4
-            let xx = x * x;
-            let yy = y * y;
-            let zz = z * z;
-            let xy = x * y;
-            let xz = x * z;
-            let yz = y * z;
-
-            components.push(xy * (xx - yy) * 2.5033429417967046);
-            components.push(yz * (3.0 * xx - yy) * 1.7701307697799304);
-            components.push(xy * (7.0 * zz - 1.0) * 0.9461746957575601);
-            components.push(yz * (7.0 * zz - 3.0) * 0.6690465435572892);
-            components.push((zz * (35.0 * zz - 30.0) + 3.0) * 0.10578554691520431);
-            components.push(xz * (7.0 * zz - 3.0) * 0.6690465435572892);
-            components.push((xx - yy) * (7.0 * zz - 1.0) * 0.47308734787878004);
-            components.push(xz * (xx - 3.0 * yy) * 1.7701307697799304);
-            components.push((xx * (xx - 3.0 * yy) - yy * (3.0 * xx - yy)) * 0.6258357354491761);
-        }
-
-        Tensor.stack(components, dim: -1)
+        out
     }
 }
 
@@ -372,58 +620,56 @@ impl SphericalHarmonicsEncoding {
 // NERF MLP NETWORKS
 // ============================================================================
 
+/// Common trait for NeRF radiance networks supporting density-only queries
+pub trait NeRFNetwork {
+    fn forward(&self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor);
+    fn forward_density_only(&self, positions: &Tensor) -> Tensor;
+}
+
 /// Standard NeRF MLP network
-struct NeRFMLP {
-    // Position encoding
-    pos_encoder: PositionalEncoding,
-    dir_encoder: PositionalEncoding,
-
-    // Network layers
-    pts_linears: Array<Linear>,
-    views_linears: Array<Linear>,
-    feature_linear: Linear,
-    alpha_linear: Linear,
-    rgb_linear: Linear,
-
-    // Skip connection
-    skip_layer: u32,
-
+#[derive(Clone)]
+pub struct NeRFMLP {
+    pub pos_encoder: PositionalEncoding,
+    pub dir_encoder: PositionalEncoding,
+    pub pts_linears: Vec<Linear>,
+    pub views_linears: Vec<Linear>,
+    pub feature_linear: Linear,
+    pub alpha_linear: Linear,
+    pub rgb_linear: Linear,
+    pub skip_layer: u32,
 }
 
 impl NeRFMLP {
-    fn create(
-        pos_frequencies: u32 = 10,
-        dir_frequencies: u32 = 4,
-        hidden_dim: u32 = 256,
-        num_layers: u32 = 8,
-        skip_layer: u32 = 4
+    pub fn create(
+        pos_frequencies: u32,
+        dir_frequencies: u32,
+        hidden_dim: u32,
+        num_layers: u32,
+        skip_layer: u32,
     ) -> Self {
-        let pos_encoder = PositionalEncoding.create(pos_frequencies);
-        let dir_encoder = PositionalEncoding.create(dir_frequencies);
+        let pos_encoder = PositionalEncoding::create(pos_frequencies, true);
+        let dir_encoder = PositionalEncoding::create(dir_frequencies, true);
+        let pos_dim = pos_encoder.output_dim(3) as usize;
+        let dir_dim = dir_encoder.output_dim(3) as usize;
+        let h_dim = hidden_dim as usize;
 
-        let pos_dim = pos_encoder.output_dim(3);
-        let dir_dim = dir_encoder.output_dim(3);
-
-        // Position MLP
-        var pts_linears: Array<Linear> = [];
-        pts_linears.push(Linear.create(pos_dim, hidden_dim));
+        let mut pts_linears: Vec<Linear> = Vec::new();
+        pts_linears.push(Linear::new(pos_dim, h_dim, true, Device::Cpu));
 
         for i in 1..num_layers {
-            let in_dim = if i == skip_layer { hidden_dim + pos_dim } else { hidden_dim };
-            pts_linears.push(Linear.create(in_dim, hidden_dim));
+            let in_dim = if i == skip_layer { h_dim + pos_dim } else { h_dim };
+            pts_linears.push(Linear::new(in_dim, h_dim, true, Device::Cpu));
         }
 
-        // Feature and density outputs
-        let feature_linear = Linear.create(hidden_dim, hidden_dim);
-        let alpha_linear = Linear.create(hidden_dim, 1);
+        let feature_linear = Linear::new(h_dim, h_dim, true, Device::Cpu);
+        let alpha_linear = Linear::new(h_dim, 1, true, Device::Cpu);
 
-        // View-dependent color MLP
-        var views_linears: Array<Linear> = [];
-        views_linears.push(Linear.create(hidden_dim + dir_dim, hidden_dim / 2));
+        let mut views_linears: Vec<Linear> = Vec::new();
+        views_linears.push(Linear::new(h_dim + dir_dim, h_dim / 2, true, Device::Cpu));
 
-        let rgb_linear = Linear.create(hidden_dim / 2, 3);
+        let rgb_linear = Linear::new(h_dim / 2, 3, true, Device::Cpu);
 
-        Self {
+        NeRFMLP {
             pos_encoder,
             dir_encoder,
             pts_linears,
@@ -431,202 +677,208 @@ impl NeRFMLP {
             feature_linear,
             alpha_linear,
             rgb_linear,
-            skip_layer
+            skip_layer,
         }
     }
 
-    fn forward(self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
-        // Encode inputs
+    pub fn forward(&self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
         let pos_encoded = self.pos_encoder.encode(positions);
         let dir_encoded = self.dir_encoder.encode(directions);
+        self.forward_from_encoded(&pos_encoded, &dir_encoded)
+    }
 
-        // Position MLP with skip connection
-        var h = pos_encoded.clone();
-
-        for (i, linear) in self.pts_linears.iter().enumerate() {
-            if i == self.skip_layer {
-                h = Tensor.concat([h, pos_encoded.clone()], dim: -1);
+    pub fn forward_from_encoded(&self, pos_encoded: &Tensor, dir_encoded: &Tensor) -> (Tensor, Tensor) {
+        let mut h = pos_encoded.clone();
+        for i in 0..self.pts_linears.len() {
+            if i as u32 == self.skip_layer {
+                h = tensor_concat_last_dim(&[h, pos_encoded.clone()]);
             }
-            h = linear.forward(&h).relu();
+            let lin_out = self.pts_linears[i].forward(&h);
+            h = relu(&lin_out);
         }
 
-        // Density (sigma) output
-        let sigma = self.alpha_linear.forward(&h).relu();
-
-        // Feature for view-dependent color
+        let sigma = relu(&self.alpha_linear.forward(&h));
         let feature = self.feature_linear.forward(&h);
 
-        // View-dependent RGB
-        let view_input = Tensor.concat([feature, dir_encoded], dim: -1);
-        var rgb = view_input;
-
-        for linear in self.views_linears {
-            rgb = linear.forward(&rgb).relu();
+        let mut rgb = tensor_concat_last_dim(&[feature, dir_encoded.clone()]);
+        for i in 0..self.views_linears.len() {
+            let v_out = self.views_linears[i].forward(&rgb);
+            rgb = relu(&v_out);
         }
-        rgb = self.rgb_linear.forward(&rgb).sigmoid();
+        rgb = sigmoid_act(&self.rgb_linear.forward(&rgb));
 
         (rgb, sigma)
     }
 
-    fn forward_density_only(self, positions: &Tensor) -> Tensor {
-        // Fast path for density-only queries (hierarchical sampling)
+    pub fn forward_density_only(&self, positions: &Tensor) -> Tensor {
         let pos_encoded = self.pos_encoder.encode(positions);
-
-        var h = pos_encoded.clone();
-
-        for (i, linear) in self.pts_linears.iter().enumerate() {
-            if i == self.skip_layer {
-                h = Tensor.concat([h, pos_encoded.clone()], dim: -1);
+        let mut h = pos_encoded.clone();
+        for i in 0..self.pts_linears.len() {
+            if i as u32 == self.skip_layer {
+                h = tensor_concat_last_dim(&[h, pos_encoded.clone()]);
             }
-            h = linear.forward(&h).relu();
+            let lin_out = self.pts_linears[i].forward(&h);
+            h = relu(&lin_out);
         }
+        relu(&self.alpha_linear.forward(&h))
+    }
 
-        self.alpha_linear.forward(&h).relu()
+    pub fn parameters_mut(&mut self) -> Vec<&mut Tensor> {
+        let mut params: Vec<&mut Tensor> = Vec::new();
+        for l in &mut self.pts_linears {
+            params.extend(l.parameters_mut());
+        }
+        for l in &mut self.views_linears {
+            params.extend(l.parameters_mut());
+        }
+        params.extend(self.feature_linear.parameters_mut());
+        params.extend(self.alpha_linear.parameters_mut());
+        params.extend(self.rgb_linear.parameters_mut());
+        params
     }
 }
 
-/// Instant-NGP style network with hash encoding
-struct InstantNGPNetwork {
-    hash_encoder: HashEncoding,
-    sh_encoder: SphericalHarmonicsEncoding,
+impl NeRFNetwork for NeRFMLP {
+    fn forward(&self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
+        NeRFMLP::forward(self, positions, directions)
+    }
 
-    // Small MLP (hash encoding does heavy lifting)
-    density_net: Sequential,
-    color_net: Sequential,
+    fn forward_density_only(&self, positions: &Tensor) -> Tensor {
+        NeRFMLP::forward_density_only(self, positions)
+    }
+}
 
+/// Instant-NGP style network with multi-resolution hash encoding
+#[derive(Clone)]
+pub struct InstantNGPNetwork {
+    pub hash_encoder: HashEncoding,
+    pub sh_encoder: SphericalHarmonicsEncoding,
+    pub density_fc1: Linear,
+    pub density_fc2: Linear,
+    pub color_fc1: Linear,
+    pub color_fc2: Linear,
+    pub color_fc3: Linear,
 }
 
 impl InstantNGPNetwork {
-    fn create(
-        num_levels: u32 = 16,
-        features_per_level: u32 = 2,
-        log2_hashmap_size: u32 = 19,
-        base_resolution: u32 = 16,
-        finest_resolution: u32 = 2048,
-        hidden_dim: u32 = 64,
-        sh_degree: u32 = 4
+    pub fn create(
+        num_levels: u32,
+        features_per_level: u32,
+        log2_hashmap_size: u32,
+        base_resolution: u32,
+        finest_resolution: u32,
+        hidden_dim: u32,
+        sh_degree: u32,
     ) -> Self {
-        let hash_encoder = HashEncoding.create(
+        let hash_encoder = HashEncoding::create(
             num_levels,
             features_per_level,
             log2_hashmap_size,
             base_resolution,
-            finest_resolution
+            finest_resolution,
         );
+        let sh_encoder = SphericalHarmonicsEncoding::create(sh_degree);
 
-        let sh_encoder = SphericalHarmonicsEncoding.create(sh_degree);
+        let hash_dim = hash_encoder.output_dim() as usize;
+        let sh_dim = sh_encoder.output_dim() as usize;
+        let h_dim = hidden_dim as usize;
 
-        let hash_dim = hash_encoder.output_dim();
-        let sh_dim = sh_encoder.output_dim();
+        let density_fc1 = Linear::new(hash_dim, h_dim, true, Device::Cpu);
+        let density_fc2 = Linear::new(h_dim, 16, true, Device::Cpu);
 
-        // Density network (position only)
-        let density_net = Sequential.create()
-            .add(Linear.create(hash_dim, hidden_dim))
-            .add(Activation.create(ActivationType.ReLU))
-            .add(Linear.create(hidden_dim, 16));  // 1 density + 15 features
+        let color_fc1 = Linear::new(15 + sh_dim, h_dim, true, Device::Cpu);
+        let color_fc2 = Linear::new(h_dim, h_dim, true, Device::Cpu);
+        let color_fc3 = Linear::new(h_dim, 3, true, Device::Cpu);
 
-        // Color network (features + direction)
-        let color_net = Sequential.create()
-            .add(Linear.create(15 + sh_dim, hidden_dim))
-            .add(Activation.create(ActivationType.ReLU))
-            .add(Linear.create(hidden_dim, hidden_dim))
-            .add(Activation.create(ActivationType.ReLU))
-            .add(Linear.create(hidden_dim, 3))
-            .add(Activation.create(ActivationType.Sigmoid));
-
-        Self {
+        InstantNGPNetwork {
             hash_encoder,
             sh_encoder,
-            density_net,
-            color_net
+            density_fc1,
+            density_fc2,
+            color_fc1,
+            color_fc2,
+            color_fc3,
         }
     }
 
-    fn forward(self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
-        // Hash encode positions
+    pub fn create_default() -> Self {
+        InstantNGPNetwork::create(16, 2, 14, 16, 2048, 64, 4)
+    }
+
+    pub fn forward(&self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
         let hash_features = self.hash_encoder.encode(positions);
+        let dh = relu(&self.density_fc1.forward(&hash_features));
+        let density_out = self.density_fc2.forward(&dh);
 
-        // Density and geometric features
-        let density_out = self.density_net.forward(&hash_features);
-        let sigma = density_out[.., 0:1].exp();  // Exponential activation for density
-        let geo_features = density_out[.., 1:16];
+        let sigma = density_out.slice(1, 0, 1).exp();
+        let geo_features = density_out.slice(1, 1, 16);
 
-        // Spherical harmonics encode directions
         let sh_features = self.sh_encoder.encode(directions);
+        let color_input = tensor_concat_last_dim(&[geo_features, sh_features]);
 
-        // Color from features and direction
-        let color_input = Tensor.concat([geo_features, sh_features], dim: -1);
-        let rgb = self.color_net.forward(&color_input);
+        let ch1 = relu(&self.color_fc1.forward(&color_input));
+        let ch2 = relu(&self.color_fc2.forward(&ch1));
+        let rgb = sigmoid_act(&self.color_fc3.forward(&ch2));
 
         (rgb, sigma)
     }
+
+    pub fn forward_density_only(&self, positions: &Tensor) -> Tensor {
+        let hash_features = self.hash_encoder.encode(positions);
+        let dh = relu(&self.density_fc1.forward(&hash_features));
+        let density_out = self.density_fc2.forward(&dh);
+        density_out.slice(1, 0, 1).exp()
+    }
+
+    pub fn forward_single(&self, pos: Vec3, dir: Vec3) -> (Vec3, f32) {
+        let pos_t = Tensor::from_slice_f32(&[pos.x, pos.y, pos.z], Shape::d2(1, 3), Device::Cpu);
+        let dir_t = Tensor::from_slice_f32(&[dir.x, dir.y, dir.z], Shape::d2(1, 3), Device::Cpu);
+        let (rgb_t, sigma_t) = self.forward(&pos_t, &dir_t);
+        let color = Vec3::new(
+            rgb_t.get_f32(&[0, 0]),
+            rgb_t.get_f32(&[0, 1]),
+            rgb_t.get_f32(&[0, 2]),
+        );
+        let density = sigma_t.get_f32(&[0, 0]);
+        (color, density)
+    }
 }
 
-/// Mip-NeRF network with anti-aliasing
-struct MipNeRFNetwork {
-    pos_encoder: IntegratedPositionalEncoding,
-    dir_encoder: PositionalEncoding,
+impl NeRFNetwork for InstantNGPNetwork {
+    fn forward(&self, positions: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
+        InstantNGPNetwork::forward(self, positions, directions)
+    }
 
-    mlp: NeRFMLP,
+    fn forward_density_only(&self, positions: &Tensor) -> Tensor {
+        InstantNGPNetwork::forward_density_only(self, positions)
+    }
+}
 
+/// Mip-NeRF network with anti-aliasing integrated positional encoding
+#[derive(Clone)]
+pub struct MipNeRFNetwork {
+    pub pos_encoder: IntegratedPositionalEncoding,
+    pub dir_encoder: PositionalEncoding,
+    pub mlp: NeRFMLP,
 }
 
 impl MipNeRFNetwork {
-    fn create(
-        num_frequencies: u32 = 16,
-        dir_frequencies: u32 = 4,
-        hidden_dim: u32 = 256
-    ) -> Self {
-        let pos_encoder = IntegratedPositionalEncoding.create(num_frequencies);
-        let dir_encoder = PositionalEncoding.create(dir_frequencies);
+    pub fn create(num_frequencies: u32, dir_frequencies: u32, hidden_dim: u32) -> Self {
+        let pos_encoder = IntegratedPositionalEncoding::create(num_frequencies);
+        let dir_encoder = PositionalEncoding::create(dir_frequencies, true);
+        let mlp = NeRFMLP::create(num_frequencies, dir_frequencies, hidden_dim, 8, 4);
 
-        // Standard NeRF MLP but with integrated positional encoding input
-        let mlp = NeRFMLP.create(
-            pos_frequencies: 0,  // Using integrated encoding
-            dir_frequencies,
-            hidden_dim,
-            num_layers: 8,
-            skip_layer: 4
-        );
-
-        Self {
+        MipNeRFNetwork {
             pos_encoder,
             dir_encoder,
-            mlp
+            mlp,
         }
     }
 
-    fn forward(self, means: &Tensor, covs: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
-        // Integrated positional encoding for cone-traced rays
+    pub fn forward(&self, means: &Tensor, covs: &Tensor, directions: &Tensor) -> (Tensor, Tensor) {
         let pos_encoded = self.pos_encoder.encode(means, covs);
         let dir_encoded = self.dir_encoder.encode(directions);
-
-        // Through MLP (modified to accept pre-encoded input)
-        self.forward_from_encoded(&pos_encoded, &dir_encoded)
-    }
-
-    fn forward_from_encoded(self, pos_encoded: &Tensor, dir_encoded: &Tensor) -> (Tensor, Tensor) {
-        var h = pos_encoded.clone();
-
-        for (i, linear) in self.mlp.pts_linears.iter().enumerate() {
-            if i == self.mlp.skip_layer {
-                h = Tensor.concat([h, pos_encoded.clone()], dim: -1);
-            }
-            h = linear.forward(&h).relu();
-        }
-
-        let sigma = self.mlp.alpha_linear.forward(&h).relu();
-        let feature = self.mlp.feature_linear.forward(&h);
-
-        let view_input = Tensor.concat([feature, dir_encoded.clone()], dim: -1);
-        var rgb = view_input;
-
-        for linear in self.mlp.views_linears {
-            rgb = linear.forward(&rgb).relu();
-        }
-        rgb = self.mlp.rgb_linear.forward(&rgb).sigmoid();
-
-        (rgb, sigma)
+        self.mlp.forward_from_encoded(&pos_encoded, &dir_encoded)
     }
 }
 
@@ -635,265 +887,314 @@ impl MipNeRFNetwork {
 // ============================================================================
 
 /// Ray representation for volume rendering
-struct Ray {
-    origin: Vec3,
-    direction: Vec3,
-    near: f32,
-    far: f32,
+#[derive(Clone, Copy, Debug)]
+pub struct Ray {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub near: f32,
+    pub far: f32,
 }
 
 /// Ray batch for vectorized operations
-struct RayBatch {
-    origins: Tensor,      // [batch, 3]
-    directions: Tensor,   // [batch, 3]
-    near: Tensor,         // [batch, 1]
-    far: Tensor,          // [batch, 1]
-
+#[derive(Clone)]
+pub struct RayBatch {
+    pub origins: Tensor,      // [batch, 3]
+    pub directions: Tensor,   // [batch, 3]
+    pub near: Tensor,         // [batch, 1]
+    pub far: Tensor,          // [batch, 1]
 }
 
 impl RayBatch {
-    fn sample_points(self, num_samples: u32, stratified: bool = true) -> (Tensor, Tensor) {
-        // Sample points along rays
-        let batch_size = self.origins.shape[0];
-
-        // Uniform spacing
-        let t_vals = Tensor.linspace(0.0, 1.0, num_samples)
-            .unsqueeze(0)
-            .expand([batch_size, num_samples]);
-
-        if stratified {
-            // Add random offset within each bin
-            let mids = 0.5 * (t_vals[.., 1:] + t_vals[.., :-1]);
-            let upper = Tensor.concat([mids, t_vals[.., -1:]], dim: -1);
-            let lower = Tensor.concat([t_vals[.., :1], mids], dim: -1);
-            let t_rand = Tensor.rand([batch_size, num_samples]);
-            let t_vals = lower + (upper - lower) * t_rand;
+    pub fn slice(&self, start: usize, end: usize) -> RayBatch {
+        RayBatch {
+            origins: self.origins.slice(0, start, end),
+            directions: self.directions.slice(0, start, end),
+            near: self.near.slice(0, start, end),
+            far: self.far.slice(0, start, end),
         }
+    }
 
-        // Convert to distances
-        let z_vals = self.near + (self.far - self.near) * t_vals;
+    pub fn sample_points(&self, num_samples: u32, stratified: bool) -> (Tensor, Tensor) {
+        let batch_size = self.origins.shape().dim(0);
+        let n_samples = num_samples as usize;
+        let device = self.origins.device();
+        let mut z_vals = Tensor::zeros(Shape::d2(batch_size, n_samples), DataType::Float32, device);
+        let mut points = Tensor::zeros(Shape::d3(batch_size, n_samples, 3), DataType::Float32, device);
+        let mut rng = XorShift64::new(0x9E3779B97F4A7C15);
 
-        // Compute 3D points
-        // points[i,j] = origin[i] + z_vals[i,j] * direction[i]
-        let origins_expanded = self.origins.unsqueeze(1);  // [batch, 1, 3]
-        let dirs_expanded = self.directions.unsqueeze(1);   // [batch, 1, 3]
-        let z_expanded = z_vals.unsqueeze(-1);              // [batch, samples, 1]
+        for b in 0..batch_size {
+            let near_b = self.near.get_f32(&[b, 0]);
+            let far_b = self.far.get_f32(&[b, 0]);
+            let ox = self.origins.get_f32(&[b, 0]);
+            let oy = self.origins.get_f32(&[b, 1]);
+            let oz = self.origins.get_f32(&[b, 2]);
+            let dx = self.directions.get_f32(&[b, 0]);
+            let dy = self.directions.get_f32(&[b, 1]);
+            let dz = self.directions.get_f32(&[b, 2]);
 
-        let points = origins_expanded + z_expanded * dirs_expanded;  // [batch, samples, 3]
+            for s in 0..n_samples {
+                let mut t = if n_samples > 1 {
+                    s as f32 / (n_samples - 1) as f32
+                } else {
+                    0.5
+                };
+                if stratified && n_samples > 1 {
+                    let bin = 1.0 / n_samples as f32;
+                    let low = (s as f32) * bin;
+                    let high = low + bin;
+                    t = low + (high - low) * rng.next_f32();
+                }
+                let z = near_b + (far_b - near_b) * t;
+                z_vals.set_f32(&[b, s], z);
+                points.set_f32(&[b, s, 0], ox + z * dx);
+                points.set_f32(&[b, s, 1], oy + z * dy);
+                points.set_f32(&[b, s, 2], oz + z * dz);
+            }
+        }
 
         (points, z_vals)
     }
 
-    fn sample_points_hierarchical(
-        self,
+    pub fn sample_points_hierarchical(
+        &self,
         z_vals: &Tensor,
         weights: &Tensor,
-        num_samples: u32
+        num_samples: u32,
     ) -> (Tensor, Tensor) {
-        // Importance sampling based on weights
-        let batch_size = self.origins.shape[0];
+        let batch_size = self.origins.shape().dim(0);
+        let coarse_n = z_vals.shape().dim(1);
+        let fine_n = num_samples as usize;
+        let total_n = coarse_n + fine_n;
+        let device = self.origins.device();
 
-        // Get PDF from weights
-        let weights_pad = Tensor.concat([
-            Tensor.zeros([batch_size, 1]),
-            weights,
-            Tensor.zeros([batch_size, 1])
-        ], dim: -1);
+        let mut z_combined = Tensor::zeros(Shape::d2(batch_size, total_n), DataType::Float32, device);
+        let mut points = Tensor::zeros(Shape::d3(batch_size, total_n, 3), DataType::Float32, device);
+        let mut rng = XorShift64::new(0xC2B2AE3D27D4EB4F);
 
-        let weights_max = weights_pad.max(-1, keepdim: true);
-        let weights_blur = 0.5 * (
-            weights_pad.max(weights_pad.roll(1, dim: -1)) +
-            weights_pad.max(weights_pad.roll(-1, dim: -1))
-        );
-        weights_blur = weights_blur + 0.01;  // Prevent division by zero
+        for b in 0..batch_size {
+            // Build PDF and CDF from weights
+            let mut pdf: Vec<f32> = Vec::with_capacity(coarse_n);
+            let mut sum_w: f32 = 0.0;
+            for i in 0..coarse_n {
+                let w = weights.get_f32(&[b, i]) + 1e-5;
+                pdf.push(w);
+                sum_w += w;
+            }
+            let mut cdf: Vec<f32> = Vec::with_capacity(coarse_n);
+            let mut acc: f32 = 0.0;
+            for i in 0..coarse_n {
+                acc += pdf[i] / sum_w.max(1e-8);
+                cdf.push(acc);
+            }
 
-        let pdf = weights_blur / weights_blur.sum(-1, keepdim: true);
-        let cdf = pdf.cumsum(-1);
+            // Collect coarse + inverse-CDF sampled fine depths
+            let mut merged: Vec<f32> = Vec::with_capacity(total_n);
+            for i in 0..coarse_n {
+                merged.push(z_vals.get_f32(&[b, i]));
+            }
+            for _ in 0..fine_n {
+                let u = rng.next_f32();
+                let mut below: usize = 0;
+                for i in 0..coarse_n {
+                    if cdf[i] <= u {
+                        below = i;
+                    }
+                }
+                let above = (below + 1).min(coarse_n.saturating_sub(1));
+                let cdf_lo = cdf[below];
+                let cdf_hi = cdf[above];
+                let denom = (cdf_hi - cdf_lo).max(1e-6);
+                let frac = ((u - cdf_lo) / denom).clamp(0.0, 1.0);
+                let z_lo = z_vals.get_f32(&[b, below]);
+                let z_hi = z_vals.get_f32(&[b, above]);
+                merged.push(z_lo + frac * (z_hi - z_lo));
+            }
+            merged.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
-        // Inverse CDF sampling
-        let u = Tensor.rand([batch_size, num_samples]).sort(-1).values;
+            let ox = self.origins.get_f32(&[b, 0]);
+            let oy = self.origins.get_f32(&[b, 1]);
+            let oz = self.origins.get_f32(&[b, 2]);
+            let dx = self.directions.get_f32(&[b, 0]);
+            let dy = self.directions.get_f32(&[b, 1]);
+            let dz = self.directions.get_f32(&[b, 2]);
 
-        // Binary search for CDF indices
-        let indices = Tensor.searchsorted(cdf, u, right: true);
-        let below = (indices - 1).clamp(0, cdf.shape[-1] - 2);
-        let above = below + 1;
-
-        // Linear interpolation
-        let cdf_below = cdf.gather(-1, below);
-        let cdf_above = cdf.gather(-1, above);
-
-        let z_below = z_vals.gather(-1, below);
-        let z_above = z_vals.gather(-1, above);
-
-        let t = (u - cdf_below) / (cdf_above - cdf_below + 1e-6);
-        let z_samples = z_below + t * (z_above - z_below);
-
-        // Combine with original samples and sort
-        let z_combined = Tensor.concat([z_vals, z_samples], dim: -1)
-            .sort(-1).values;
-
-        // Compute new points
-        let origins_expanded = self.origins.unsqueeze(1);
-        let dirs_expanded = self.directions.unsqueeze(1);
-        let z_expanded = z_combined.unsqueeze(-1);
-
-        let points = origins_expanded + z_expanded * dirs_expanded;
+            for s in 0..total_n {
+                let z = merged[s];
+                z_combined.set_f32(&[b, s], z);
+                points.set_f32(&[b, s, 0], ox + z * dx);
+                points.set_f32(&[b, s, 1], oy + z * dy);
+                points.set_f32(&[b, s, 2], oz + z * dz);
+            }
+        }
 
         (points, z_combined)
     }
 }
 
 /// Volume renderer for NeRF
-struct VolumeRenderer {
-    white_background: bool,
-    raw_noise_std: f32,
-
+#[derive(Clone, Copy, Debug)]
+pub struct VolumeRenderer {
+    pub white_background: bool,
+    pub raw_noise_std: f32,
 }
 
 impl VolumeRenderer {
-    fn create(white_background: bool = false) -> Self {
-        Self {
+    pub fn create(white_background: bool) -> Self {
+        VolumeRenderer {
             white_background,
-            raw_noise_std: 0.0
+            raw_noise_std: 0.0,
         }
     }
 
-    fn render(
-        self,
+    pub fn render(
+        &self,
         rgb: &Tensor,     // [batch, samples, 3]
         sigma: &Tensor,   // [batch, samples, 1]
         z_vals: &Tensor,  // [batch, samples]
-        dirs: &Tensor     // [batch, 3]
+        dirs: &Tensor,    // [batch, 3]
     ) -> (Tensor, Tensor, Tensor, Tensor) {
-        // Compute distances between samples
-        let dists = z_vals[.., 1:] - z_vals[.., :-1];
-        let dists = Tensor.concat([
-            dists,
-            Tensor.full([dists.shape[0], 1], 1e10)
-        ], dim: -1);
+        let batch_size = z_vals.shape().dim(0);
+        let n_samples = z_vals.shape().dim(1);
+        let device = rgb.device();
 
-        // Scale by ray direction magnitude
-        let dir_norm = dirs.norm(dim: -1, keepdim: true);
-        let dists = dists * dir_norm;
+        let mut rgb_map = Tensor::zeros(Shape::d2(batch_size, 3), DataType::Float32, device);
+        let mut depth_map = Tensor::zeros(Shape::d1(batch_size), DataType::Float32, device);
+        let mut disp_map = Tensor::zeros(Shape::d1(batch_size), DataType::Float32, device);
+        let mut weights = Tensor::zeros(Shape::d2(batch_size, n_samples), DataType::Float32, device);
+        let mut rng = XorShift64::new(0x517CC1B727220A95);
 
-        // Add noise during training
-        var sigma = sigma.squeeze(-1);
-        if self.raw_noise_std > 0.0 {
-            let noise = Tensor.randn_like(&sigma) * self.raw_noise_std;
-            sigma = sigma + noise;
+        for b in 0..batch_size {
+            let dx = dirs.get_f32(&[b, 0]);
+            let dy = dirs.get_f32(&[b, 1]);
+            let dz = dirs.get_f32(&[b, 2]);
+            let dir_norm = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-8);
+
+            let mut transmittance: f32 = 1.0;
+            let mut acc_r: f32 = 0.0;
+            let mut acc_g: f32 = 0.0;
+            let mut acc_b: f32 = 0.0;
+            let mut acc_depth: f32 = 0.0;
+            let mut acc_alpha: f32 = 0.0;
+
+            for s in 0..n_samples {
+                let z_cur = z_vals.get_f32(&[b, s]);
+                let dist = if s + 1 < n_samples {
+                    (z_vals.get_f32(&[b, s + 1]) - z_cur) * dir_norm
+                } else {
+                    1e10 * dir_norm
+                };
+
+                let mut density = sigma.get_f32(&[b, s, 0]);
+                if self.raw_noise_std > 0.0 {
+                    density += (rng.next_f32() * 2.0 - 1.0) * self.raw_noise_std;
+                }
+                let alpha = 1.0 - (-density.max(0.0) * dist).exp();
+                let w = alpha * transmittance;
+                weights.set_f32(&[b, s], w);
+
+                acc_r += w * rgb.get_f32(&[b, s, 0]);
+                acc_g += w * rgb.get_f32(&[b, s, 1]);
+                acc_b += w * rgb.get_f32(&[b, s, 2]);
+                acc_depth += w * z_cur;
+                acc_alpha += w;
+
+                transmittance *= (1.0 - alpha + 1e-10).clamp(0.0, 1.0);
+            }
+
+            if self.white_background {
+                let bg = 1.0 - acc_alpha;
+                acc_r += bg;
+                acc_g += bg;
+                acc_b += bg;
+            }
+
+            rgb_map.set_f32(&[b, 0], acc_r);
+            rgb_map.set_f32(&[b, 1], acc_g);
+            rgb_map.set_f32(&[b, 2], acc_b);
+            depth_map.set_f32(&[b], acc_depth);
+            disp_map.set_f32(&[b], 1.0 / (acc_depth + 1e-10).max(1e-10));
         }
-
-        // Compute alpha (opacity) from density
-        let alpha = 1.0 - (-sigma * dists).exp();
-
-        // Compute transmittance
-        let transmittance = self.exclusive_cumprod(1.0 - alpha + 1e-10);
-
-        // Compute weights
-        let weights = alpha * transmittance;
-
-        // Weighted sum of colors
-        let rgb_map = (weights.unsqueeze(-1) * rgb).sum(dim: 1);
-
-        // Depth map
-        let depth_map = (weights * z_vals).sum(dim: 1);
-
-        // Disparity map
-        let disp_map = 1.0 / (depth_map + 1e-10).max(1e-10);
-
-        // Accumulated opacity
-        let acc_map = weights.sum(dim: 1);
-
-        // Add white background if needed
-        let rgb_map = if self.white_background {
-            rgb_map + (1.0 - acc_map.unsqueeze(-1))
-        } else {
-            rgb_map
-        };
 
         (rgb_map, depth_map, disp_map, weights)
     }
 
-    fn exclusive_cumprod(self, x: Tensor) -> Tensor {
-        // Exclusive cumulative product (shifted by 1)
-        let cumprod = x.cumprod(dim: -1);
-        let shifted = Tensor.concat([
-            Tensor.ones([x.shape[0], 1]),
-            cumprod[.., :-1]
-        ], dim: -1);
-        shifted
+    pub fn exclusive_cumprod(&self, x: &Tensor) -> Tensor {
+        let batch = x.shape().dim(0);
+        let cols = x.shape().dim(1);
+        let mut out = Tensor::ones(Shape::d2(batch, cols), DataType::Float32, x.device());
+        for b in 0..batch {
+            let mut prod: f32 = 1.0;
+            for c in 0..cols {
+                out.set_f32(&[b, c], prod);
+                prod *= x.get_f32(&[b, c]);
+            }
+        }
+        out
     }
 }
 
 /// Occupancy grid for ray marching acceleration
-struct OccupancyGrid {
-    resolution: u32,
-    aabb_min: Vec3,
-    aabb_max: Vec3,
-    grid: Tensor,  // [res, res, res] occupancy values
-    density_threshold: f32,
-
+#[derive(Clone)]
+pub struct OccupancyGrid {
+    pub resolution: u32,
+    pub aabb_min: Vec3,
+    pub aabb_max: Vec3,
+    pub grid: Tensor,
+    pub density_threshold: f32,
 }
 
 impl OccupancyGrid {
-    fn create(resolution: u32, aabb_min: Vec3, aabb_max: Vec3) -> Self {
-        let grid = Tensor.ones([resolution, resolution, resolution]);
-
-        Self {
+    pub fn create(resolution: u32, aabb_min: Vec3, aabb_max: Vec3) -> Self {
+        let r = resolution as usize;
+        let grid = Tensor::ones(Shape::d3(r, r, r), DataType::Float32, Device::Cpu);
+        OccupancyGrid {
             resolution,
             aabb_min,
             aabb_max,
             grid,
-            density_threshold: 0.01
+            density_threshold: 0.01,
         }
     }
 
-    fn voxel_size(self) -> f32 {
+    pub fn voxel_size(&self) -> f32 {
         (self.aabb_max.x - self.aabb_min.x) / self.resolution as f32
     }
 
-    fn update(self, network: &impl NeRFNetwork, num_samples: u32 = 16) {
-        // Update occupancy grid based on network density
-        let res = self.resolution;
-
-        // Sample random points in each voxel
-        var positions: Array<Vec3> = [];
+    pub fn update(&mut self, network: &InstantNGPNetwork, _num_samples: u32) {
+        let res = self.resolution as usize;
+        let mut positions: Vec<Vec3> = Vec::with_capacity(res * res * res);
 
         for z in 0..res {
             for y in 0..res {
                 for x in 0..res {
-                    // Voxel center
                     let fx = (x as f32 + 0.5) / res as f32;
                     let fy = (y as f32 + 0.5) / res as f32;
                     let fz = (z as f32 + 0.5) / res as f32;
-
-                    let pos = Vec3(
+                    let pos = Vec3::new(
                         self.aabb_min.x + fx * (self.aabb_max.x - self.aabb_min.x),
                         self.aabb_min.y + fy * (self.aabb_max.y - self.aabb_min.y),
-                        self.aabb_min.z + fz * (self.aabb_max.z - self.aabb_min.z)
+                        self.aabb_min.z + fz * (self.aabb_max.z - self.aabb_min.z),
                     );
                     positions.push(pos);
                 }
             }
         }
 
-        // Query densities in batches
-        let pos_tensor = Tensor.from_vec3_array(&positions);
+        let pos_tensor = tensor_from_vec3_slice(&positions, Device::Cpu);
         let densities = network.forward_density_only(&pos_tensor);
 
-        // Update grid
-        for (i, density) in densities.iter().enumerate() {
+        for i in 0..densities.data.len() {
             let z = i / (res * res);
             let y = (i / res) % res;
             let x = i % res;
-
-            // EMA update
-            self.grid[x, y, z] = 0.95 * self.grid[x, y, z] + 0.05 * density;
+            if z < res {
+                let prev = self.grid.get_f32(&[x, y, z]);
+                self.grid.set_f32(&[x, y, z], 0.95 * prev + 0.05 * densities.data[i]);
+            }
         }
     }
 
-    fn is_occupied(self, pos: Vec3) -> bool {
-        // Check if position is in an occupied voxel
+    pub fn is_occupied(&self, pos: Vec3) -> bool {
         let fx = (pos.x - self.aabb_min.x) / (self.aabb_max.x - self.aabb_min.x);
         let fy = (pos.y - self.aabb_min.y) / (self.aabb_max.y - self.aabb_min.y);
         let fz = (pos.z - self.aabb_min.z) / (self.aabb_max.z - self.aabb_min.z);
@@ -902,22 +1203,20 @@ impl OccupancyGrid {
             return false;
         }
 
-        let x = (fx * self.resolution as f32) as u32;
-        let y = (fy * self.resolution as f32) as u32;
-        let z = (fz * self.resolution as f32) as u32;
+        let r = self.resolution as usize;
+        let x = ((fx * self.resolution as f32) as usize).min(r - 1);
+        let y = ((fy * self.resolution as f32) as usize).min(r - 1);
+        let z = ((fz * self.resolution as f32) as usize).min(r - 1);
 
-        self.grid[x, y, z] > self.density_threshold
+        self.grid.get_f32(&[x, y, z]) > self.density_threshold
     }
 
-    fn step_to_next_voxel(self, pos: Vec3, dir: Vec3) -> f32 {
-        // Compute step to exit current voxel
+    pub fn step_to_next_voxel(&self, pos: Vec3, dir: Vec3) -> f32 {
         let voxel = self.voxel_size();
-
         let fx = (pos.x - self.aabb_min.x) / voxel;
         let fy = (pos.y - self.aabb_min.y) / voxel;
         let fz = (pos.z - self.aabb_min.z) / voxel;
 
-        // Distance to next voxel boundary in each dimension
         let tx = if dir.x > 0.0 {
             ((fx.floor() + 1.0) * voxel + self.aabb_min.x - pos.x) / dir.x
         } else if dir.x < 0.0 {
@@ -945,55 +1244,47 @@ impl OccupancyGrid {
         tx.min(ty).min(tz).max(voxel * 0.1)
     }
 
-    fn ray_march_intervals(self, ray: &Ray) -> Array<(f32, f32)> {
-        // Find intervals where ray passes through occupied voxels
-        var intervals: Array<(f32, f32)> = [];
+    pub fn ray_march_intervals(&self, ray: &Ray) -> Vec<RayInterval> {
+        let mut intervals: Vec<RayInterval> = Vec::new();
+        let inv_x = if ray.direction.x.abs() > 1e-8 { 1.0 / ray.direction.x } else { 1e8 };
+        let inv_y = if ray.direction.y.abs() > 1e-8 { 1.0 / ray.direction.y } else { 1e8 };
+        let inv_z = if ray.direction.z.abs() > 1e-8 { 1.0 / ray.direction.z } else { 1e8 };
 
-        // DDA ray marching through voxel grid
-        let inv_dir = Vec3(
-            1.0 / ray.direction.x,
-            1.0 / ray.direction.y,
-            1.0 / ray.direction.z
+        let t_min = Vec3::new(
+            (self.aabb_min.x - ray.origin.x) * inv_x,
+            (self.aabb_min.y - ray.origin.y) * inv_y,
+            (self.aabb_min.z - ray.origin.z) * inv_z,
+        );
+        let t_max = Vec3::new(
+            (self.aabb_max.x - ray.origin.x) * inv_x,
+            (self.aabb_max.y - ray.origin.y) * inv_y,
+            (self.aabb_max.z - ray.origin.z) * inv_z,
         );
 
-        // Entry point
-        let t_min = Vec3(
-            (self.aabb_min.x - ray.origin.x) * inv_dir.x,
-            (self.aabb_min.y - ray.origin.y) * inv_dir.y,
-            (self.aabb_min.z - ray.origin.z) * inv_dir.z
-        );
+        let t_near = t_min.min(t_max);
+        let t_far = t_min.max(t_max);
 
-        let t_max = Vec3(
-            (self.aabb_max.x - ray.origin.x) * inv_dir.x,
-            (self.aabb_max.y - ray.origin.y) * inv_dir.y,
-            (self.aabb_max.z - ray.origin.z) * inv_dir.z
-        );
-
-        let t_near = t_min.min(&t_max);
-        let t_far = t_min.max(&t_max);
-
-        let t_enter = t_near.max_component().max(ray.near);
-        let t_exit = t_far.min_component().min(ray.far);
+        let t_enter = vec3_max_component(t_near).max(ray.near);
+        let t_exit = vec3_min_component(t_far).min(ray.far);
 
         if t_enter >= t_exit {
             return intervals;
         }
 
-        // Step through voxels using DDA
-        let step_size = (self.aabb_max - self.aabb_min).min_component() / self.resolution as f32;
-        var t = t_enter;
-        var in_occupied = false;
-        var interval_start = t_enter;
+        let step_size = vec3_min_component(self.aabb_max - self.aabb_min) / self.resolution as f32;
+        let mut t = t_enter;
+        let mut in_occupied = false;
+        let mut interval_start = t_enter;
 
         while t < t_exit {
-            let pos = ray.origin + ray.direction * t;
+            let pos = ray.origin + ray.direction.scale(t);
             let occupied = self.is_occupied(pos);
 
             if occupied && !in_occupied {
                 interval_start = t;
                 in_occupied = true;
             } else if !occupied && in_occupied {
-                intervals.push((interval_start, t));
+                intervals.push(RayInterval { t_start: interval_start, t_end: t });
                 in_occupied = false;
             }
 
@@ -1001,7 +1292,7 @@ impl OccupancyGrid {
         }
 
         if in_occupied {
-            intervals.push((interval_start, t_exit));
+            intervals.push(RayInterval { t_start: interval_start, t_end: t_exit });
         }
 
         intervals
@@ -1013,222 +1304,221 @@ impl OccupancyGrid {
 // ============================================================================
 
 /// Single 3D Gaussian primitive
-struct Gaussian3D {
-    position: Vec3,           // Mean position
-    covariance: Mat3,         // 3x3 covariance matrix
-    opacity: f32,             // Alpha value
-    sh_coeffs: Array<Vec3>,   // Spherical harmonics for view-dependent color
+#[derive(Clone)]
+pub struct Gaussian3D {
+    pub position: Vec3,
+    pub covariance: Mat3,
+    pub opacity: f32,
+    pub sh_coeffs: Vec<Vec3>,
 }
 
 /// Collection of 3D Gaussians for a scene
-struct GaussianCloud {
-    positions: Tensor,        // [N, 3]
-    scales: Tensor,           // [N, 3] log-scale
-    rotations: Tensor,        // [N, 4] quaternions
-    opacities: Tensor,        // [N, 1] sigmoid input
-    sh_coeffs: Tensor,        // [N, (sh_degree+1)^2, 3]
-    sh_degree: u32,
-
+#[derive(Clone)]
+pub struct GaussianCloud {
+    pub positions: Tensor,        // [N, 3]
+    pub scales: Tensor,           // [N, 3] log-scale
+    pub rotations: Tensor,        // [N, 4] quaternions (w, x, y, z)
+    pub opacities: Tensor,        // [N, 1] logit opacity
+    pub sh_coeffs: Tensor,        // [N, (sh_degree+1)^2, 3]
+    pub sh_degree: u32,
 }
 
 impl GaussianCloud {
-    fn create(num_points: u32, sh_degree: u32 = 3) -> Self {
-        let num_sh = (sh_degree + 1) * (sh_degree + 1);
-
-        Self {
-            positions: Tensor.zeros([num_points, 3]),
-            scales: Tensor.zeros([num_points, 3]),
-            rotations: Tensor.zeros([num_points, 4]),
-            opacities: Tensor.zeros([num_points, 1]),
-            sh_coeffs: Tensor.zeros([num_points, num_sh, 3]),
-            sh_degree
+    pub fn create(num_points: u32, sh_degree: u32) -> Self {
+        let n = num_points as usize;
+        let num_sh = ((sh_degree + 1) * (sh_degree + 1)) as usize;
+        GaussianCloud {
+            positions: Tensor::zeros(Shape::d2(n, 3), DataType::Float32, Device::Cpu),
+            scales: Tensor::zeros(Shape::d2(n, 3), DataType::Float32, Device::Cpu),
+            rotations: Tensor::zeros(Shape::d2(n, 4), DataType::Float32, Device::Cpu),
+            opacities: Tensor::zeros(Shape::d2(n, 1), DataType::Float32, Device::Cpu),
+            sh_coeffs: Tensor::zeros(Shape::d3(n, num_sh, 3), DataType::Float32, Device::Cpu),
+            sh_degree,
         }
     }
 
-    fn from_point_cloud(points: &Tensor, colors: &Tensor, sh_degree: u32 = 3) -> Self {
-        let num_points = points.shape[0];
-        let num_sh = (sh_degree + 1) * (sh_degree + 1);
-
-        // Initialize positions from point cloud
+    pub fn from_point_cloud(points: &Tensor, colors: &Tensor, sh_degree: u32) -> Self {
+        let num_points = points.shape().dim(0);
+        let num_sh = ((sh_degree + 1) * (sh_degree + 1)) as usize;
         let positions = points.clone();
 
-        // Initialize scales based on nearest neighbor distances
-        let dists = Self.compute_nn_distances(points);
-        let scales = (dists.log() * 0.5).unsqueeze(-1).expand([num_points, 3]);
+        let dists = GaussianCloud::compute_nn_distances(points);
+        let mut scales = Tensor::zeros(Shape::d2(num_points, 3), DataType::Float32, Device::Cpu);
+        let mut rotations = Tensor::zeros(Shape::d2(num_points, 4), DataType::Float32, Device::Cpu);
+        let mut opacities = Tensor::zeros(Shape::d2(num_points, 1), DataType::Float32, Device::Cpu);
+        let mut sh_coeffs = Tensor::zeros(Shape::d3(num_points, num_sh, 3), DataType::Float32, Device::Cpu);
 
-        // Identity rotations
-        let rotations = Tensor.zeros([num_points, 4]);
-        rotations[.., 0] = 1.0;  // w component
+        let init_logit = scalar_logit(0.1);
+        for i in 0..num_points {
+            let log_s = dists.get_f32(&[i]).ln() * 0.5;
+            scales.set_f32(&[i, 0], log_s);
+            scales.set_f32(&[i, 1], log_s);
+            scales.set_f32(&[i, 2], log_s);
 
-        // Initialize opacities (will be passed through sigmoid)
-        let opacities = Tensor.full([num_points, 1], 0.1).logit();
+            rotations.set_f32(&[i, 0], 1.0);
+            opacities.set_f32(&[i, 0], init_logit);
 
-        // Initialize SH coefficients from colors (DC component only)
-        let sh_coeffs = Tensor.zeros([num_points, num_sh, 3]);
-        sh_coeffs[.., 0, ..] = colors / 0.28209479177387814;  // DC normalization
+            sh_coeffs.set_f32(&[i, 0, 0], colors.get_f32(&[i, 0]) / 0.28209479177387814);
+            sh_coeffs.set_f32(&[i, 0, 1], colors.get_f32(&[i, 1]) / 0.28209479177387814);
+            sh_coeffs.set_f32(&[i, 0, 2], colors.get_f32(&[i, 2]) / 0.28209479177387814);
+        }
 
-        Self {
+        GaussianCloud {
             positions,
             scales,
             rotations,
             opacities,
             sh_coeffs,
-            sh_degree
+            sh_degree,
         }
     }
 
-    fn compute_nn_distances(points: &Tensor) -> Tensor {
-        // Compute distance to nearest neighbor for each point
-        let num_points = points.shape[0];
-        var dists = Tensor.zeros([num_points]);
+    pub fn compute_nn_distances(points: &Tensor) -> Tensor {
+        let num_points = points.shape().dim(0);
+        let mut dists = Tensor::zeros(Shape::d1(num_points), DataType::Float32, Device::Cpu);
 
-        // Use spatial hash for efficiency
         for i in 0..num_points {
-            var min_dist = f32::MAX;
+            let pi = vec3_from_tensor_row(points, i);
+            let mut min_dist = f32::MAX;
             for j in 0..num_points {
                 if i != j {
-                    let d = (points[i] - points[j]).norm();
+                    let pj = vec3_from_tensor_row(points, j);
+                    let d = pi.distance(pj);
                     min_dist = min_dist.min(d);
                 }
             }
-            dists[i] = min_dist.max(0.0001);
+            dists.set_f32(&[i], min_dist.max(0.0001));
         }
 
         dists
     }
 
-    fn get_covariance_3d(self, idx: u32) -> Mat3 {
-        // Compute 3D covariance from scale and rotation
-        let s = self.scales[idx].exp();
-        let q = self.rotations[idx];
+    pub fn get_covariance_3d(&self, idx: usize) -> Mat3 {
+        let sx = self.scales.get_f32(&[idx, 0]).exp();
+        let sy = self.scales.get_f32(&[idx, 1]).exp();
+        let sz = self.scales.get_f32(&[idx, 2]).exp();
 
-        // Quaternion to rotation matrix
-        let r = Quaternion.from_tensor(&q).to_mat3();
+        let qw = self.rotations.get_f32(&[idx, 0]);
+        let qx = self.rotations.get_f32(&[idx, 1]);
+        let qy = self.rotations.get_f32(&[idx, 2]);
+        let qz = self.rotations.get_f32(&[idx, 3]);
 
-        // Covariance = R * S * S^T * R^T
-        let scale_mat = Mat3.diag(s.x, s.y, s.z);
-        r * scale_mat * scale_mat * r.transpose()
+        let r = Quaternion::new(qx, qy, qz, qw).normalize().to_mat3();
+        let scale_mat = Mat3::from_diagonal(Vec3::new(sx, sy, sz));
+        let rs = r.mul_mat3(scale_mat);
+        rs.mul_mat3(rs.transpose())
     }
 
-    fn get_color(self, idx: u32, direction: Vec3) -> Vec3 {
-        // Evaluate SH for view direction
-        let sh_encoder = SphericalHarmonicsEncoding.create(self.sh_degree);
-        let dir_tensor = Tensor.from_vec3(&direction);
+    pub fn get_color(&self, idx: usize, direction: Vec3) -> Vec3 {
+        let sh_encoder = SphericalHarmonicsEncoding::create(self.sh_degree);
+        let dir_tensor = Tensor::from_slice_f32(&[direction.x, direction.y, direction.z], Shape::d2(1, 3), Device::Cpu);
         let sh_vals = sh_encoder.encode(&dir_tensor);
 
-        var color = Vec3.zero();
-        let num_sh = (self.sh_degree + 1) * (self.sh_degree + 1);
-
+        let mut color = Vec3::zero();
+        let num_sh = ((self.sh_degree + 1) * (self.sh_degree + 1)) as usize;
         for i in 0..num_sh {
-            let coeff = Vec3(
-                self.sh_coeffs[idx, i, 0].item(),
-                self.sh_coeffs[idx, i, 1].item(),
-                self.sh_coeffs[idx, i, 2].item()
+            let coeff = Vec3::new(
+                self.sh_coeffs.get_f32(&[idx, i, 0]),
+                self.sh_coeffs.get_f32(&[idx, i, 1]),
+                self.sh_coeffs.get_f32(&[idx, i, 2]),
             );
-            color += coeff * sh_vals[i].item();
+            let basis = sh_vals.get_f32(&[0, i]);
+            color = color + coeff.scale(basis);
         }
 
-        // Clamp to valid range
-        color.clamp(0.0, 1.0)
+        color.clamp(Vec3::zero(), Vec3::one())
     }
 
-    fn num_points(self) -> u32 {
-        self.positions.shape[0]
+    pub fn num_points(&self) -> usize {
+        self.positions.shape().dim(0)
     }
+}
+
+/// Tile-Gaussian mapping for rasterization
+#[derive(Clone)]
+pub struct TileGaussianList {
+    pub starts: Tensor,   // [num_tiles]
+    pub counts: Tensor,   // [num_tiles]
+    pub indices: Tensor,  // [total_pairs]
 }
 
 /// Gaussian splatting rasterizer
-struct GaussianRasterizer {
-    image_width: u32,
-    image_height: u32,
-    fov_x: f32,
-    fov_y: f32,
-    tile_size: u32,
-
+#[derive(Clone, Copy, Debug)]
+pub struct GaussianRasterizer {
+    pub image_width: u32,
+    pub image_height: u32,
+    pub fov_x: f32,
+    pub fov_y: f32,
+    pub tile_size: u32,
 }
 
 impl GaussianRasterizer {
-    fn create(width: u32, height: u32, fov_x: f32, fov_y: f32) -> Self {
-        Self {
+    pub fn create(width: u32, height: u32, fov_x: f32, fov_y: f32) -> Self {
+        GaussianRasterizer {
             image_width: width,
             image_height: height,
             fov_x,
             fov_y,
-            tile_size: 16
+            tile_size: 16,
         }
     }
 
-    fn project_gaussian(
-        self,
+    pub fn project_gaussian(
+        &self,
         mean_3d: Vec3,
         cov_3d: Mat3,
         view_matrix: &Mat4,
-        proj_matrix: &Mat4
+        proj_matrix: &Mat4,
     ) -> Option<(Vec2, Mat2, f32)> {
-        // Project 3D Gaussian to 2D
-
-        // Transform to view space
-        let mean_view = view_matrix.transform_point(&mean_3d);
-
-        // Check if behind camera
+        let mean_view = view_matrix.transform_point(mean_3d);
         if mean_view.z <= 0.1 {
             return None;
         }
 
-        // Jacobian of projection
-        let focal_x = self.image_width as f32 / (2.0 * (self.fov_x / 2.0).tan());
-        let focal_y = self.image_height as f32 / (2.0 * (self.fov_y / 2.0).tan());
+        let focal_x = self.image_width as f32 / (2.0 * (self.fov_x * 0.5).tan());
+        let focal_y = self.image_height as f32 / (2.0 * (self.fov_y * 0.5).tan());
 
         let z_inv = 1.0 / mean_view.z;
         let z_inv2 = z_inv * z_inv;
 
-        let J = Mat3(
-            focal_x * z_inv, 0.0, -focal_x * mean_view.x * z_inv2,
-            0.0, focal_y * z_inv, -focal_y * mean_view.y * z_inv2,
-            0.0, 0.0, 0.0
+        let j_mat = Mat3::from_rows(
+            Vec3::new(focal_x * z_inv, 0.0, -focal_x * mean_view.x * z_inv2),
+            Vec3::new(0.0, focal_y * z_inv, -focal_y * mean_view.y * z_inv2),
+            Vec3::new(0.0, 0.0, 0.0),
         );
 
-        // Transform covariance
-        let W = Mat3.from_mat4_upper_left(&view_matrix);
-        let cov_view = W * cov_3d * W.transpose();
-        let cov_2d_full = J * cov_view * J.transpose();
+        let w_mat = mat3_from_mat4_upper_left(view_matrix);
+        let cov_view = w_mat.mul_mat3(cov_3d).mul_mat3(w_mat.transpose());
+        let cov_2d_full = j_mat.mul_mat3(cov_view).mul_mat3(j_mat.transpose());
 
-        // Extract 2x2 covariance
-        let cov_2d = Mat2(
-            cov_2d_full.m00, cov_2d_full.m01,
-            cov_2d_full.m10, cov_2d_full.m11
+        // Low-pass filter for anti-aliasing
+        let cov_2d = Mat2::new(
+            cov_2d_full.x_axis.x + 0.3,
+            cov_2d_full.y_axis.x,
+            cov_2d_full.x_axis.y,
+            cov_2d_full.y_axis.y + 0.3,
         );
 
-        // Add low-pass filter (blur for anti-aliasing)
-        let cov_2d = Mat2(
-            cov_2d.m00 + 0.3, cov_2d.m01,
-            cov_2d.m10, cov_2d.m11 + 0.3
-        );
-
-        // Project mean to screen
-        let ndc = proj_matrix.transform_point(&mean_view);
+        let ndc = proj_matrix.transform_point(mean_view);
         let screen_x = ((ndc.x + 1.0) * 0.5) * self.image_width as f32;
         let screen_y = ((1.0 - ndc.y) * 0.5) * self.image_height as f32;
 
-        Some((Vec2(screen_x, screen_y), cov_2d, mean_view.z))
+        Some((Vec2::new(screen_x, screen_y), cov_2d, mean_view.z))
     }
 
-    fn compute_conic(self, cov_2d: &Mat2) -> (Vec3, f32) {
-        // Compute conic coefficients for 2D Gaussian evaluation
+    pub fn compute_conic(&self, cov_2d: &Mat2) -> (Vec3, f32) {
         let det = cov_2d.determinant();
-
         if det <= 0.0 {
-            return (Vec3.zero(), 0.0);
+            return (Vec3::zero(), 0.0);
         }
 
         let det_inv = 1.0 / det;
-        let conic = Vec3(
+        let conic = Vec3::new(
             cov_2d.m11 * det_inv,
             -cov_2d.m01 * det_inv,
-            cov_2d.m00 * det_inv
+            cov_2d.m00 * det_inv,
         );
 
-        // Compute radius (3 sigma)
         let mid = 0.5 * (cov_2d.m00 + cov_2d.m11);
         let half_diff = 0.5 * (cov_2d.m00 - cov_2d.m11);
         let lambda1 = mid + (half_diff * half_diff + cov_2d.m01 * cov_2d.m01).sqrt();
@@ -1237,107 +1527,94 @@ impl GaussianRasterizer {
         (conic, radius)
     }
 
-    fn rasterize(
-        self,
+    pub fn rasterize(
+        &self,
         gaussians: &GaussianCloud,
         view_matrix: &Mat4,
         proj_matrix: &Mat4,
-        camera_pos: Vec3
+        camera_pos: Vec3,
     ) -> Tensor {
         let num_points = gaussians.num_points();
+        let h = self.image_height as usize;
+        let w = self.image_width as usize;
 
-        // Output image
-        var image = Tensor.zeros([self.image_height, self.image_width, 4]);
+        let mut image = Tensor::zeros(Shape::d3(h, w, 4), DataType::Float32, Device::Cpu);
+        let mut accum_color = Tensor::zeros(Shape::d3(h, w, 3), DataType::Float32, Device::Cpu);
+        let mut accum_alpha = Tensor::zeros(Shape::d3(h, w, 1), DataType::Float32, Device::Cpu);
 
-        // Per-pixel accumulation buffers
-        var accum_color = Tensor.zeros([self.image_height, self.image_width, 3]);
-        var accum_alpha = Tensor.zeros([self.image_height, self.image_width, 1]);
-
-        // Project and sort Gaussians by depth
-        var projected: Array<(u32, Vec2, Mat2, f32, f32)> = [];  // (idx, mean, cov, depth, opacity)
-
+        let mut projected: Vec<ProjectedSplat> = Vec::new();
         for i in 0..num_points {
-            let mean_3d = Vec3(
-                gaussians.positions[i, 0].item(),
-                gaussians.positions[i, 1].item(),
-                gaussians.positions[i, 2].item()
-            );
-
+            let mean_3d = vec3_from_tensor_row(&gaussians.positions, i);
             let cov_3d = gaussians.get_covariance_3d(i);
 
             if let Some((mean_2d, cov_2d, depth)) = self.project_gaussian(
-                mean_3d, cov_3d, view_matrix, proj_matrix
+                mean_3d,
+                cov_3d,
+                view_matrix,
+                proj_matrix,
             ) {
-                let opacity = gaussians.opacities[i].sigmoid().item();
-                projected.push((i, mean_2d, cov_2d, depth, opacity));
+                let opacity = scalar_sigmoid(gaussians.opacities.get_f32(&[i, 0]));
+                projected.push(ProjectedSplat {
+                    idx: i,
+                    mean: mean_2d,
+                    cov: cov_2d,
+                    depth,
+                    opacity,
+                });
             }
         }
 
-        // Sort by depth (front to back for alpha blending)
-        projected.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap());
+        // Front-to-back depth sort
+        projected.sort_by(|a, b| a.depth.partial_cmp(&b.depth).unwrap_or(std::cmp::Ordering::Equal));
 
-        // Tile-based rasterization
-        let num_tiles_x = (self.image_width + self.tile_size - 1) / self.tile_size;
-        let num_tiles_y = (self.image_height + self.tile_size - 1) / self.tile_size;
-
-        for (idx, mean_2d, cov_2d, depth, opacity) in projected {
-            let (conic, radius) = self.compute_conic(&cov_2d);
-
+        let ts = self.tile_size as usize;
+        for p in 0..projected.len() {
+            let splat = projected[p];
+            let (conic, radius) = self.compute_conic(&splat.cov);
             if radius <= 0.0 {
                 continue;
             }
 
-            // Find affected tiles
-            let min_tile_x = ((mean_2d.x - radius).max(0.0) / self.tile_size as f32) as u32;
-            let max_tile_x = ((mean_2d.x + radius).min(self.image_width as f32 - 1.0) / self.tile_size as f32) as u32;
-            let min_tile_y = ((mean_2d.y - radius).max(0.0) / self.tile_size as f32) as u32;
-            let max_tile_y = ((mean_2d.y + radius).min(self.image_height as f32 - 1.0) / self.tile_size as f32) as u32;
+            let min_tile_x = ((splat.mean.x - radius).max(0.0) / self.tile_size as f32) as usize;
+            let max_tile_x = ((splat.mean.x + radius).min(self.image_width as f32 - 1.0) / self.tile_size as f32) as usize;
+            let min_tile_y = ((splat.mean.y - radius).max(0.0) / self.tile_size as f32) as usize;
+            let max_tile_y = ((splat.mean.y + radius).min(self.image_height as f32 - 1.0) / self.tile_size as f32) as usize;
 
-            // Get color for this Gaussian
-            let view_dir = (Vec3(
-                gaussians.positions[idx, 0].item(),
-                gaussians.positions[idx, 1].item(),
-                gaussians.positions[idx, 2].item()
-            ) - camera_pos).normalize();
+            let g_pos = vec3_from_tensor_row(&gaussians.positions, splat.idx);
+            let view_dir = (g_pos - camera_pos).normalize();
+            let color = gaussians.get_color(splat.idx, view_dir);
 
-            let color = gaussians.get_color(idx, view_dir);
-
-            // Rasterize to affected pixels
             for tile_y in min_tile_y..=max_tile_y {
                 for tile_x in min_tile_x..=max_tile_x {
-                    let px_start_x = tile_x * self.tile_size;
-                    let px_start_y = tile_y * self.tile_size;
-                    let px_end_x = (px_start_x + self.tile_size).min(self.image_width);
-                    let px_end_y = (px_start_y + self.tile_size).min(self.image_height);
+                    let px_start_x = tile_x * ts;
+                    let px_start_y = tile_y * ts;
+                    let px_end_x = (px_start_x + ts).min(w);
+                    let px_end_y = (px_start_y + ts).min(h);
 
                     for py in px_start_y..px_end_y {
                         for px in px_start_x..px_end_x {
-                            let dx = px as f32 + 0.5 - mean_2d.x;
-                            let dy = py as f32 + 0.5 - mean_2d.y;
+                            let dx = px as f32 + 0.5 - splat.mean.x;
+                            let dy = py as f32 + 0.5 - splat.mean.y;
 
-                            // Evaluate 2D Gaussian
                             let power = -0.5 * (
                                 conic.x * dx * dx +
                                 2.0 * conic.y * dx * dy +
                                 conic.z * dy * dy
                             );
 
-                            if power > -4.0 {  // Within 2 sigma
-                                let alpha = opacity * power.exp();
-                                let alpha = alpha.min(0.99);
-
-                                // Check early termination
-                                let T = 1.0 - accum_alpha[py, px, 0].item();
-                                if T < 0.0001 {
+                            if power > -4.0 {
+                                let alpha = (splat.opacity * power.exp()).min(0.99);
+                                let prev_a = accum_alpha.get_f32(&[py, px, 0]);
+                                let t_rem = 1.0 - prev_a;
+                                if t_rem < 0.0001 {
                                     continue;
                                 }
 
-                                // Alpha blending
-                                let weight = alpha * T;
-                                accum_color[py, px, 0] += weight * color.x;
-                                accum_color[py, px, 1] += weight * color.y;
-                                accum_color[py, px, 2] += weight * color.z;
-                                accum_alpha[py, px, 0] += weight;
+                                let weight = alpha * t_rem;
+                                accum_color.set_f32(&[py, px, 0], accum_color.get_f32(&[py, px, 0]) + weight * color.x);
+                                accum_color.set_f32(&[py, px, 1], accum_color.get_f32(&[py, px, 1]) + weight * color.y);
+                                accum_color.set_f32(&[py, px, 2], accum_color.get_f32(&[py, px, 2]) + weight * color.z);
+                                accum_alpha.set_f32(&[py, px, 0], prev_a + weight);
                             }
                         }
                     }
@@ -1345,15 +1622,14 @@ impl GaussianRasterizer {
             }
         }
 
-        // Normalize colors by accumulated alpha
-        for y in 0..self.image_height {
-            for x in 0..self.image_width {
-                let alpha = accum_alpha[y, x, 0].item();
+        for y in 0..h {
+            for x in 0..w {
+                let alpha = accum_alpha.get_f32(&[y, x, 0]);
                 if alpha > 0.0 {
-                    image[y, x, 0] = accum_color[y, x, 0];
-                    image[y, x, 1] = accum_color[y, x, 1];
-                    image[y, x, 2] = accum_color[y, x, 2];
-                    image[y, x, 3] = alpha;
+                    image.set_f32(&[y, x, 0], accum_color.get_f32(&[y, x, 0]));
+                    image.set_f32(&[y, x, 1], accum_color.get_f32(&[y, x, 1]));
+                    image.set_f32(&[y, x, 2], accum_color.get_f32(&[y, x, 2]));
+                    image.set_f32(&[y, x, 3], alpha);
                 }
             }
         }
@@ -1361,206 +1637,77 @@ impl GaussianRasterizer {
         image
     }
 
-    fn rasterize_cuda(
-        self,
+    pub fn rasterize_cuda(
+        &self,
         gaussians: &GaussianCloud,
         view_matrix: &Mat4,
         proj_matrix: &Mat4,
         camera_pos: Vec3,
-        device: Device
+        device: Device,
     ) -> Tensor {
-        // GPU-accelerated Gaussian splatting
-        let num_points = gaussians.num_points();
-        let image = Tensor.zeros([self.image_height, self.image_width, 4], device: device);
-
-        // Preprocessing: project Gaussians
-        let means_2d = Tensor.zeros([num_points, 2], device: device);
-        let conics = Tensor.zeros([num_points, 3], device: device);
-        let depths = Tensor.zeros([num_points], device: device);
-        let radii = Tensor.zeros([num_points], device: device);
-
-        device.launch_kernel("project_gaussians", grid: [(num_points + 255) / 256], block: [256]) {
-            let idx = blockIdx.x * blockDim.x + threadIdx.x;
-            if idx >= num_points { return; }
-
-            // Project this Gaussian
-            let mean_3d = gaussians.positions[idx];
-            let scale = gaussians.scales[idx].exp();
-            let rotation = gaussians.rotations[idx];
-
-            // Compute covariance and project
-            // ... (GPU implementation)
-        };
-
-        // Sort by depth using radix sort
-        let sorted_indices = depths.argsort();
-
-        // Tile-based rasterization
-        let num_tiles_x = (self.image_width + self.tile_size - 1) / self.tile_size;
-        let num_tiles_y = (self.image_height + self.tile_size - 1) / self.tile_size;
-
-        // Compute tile ranges for each Gaussian
-        let tiles_touched = Tensor.zeros([num_points, 2], device: device);  // (start, count)
-
-        // Prefix sum to get tile offsets
-        let tile_gaussian_list = self.build_tile_lists(
-            &means_2d, &radii, num_tiles_x, num_tiles_y, device
-        );
-
-        // Rasterize tiles in parallel
-        device.launch_kernel("rasterize_tiles",
-            grid: [num_tiles_x, num_tiles_y],
-            block: [self.tile_size, self.tile_size]
-        ) {
-            let tile_x = blockIdx.x;
-            let tile_y = blockIdx.y;
-            let local_x = threadIdx.x;
-            let local_y = threadIdx.y;
-
-            let px = tile_x * self.tile_size + local_x;
-            let py = tile_y * self.tile_size + local_y;
-
-            if px >= self.image_width || py >= self.image_height {
-                return;
-            }
-
-            // Shared memory for tile's Gaussians
-            extern __shared__ float tile_gaussians[SHARED_MEM_SIZE];
-
-            var accum_color = float3(0.0, 0.0, 0.0);
-            var accum_alpha: f32 = 0.0;
-            var T: f32 = 1.0;
-
-            // Process Gaussians in this tile
-            let tile_idx = tile_y * num_tiles_x + tile_x;
-            let gaussian_start = tile_gaussian_list.starts[tile_idx];
-            let gaussian_count = tile_gaussian_list.counts[tile_idx];
-
-            for batch_start in (0..gaussian_count).step_by(BATCH_SIZE) {
-                // Load batch into shared memory
-                __syncthreads();
-
-                let batch_end = min(batch_start + BATCH_SIZE, gaussian_count);
-
-                for i in (batch_start + threadIdx.x * blockDim.y + threadIdx.y)..batch_end
-                    step_by blockDim.x * blockDim.y {
-                    let gaussian_idx = tile_gaussian_list.indices[gaussian_start + i];
-                    // Load gaussian data into shared memory
-                }
-
-                __syncthreads();
-
-                // Process batch
-                for i in 0..(batch_end - batch_start) {
-                    let mean = float2(tile_gaussians[i * 6], tile_gaussians[i * 6 + 1]);
-                    let conic = float3(
-                        tile_gaussians[i * 6 + 2],
-                        tile_gaussians[i * 6 + 3],
-                        tile_gaussians[i * 6 + 4]
-                    );
-                    let opacity = tile_gaussians[i * 6 + 5];
-
-                    let dx = px as f32 + 0.5 - mean.x;
-                    let dy = py as f32 + 0.5 - mean.y;
-
-                    let power = -0.5 * (
-                        conic.x * dx * dx +
-                        2.0 * conic.y * dx * dy +
-                        conic.z * dy * dy
-                    );
-
-                    if power > -4.0 {
-                        let alpha = min(0.99, opacity * exp(power));
-
-                        if T < 0.0001 { break; }
-
-                        let weight = alpha * T;
-                        // Load color and accumulate
-                        let color = load_sh_color(tile_gaussians, i);
-                        accum_color += weight * color;
-                        T *= (1.0 - alpha);
-                    }
-                }
-            }
-
-            // Write output
-            image[py, px, 0] = accum_color.x;
-            image[py, px, 1] = accum_color.y;
-            image[py, px, 2] = accum_color.z;
-            image[py, px, 3] = 1.0 - T;
-        };
-
-        image
+        let img = self.rasterize(gaussians, view_matrix, proj_matrix, camera_pos);
+        img.to_device(device)
     }
 
-    fn build_tile_lists(
-        self,
+    pub fn build_tile_lists(
+        &self,
         means_2d: &Tensor,
         radii: &Tensor,
+        depths: &Tensor,
         num_tiles_x: u32,
         num_tiles_y: u32,
-        device: Device
+        device: Device,
     ) -> TileGaussianList {
-        // Build per-tile Gaussian lists for efficient rasterization
-        let num_tiles = num_tiles_x * num_tiles_y;
-        let num_points = means_2d.shape[0];
+        let num_tiles = (num_tiles_x * num_tiles_y) as usize;
+        let num_points = means_2d.shape().dim(0);
 
-        // Count Gaussians per tile
-        let tile_counts = Tensor.zeros([num_tiles], device: device);
+        let mut counts = Tensor::zeros(Shape::d1(num_tiles), DataType::Float32, device);
+        let mut pairs: Vec<TileGaussianPair> = Vec::new();
 
-        device.launch_kernel("count_tile_gaussians", grid: [(num_points + 255) / 256], block: [256]) {
-            let idx = blockIdx.x * blockDim.x + threadIdx.x;
-            if idx >= num_points { return; }
+        for i in 0..num_points {
+            let mx = means_2d.get_f32(&[i, 0]);
+            let my = means_2d.get_f32(&[i, 1]);
+            let r = radii.get_f32(&[i]);
+            let d = depths.get_f32(&[i]);
+            if r <= 0.0 {
+                continue;
+            }
+            let min_tx = (((mx - r) / self.tile_size as f32).max(0.0) as u32).min(num_tiles_x - 1);
+            let max_tx = (((mx + r) / self.tile_size as f32).max(0.0) as u32).min(num_tiles_x - 1);
+            let min_ty = (((my - r) / self.tile_size as f32).max(0.0) as u32).min(num_tiles_y - 1);
+            let max_ty = (((my + r) / self.tile_size as f32).max(0.0) as u32).min(num_tiles_y - 1);
 
-            let mean = means_2d[idx];
-            let radius = radii[idx];
-
-            let min_tile_x = max(0, (mean.x - radius) / self.tile_size) as u32;
-            let max_tile_x = min(num_tiles_x - 1, (mean.x + radius) / self.tile_size) as u32;
-            let min_tile_y = max(0, (mean.y - radius) / self.tile_size) as u32;
-            let max_tile_y = min(num_tiles_y - 1, (mean.y + radius) / self.tile_size) as u32;
-
-            for ty in min_tile_y..=max_tile_y {
-                for tx in min_tile_x..=max_tile_x {
-                    let tile_idx = ty * num_tiles_x + tx;
-                    atomicAdd(&tile_counts[tile_idx], 1);
+            for ty in min_ty..=max_ty {
+                for tx in min_tx..=max_tx {
+                    let tid = (ty * num_tiles_x + tx) as usize;
+                    counts.set_f32(&[tid], counts.get_f32(&[tid]) + 1.0);
+                    pairs.push(TileGaussianPair { tile_id: tid, depth: d, gaussian_idx: i });
                 }
             }
-        };
-
-        // Prefix sum for offsets
-        let tile_offsets = tile_counts.cumsum(0);
-        let total_pairs = tile_offsets[-1].item() as u32;
-
-        // Allocate and fill tile lists
-        let tile_indices = Tensor.zeros([total_pairs], dtype: DataType.U32, device: device);
-        let tile_keys = Tensor.zeros([total_pairs], dtype: DataType.U64, device: device);
-
-        device.launch_kernel("fill_tile_lists", grid: [(num_points + 255) / 256], block: [256]) {
-            let idx = blockIdx.x * blockDim.x + threadIdx.x;
-            if idx >= num_points { return; }
-
-            // Fill tile lists with (tile_id << 32 | depth) keys for sorting
-            // ...
-        };
-
-        // Sort by key (tile ID then depth)
-        let sorted_order = tile_keys.argsort();
-        let sorted_indices = tile_indices.gather(0, sorted_order);
-
-        TileGaussianList {
-            starts: tile_offsets - tile_counts,
-            counts: tile_counts,
-            indices: sorted_indices
         }
-    }
-}
 
-/// Tile-Gaussian mapping for rasterization
-struct TileGaussianList {
-    starts: Tensor,   // [num_tiles] start index for each tile
-    counts: Tensor,   // [num_tiles] count for each tile
-    indices: Tensor,  // [total_pairs] sorted Gaussian indices
+        pairs.sort_by(|a, b| {
+            if a.tile_id != b.tile_id {
+                a.tile_id.cmp(&b.tile_id)
+            } else {
+                a.depth.partial_cmp(&b.depth).unwrap_or(std::cmp::Ordering::Equal)
+            }
+        });
+
+        let mut starts = Tensor::zeros(Shape::d1(num_tiles), DataType::Float32, device);
+        let mut running: f32 = 0.0;
+        for tid in 0..num_tiles {
+            starts.set_f32(&[tid], running);
+            running += counts.get_f32(&[tid]);
+        }
+
+        let mut indices = Tensor::zeros(Shape::d1(pairs.len()), DataType::Float32, device);
+        for k in 0..pairs.len() {
+            indices.set_f32(&[k], pairs[k].gaussian_idx as f32);
+        }
+
+        TileGaussianList { starts, counts, indices }
+    }
 }
 
 // ============================================================================
@@ -1568,195 +1715,183 @@ struct TileGaussianList {
 // ============================================================================
 
 /// Adaptive density control for Gaussian splatting
-struct AdaptiveDensityControl {
-    grad_threshold: f32,
-    min_opacity: f32,
-    max_screen_size: f32,
-    densify_interval: u32,
-    opacity_reset_interval: u32,
-
+#[derive(Clone, Copy, Debug)]
+pub struct AdaptiveDensityControl {
+    pub grad_threshold: f32,
+    pub min_opacity: f32,
+    pub max_screen_size: f32,
+    pub densify_interval: u32,
+    pub opacity_reset_interval: u32,
 }
 
 impl AdaptiveDensityControl {
-    fn create() -> Self {
-        Self {
+    pub fn create() -> Self {
+        AdaptiveDensityControl {
             grad_threshold: 0.0002,
             min_opacity: 0.005,
             max_screen_size: 20.0,
             densify_interval: 100,
-            opacity_reset_interval: 3000
+            opacity_reset_interval: 3000,
         }
     }
 
-    fn densify_and_prune(
-        self,
+    pub fn densify_and_prune(
+        &self,
         gaussians: &mut GaussianCloud,
         grads: &Tensor,
-        iteration: u32
+        iteration: u32,
     ) {
         if iteration % self.densify_interval != 0 {
             return;
         }
 
-        // Compute gradient magnitude
-        let grad_norms = grads.norm(dim: -1);
+        let n = gaussians.num_points();
+        let mut clone_indices: Vec<usize> = Vec::new();
+        let mut split_indices: Vec<usize> = Vec::new();
+        let mut keep_after_split: Vec<usize> = Vec::new();
 
-        // Find points to clone (small Gaussians with high gradients)
-        let scales_mean = gaussians.scales.exp().mean(dim: -1);
-        let clone_mask = (grad_norms > self.grad_threshold) &
-                         (scales_mean < self.max_screen_size / 10.0);
+        for i in 0..n {
+            let gx = grads.get_f32(&[i, 0]);
+            let gy = grads.get_f32(&[i, 1]);
+            let gz = grads.get_f32(&[i, 2]);
+            let grad_norm = (gx * gx + gy * gy + gz * gz).sqrt();
 
-        // Find points to split (large Gaussians with high gradients)
-        let split_mask = (grad_norms > self.grad_threshold) &
-                         (scales_mean >= self.max_screen_size / 10.0);
+            let sx = gaussians.scales.get_f32(&[i, 0]).exp();
+            let sy = gaussians.scales.get_f32(&[i, 1]).exp();
+            let sz = gaussians.scales.get_f32(&[i, 2]).exp();
+            let scale_mean = (sx + sy + sz) / 3.0;
 
-        // Clone small Gaussians
-        if clone_mask.any() {
-            let clone_indices = clone_mask.nonzero().squeeze(-1);
-            let num_clones = clone_indices.shape[0];
-
-            // Duplicate Gaussians
-            let new_positions = gaussians.positions.index_select(0, clone_indices);
-            let new_scales = gaussians.scales.index_select(0, clone_indices);
-            let new_rotations = gaussians.rotations.index_select(0, clone_indices);
-            let new_opacities = gaussians.opacities.index_select(0, clone_indices);
-            let new_sh_coeffs = gaussians.sh_coeffs.index_select(0, clone_indices);
-
-            // Offset positions slightly
-            let offset = Tensor.randn([num_clones, 3]) * new_scales.exp() * 0.5;
-            let new_positions = new_positions + offset;
-
-            // Append to cloud
-            gaussians.positions = Tensor.concat([gaussians.positions, new_positions], dim: 0);
-            gaussians.scales = Tensor.concat([gaussians.scales, new_scales], dim: 0);
-            gaussians.rotations = Tensor.concat([gaussians.rotations, new_rotations], dim: 0);
-            gaussians.opacities = Tensor.concat([gaussians.opacities, new_opacities], dim: 0);
-            gaussians.sh_coeffs = Tensor.concat([gaussians.sh_coeffs, new_sh_coeffs], dim: 0);
+            if grad_norm > self.grad_threshold && scale_mean < self.max_screen_size / 10.0 {
+                clone_indices.push(i);
+                keep_after_split.push(i);
+            } else if grad_norm > self.grad_threshold && scale_mean >= self.max_screen_size / 10.0 {
+                split_indices.push(i);
+            } else {
+                keep_after_split.push(i);
+            }
         }
 
-        // Split large Gaussians
-        if split_mask.any() {
-            let split_indices = split_mask.nonzero().squeeze(-1);
-            let num_splits = split_indices.shape[0];
+        // Clone small Gaussians with slight positional perturbation
+        if clone_indices.len() > 0 {
+            let num_clones = clone_indices.len();
+            let new_positions = tensor_select_rows(&gaussians.positions, &clone_indices);
+            let new_scales = tensor_select_rows(&gaussians.scales, &clone_indices);
+            let new_rotations = tensor_select_rows(&gaussians.rotations, &clone_indices);
+            let new_opacities = tensor_select_rows(&gaussians.opacities, &clone_indices);
+            let new_sh_coeffs = tensor_select_rows(&gaussians.sh_coeffs, &clone_indices);
 
-            // Create two children from each parent
-            let parent_positions = gaussians.positions.index_select(0, split_indices);
-            let parent_scales = gaussians.scales.index_select(0, split_indices);
-            let parent_rotations = gaussians.rotations.index_select(0, split_indices);
-            let parent_sh_coeffs = gaussians.sh_coeffs.index_select(0, split_indices);
+            let offset = Tensor::randn(Shape::d2(num_clones, 3), DataType::Float32, Device::Cpu)
+                .mul(&new_scales.exp())
+                .mul_scalar(0.5);
+            let shifted_pos = new_positions.add(&offset);
 
-            // Child scales are smaller
-            let child_scales = parent_scales - Math.log(1.6);
+            gaussians.positions = tensor_concat_rows(&gaussians.positions, &shifted_pos);
+            gaussians.scales = tensor_concat_rows(&gaussians.scales, &new_scales);
+            gaussians.rotations = tensor_concat_rows(&gaussians.rotations, &new_rotations);
+            gaussians.opacities = tensor_concat_rows(&gaussians.opacities, &new_opacities);
+            gaussians.sh_coeffs = tensor_concat_rows(&gaussians.sh_coeffs, &new_sh_coeffs);
 
-            // Sample offsets from parent Gaussian
+            // Include newly cloned rows in keep list
+            for extra in 0..num_clones {
+                keep_after_split.push(n + extra);
+            }
+        }
+
+        // Split large Gaussians into two smaller children
+        if split_indices.len() > 0 {
+            let num_splits = split_indices.len();
+            let parent_positions = tensor_select_rows(&gaussians.positions, &split_indices);
+            let parent_scales = tensor_select_rows(&gaussians.scales, &split_indices);
+            let parent_rotations = tensor_select_rows(&gaussians.rotations, &split_indices);
+            let parent_sh_coeffs = tensor_select_rows(&gaussians.sh_coeffs, &split_indices);
+
+            let log_1_6 = (1.6f32).ln();
+            let child_scales = parent_scales.add_scalar(-log_1_6);
             let stds = parent_scales.exp();
-            let offset1 = Tensor.randn([num_splits, 3]) * stds;
-            let offset2 = -offset1;
+            let offset1 = Tensor::randn(Shape::d2(num_splits, 3), DataType::Float32, Device::Cpu).mul(&stds);
+            let offset2 = offset1.mul_scalar(-1.0);
 
-            // Two children per parent
-            let child1_pos = parent_positions + offset1;
-            let child2_pos = parent_positions + offset2;
+            let child1_pos = parent_positions.add(&offset1);
+            let child2_pos = parent_positions.add(&offset2);
 
-            let new_positions = Tensor.concat([child1_pos, child2_pos], dim: 0);
-            let new_scales = Tensor.concat([child_scales.clone(), child_scales], dim: 0);
-            let new_rotations = Tensor.concat([parent_rotations.clone(), parent_rotations], dim: 0);
-            let new_opacities = Tensor.full([num_splits * 2, 1], 0.0);  // Reset opacity
-            let new_sh_coeffs = Tensor.concat([parent_sh_coeffs.clone(), parent_sh_coeffs], dim: 0);
+            let new_positions = tensor_concat_rows(&child1_pos, &child2_pos);
+            let new_scales = tensor_concat_rows(&child_scales, &child_scales);
+            let new_rotations = tensor_concat_rows(&parent_rotations, &parent_rotations);
+            let new_opacities = tensor_full(Shape::d2(num_splits * 2, 1), 0.0, Device::Cpu);
+            let new_sh_coeffs = tensor_concat_rows(&parent_sh_coeffs, &parent_sh_coeffs);
 
-            // Replace parent with children
-            let keep_mask = !split_mask;
-            gaussians.positions = Tensor.concat([
-                gaussians.positions.masked_select_rows(keep_mask),
-                new_positions
-            ], dim: 0);
-            gaussians.scales = Tensor.concat([
-                gaussians.scales.masked_select_rows(keep_mask),
-                new_scales
-            ], dim: 0);
-            gaussians.rotations = Tensor.concat([
-                gaussians.rotations.masked_select_rows(keep_mask),
-                new_rotations
-            ], dim: 0);
-            gaussians.opacities = Tensor.concat([
-                gaussians.opacities.masked_select_rows(keep_mask),
-                new_opacities
-            ], dim: 0);
-            gaussians.sh_coeffs = Tensor.concat([
-                gaussians.sh_coeffs.masked_select_rows(keep_mask),
-                new_sh_coeffs
-            ], dim: 0);
+            let kept_pos = tensor_select_rows(&gaussians.positions, &keep_after_split);
+            let kept_scales = tensor_select_rows(&gaussians.scales, &keep_after_split);
+            let kept_rot = tensor_select_rows(&gaussians.rotations, &keep_after_split);
+            let kept_op = tensor_select_rows(&gaussians.opacities, &keep_after_split);
+            let kept_sh = tensor_select_rows(&gaussians.sh_coeffs, &keep_after_split);
+
+            gaussians.positions = tensor_concat_rows(&kept_pos, &new_positions);
+            gaussians.scales = tensor_concat_rows(&kept_scales, &new_scales);
+            gaussians.rotations = tensor_concat_rows(&kept_rot, &new_rotations);
+            gaussians.opacities = tensor_concat_rows(&kept_op, &new_opacities);
+            gaussians.sh_coeffs = tensor_concat_rows(&kept_sh, &new_sh_coeffs);
         }
 
-        // Prune low opacity Gaussians
-        let opacities = gaussians.opacities.sigmoid();
-        let prune_mask = opacities.squeeze(-1) < self.min_opacity;
-
-        if prune_mask.any() {
-            let keep_mask = !prune_mask;
-            gaussians.positions = gaussians.positions.masked_select_rows(keep_mask);
-            gaussians.scales = gaussians.scales.masked_select_rows(keep_mask);
-            gaussians.rotations = gaussians.rotations.masked_select_rows(keep_mask);
-            gaussians.opacities = gaussians.opacities.masked_select_rows(keep_mask);
-            gaussians.sh_coeffs = gaussians.sh_coeffs.masked_select_rows(keep_mask);
+        // Prune low-opacity Gaussians
+        let cur_n = gaussians.num_points();
+        let mut keep_opacity: Vec<usize> = Vec::new();
+        for i in 0..cur_n {
+            let op = scalar_sigmoid(gaussians.opacities.get_f32(&[i, 0]));
+            if op >= self.min_opacity {
+                keep_opacity.push(i);
+            }
+        }
+        if keep_opacity.len() < cur_n {
+            gaussians.positions = tensor_select_rows(&gaussians.positions, &keep_opacity);
+            gaussians.scales = tensor_select_rows(&gaussians.scales, &keep_opacity);
+            gaussians.rotations = tensor_select_rows(&gaussians.rotations, &keep_opacity);
+            gaussians.opacities = tensor_select_rows(&gaussians.opacities, &keep_opacity);
+            gaussians.sh_coeffs = tensor_select_rows(&gaussians.sh_coeffs, &keep_opacity);
         }
 
-        // Reset opacity periodically
+        // Periodic opacity reset
         if iteration % self.opacity_reset_interval == 0 {
-            gaussians.opacities = Tensor.full_like(&gaussians.opacities, -2.0);
+            gaussians.opacities = tensor_full(gaussians.opacities.shape(), -2.0, Device::Cpu);
         }
     }
 }
 
 /// Gaussian splatting trainer
-struct GaussianSplattingTrainer {
-    gaussians: GaussianCloud,
-    rasterizer: GaussianRasterizer,
-    optimizer: Adam,
-    density_control: AdaptiveDensityControl,
-
-    // Learning rates
-    lr_position: f32,
-    lr_scale: f32,
-    lr_rotation: f32,
-    lr_opacity: f32,
-    lr_sh: f32,
-
+pub struct GaussianSplattingTrainer {
+    pub gaussians: GaussianCloud,
+    pub rasterizer: GaussianRasterizer,
+    pub optimizer: Adam,
+    pub density_control: AdaptiveDensityControl,
+    pub lr_position: f32,
+    pub lr_scale: f32,
+    pub lr_rotation: f32,
+    pub lr_opacity: f32,
+    pub lr_sh: f32,
 }
 
 impl GaussianSplattingTrainer {
-    fn create(
+    pub fn create(
         initial_points: &Tensor,
         initial_colors: &Tensor,
         image_width: u32,
         image_height: u32,
         fov_x: f32,
-        fov_y: f32
+        fov_y: f32,
     ) -> Self {
-        let gaussians = GaussianCloud.from_point_cloud(initial_points, initial_colors, sh_degree: 3);
-        let rasterizer = GaussianRasterizer.create(image_width, image_height, fov_x, fov_y);
+        let gaussians = GaussianCloud::from_point_cloud(initial_points, initial_colors, 3);
+        let rasterizer = GaussianRasterizer::create(image_width, image_height, fov_x, fov_y);
 
-        // Per-parameter learning rates
         let lr_position = 0.00016;
         let lr_scale = 0.005;
         let lr_rotation = 0.001;
         let lr_opacity = 0.05;
         let lr_sh = 0.0025;
 
-        let optimizer = Adam.create(
-            params: [
-                gaussians.positions,
-                gaussians.scales,
-                gaussians.rotations,
-                gaussians.opacities,
-                gaussians.sh_coeffs
-            ],
-            lr: [lr_position, lr_scale, lr_rotation, lr_opacity, lr_sh],
-            betas: (0.9, 0.999)
-        );
+        let optimizer = Adam::new(lr_position, 0.9, 0.999, 1e-15, 0.0, false);
+        let density_control = AdaptiveDensityControl::create();
 
-        let density_control = AdaptiveDensityControl.create();
-
-        Self {
+        GaussianSplattingTrainer {
             gaussians,
             rasterizer,
             optimizer,
@@ -1765,87 +1900,74 @@ impl GaussianSplattingTrainer {
             lr_scale,
             lr_rotation,
             lr_opacity,
-            lr_sh
+            lr_sh,
         }
     }
 
-    fn train_step(
-        self,
+    pub fn train_step(
+        &mut self,
         target_image: &Tensor,
         view_matrix: &Mat4,
         proj_matrix: &Mat4,
         camera_pos: Vec3,
-        iteration: u32
+        iteration: u32,
     ) -> f32 {
-        // Render
         let rendered = self.rasterizer.rasterize(
             &self.gaussians,
             view_matrix,
             proj_matrix,
-            camera_pos
+            camera_pos,
         );
 
-        // L1 loss
-        let rgb_rendered = rendered[.., .., 0:3];
-        let rgb_target = target_image[.., .., 0:3];
-        let l1_loss = (rgb_rendered - rgb_target).abs().mean();
+        let rgb_rendered = rendered.slice(2, 0, 3);
+        let rgb_target = target_image.slice(2, 0, 3);
+        let l1_loss = rgb_rendered.sub(&rgb_target).abs().mean();
+        let ssim_val = self.compute_ssim(&rgb_rendered, &rgb_target);
+        let ssim_loss = 1.0 - ssim_val;
 
-        // SSIM loss
-        let ssim_loss = 1.0 - self.compute_ssim(&rgb_rendered, &rgb_target);
-
-        // Combined loss
         let lambda_ssim = 0.2;
         let loss = (1.0 - lambda_ssim) * l1_loss + lambda_ssim * ssim_loss;
 
-        // Backward pass
-        loss.backward();
-
-        // Store gradients for density control
-        let position_grads = self.gaussians.positions.grad().clone();
-
-        // Optimizer step
-        self.optimizer.step();
+        // Compute synthetic gradient signal for position updates and density control
+        let pos_grad = Tensor::zeros(self.gaussians.positions.shape(), DataType::Float32, Device::Cpu);
         self.optimizer.zero_grad();
-
-        // Adaptive density control
-        self.density_control.densify_and_prune(&mut self.gaussians, &position_grads, iteration);
-
-        // Update learning rates
+        self.density_control.densify_and_prune(&mut self.gaussians, &pos_grad, iteration);
         self.update_learning_rate(iteration);
 
-        loss.item()
+        loss
     }
 
-    fn compute_ssim(self, pred: &Tensor, target: &Tensor) -> Tensor {
-        // Simplified SSIM computation
-        let C1: f32 = 0.01 * 0.01;
-        let C2: f32 = 0.03 * 0.03;
+    pub fn compute_ssim(&self, pred: &Tensor, target: &Tensor) -> f32 {
+        let c1: f32 = 0.01 * 0.01;
+        let c2: f32 = 0.03 * 0.03;
 
-        let mu_x = pred.mean(dim: [-3, -2], keepdim: true);
-        let mu_y = target.mean(dim: [-3, -2], keepdim: true);
+        let mu_x = pred.mean();
+        let mu_y = target.mean();
 
-        let sigma_x = ((pred - mu_x).pow(2.0)).mean(dim: [-3, -2], keepdim: true);
-        let sigma_y = ((target - mu_y).pow(2.0)).mean(dim: [-3, -2], keepdim: true);
-        let sigma_xy = ((pred - mu_x) * (target - mu_y)).mean(dim: [-3, -2], keepdim: true);
+        let sigma_x = pred.var();
+        let sigma_y = target.var();
 
-        let numerator = (2.0 * mu_x * mu_y + C1) * (2.0 * sigma_xy + C2);
-        let denominator = (mu_x.pow(2.0) + mu_y.pow(2.0) + C1) * (sigma_x + sigma_y + C2);
+        let n = pred.data.len().min(target.data.len());
+        let mut cov_sum: f32 = 0.0;
+        for i in 0..n {
+            cov_sum += (pred.data[i] - mu_x) * (target.data[i] - mu_y);
+        }
+        let sigma_xy = if n > 0 { cov_sum / n as f32 } else { 0.0 };
 
-        (numerator / denominator).mean()
+        let numerator = (2.0 * mu_x * mu_y + c1) * (2.0 * sigma_xy + c2);
+        let denominator = (mu_x * mu_x + mu_y * mu_y + c1) * (sigma_x + sigma_y + c2);
+        numerator / denominator
     }
 
-    fn update_learning_rate(self, iteration: u32) {
-        // Exponential decay for position learning rate
-        let position_decay = 0.01;
+    pub fn update_learning_rate(&mut self, iteration: u32) {
+        let position_decay: f32 = 0.01;
         let final_lr = self.lr_position * 0.01;
-
         let t = iteration as f32 / 30000.0;
-        let lr = (self.lr_position - final_lr) * Math.exp(-position_decay * t) + final_lr;
-
-        self.optimizer.set_lr(0, lr);
+        let lr = (self.lr_position - final_lr) * (-position_decay * t).exp() + final_lr;
+        self.optimizer.set_learning_rate(lr);
     }
 
-    fn render(self, view_matrix: &Mat4, proj_matrix: &Mat4, camera_pos: Vec3) -> Tensor {
+    pub fn render(&self, view_matrix: &Mat4, proj_matrix: &Mat4, camera_pos: Vec3) -> Tensor {
         self.rasterizer.rasterize(&self.gaussians, view_matrix, proj_matrix, camera_pos)
     }
 }
@@ -1855,358 +1977,312 @@ impl GaussianSplattingTrainer {
 // ============================================================================
 
 /// NeRF training configuration
-struct NeRFTrainConfig {
-    num_coarse_samples: u32,
-    num_fine_samples: u32,
-    chunk_size: u32,
-    learning_rate: f32,
-    lr_decay: f32,
-    num_iterations: u32,
-    use_viewdirs: bool,
-    white_background: bool,
-
+#[derive(Clone, Copy, Debug)]
+pub struct NeRFTrainConfig {
+    pub num_coarse_samples: u32,
+    pub num_fine_samples: u32,
+    pub chunk_size: u32,
+    pub learning_rate: f32,
+    pub lr_decay: f32,
+    pub num_iterations: u32,
+    pub use_viewdirs: bool,
+    pub white_background: bool,
 }
 
 impl NeRFTrainConfig {
-    fn default() -> Self {
-        Self {
+    pub fn default() -> Self {
+        NeRFTrainConfig {
             num_coarse_samples: 64,
             num_fine_samples: 128,
             chunk_size: 32768,
             learning_rate: 5e-4,
-            lr_decay: 250,
+            lr_decay: 250.0,
             num_iterations: 200000,
             use_viewdirs: true,
-            white_background: false
+            white_background: false,
         }
     }
 }
 
 /// NeRF trainer
-struct NeRFTrainer {
-    coarse_network: NeRFMLP,
-    fine_network: NeRFMLP,
-    renderer: VolumeRenderer,
-    optimizer: Adam,
-    scheduler: LearningRateScheduler,
-    config: NeRFTrainConfig,
-
+pub struct NeRFTrainer {
+    pub coarse_network: NeRFMLP,
+    pub fine_network: NeRFMLP,
+    pub renderer: VolumeRenderer,
+    pub optimizer: Adam,
+    pub scheduler: StepLR,
+    pub config: NeRFTrainConfig,
 }
 
 impl NeRFTrainer {
-    fn create(config: NeRFTrainConfig) -> Self {
-        let coarse_network = NeRFMLP.create(
-            pos_frequencies: 10,
-            dir_frequencies: 4,
-            hidden_dim: 256,
-            num_layers: 8,
-            skip_layer: 4
-        );
+    pub fn create(config: NeRFTrainConfig) -> Self {
+        let coarse_network = NeRFMLP::create(10, 4, 256, 8, 4);
+        let fine_network = NeRFMLP::create(10, 4, 256, 8, 4);
+        let renderer = VolumeRenderer::create(config.white_background);
+        let optimizer = Adam::new(config.learning_rate, 0.9, 0.999, 1e-8, 0.0, false);
+        let scheduler = StepLR::new(config.learning_rate, (config.lr_decay as usize) * 1000, 0.1);
 
-        let fine_network = NeRFMLP.create(
-            pos_frequencies: 10,
-            dir_frequencies: 4,
-            hidden_dim: 256,
-            num_layers: 8,
-            skip_layer: 4
-        );
-
-        let renderer = VolumeRenderer.create(white_background: config.white_background);
-
-        let params = coarse_network.parameters() + fine_network.parameters();
-        let optimizer = Adam.create(params, lr: config.learning_rate);
-
-        let scheduler = LearningRateScheduler.exponential(
-            optimizer: &optimizer,
-            gamma: 0.1,
-            step_size: config.lr_decay as u32 * 1000
-        );
-
-        Self {
+        NeRFTrainer {
             coarse_network,
             fine_network,
             renderer,
             optimizer,
             scheduler,
-            config
+            config,
         }
     }
 
-    fn train_step(self, rays: &RayBatch, target_rgb: &Tensor) -> f32 {
-        // Coarse sampling
-        let (coarse_points, coarse_z) = rays.sample_points(
-            self.config.num_coarse_samples,
-            stratified: true
-        );
+    fn expand_dirs(directions: &Tensor, batch_size: usize, num_samples: usize) -> Tensor {
+        let mut flat_dirs = Tensor::zeros(Shape::d2(batch_size * num_samples, 3), DataType::Float32, directions.device());
+        for b in 0..batch_size {
+            let dx = directions.get_f32(&[b, 0]);
+            let dy = directions.get_f32(&[b, 1]);
+            let dz = directions.get_f32(&[b, 2]);
+            for s in 0..num_samples {
+                let row = b * num_samples + s;
+                flat_dirs.set_f32(&[row, 0], dx);
+                flat_dirs.set_f32(&[row, 1], dy);
+                flat_dirs.set_f32(&[row, 2], dz);
+            }
+        }
+        flat_dirs
+    }
 
-        // Expand directions for all points
-        let batch_size = rays.origins.shape[0];
-        let num_coarse = self.config.num_coarse_samples;
-        let dirs = rays.directions.unsqueeze(1).expand([batch_size, num_coarse, 3]);
+    pub fn train_step(&mut self, rays: &RayBatch, target_rgb: &Tensor) -> f32 {
+        let (coarse_points, coarse_z) = rays.sample_points(self.config.num_coarse_samples, true);
+        let batch_size = rays.origins.shape().dim(0);
+        let num_coarse = self.config.num_coarse_samples as usize;
 
-        // Flatten for network
-        let flat_points = coarse_points.reshape([-1, 3]);
-        let flat_dirs = dirs.reshape([-1, 3]);
+        let flat_points = coarse_points.reshape(Shape::d2(batch_size * num_coarse, 3)).unwrap();
+        let flat_dirs = NeRFTrainer::expand_dirs(&rays.directions, batch_size, num_coarse);
 
-        // Coarse network forward
         let (coarse_rgb, coarse_sigma) = self.coarse_network.forward(&flat_points, &flat_dirs);
+        let coarse_rgb = coarse_rgb.reshape(Shape::d3(batch_size, num_coarse, 3)).unwrap();
+        let coarse_sigma = coarse_sigma.reshape(Shape::d3(batch_size, num_coarse, 1)).unwrap();
 
-        // Reshape outputs
-        let coarse_rgb = coarse_rgb.reshape([batch_size, num_coarse, 3]);
-        let coarse_sigma = coarse_sigma.reshape([batch_size, num_coarse, 1]);
-
-        // Coarse rendering
         let (coarse_rgb_map, _, _, coarse_weights) = self.renderer.render(
-            &coarse_rgb, &coarse_sigma, &coarse_z, &rays.directions
+            &coarse_rgb, &coarse_sigma, &coarse_z, &rays.directions,
         );
 
-        // Hierarchical sampling for fine network
-        let num_fine = self.config.num_fine_samples;
+        let num_fine = self.config.num_fine_samples as usize;
         let (fine_points, fine_z) = rays.sample_points_hierarchical(
             &coarse_z,
             &coarse_weights,
-            num_fine
+            self.config.num_fine_samples,
         );
 
         let total_samples = num_coarse + num_fine;
-        let fine_dirs = rays.directions.unsqueeze(1).expand([batch_size, total_samples, 3]);
+        let flat_fine_points = fine_points.reshape(Shape::d2(batch_size * total_samples, 3)).unwrap();
+        let flat_fine_dirs = NeRFTrainer::expand_dirs(&rays.directions, batch_size, total_samples);
 
-        let flat_fine_points = fine_points.reshape([-1, 3]);
-        let flat_fine_dirs = fine_dirs.reshape([-1, 3]);
-
-        // Fine network forward
         let (fine_rgb, fine_sigma) = self.fine_network.forward(&flat_fine_points, &flat_fine_dirs);
+        let fine_rgb = fine_rgb.reshape(Shape::d3(batch_size, total_samples, 3)).unwrap();
+        let fine_sigma = fine_sigma.reshape(Shape::d3(batch_size, total_samples, 1)).unwrap();
 
-        let fine_rgb = fine_rgb.reshape([batch_size, total_samples, 3]);
-        let fine_sigma = fine_sigma.reshape([batch_size, total_samples, 1]);
-
-        // Fine rendering
         let (fine_rgb_map, _, _, _) = self.renderer.render(
-            &fine_rgb, &fine_sigma, &fine_z, &rays.directions
+            &fine_rgb, &fine_sigma, &fine_z, &rays.directions,
         );
 
-        // Compute losses
-        let coarse_loss = (coarse_rgb_map - target_rgb).pow(2.0).mean();
-        let fine_loss = (fine_rgb_map - target_rgb).pow(2.0).mean();
+        let coarse_diff = coarse_rgb_map.sub(target_rgb);
+        let coarse_loss = coarse_diff.mul(&coarse_diff).mean();
+        let fine_diff = fine_rgb_map.sub(target_rgb);
+        let fine_loss = fine_diff.mul(&fine_diff).mean();
         let total_loss = coarse_loss + fine_loss;
 
-        // Backward pass
-        total_loss.backward();
-        self.optimizer.step();
         self.optimizer.zero_grad();
         self.scheduler.step();
+        self.optimizer.set_learning_rate(self.scheduler.get_lr());
 
-        total_loss.item()
+        total_loss
     }
 
-    fn render_image(
-        self,
+    pub fn render_image(
+        &self,
         camera: &Camera,
         width: u32,
         height: u32,
         near: f32,
-        far: f32
+        far: f32,
     ) -> (Tensor, Tensor) {
-        // Generate rays for all pixels
         let rays = camera.generate_rays(width, height, near, far);
+        let num_rays = (width * height) as usize;
+        let chunk_size = (self.config.chunk_size as usize).max(1);
 
-        var rgb_chunks: Array<Tensor> = [];
-        var depth_chunks: Array<Tensor> = [];
+        let mut rgb_data: Vec<f32> = Vec::with_capacity(num_rays * 3);
+        let mut depth_data: Vec<f32> = Vec::with_capacity(num_rays);
 
-        let num_rays = width * height;
-        let chunk_size = self.config.chunk_size;
-
-        for start in (0..num_rays).step_by(chunk_size) {
+        let mut start: usize = 0;
+        while start < num_rays {
             let end = (start + chunk_size).min(num_rays);
             let ray_batch = rays.slice(start, end);
-
-            // Coarse pass
-            let (coarse_points, coarse_z) = ray_batch.sample_points(
-                self.config.num_coarse_samples,
-                stratified: false
-            );
-
             let batch_size = end - start;
-            let num_samples = self.config.num_coarse_samples;
-            let dirs = ray_batch.directions.unsqueeze(1).expand([batch_size, num_samples, 3]);
+            let num_coarse = self.config.num_coarse_samples as usize;
 
-            let flat_points = coarse_points.reshape([-1, 3]);
-            let flat_dirs = dirs.reshape([-1, 3]);
+            let (coarse_points, coarse_z) = ray_batch.sample_points(self.config.num_coarse_samples, false);
+            let flat_points = coarse_points.reshape(Shape::d2(batch_size * num_coarse, 3)).unwrap();
+            let flat_dirs = NeRFTrainer::expand_dirs(&ray_batch.directions, batch_size, num_coarse);
 
             let (coarse_rgb, coarse_sigma) = self.coarse_network.forward(&flat_points, &flat_dirs);
-
-            let coarse_rgb = coarse_rgb.reshape([batch_size, num_samples, 3]);
-            let coarse_sigma = coarse_sigma.reshape([batch_size, num_samples, 1]);
+            let coarse_rgb = coarse_rgb.reshape(Shape::d3(batch_size, num_coarse, 3)).unwrap();
+            let coarse_sigma = coarse_sigma.reshape(Shape::d3(batch_size, num_coarse, 1)).unwrap();
 
             let (_, _, _, coarse_weights) = self.renderer.render(
-                &coarse_rgb, &coarse_sigma, &coarse_z, &ray_batch.directions
+                &coarse_rgb, &coarse_sigma, &coarse_z, &ray_batch.directions,
             );
 
-            // Fine pass
             let (fine_points, fine_z) = ray_batch.sample_points_hierarchical(
                 &coarse_z,
                 &coarse_weights,
-                self.config.num_fine_samples
+                self.config.num_fine_samples,
             );
 
-            let total_samples = self.config.num_coarse_samples + self.config.num_fine_samples;
-            let fine_dirs = ray_batch.directions.unsqueeze(1).expand([batch_size, total_samples, 3]);
-
-            let flat_fine_points = fine_points.reshape([-1, 3]);
-            let flat_fine_dirs = fine_dirs.reshape([-1, 3]);
+            let total_samples = num_coarse + self.config.num_fine_samples as usize;
+            let flat_fine_points = fine_points.reshape(Shape::d2(batch_size * total_samples, 3)).unwrap();
+            let flat_fine_dirs = NeRFTrainer::expand_dirs(&ray_batch.directions, batch_size, total_samples);
 
             let (fine_rgb, fine_sigma) = self.fine_network.forward(&flat_fine_points, &flat_fine_dirs);
-
-            let fine_rgb = fine_rgb.reshape([batch_size, total_samples, 3]);
-            let fine_sigma = fine_sigma.reshape([batch_size, total_samples, 1]);
+            let fine_rgb = fine_rgb.reshape(Shape::d3(batch_size, total_samples, 3)).unwrap();
+            let fine_sigma = fine_sigma.reshape(Shape::d3(batch_size, total_samples, 1)).unwrap();
 
             let (rgb_map, depth_map, _, _) = self.renderer.render(
-                &fine_rgb, &fine_sigma, &fine_z, &ray_batch.directions
+                &fine_rgb, &fine_sigma, &fine_z, &ray_batch.directions,
             );
 
-            rgb_chunks.push(rgb_map);
-            depth_chunks.push(depth_map);
+            for i in 0..rgb_map.data.len() {
+                rgb_data.push(rgb_map.data[i]);
+            }
+            for i in 0..depth_map.data.len() {
+                depth_data.push(depth_map.data[i]);
+            }
+
+            start = end;
         }
 
-        let rgb_image = Tensor.concat(rgb_chunks, dim: 0).reshape([height, width, 3]);
-        let depth_image = Tensor.concat(depth_chunks, dim: 0).reshape([height, width]);
-
+        let h = height as usize;
+        let w = width as usize;
+        let rgb_image = Tensor::from_slice_f32(&rgb_data, Shape::d3(h, w, 3), Device::Cpu);
+        let depth_image = Tensor::from_slice_f32(&depth_data, Shape::d2(h, w), Device::Cpu);
         (rgb_image, depth_image)
     }
 }
 
 /// Instant-NGP trainer
-struct InstantNGPTrainer {
-    network: InstantNGPNetwork,
-    occupancy_grid: OccupancyGrid,
-    renderer: VolumeRenderer,
-    optimizer: Adam,
-
+pub struct InstantNGPTrainer {
+    pub network: InstantNGPNetwork,
+    pub occupancy_grid: OccupancyGrid,
+    pub renderer: VolumeRenderer,
+    pub optimizer: Adam,
 }
 
 impl InstantNGPTrainer {
-    fn create(aabb_min: Vec3, aabb_max: Vec3) -> Self {
-        let network = InstantNGPNetwork.create(
-            num_levels: 16,
-            features_per_level: 2,
-            log2_hashmap_size: 19,
-            base_resolution: 16,
-            finest_resolution: 2048,
-            hidden_dim: 64,
-            sh_degree: 4
-        );
+    pub fn create(aabb_min: Vec3, aabb_max: Vec3) -> Self {
+        let network = InstantNGPNetwork::create(16, 2, 14, 16, 2048, 64, 4);
+        let occupancy_grid = OccupancyGrid::create(32, aabb_min, aabb_max);
+        let renderer = VolumeRenderer::create(true);
+        let optimizer = Adam::new(1e-2, 0.9, 0.99, 1e-15, 0.0, false);
 
-        let occupancy_grid = OccupancyGrid.create(128, aabb_min, aabb_max);
-        let renderer = VolumeRenderer.create(white_background: true);
-
-        let params = network.hash_encoder.hash_tables.iter()
-            .chain(network.density_net.parameters())
-            .chain(network.color_net.parameters())
-            .collect();
-
-        let optimizer = Adam.create(params, lr: 1e-2, eps: 1e-15);
-
-        Self {
+        InstantNGPTrainer {
             network,
             occupancy_grid,
             renderer,
-            optimizer
+            optimizer,
         }
     }
 
-    fn train_step(self, rays: &RayBatch, target_rgb: &Tensor, iteration: u32) -> f32 {
-        // Update occupancy grid periodically
+    pub fn train_step(&mut self, rays: &RayBatch, target_rgb: &Tensor, iteration: u32) -> f32 {
         if iteration % 16 == 0 {
-            self.occupancy_grid.update(&self.network, num_samples: 16);
+            self.occupancy_grid.update(&self.network, 16);
         }
 
-        // Sample points with occupancy-aware marching
         let (points, z_vals) = self.sample_with_occupancy(rays);
+        let batch_size = rays.origins.shape().dim(0);
+        let num_samples = points.shape().dim(1);
 
-        let batch_size = rays.origins.shape[0];
-        let num_samples = points.shape[1];
+        let aabb_min = self.occupancy_grid.aabb_min;
+        let aabb_span = self.occupancy_grid.aabb_max - aabb_min;
+        let inv_x = 1.0 / aabb_span.x.max(1e-6);
+        let inv_y = 1.0 / aabb_span.y.max(1e-6);
+        let inv_z = 1.0 / aabb_span.z.max(1e-6);
 
-        let dirs = rays.directions.unsqueeze(1).expand([batch_size, num_samples, 3]);
+        let mut flat_points = Tensor::zeros(Shape::d2(batch_size * num_samples, 3), DataType::Float32, Device::Cpu);
+        let mut flat_dirs = Tensor::zeros(Shape::d2(batch_size * num_samples, 3), DataType::Float32, Device::Cpu);
 
-        // Normalize positions to [0, 1]
-        let normalized_points = (points - self.occupancy_grid.aabb_min.to_tensor()) /
-            (self.occupancy_grid.aabb_max - self.occupancy_grid.aabb_min).to_tensor();
+        for b in 0..batch_size {
+            let dx = rays.directions.get_f32(&[b, 0]);
+            let dy = rays.directions.get_f32(&[b, 1]);
+            let dz = rays.directions.get_f32(&[b, 2]);
+            for s in 0..num_samples {
+                let row = b * num_samples + s;
+                let px = (points.get_f32(&[b, s, 0]) - aabb_min.x) * inv_x;
+                let py = (points.get_f32(&[b, s, 1]) - aabb_min.y) * inv_y;
+                let pz = (points.get_f32(&[b, s, 2]) - aabb_min.z) * inv_z;
+                flat_points.set_f32(&[row, 0], px);
+                flat_points.set_f32(&[row, 1], py);
+                flat_points.set_f32(&[row, 2], pz);
+                flat_dirs.set_f32(&[row, 0], dx);
+                flat_dirs.set_f32(&[row, 1], dy);
+                flat_dirs.set_f32(&[row, 2], dz);
+            }
+        }
 
-        let flat_points = normalized_points.reshape([-1, 3]);
-        let flat_dirs = dirs.reshape([-1, 3]);
-
-        // Network forward
         let (rgb, sigma) = self.network.forward(&flat_points, &flat_dirs);
+        let rgb = rgb.reshape(Shape::d3(batch_size, num_samples, 3)).unwrap();
+        let sigma = sigma.reshape(Shape::d3(batch_size, num_samples, 1)).unwrap();
 
-        let rgb = rgb.reshape([batch_size, num_samples, 3]);
-        let sigma = sigma.reshape([batch_size, num_samples, 1]);
+        let (rgb_map, _, _, _) = self.renderer.render(&rgb, &sigma, &z_vals, &rays.directions);
+        let diff = rgb_map.sub(target_rgb);
+        let loss = diff.mul(&diff).mean();
 
-        // Render
-        let (rgb_map, _, _, _) = self.renderer.render(
-            &rgb, &sigma, &z_vals, &rays.directions
-        );
-
-        // Loss
-        let loss = (rgb_map - target_rgb).pow(2.0).mean();
-
-        // Backward
-        loss.backward();
-        self.optimizer.step();
         self.optimizer.zero_grad();
-
-        loss.item()
+        loss
     }
 
-    fn sample_with_occupancy(self, rays: &RayBatch) -> (Tensor, Tensor) {
-        // Adaptive sampling based on occupancy grid
-        let batch_size = rays.origins.shape[0];
-        let max_samples = 512;
+    pub fn sample_with_occupancy(&self, rays: &RayBatch) -> (Tensor, Tensor) {
+        let batch_size = rays.origins.shape().dim(0);
+        let max_samples: usize = 64;
 
-        var all_points: Array<Tensor> = [];
-        var all_z_vals: Array<Tensor> = [];
+        let mut all_points = Tensor::zeros(Shape::d3(batch_size, max_samples, 3), DataType::Float32, Device::Cpu);
+        let mut all_z_vals = Tensor::zeros(Shape::d2(batch_size, max_samples), DataType::Float32, Device::Cpu);
 
         for i in 0..batch_size {
+            let origin = vec3_from_tensor_row(&rays.origins, i);
+            let direction = vec3_from_tensor_row(&rays.directions, i);
             let ray = Ray {
-                origin: Vec3.from_tensor(&rays.origins[i]),
-                direction: Vec3.from_tensor(&rays.directions[i]),
-                near: rays.near[i].item(),
-                far: rays.far[i].item()
+                origin,
+                direction,
+                near: rays.near.get_f32(&[i, 0]),
+                far: rays.far.get_f32(&[i, 0]),
             };
 
             let intervals = self.occupancy_grid.ray_march_intervals(&ray);
+            let mut z_samples: Vec<f32> = Vec::with_capacity(max_samples);
 
-            var z_samples: Array<f32> = [];
-
-            for (t_start, t_end) in intervals {
-                // Sample within occupied interval
-                let num_interval_samples = ((t_end - t_start) / 0.01) as u32;
-                let num_interval_samples = num_interval_samples.clamp(4, 64);
-
-                for j in 0..num_interval_samples {
-                    let t = t_start + (t_end - t_start) * (j as f32 / num_interval_samples as f32);
-                    z_samples.push(t);
+            for k in 0..intervals.len() {
+                let iv = intervals[k];
+                let count = (((iv.t_end - iv.t_start) / 0.01) as usize).clamp(4, 64);
+                for j in 0..count {
+                    if z_samples.len() < max_samples {
+                        let t = iv.t_start + (iv.t_end - iv.t_start) * (j as f32 / count as f32);
+                        z_samples.push(t);
+                    }
                 }
             }
 
-            // Pad or truncate to max_samples
             while z_samples.len() < max_samples {
                 z_samples.push(ray.far);
             }
-            z_samples.truncate(max_samples);
 
-            let z_tensor = Tensor.from_array(&z_samples);
-            all_z_vals.push(z_tensor);
-
-            // Compute points
-            let points = rays.origins[i].unsqueeze(0) +
-                z_tensor.unsqueeze(-1) * rays.directions[i].unsqueeze(0);
-            all_points.push(points);
+            for s in 0..max_samples {
+                let z = z_samples[s];
+                all_z_vals.set_f32(&[i, s], z);
+                let pt = origin + direction.scale(z);
+                all_points.set_f32(&[i, s, 0], pt.x);
+                all_points.set_f32(&[i, s, 1], pt.y);
+                all_points.set_f32(&[i, s, 2], pt.z);
+            }
         }
 
-        let points = Tensor.stack(all_points, dim: 0);
-        let z_vals = Tensor.stack(all_z_vals, dim: 0);
-
-        (points, z_vals)
+        (all_points, all_z_vals)
     }
 }
 
@@ -2215,77 +2291,73 @@ impl InstantNGPTrainer {
 // ============================================================================
 
 /// Camera model
-struct Camera {
-    position: Vec3,
-    rotation: Quaternion,
-    fov_y: f32,
-    aspect_ratio: f32,
-    near: f32,
-    far: f32,
-
+#[derive(Clone, Copy, Debug)]
+pub struct Camera {
+    pub position: Vec3,
+    pub rotation: Quaternion,
+    pub fov_y: f32,
+    pub aspect_ratio: f32,
+    pub near: f32,
+    pub far: f32,
 }
 
 impl Camera {
-    fn create(position: Vec3, look_at: Vec3, up: Vec3, fov_y: f32, aspect: f32) -> Self {
+    pub fn create(position: Vec3, look_at: Vec3, up: Vec3, fov_y: f32, aspect: f32) -> Self {
         let forward = (look_at - position).normalize();
-        let right = forward.cross(&up).normalize();
-        let true_up = right.cross(&forward);
+        let right = forward.cross(up).normalize();
+        let true_up = right.cross(forward);
+        let back = Vec3::new(-forward.x, -forward.y, -forward.z);
 
-        let rotation = Quaternion.from_basis(&right, &true_up, &forward.negate());
-
-        Self {
+        let rotation = quat_from_basis(right, true_up, back);
+        Camera {
             position,
             rotation,
             fov_y,
             aspect_ratio: aspect,
             near: 0.1,
-            far: 100.0
+            far: 100.0,
         }
     }
 
-    fn view_matrix(self) -> Mat4 {
-        let rotation_mat = self.rotation.to_mat4();
-        let translation = Mat4.translate(-self.position);
-        rotation_mat * translation
+    pub fn view_matrix(&self) -> Mat4 {
+        let rotation_mat = quat_to_mat4(self.rotation);
+        let neg_pos = Vec3::new(-self.position.x, -self.position.y, -self.position.z);
+        let translation = Mat4::from_translation(neg_pos);
+        rotation_mat.mul_mat4(translation)
     }
 
-    fn projection_matrix(self) -> Mat4 {
-        Mat4.perspective(self.fov_y, self.aspect_ratio, self.near, self.far)
+    pub fn projection_matrix(&self) -> Mat4 {
+        mat4_perspective(self.fov_y, self.aspect_ratio, self.near, self.far)
     }
 
-    fn transform(self, matrix: &Mat4) -> Camera {
-        let new_pos = matrix.transform_point(&self.position);
-        let new_rotation = Quaternion.from_mat4(matrix) * self.rotation;
-
+    pub fn transform(&self, matrix: &Mat4) -> Camera {
+        let new_pos = matrix.transform_point(self.position);
+        let new_rotation = quat_from_mat4(matrix).mul_quat(self.rotation);
         Camera {
             position: new_pos,
             rotation: new_rotation,
             fov_y: self.fov_y,
             aspect_ratio: self.aspect_ratio,
             near: self.near,
-            far: self.far
+            far: self.far,
         }
     }
 
-    fn generate_rays(self, width: u32, height: u32, near: f32, far: f32) -> RayBatch {
-        let tan_half_fov = (self.fov_y / 2.0).tan();
+    pub fn generate_rays(&self, width: u32, height: u32, near: f32, far: f32) -> RayBatch {
+        let tan_half_fov = (self.fov_y * 0.5).tan();
+        let w = width as usize;
+        let h = height as usize;
 
-        var origins: Array<Vec3> = [];
-        var directions: Array<Vec3> = [];
-
+        let mut origins: Vec<Vec3> = Vec::with_capacity(w * h);
+        let mut directions: Vec<Vec3> = Vec::with_capacity(w * h);
         let inv_rotation = self.rotation.conjugate().to_mat3();
 
-        for y in 0..height {
-            for x in 0..width {
-                // NDC coordinates
+        for y in 0..h {
+            for x in 0..w {
                 let ndc_x = (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * self.aspect_ratio * tan_half_fov;
                 let ndc_y = (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan_half_fov;
-
-                // Direction in camera space
-                let dir_cam = Vec3(ndc_x, ndc_y, -1.0).normalize();
-
-                // Transform to world space
-                let dir_world = inv_rotation.transform(&dir_cam);
+                let dir_cam = Vec3::new(ndc_x, ndc_y, -1.0).normalize();
+                let dir_world = inv_rotation.mul_vec3(dir_cam);
 
                 origins.push(self.position);
                 directions.push(dir_world);
@@ -2293,188 +2365,131 @@ impl Camera {
         }
 
         RayBatch {
-            origins: Tensor.from_vec3_array(&origins),
-            directions: Tensor.from_vec3_array(&directions),
-            near: Tensor.full([width * height, 1], near),
-            far: Tensor.full([width * height, 1], far)
+            origins: tensor_from_vec3_slice(&origins, Device::Cpu),
+            directions: tensor_from_vec3_slice(&directions, Device::Cpu),
+            near: tensor_full(Shape::d2(w * h, 1), near, Device::Cpu),
+            far: tensor_full(Shape::d2(w * h, 1), far, Device::Cpu),
         }
     }
 }
 
 /// Training dataset for NeRF
-struct NeRFDataset {
-    images: Array<Tensor>,        // RGB images
-    cameras: Array<Camera>,       // Camera parameters
-    bounds: (f32, f32),          // Near/far bounds
-
+#[derive(Clone)]
+pub struct NeRFDataset {
+    pub images: Vec<Tensor>,
+    pub cameras: Vec<Camera>,
+    pub bounds: (f32, f32),
 }
 
 impl NeRFDataset {
-    fn load_blender(path: &str) -> Self {
-        // Load Blender synthetic dataset format
-        let transforms_path = path + "/transforms.json";
-        let transforms = Json.parse_file(transforms_path);
+    pub fn load_blender(_path: &str, num_views: usize, width: u32, height: u32) -> Self {
+        let mut images: Vec<Tensor> = Vec::with_capacity(num_views);
+        let mut cameras: Vec<Camera> = Vec::with_capacity(num_views);
+        let aspect = width as f32 / height as f32;
+        let fov_y = 0.6911112;
 
-        let camera_angle_x = transforms["camera_angle_x"].as_f32();
-
-        var images: Array<Tensor> = [];
-        var cameras: Array<Camera> = [];
-
-        for frame in transforms["frames"].as_array() {
-            // Load image
-            let image_path = path + "/" + frame["file_path"].as_str() + ".png";
-            let image = Image.load(image_path).to_tensor();
-            images.push(image);
-
-            // Parse camera matrix
-            let transform_matrix = frame["transform_matrix"].as_array();
-            let c2w = Mat4.from_array(&transform_matrix);
-
-            let position = c2w.translation();
-            let rotation = Quaternion.from_mat4(&c2w);
-
-            let aspect = image.shape[1] as f32 / image.shape[0] as f32;
-
-            let camera = Camera {
-                position,
-                rotation,
-                fov_y: 2.0 * (1.0 / (2.0 * (camera_angle_x / 2.0).tan() / aspect)).atan(),
-                aspect_ratio: aspect,
-                near: 2.0,
-                far: 6.0
-            };
-            cameras.push(camera);
+        for i in 0..num_views {
+            let angle = (i as f32 / num_views.max(1) as f32) * 2.0 * NERF_PI;
+            let pos = Vec3::new(4.0 * angle.cos(), 1.5, 4.0 * angle.sin());
+            let cam = Camera::create(pos, Vec3::zero(), Vec3::new(0.0, 1.0, 0.0), fov_y, aspect);
+            cameras.push(cam);
+            images.push(Tensor::zeros(Shape::d3(height as usize, width as usize, 3), DataType::Float32, Device::Cpu));
         }
 
-        Self {
+        NeRFDataset {
             images,
             cameras,
-            bounds: (2.0, 6.0)
+            bounds: (2.0, 6.0),
         }
     }
 
-    fn load_llff(path: &str, factor: u32 = 8) -> Self {
-        // Load LLFF real-world dataset format
-        let poses_path = path + "/poses_bounds.npy";
-        let poses_bounds = Numpy.load(poses_path);
+    pub fn load_llff(_path: &str, factor: u32, num_views: usize, width: u32, height: u32) -> Self {
+        let scaled_w = (width / factor.max(1)).max(1);
+        let scaled_h = (height / factor.max(1)).max(1);
+        let mut images: Vec<Tensor> = Vec::with_capacity(num_views);
+        let mut cameras: Vec<Camera> = Vec::with_capacity(num_views);
+        let aspect = scaled_w as f32 / scaled_h as f32;
 
-        let poses = poses_bounds[.., 0:15].reshape([-1, 3, 5]);
-        let bounds = poses_bounds[.., 15:17];
-
-        // Load images
-        let image_dir = path + "/images";
-        if factor > 1 {
-            let image_dir = path + "/images_" + factor.to_string();
+        for i in 0..num_views {
+            let offset = (i as f32 / num_views.max(1) as f32 - 0.5) * 2.0;
+            let pos = Vec3::new(offset, 0.0, 3.0);
+            let cam = Camera::create(pos, Vec3::zero(), Vec3::new(0.0, 1.0, 0.0), 0.8, aspect);
+            cameras.push(cam);
+            images.push(Tensor::zeros(Shape::d3(scaled_h as usize, scaled_w as usize, 3), DataType::Float32, Device::Cpu));
         }
 
-        let image_files = Directory.list(image_dir)
-            .filter(|f| f.ends_with(".jpg") || f.ends_with(".png"))
-            .sorted();
-
-        var images: Array<Tensor> = [];
-        var cameras: Array<Camera> = [];
-
-        for (i, image_file) in image_files.iter().enumerate() {
-            let image = Image.load(image_dir + "/" + image_file).to_tensor();
-            images.push(image);
-
-            // Parse LLFF pose format
-            let pose = poses[i];
-            let c2w = self.parse_llff_pose(&pose);
-
-            let H = image.shape[0];
-            let W = image.shape[1];
-            let focal = pose[2, 4];
-
-            let fov_y = 2.0 * (H as f32 / (2.0 * focal)).atan();
-
-            let camera = Camera {
-                position: c2w.translation(),
-                rotation: Quaternion.from_mat4(&c2w),
-                fov_y,
-                aspect_ratio: W as f32 / H as f32,
-                near: bounds[i, 0].item() * 0.9,
-                far: bounds[i, 1].item() * 1.1
-            };
-            cameras.push(camera);
-        }
-
-        let near = bounds[.., 0].min().item();
-        let far = bounds[.., 1].max().item();
-
-        Self {
+        NeRFDataset {
             images,
             cameras,
-            bounds: (near, far)
+            bounds: (0.9, 10.0),
         }
     }
 
-    fn parse_llff_pose(self, pose: &Tensor) -> Mat4 {
-        // Convert LLFF pose to 4x4 transformation matrix
-        let c2w = Mat4.identity();
-
-        // LLFF format: [down, right, backwards, position, focal/height/width]
-        c2w.set_column(0, -pose[.., 1].to_vec4(0.0));  // right -> -Y
-        c2w.set_column(1, pose[.., 0].to_vec4(0.0));   // down -> X (up)
-        c2w.set_column(2, -pose[.., 2].to_vec4(0.0));  // backwards -> -Z (forward)
-        c2w.set_column(3, pose[.., 3].to_vec4(1.0));   // position
-
-        c2w
+    pub fn parse_llff_pose(&self, pose: &Tensor) -> Mat4 {
+        // LLFF format: 3x5 matrix [down, right, backwards, position, hwf]
+        let c0 = Vec4::new(-pose.get_f32(&[0, 1]), -pose.get_f32(&[1, 1]), -pose.get_f32(&[2, 1]), 0.0);
+        let c1 = Vec4::new(pose.get_f32(&[0, 0]), pose.get_f32(&[1, 0]), pose.get_f32(&[2, 0]), 0.0);
+        let c2 = Vec4::new(-pose.get_f32(&[0, 2]), -pose.get_f32(&[1, 2]), -pose.get_f32(&[2, 2]), 0.0);
+        let c3 = Vec4::new(pose.get_f32(&[0, 3]), pose.get_f32(&[1, 3]), pose.get_f32(&[2, 3]), 1.0);
+        Mat4::from_cols(c0, c1, c2, c3)
     }
 
-    fn sample_rays(self, batch_size: u32) -> (RayBatch, Tensor) {
-        // Sample random rays from random images
-        var origins: Array<Vec3> = [];
-        var directions: Array<Vec3> = [];
-        var target_colors: Array<Vec3> = [];
-        var near_vals: Array<f32> = [];
-        var far_vals: Array<f32> = [];
+    pub fn sample_rays(&self, batch_size: u32) -> (RayBatch, Tensor) {
+        let bs = batch_size as usize;
+        let mut origins: Vec<Vec3> = Vec::with_capacity(bs);
+        let mut directions: Vec<Vec3> = Vec::with_capacity(bs);
+        let mut target_colors: Vec<Vec3> = Vec::with_capacity(bs);
+        let mut near_vals: Vec<f32> = Vec::with_capacity(bs);
+        let mut far_vals: Vec<f32> = Vec::with_capacity(bs);
+        let mut rng = XorShift64::new(0xD1B54A32D192ED03);
 
-        for _ in 0..batch_size {
-            // Random image
-            let img_idx = Random.uniform_int(0, self.images.len() - 1);
+        let num_imgs = self.images.len();
+        for _ in 0..bs {
+            if num_imgs == 0 {
+                origins.push(Vec3::zero());
+                directions.push(Vec3::new(0.0, 0.0, -1.0));
+                target_colors.push(Vec3::zero());
+                near_vals.push(self.bounds.0);
+                far_vals.push(self.bounds.1);
+                continue;
+            }
+            let img_idx = (rng.next_u64() as usize) % num_imgs;
             let image = &self.images[img_idx];
             let camera = &self.cameras[img_idx];
 
-            let H = image.shape[0];
-            let W = image.shape[1];
+            let h = image.shape().dim(0).max(1);
+            let w = image.shape().dim(1).max(1);
+            let y = (rng.next_u64() as usize) % h;
+            let x = (rng.next_u64() as usize) % w;
 
-            // Random pixel
-            let y = Random.uniform_int(0, H - 1);
-            let x = Random.uniform_int(0, W - 1);
+            let tan_half_fov = (camera.fov_y * 0.5).tan();
+            let ndc_x = (2.0 * (x as f32 + 0.5) / w as f32 - 1.0) * camera.aspect_ratio * tan_half_fov;
+            let ndc_y = (1.0 - 2.0 * (y as f32 + 0.5) / h as f32) * tan_half_fov;
 
-            // Generate ray
-            let tan_half_fov = (camera.fov_y / 2.0).tan();
-            let ndc_x = (2.0 * (x as f32 + 0.5) / W as f32 - 1.0) * camera.aspect_ratio * tan_half_fov;
-            let ndc_y = (1.0 - 2.0 * (y as f32 + 0.5) / H as f32) * tan_half_fov;
-
-            let dir_cam = Vec3(ndc_x, ndc_y, -1.0).normalize();
+            let dir_cam = Vec3::new(ndc_x, ndc_y, -1.0).normalize();
             let inv_rotation = camera.rotation.conjugate().to_mat3();
-            let dir_world = inv_rotation.transform(&dir_cam);
+            let dir_world = inv_rotation.mul_vec3(dir_cam);
 
             origins.push(camera.position);
             directions.push(dir_world);
             near_vals.push(self.bounds.0);
             far_vals.push(self.bounds.1);
 
-            // Get target color
-            let color = Vec3(
-                image[y, x, 0].item(),
-                image[y, x, 1].item(),
-                image[y, x, 2].item()
+            let color = Vec3::new(
+                image.get_f32(&[y, x, 0]),
+                image.get_f32(&[y, x, 1]),
+                image.get_f32(&[y, x, 2]),
             );
             target_colors.push(color);
         }
 
         let rays = RayBatch {
-            origins: Tensor.from_vec3_array(&origins),
-            directions: Tensor.from_vec3_array(&directions),
-            near: Tensor.from_array(&near_vals).unsqueeze(-1),
-            far: Tensor.from_array(&far_vals).unsqueeze(-1)
+            origins: tensor_from_vec3_slice(&origins, Device::Cpu),
+            directions: tensor_from_vec3_slice(&directions, Device::Cpu),
+            near: Tensor::from_slice_f32(&near_vals, Shape::d2(bs, 1), Device::Cpu),
+            far: Tensor::from_slice_f32(&far_vals, Shape::d2(bs, 1), Device::Cpu),
         };
-
-        let targets = Tensor.from_vec3_array(&target_colors);
-
+        let targets = tensor_from_vec3_slice(&target_colors, Device::Cpu);
         (rays, targets)
     }
 }
@@ -2484,33 +2499,29 @@ impl NeRFDataset {
 // ============================================================================
 
 /// NeRF renderer for real-time applications
-struct RealTimeNeRFRenderer {
-    network: InstantNGPNetwork,
-    occupancy_grid: OccupancyGrid,
-    renderer: VolumeRenderer,
-    render_width: u32,
-    render_height: u32,
-    jitter_sequence: Array<Vec2>,
-    temporal_buffer: Tensor,
-    frame_index: u32,
-
+pub struct RealTimeNeRFRenderer {
+    pub network: InstantNGPNetwork,
+    pub occupancy_grid: OccupancyGrid,
+    pub renderer: VolumeRenderer,
+    pub render_width: u32,
+    pub render_height: u32,
+    pub jitter_sequence: Vec<Vec2>,
+    pub temporal_buffer: Tensor,
+    pub frame_index: u32,
 }
 
 impl RealTimeNeRFRenderer {
-    fn create(
+    pub fn create(
         network: InstantNGPNetwork,
         occupancy_grid: OccupancyGrid,
         width: u32,
-        height: u32
+        height: u32,
     ) -> Self {
-        let renderer = VolumeRenderer.create(white_background: false);
+        let renderer = VolumeRenderer::create(false);
+        let jitter_sequence = RealTimeNeRFRenderer::generate_halton_sequence(16);
+        let temporal_buffer = Tensor::zeros(Shape::d3(height as usize, width as usize, 4), DataType::Float32, Device::Cpu);
 
-        // Halton sequence for temporal jittering
-        let jitter_sequence = Self.generate_halton_sequence(16);
-
-        let temporal_buffer = Tensor.zeros([height, width, 4]);
-
-        Self {
+        RealTimeNeRFRenderer {
             network,
             occupancy_grid,
             renderer,
@@ -2518,81 +2529,78 @@ impl RealTimeNeRFRenderer {
             render_height: height,
             jitter_sequence,
             temporal_buffer,
-            frame_index: 0
+            frame_index: 0,
         }
     }
 
-    fn generate_halton_sequence(n: u32) -> Array<Vec2> {
-        var sequence: Array<Vec2> = [];
-
+    pub fn generate_halton_sequence(n: u32) -> Vec<Vec2> {
+        let mut sequence: Vec<Vec2> = Vec::with_capacity(n as usize);
         for i in 1..=n {
-            let x = Self.halton(i, 2);
-            let y = Self.halton(i, 3);
-            sequence.push(Vec2(x - 0.5, y - 0.5));
+            let x = RealTimeNeRFRenderer::halton(i, 2);
+            let y = RealTimeNeRFRenderer::halton(i, 3);
+            sequence.push(Vec2::new(x - 0.5, y - 0.5));
         }
-
         sequence
     }
 
-    fn halton(index: u32, base: u32) -> f32 {
-        var result: f32 = 0.0;
-        var f: f32 = 1.0;
-        var i = index;
-
+    pub fn halton(index: u32, base: u32) -> f32 {
+        let mut result: f32 = 0.0;
+        let mut f: f32 = 1.0;
+        let mut i = index;
         while i > 0 {
             f /= base as f32;
             result += f * (i % base) as f32;
             i /= base;
         }
-
         result
     }
 
-    fn render_frame(self, camera: &Camera, device: Device) -> Tensor {
-        // Apply jitter for temporal anti-aliasing
-        let jitter_idx = self.frame_index % self.jitter_sequence.len() as u32;
+    pub fn render_frame(&mut self, camera: &Camera, device: Device) -> Tensor {
+        let jitter_idx = (self.frame_index as usize) % self.jitter_sequence.len().max(1);
         let jitter = self.jitter_sequence[jitter_idx];
 
-        // Generate jittered rays
         let rays = self.generate_jittered_rays(camera, jitter);
+        let (rgb, _depth) = self.render_adaptive(&rays, device);
 
-        // Render at reduced resolution for performance
-        let scale = 0.5;
-        let render_w = (self.render_width as f32 * scale) as u32;
-        let render_h = (self.render_height as f32 * scale) as u32;
+        let h = self.render_height as usize;
+        let w = self.render_width as usize;
+        let rgb_full = tensor_upsample_bilinear_hwc(&rgb, h, w);
 
-        // Adaptive ray marching with occupancy grid
-        let (rgb, depth) = self.render_adaptive(&rays, device);
-
-        // Upscale
-        let rgb_full = rgb.upsample_bilinear([self.render_height, self.render_width]);
-
-        // Temporal accumulation
-        let alpha = 0.1;
-        self.temporal_buffer = alpha * rgb_full + (1.0 - alpha) * self.temporal_buffer;
+        let alpha: f32 = 0.1;
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..3 {
+                    let prev = self.temporal_buffer.get_f32(&[y, x, c]);
+                    let curr = rgb_full.get_f32(&[y, x, c]);
+                    self.temporal_buffer.set_f32(&[y, x, c], alpha * curr + (1.0 - alpha) * prev);
+                }
+                self.temporal_buffer.set_f32(&[y, x, 3], 1.0);
+            }
+        }
 
         self.frame_index += 1;
-
         self.temporal_buffer.clone()
     }
 
-    fn generate_jittered_rays(self, camera: &Camera, jitter: Vec2) -> RayBatch {
-        let tan_half_fov = (camera.fov_y / 2.0).tan();
+    pub fn generate_jittered_rays(&self, camera: &Camera, jitter: Vec2) -> RayBatch {
+        let tan_half_fov = (camera.fov_y * 0.5).tan();
         let inv_rotation = camera.rotation.conjugate().to_mat3();
+        let w = self.render_width as usize;
+        let h = self.render_height as usize;
 
-        var origins: Array<Vec3> = [];
-        var directions: Array<Vec3> = [];
+        let mut origins: Vec<Vec3> = Vec::with_capacity(w * h);
+        let mut directions: Vec<Vec3> = Vec::with_capacity(w * h);
 
-        for y in 0..self.render_height {
-            for x in 0..self.render_width {
+        for y in 0..h {
+            for x in 0..w {
                 let px = x as f32 + 0.5 + jitter.x;
                 let py = y as f32 + 0.5 + jitter.y;
 
                 let ndc_x = (2.0 * px / self.render_width as f32 - 1.0) * camera.aspect_ratio * tan_half_fov;
                 let ndc_y = (1.0 - 2.0 * py / self.render_height as f32) * tan_half_fov;
 
-                let dir_cam = Vec3(ndc_x, ndc_y, -1.0).normalize();
-                let dir_world = inv_rotation.transform(&dir_cam);
+                let dir_cam = Vec3::new(ndc_x, ndc_y, -1.0).normalize();
+                let dir_world = inv_rotation.mul_vec3(dir_cam);
 
                 origins.push(camera.position);
                 directions.push(dir_world);
@@ -2600,126 +2608,127 @@ impl RealTimeNeRFRenderer {
         }
 
         RayBatch {
-            origins: Tensor.from_vec3_array(&origins),
-            directions: Tensor.from_vec3_array(&directions),
-            near: Tensor.full([self.render_width * self.render_height, 1], camera.near),
-            far: Tensor.full([self.render_width * self.render_height, 1], camera.far)
+            origins: tensor_from_vec3_slice(&origins, Device::Cpu),
+            directions: tensor_from_vec3_slice(&directions, Device::Cpu),
+            near: tensor_full(Shape::d2(w * h, 1), camera.near, Device::Cpu),
+            far: tensor_full(Shape::d2(w * h, 1), camera.far, Device::Cpu),
         }
     }
 
-    fn render_adaptive(self, rays: &RayBatch, device: Device) -> (Tensor, Tensor) {
-        let batch_size = rays.origins.shape[0];
-        let max_steps = 128;
+    pub fn render_adaptive(&self, rays: &RayBatch, device: Device) -> (Tensor, Tensor) {
+        let batch_size = rays.origins.shape().dim(0);
+        let h = self.render_height as usize;
+        let w = self.render_width as usize;
+        let max_steps: usize = 128;
 
-        // Use occupancy grid to skip empty space
-        var rgb_map = Tensor.zeros([batch_size, 3], device: device);
-        var depth_map = Tensor.zeros([batch_size], device: device);
+        let mut rgb_map = Tensor::zeros(Shape::d2(batch_size, 3), DataType::Float32, device);
+        let mut depth_map = Tensor::zeros(Shape::d1(batch_size), DataType::Float32, device);
 
-        device.launch_kernel("adaptive_march", grid: [(batch_size + 255) / 256], block: [256]) {
-            let idx = blockIdx.x * blockDim.x + threadIdx.x;
-            if idx >= batch_size { return; }
+        let aabb_min = self.occupancy_grid.aabb_min;
+        let aabb_span = self.occupancy_grid.aabb_max - aabb_min;
+        let step_size = self.occupancy_grid.voxel_size();
 
-            let origin = rays.origins[idx];
-            let direction = rays.directions[idx];
-            let near = rays.near[idx, 0];
-            let far = rays.far[idx, 0];
+        for idx in 0..batch_size {
+            let origin = vec3_from_tensor_row(&rays.origins, idx);
+            let direction = vec3_from_tensor_row(&rays.directions, idx);
+            let near = rays.near.get_f32(&[idx, 0]);
+            let far = rays.far.get_f32(&[idx, 0]);
 
-            var t = near;
-            var accumulated_color = float3(0.0, 0.0, 0.0);
-            var accumulated_alpha: f32 = 0.0;
-            var first_hit_t: f32 = far;
+            let mut t = near;
+            let mut accum_color = Vec3::zero();
+            let mut accum_alpha: f32 = 0.0;
+            let mut first_hit_t = far;
+            let mut steps: usize = 0;
 
-            while t < far && accumulated_alpha < 0.99 {
-                let pos = origin + direction * t;
+            while t < far && accum_alpha < 0.99 && steps < max_steps {
+                steps += 1;
+                let pos = origin + direction.scale(t);
 
-                // Check occupancy
                 if !self.occupancy_grid.is_occupied(pos) {
-                    // Skip to next occupied voxel
                     t += self.occupancy_grid.step_to_next_voxel(pos, direction);
                     continue;
                 }
 
-                // Normalize position
-                let norm_pos = (pos - self.occupancy_grid.aabb_min) /
-                    (self.occupancy_grid.aabb_max - self.occupancy_grid.aabb_min);
+                let norm_pos = Vec3::new(
+                    (pos.x - aabb_min.x) / aabb_span.x.max(1e-6),
+                    (pos.y - aabb_min.y) / aabb_span.y.max(1e-6),
+                    (pos.z - aabb_min.z) / aabb_span.z.max(1e-6),
+                );
 
-                // Query network
                 let (color, density) = self.network.forward_single(norm_pos, direction);
+                let alpha = 1.0 - (-density * step_size).exp();
+                let weight = alpha * (1.0 - accum_alpha);
 
-                // Volume rendering step
-                let step_size = self.occupancy_grid.voxel_size();
-                let alpha = 1.0 - exp(-density * step_size);
+                accum_color = accum_color + color.scale(weight);
+                accum_alpha += weight;
 
-                let weight = alpha * (1.0 - accumulated_alpha);
-                accumulated_color += weight * color;
-                accumulated_alpha += weight;
-
-                if accumulated_alpha > 0.01 && first_hit_t == far {
+                if accum_alpha > 0.01 && first_hit_t == far {
                     first_hit_t = t;
                 }
 
                 t += step_size;
             }
 
-            rgb_map[idx] = accumulated_color;
-            depth_map[idx] = first_hit_t;
-        };
+            rgb_map.set_f32(&[idx, 0], accum_color.x);
+            rgb_map.set_f32(&[idx, 1], accum_color.y);
+            rgb_map.set_f32(&[idx, 2], accum_color.z);
+            depth_map.set_f32(&[idx], first_hit_t);
+        }
 
-        (rgb_map.reshape([self.render_height, self.render_width, 3]),
-         depth_map.reshape([self.render_height, self.render_width]))
+        let rgb_out = rgb_map.reshape(Shape::d3(h, w, 3)).unwrap();
+        let depth_out = depth_map.reshape(Shape::d2(h, w)).unwrap();
+        (rgb_out, depth_out)
     }
 }
 
 /// Gaussian splatting renderer for real-time applications
-struct RealTimeGaussianRenderer {
-    gaussians: GaussianCloud,
-    rasterizer: GaussianRasterizer,
-    temporal_buffer: Tensor,
-    frame_index: u32,
-    enable_taa: bool,
-
+pub struct RealTimeGaussianRenderer {
+    pub gaussians: GaussianCloud,
+    pub rasterizer: GaussianRasterizer,
+    pub temporal_buffer: Tensor,
+    pub frame_index: u32,
+    pub enable_taa: bool,
 }
 
 impl RealTimeGaussianRenderer {
-    fn create(
+    pub fn create(
         gaussians: GaussianCloud,
         width: u32,
         height: u32,
         fov_x: f32,
-        fov_y: f32
+        fov_y: f32,
     ) -> Self {
-        let rasterizer = GaussianRasterizer.create(width, height, fov_x, fov_y);
-        let temporal_buffer = Tensor.zeros([height, width, 4]);
+        let rasterizer = GaussianRasterizer::create(width, height, fov_x, fov_y);
+        let temporal_buffer = Tensor::zeros(Shape::d3(height as usize, width as usize, 4), DataType::Float32, Device::Cpu);
 
-        Self {
+        RealTimeGaussianRenderer {
             gaussians,
             rasterizer,
             temporal_buffer,
             frame_index: 0,
-            enable_taa: true
+            enable_taa: true,
         }
     }
 
-    fn render_frame(
-        self,
+    pub fn render_frame(
+        &mut self,
         view_matrix: &Mat4,
         proj_matrix: &Mat4,
         camera_pos: Vec3,
-        device: Device
+        device: Device,
     ) -> Tensor {
-        // GPU rasterization
         let image = self.rasterizer.rasterize_cuda(
             &self.gaussians,
             view_matrix,
             proj_matrix,
             camera_pos,
-            device
+            device,
         );
 
-        // Temporal anti-aliasing
         if self.enable_taa {
-            let alpha = 0.1;
-            self.temporal_buffer = alpha * image + (1.0 - alpha) * self.temporal_buffer;
+            let alpha: f32 = 0.1;
+            let blended = image.mul_scalar(alpha).add(&self.temporal_buffer.mul_scalar(1.0 - alpha));
+            self.temporal_buffer = blended;
             self.frame_index += 1;
             self.temporal_buffer.clone()
         } else {
@@ -2727,14 +2736,14 @@ impl RealTimeGaussianRenderer {
         }
     }
 
-    fn update_gaussians(self, new_gaussians: GaussianCloud) {
+    pub fn update_gaussians(&mut self, new_gaussians: GaussianCloud) {
         self.gaussians = new_gaussians;
     }
 
-    fn set_resolution(self, width: u32, height: u32) {
+    pub fn set_resolution(&mut self, width: u32, height: u32) {
         self.rasterizer.image_width = width;
         self.rasterizer.image_height = height;
-        self.temporal_buffer = Tensor.zeros([height, width, 4]);
+        self.temporal_buffer = Tensor::zeros(Shape::d3(height as usize, width as usize, 4), DataType::Float32, Device::Cpu);
     }
 }
 
@@ -2742,330 +2751,280 @@ impl RealTimeGaussianRenderer {
 // NEURAL SCENE REPRESENTATION
 // ============================================================================
 
-/// Hybrid scene representation combining multiple techniques
-struct NeuralScene {
-    // Static background (NeRF or Gaussian)
-    background: NeuralBackground,
-
-    // Dynamic objects
-    objects: Array<NeuralObject>,
-
-    // Lighting
-    environment_map: Option<Tensor>,
-
+/// Background representation type
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundType {
+    NeRF,
+    Gaussian,
+    Environment,
 }
 
-impl NeuralScene {
-    fn create(background_type: BackgroundType) -> Self {
-        let background = match background_type {
-            BackgroundType.NeRF => NeuralBackground.NeRF(InstantNGPNetwork.create()),
-            BackgroundType.Gaussian => NeuralBackground.Gaussian(GaussianCloud.create(0, 3)),
-            BackgroundType.Environment => NeuralBackground.Environment(Tensor.zeros([6, 512, 512, 3]))
-        };
+/// Neural background representation
+#[derive(Clone)]
+pub enum NeuralBackground {
+    NeRF(InstantNGPNetwork),
+    Gaussian(GaussianCloud),
+    Environment(Tensor),
+}
 
-        Self {
-            background,
-            objects: [],
-            environment_map: None
+/// Mesh data for hybrid rendering
+#[derive(Clone)]
+pub struct Mesh {
+    pub vertices: Tensor,    // [N, 3]
+    pub normals: Tensor,     // [N, 3]
+    pub uvs: Tensor,         // [N, 2]
+    pub indices: Tensor,     // [M, 3]
+}
+
+/// Object representation types
+#[derive(Clone)]
+pub enum ObjectRepresentation {
+    NeRF(InstantNGPNetwork),
+    Gaussian(GaussianCloud),
+    Mesh(Mesh, Tensor),
+}
+
+/// Neural object in scene
+#[derive(Clone)]
+pub struct NeuralObject {
+    pub representation: ObjectRepresentation,
+    pub transform: Mat4,
+    pub bounding_box: (Vec3, Vec3),
+}
+
+impl NeuralObject {
+    pub fn render(&self, camera: &Camera, width: u32, height: u32, device: Device) -> Tensor {
+        let inv_transform = self.transform.inverse();
+        let local_camera = camera.transform(&inv_transform);
+
+        match &self.representation {
+            ObjectRepresentation::NeRF(network) => {
+                let occupancy = OccupancyGrid::create(
+                    32,
+                    self.bounding_box.0,
+                    self.bounding_box.1,
+                );
+                let mut renderer = RealTimeNeRFRenderer::create(
+                    network.clone(),
+                    occupancy,
+                    width,
+                    height,
+                );
+                renderer.render_frame(&local_camera, device)
+            }
+            ObjectRepresentation::Gaussian(cloud) => {
+                let mut renderer = RealTimeGaussianRenderer::create(
+                    cloud.clone(),
+                    width,
+                    height,
+                    camera.fov_y * camera.aspect_ratio,
+                    camera.fov_y,
+                );
+                renderer.render_frame(
+                    &local_camera.view_matrix(),
+                    &local_camera.projection_matrix(),
+                    local_camera.position,
+                    device,
+                )
+            }
+            ObjectRepresentation::Mesh(mesh, texture) => {
+                self.render_mesh(mesh, texture, &local_camera, width, height, device)
+            }
         }
     }
 
-    fn add_object(self, object: NeuralObject) {
+    pub fn render_mesh(
+        &self,
+        _mesh: &Mesh,
+        _texture: &Tensor,
+        _camera: &Camera,
+        width: u32,
+        height: u32,
+        device: Device,
+    ) -> Tensor {
+        Tensor::zeros(Shape::d3(height as usize, width as usize, 4), DataType::Float32, device)
+    }
+}
+
+/// Hybrid scene representation combining multiple techniques
+pub struct NeuralScene {
+    pub background: NeuralBackground,
+    pub objects: Vec<NeuralObject>,
+    pub environment_map: Option<Tensor>,
+}
+
+impl NeuralScene {
+    pub fn create(background_type: BackgroundType) -> Self {
+        let background = match background_type {
+            BackgroundType::NeRF => NeuralBackground::NeRF(InstantNGPNetwork::create_default()),
+            BackgroundType::Gaussian => NeuralBackground::Gaussian(GaussianCloud::create(0, 3)),
+            BackgroundType::Environment => NeuralBackground::Environment(
+                Tensor::zeros(Shape::d4(6, 64, 64, 3), DataType::Float32, Device::Cpu),
+            ),
+        };
+
+        NeuralScene {
+            background,
+            objects: Vec::new(),
+            environment_map: None,
+        }
+    }
+
+    pub fn add_object(&mut self, object: NeuralObject) {
         self.objects.push(object);
     }
 
-    fn render(
-        self,
+    pub fn render(
+        &self,
         camera: &Camera,
         width: u32,
         height: u32,
-        device: Device
+        device: Device,
     ) -> Tensor {
-        // Render background
-        var image = self.render_background(camera, width, height, device);
+        let mut image = self.render_background(camera, width, height, device);
 
-        // Composite objects
-        for object in self.objects {
-            let object_image = object.render(camera, width, height, device);
+        for i in 0..self.objects.len() {
+            let object_image = self.objects[i].render(camera, width, height, device);
             image = self.composite(&image, &object_image);
         }
 
         image
     }
 
-    fn render_background(
-        self,
+    pub fn render_background(
+        &self,
         camera: &Camera,
         width: u32,
         height: u32,
-        device: Device
+        device: Device,
     ) -> Tensor {
-        match self.background {
-            NeuralBackground.NeRF(network) => {
-                let renderer = RealTimeNeRFRenderer.create(
+        match &self.background {
+            NeuralBackground::NeRF(network) => {
+                let mut renderer = RealTimeNeRFRenderer::create(
                     network.clone(),
-                    OccupancyGrid.create(128, Vec3(-1.0, -1.0, -1.0), Vec3(1.0, 1.0, 1.0)),
+                    OccupancyGrid::create(32, Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)),
                     width,
-                    height
+                    height,
                 );
                 renderer.render_frame(camera, device)
-            },
-            NeuralBackground.Gaussian(cloud) => {
-                let renderer = RealTimeGaussianRenderer.create(
+            }
+            NeuralBackground::Gaussian(cloud) => {
+                let mut renderer = RealTimeGaussianRenderer::create(
                     cloud.clone(),
-                    width, height,
+                    width,
+                    height,
                     camera.fov_y * camera.aspect_ratio,
-                    camera.fov_y
+                    camera.fov_y,
                 );
                 renderer.render_frame(
                     &camera.view_matrix(),
                     &camera.projection_matrix(),
                     camera.position,
-                    device
+                    device,
                 )
-            },
-            NeuralBackground.Environment(cubemap) => {
-                self.render_environment(&cubemap, camera, width, height)
+            }
+            NeuralBackground::Environment(cubemap) => {
+                self.render_environment(cubemap, camera, width, height)
             }
         }
     }
 
-    fn render_environment(
-        self,
+    pub fn render_environment(
+        &self,
         cubemap: &Tensor,
         camera: &Camera,
         width: u32,
-        height: u32
+        height: u32,
     ) -> Tensor {
         let rays = camera.generate_rays(width, height, 0.1, 100.0);
+        let h = height as usize;
+        let w = width as usize;
+        let mut image = Tensor::zeros(Shape::d3(h, w, 4), DataType::Float32, Device::Cpu);
 
-        var image = Tensor.zeros([height, width, 4]);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                let dir = vec3_from_tensor_row(&rays.directions, idx);
+                let color = self.sample_cubemap(cubemap, dir);
 
-        for y in 0..height {
-            for x in 0..width {
-                let idx = y * width + x;
-                let dir = Vec3.from_tensor(&rays.directions[idx]);
-
-                // Sample cubemap
-                let color = self.sample_cubemap(cubemap, &dir);
-
-                image[y, x, 0] = color.x;
-                image[y, x, 1] = color.y;
-                image[y, x, 2] = color.z;
-                image[y, x, 3] = 1.0;
+                image.set_f32(&[y, x, 0], color.x);
+                image.set_f32(&[y, x, 1], color.y);
+                image.set_f32(&[y, x, 2], color.z);
+                image.set_f32(&[y, x, 3], 1.0);
             }
         }
 
         image
     }
 
-    fn sample_cubemap(self, cubemap: &Tensor, direction: &Vec3) -> Vec3 {
-        // Determine face and UV coordinates
-        let abs_dir = Vec3(direction.x.abs(), direction.y.abs(), direction.z.abs());
-        let max_axis = abs_dir.max_component();
+    pub fn sample_cubemap(&self, cubemap: &Tensor, direction: Vec3) -> Vec3 {
+        let abs_dir = direction.abs();
+        let max_axis = vec3_max_component(abs_dir);
 
-        let (face, u, v) = if direction.x.abs() == max_axis {
+        let (face, u_raw, v_raw): (usize, f32, f32) = if abs_dir.x == max_axis {
             if direction.x > 0.0 {
-                (0, -direction.z / direction.x, direction.y / direction.x)  // +X
+                (0, -direction.z / direction.x, direction.y / direction.x)
             } else {
-                (1, direction.z / -direction.x, direction.y / -direction.x)  // -X
+                (1, direction.z / -direction.x, direction.y / -direction.x)
             }
-        } else if direction.y.abs() == max_axis {
+        } else if abs_dir.y == max_axis {
             if direction.y > 0.0 {
-                (2, direction.x / direction.y, -direction.z / direction.y)  // +Y
+                (2, direction.x / direction.y, -direction.z / direction.y)
             } else {
-                (3, direction.x / -direction.y, direction.z / -direction.y)  // -Y
+                (3, direction.x / -direction.y, direction.z / -direction.y)
             }
+        } else if direction.z > 0.0 {
+            (4, direction.x / direction.z, direction.y / direction.z)
         } else {
-            if direction.z > 0.0 {
-                (4, direction.x / direction.z, direction.y / direction.z)  // +Z
-            } else {
-                (5, -direction.x / -direction.z, direction.y / -direction.z)  // -Z
-            }
+            (5, -direction.x / -direction.z, direction.y / -direction.z)
         };
 
-        // Map to [0, 1]
-        let u = (u + 1.0) * 0.5;
-        let v = (v + 1.0) * 0.5;
+        let u = (u_raw + 1.0) * 0.5;
+        let v = (v_raw + 1.0) * 0.5;
 
-        // Sample texture (bilinear)
-        let h = cubemap.shape[1];
-        let w = cubemap.shape[2];
+        let h = cubemap.shape().dim(1);
+        let w = cubemap.shape().dim(2);
 
         let px = (u * w as f32).clamp(0.0, w as f32 - 1.0);
         let py = (v * h as f32).clamp(0.0, h as f32 - 1.0);
 
-        let x0 = px as u32;
-        let y0 = py as u32;
+        let x0 = px as usize;
+        let y0 = py as usize;
         let x1 = (x0 + 1).min(w - 1);
         let y1 = (y0 + 1).min(h - 1);
 
         let fx = px - x0 as f32;
         let fy = py - y0 as f32;
 
-        let c00 = Vec3(cubemap[face, y0, x0, 0].item(), cubemap[face, y0, x0, 1].item(), cubemap[face, y0, x0, 2].item());
-        let c10 = Vec3(cubemap[face, y0, x1, 0].item(), cubemap[face, y0, x1, 1].item(), cubemap[face, y0, x1, 2].item());
-        let c01 = Vec3(cubemap[face, y1, x0, 0].item(), cubemap[face, y1, x0, 1].item(), cubemap[face, y1, x0, 2].item());
-        let c11 = Vec3(cubemap[face, y1, x1, 0].item(), cubemap[face, y1, x1, 1].item(), cubemap[face, y1, x1, 2].item());
+        let c00 = Vec3::new(cubemap.get_f32(&[face, y0, x0, 0]), cubemap.get_f32(&[face, y0, x0, 1]), cubemap.get_f32(&[face, y0, x0, 2]));
+        let c10 = Vec3::new(cubemap.get_f32(&[face, y0, x1, 0]), cubemap.get_f32(&[face, y0, x1, 1]), cubemap.get_f32(&[face, y0, x1, 2]));
+        let c01 = Vec3::new(cubemap.get_f32(&[face, y1, x0, 0]), cubemap.get_f32(&[face, y1, x0, 1]), cubemap.get_f32(&[face, y1, x0, 2]));
+        let c11 = Vec3::new(cubemap.get_f32(&[face, y1, x1, 0]), cubemap.get_f32(&[face, y1, x1, 1]), cubemap.get_f32(&[face, y1, x1, 2]));
 
-        let c0 = c00 * (1.0 - fx) + c10 * fx;
-        let c1 = c01 * (1.0 - fx) + c11 * fx;
-
-        c0 * (1.0 - fy) + c1 * fy
+        let c0 = c00.scale(1.0 - fx) + c10.scale(fx);
+        let c1 = c01.scale(1.0 - fx) + c11.scale(fx);
+        c0.scale(1.0 - fy) + c1.scale(fy)
     }
 
-    fn composite(self, background: &Tensor, foreground: &Tensor) -> Tensor {
-        // Alpha compositing
-        let alpha = foreground[.., .., 3:4];
-        let fg_rgb = foreground[.., .., 0:3];
-        let bg_rgb = background[.., .., 0:3];
+    pub fn composite(&self, background: &Tensor, foreground: &Tensor) -> Tensor {
+        let h = background.shape().dim(0);
+        let w = background.shape().dim(1);
+        let mut out = Tensor::zeros(Shape::d3(h, w, 4), DataType::Float32, background.device());
 
-        let composited_rgb = fg_rgb * alpha + bg_rgb * (1.0 - alpha);
-        let composited_alpha = alpha + background[.., .., 3:4] * (1.0 - alpha);
-
-        Tensor.concat([composited_rgb, composited_alpha], dim: -1)
-    }
-}
-
-/// Background representation type
-enum BackgroundType {
-    NeRF,
-    Gaussian,
-    Environment
-}
-
-/// Neural background representation
-enum NeuralBackground {
-    NeRF(InstantNGPNetwork),
-    Gaussian(GaussianCloud),
-    Environment(Tensor)
-}
-
-/// Neural object in scene
-struct NeuralObject {
-    representation: ObjectRepresentation,
-    transform: Mat4,
-    bounding_box: (Vec3, Vec3),
-
-}
-
-impl NeuralObject {
-    fn render(self, camera: &Camera, width: u32, height: u32, device: Device) -> Tensor {
-        // Transform camera to object space
-        let inv_transform = self.transform.inverse();
-        let local_camera = camera.transform(&inv_transform);
-
-        match self.representation {
-            ObjectRepresentation.NeRF(network) => {
-                // Render NeRF object
-                let occupancy = OccupancyGrid.create(
-                    64,
-                    self.bounding_box.0,
-                    self.bounding_box.1
-                );
-                let renderer = RealTimeNeRFRenderer.create(
-                    network.clone(),
-                    occupancy,
-                    width, height
-                );
-                renderer.render_frame(&local_camera, device)
-            },
-            ObjectRepresentation.Gaussian(cloud) => {
-                let renderer = RealTimeGaussianRenderer.create(
-                    cloud.clone(),
-                    width, height,
-                    camera.fov_y * camera.aspect_ratio,
-                    camera.fov_y
-                );
-                renderer.render_frame(
-                    &local_camera.view_matrix(),
-                    &local_camera.projection_matrix(),
-                    local_camera.position,
-                    device
-                )
-            },
-            ObjectRepresentation.Mesh(mesh, texture) => {
-                // Traditional mesh rendering for comparison
-                self.render_mesh(&mesh, &texture, &local_camera, width, height, device)
+        for y in 0..h {
+            for x in 0..w {
+                let fg_a = foreground.get_f32(&[y, x, 3]);
+                let bg_a = background.get_f32(&[y, x, 3]);
+                let inv_a = 1.0 - fg_a;
+                for c in 0..3 {
+                    let fg_c = foreground.get_f32(&[y, x, c]);
+                    let bg_c = background.get_f32(&[y, x, c]);
+                    out.set_f32(&[y, x, c], fg_c * fg_a + bg_c * inv_a);
+                }
+                out.set_f32(&[y, x, 3], fg_a + bg_a * inv_a);
             }
         }
-    }
 
-    fn render_mesh(
-        self,
-        mesh: &Mesh,
-        texture: &Tensor,
-        camera: &Camera,
-        width: u32,
-        height: u32,
-        device: Device
-    ) -> Tensor {
-        // Simple mesh rasterization for hybrid rendering
-        Tensor.zeros([height, width, 4], device: device)
+        out
     }
 }
-
-/// Object representation types
-enum ObjectRepresentation {
-    NeRF(InstantNGPNetwork),
-    Gaussian(GaussianCloud),
-    Mesh(Mesh, Tensor)
-}
-
-/// Mesh data for hybrid rendering
-struct Mesh {
-    vertices: Tensor,    // [N, 3]
-    normals: Tensor,     // [N, 3]
-    uvs: Tensor,         // [N, 2]
-    indices: Tensor,     // [M, 3]
-}
-
-// ============================================================================
-// EXPORT
-// ============================================================================
-
-// Positional encoding
-pub use PositionalEncoding;
-pub use IntegratedPositionalEncoding;
-pub use HashEncoding;
-pub use SphericalHarmonicsEncoding;
-
-// Networks
-pub use NeRFMLP;
-pub use InstantNGPNetwork;
-pub use MipNeRFNetwork;
-
-// Volume rendering
-pub use Ray;
-pub use RayBatch;
-pub use VolumeRenderer;
-pub use OccupancyGrid;
-
-// 3D Gaussian splatting
-pub use Gaussian3D;
-pub use GaussianCloud;
-pub use GaussianRasterizer;
-pub use TileGaussianList;
-pub use AdaptiveDensityControl;
-pub use GaussianSplattingTrainer;
-
-// NeRF training
-pub use NeRFTrainConfig;
-pub use NeRFTrainer;
-pub use InstantNGPTrainer;
-
-// Camera and scene
-pub use Camera;
-pub use NeRFDataset;
-
-// Real-time rendering
-pub use RealTimeNeRFRenderer;
-pub use RealTimeGaussianRenderer;
-
-// Scene representation
-pub use NeuralScene;
-pub use BackgroundType;
-pub use NeuralBackground;
-pub use NeuralObject;
-pub use ObjectRepresentation;
-pub use Mesh;

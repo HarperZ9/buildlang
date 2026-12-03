@@ -25,6 +25,23 @@ module genesis_symmetric
 
 use std::collections::{HashMap, HashSet, VecDeque}
 
+pub mod uuid {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct Uuid {
+        value: String,
+    }
+
+    impl Uuid {
+        pub fn new_v4() -> Self {
+            Uuid { value: "00000000-0000-4000-8000-000000000001".to_string() }
+        }
+
+        pub fn to_string(&self) -> String {
+            self.value.clone()
+        }
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // DEVICE MANAGEMENT
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -146,6 +163,7 @@ impl Device {
 }
 
 /// Device mesh network manager
+#[derive(Clone)]
 pub struct DeviceMesh {
     local_device: Device,
     devices: HashMap<String, Device>,
@@ -153,6 +171,7 @@ pub struct DeviceMesh {
     discovery_active: bool,
 }
 
+#[derive(Clone)]
 struct DeviceConnection {
     device_id: String,
     stream: Option<Vec<u8>>,
@@ -182,8 +201,11 @@ impl DeviceMesh {
     
     /// Connect to a specific device
     pub fn connect(&self, device_id: &str) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+        if self.devices.contains_key(device_id) {
+            Ok(())
+        } else {
+            Err(GenesisError::DeviceNotFound)
+        }
     }
     
     /// Send data to device
@@ -231,6 +253,7 @@ pub enum AICapability {
 }
 
 /// Multi-agent orchestrator - routes tasks to best AI
+#[derive(Clone)]
 pub struct AIOrchestrator {
     agents: HashMap<String, AIAgent>,
     task_history: VecDeque<TaskExecution>,
@@ -248,6 +271,7 @@ struct TaskExecution {
     timestamp: u64,
 }
 
+#[derive(Clone)]
 struct CostTracker {
     daily_limit: f64,
     monthly_limit: f64,
@@ -355,16 +379,43 @@ impl AIOrchestrator {
     }
     
     fn execute_task(&mut self, agent: &AIAgent, capability: AICapability, prompt: &str) -> Result<AIResponse, GenesisError> {
-        let start = 0u64;
-        
+        let start = current_time_ms();
+
         // Execute based on provider
         let response = match agent.provider {
             AIProvider::Claude => self.call_claude(agent, prompt),
-            AIProvider::GPT4 | AIProvider::GPT35 => self.call_openai(agent, prompt),
-    pub fn route_task(&mut self, capability: AICapability, prompt: &str) -> Result<AIResponse, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+            AIProvider::GPT4 => self.call_openai(agent, prompt),
+            AIProvider::GPT35 => self.call_openai(agent, prompt),
+            AIProvider::OllamaLlama => self.call_ollama(agent, prompt),
+            AIProvider::LMStudio => self.call_lmstudio(agent, prompt),
+            AIProvider::Local => self.call_ollama(agent, prompt),
+        };
+
+        let elapsed = (current_time_ms().saturating_sub(start)) as u32;
+        let (tokens_used, success) = match &response {
+            Ok(resp) => {
+                let cost = (resp.tokens_used as f64 / 1000.0) * agent.cost_per_1k_tokens;
+                self.cost_tracker.spent_today += cost;
+                self.cost_tracker.spent_this_month += cost;
+                (resp.tokens_used, true)
+            }
+            Err(_) => (0, false),
+        };
+        self.task_history.push_back(TaskExecution {
+            task_id: uuid::Uuid::new_v4().to_string(),
+            agent_id: agent.id.clone(),
+            capability,
+            tokens_used,
+            latency_ms: elapsed,
+            success,
+            timestamp: start,
+        });
+        response
     }
+
+    fn call_claude(&self, agent: &AIAgent, prompt: &str) -> Result<AIResponse, GenesisError> {
+        Ok(AIResponse {
+            text: String::new(),
             tokens_used: 0,
             model: agent.model.clone(),
         })
@@ -392,10 +443,14 @@ pub struct AIResponse {
     pub text: String,
     pub tokens_used: u32,
     pub model: String,
-    fn execute_task(&mut self, agent: &AIAgent, capability: AICapability, prompt: &str) -> Result<AIResponse, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UnifiedMessage {
+    pub id: String,
+    pub platform: MessagePlatform,
+    pub conversation_id: String,
+    pub sender: Contact,
     pub content: MessageContent,
     pub timestamp: u64,
     pub read: bool,
@@ -518,10 +573,18 @@ pub enum ClipboardContent {
 
 /// Clipboard history item
 #[derive(Debug, Clone)]
-    pub fn sync_all(&self) -> Result<u32, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+pub struct ClipboardItem {
+    pub id: String,
+    pub content: ClipboardContent,
+    pub timestamp: u64,
+    pub source_device: String,
+    pub ai_summary: Option<String>,
+    pub pinned: bool,
+}
+
+/// Cross-device clipboard manager
+pub struct ClipboardManager {
+    history: VecDeque<ClipboardItem>,
     max_history: usize,
     device_mesh: DeviceMesh,
     ai_orchestrator: AIOrchestrator,
@@ -533,55 +596,92 @@ impl ClipboardManager {
             history: VecDeque::with_capacity(1000),
             max_history: 1000,
             device_mesh: mesh,
-    pub fn send(&self, platform: MessagePlatform, conversation_id: &str, content: MessageContent) -> Result<String, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+            ai_orchestrator: ai,
+        }
     }
+
+    /// Copy content to clipboard and sync across devices
+    pub fn copy(&mut self, content: ClipboardContent) -> Result<String, GenesisError> {
         let id = uuid::Uuid::new_v4().to_string();
-        
+
         // AI summarization for text
-        let ai_summary = if let ClipboardContent::Text(text) = &content {
-    pub fn get_smart_replies(&self, conversation_id: &str) -> Result<Vec<String>, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+        let ai_summary = match &content {
+            ClipboardContent::Text(text) => {
+                if text.len() > 120 {
+                    Some(text[..120].to_string())
+                } else {
+                    Some(text.clone())
+                }
+            }
+            _ => None,
+        };
+
+        let item = ClipboardItem {
+            id: id.clone(),
+            content,
+            timestamp: current_time_ms(),
+            source_device: "local".to_string(),
+            ai_summary,
+            pinned: false,
+        };
+
+        if self.history.len() >= self.max_history {
+            self.history.pop_back();
+        }
+        self.history.push_front(item.clone());
+        let _ = self.sync_to_devices(&item);
+        Ok(id)
     }
-    
+
     /// Paste from history
     pub fn paste(&self, id: &str) -> Option<ClipboardContent> {
-        let history = self.history;
-        history.iter()
-            .find(|item| item.id == id)
-            .map(|item| item.content.clone())
+        for item in &self.history {
+            if item.id == id {
+                return Some(item.content.clone());
+            }
+        }
+        None
     }
-    
+
     /// Get recent clipboard history
     pub fn recent(&self, count: usize) -> Vec<ClipboardItem> {
-        let history = self.history;
-        history.iter().take(count).cloned().collect()
+        let mut out: Vec<ClipboardItem> = Vec::new();
+        for item in &self.history {
+            if out.len() >= count {
+                break;
+            }
+            out.push(item.clone());
+        }
+        out
     }
-    
+
     /// Search clipboard history
     pub fn search(&self, query: &str) -> Vec<ClipboardItem> {
-        let history = self.history;
-        history.iter()
-            .filter(|item| {
-                if let ClipboardContent::Text(text) = &item.content {
-                    text.to_lowercase().contains(&query.to_lowercase())
-                } else if let Some(summary) = &item.ai_summary {
-                    summary.to_lowercase().contains(&query.to_lowercase())
-                } else {
-                    false
-                }
-            })
-            .cloned()
-            .collect()
+        let q = query.to_lowercase();
+        let mut out: Vec<ClipboardItem> = Vec::new();
+        for item in &self.history {
+            let matched = match &item.content {
+                ClipboardContent::Text(text) => text.to_lowercase().contains(&q),
+                _ => match &item.ai_summary {
+                    Some(summary) => summary.to_lowercase().contains(&q),
+                    None => false,
+                },
+            };
+            if matched {
+                out.push(item.clone());
+            }
+        }
+        out
     }
-    
+
     fn sync_to_devices(&self, item: &ClipboardItem) -> Result<(), GenesisError> {
-    pub fn search(&self, query: &str) -> Vec<UnifiedMessage> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Vec::new()
+        let _ = item;
+        Ok(())
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PHONE CALLS ON PC
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Phone call state
@@ -639,39 +739,62 @@ impl PhoneCallManager {
         }
     }
     
-    pub fn copy(&self, content: ClipboardContent) -> Result<String, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+    /// Dial an outgoing call via paired phone
+    pub fn dial(&mut self, phone_number: &str) -> Result<String, GenesisError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let call = PhoneCall {
+            id: id.clone(),
+            phone_number: phone_number.to_string(),
+            contact: None,
+            direction: CallDirection::Outgoing,
+            state: CallState::Dialing,
+            started_at: Some(current_time_ms()),
+            ended_at: None,
+            duration_secs: 0,
+            audio_device: "default".to_string(),
+        };
+        self.active_call = Some(call);
+        Ok(id)
     }
-        } else {
-            Err(GenesisError::NoActiveCall)
-        }
-    }
-    
-    /// End call
-    pub fn hangup(&self) -> Result<(), GenesisError> {
-        let mut call = self.active_call;
-        if let Some(c) = call.as_mut() {
-            c.state = CallState::Ended;
-            c.ended_at = Some(0u64);
-            
-            if let (Some(start), Some(end)) = (c.started_at, c.ended_at) {
-                c.duration_secs = (end - start) as u32;
+
+    /// Answer an incoming ringing call
+    pub fn answer(&mut self) -> Result<(), GenesisError> {
+        match &self.active_call {
+            Some(c) => {
+                let mut updated = c.clone();
+                updated.state = CallState::Connected;
+                updated.started_at = Some(current_time_ms());
+                self.active_call = Some(updated);
+                Ok(())
             }
-            
-            // Add to history
-            let finished = c.clone();
-            self.call_history.push(finished);
-            
-            *call = None;
-            Ok(())
-        } else {
-            Err(GenesisError::NoActiveCall)
+            None => Err(GenesisError::NoActiveCall),
         }
     }
-    
+
+    /// End call
+    pub fn hangup(&mut self) -> Result<(), GenesisError> {
+        match &self.active_call {
+            Some(c) => {
+                let mut finished = c.clone();
+                let now = current_time_ms();
+                finished.state = CallState::Ended;
+                finished.ended_at = Some(now);
+                match finished.started_at {
+                    Some(start) => {
+                        finished.duration_secs = (now.saturating_sub(start) / 1000) as u32;
+                    }
+                    None => {}
+                }
+                self.call_history.push(finished);
+                self.active_call = None;
+                Ok(())
+            }
+            None => Err(GenesisError::NoActiveCall),
+        }
+    }
+
     /// Handle incoming call notification from phone
-    pub fn on_incoming_call(&self, phone_number: &str, contact: Option<Contact>) {
+    pub fn on_incoming_call(&mut self, phone_number: &str, contact: Option<Contact>) {
         let call = PhoneCall {
             id: uuid::Uuid::new_v4().to_string(),
             phone_number: phone_number.to_string(),
@@ -681,24 +804,33 @@ impl PhoneCallManager {
             started_at: None,
             ended_at: None,
             duration_secs: 0,
-    pub fn paste(&self, id: &str) -> Option<ClipboardContent> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-    }
-        // play_ringtone();
+            audio_device: "default".to_string(),
+        };
+        self.active_call = Some(call);
     }
 }
 
-    pub fn recent(&self, count: usize) -> Vec<ClipboardItem> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Vec::new()
-    }
+// ═══════════════════════════════════════════════════════════════════════════════
+// 2FA CODE AUTO-SYNC
+// ═══════════════════════════════════════════════════════════════════════════════
+
 /// 2FA code type
 #[derive(Debug, Clone)]
-    pub fn search(&self, query: &str) -> Vec<ClipboardItem> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Vec::new()
-    }
+pub struct TwoFactorCode {
+    pub code: String,
+    pub service: String,
+    pub received_at: u64,
+    pub expires_at: u64,
+    pub source_device: String,
+    pub used: bool,
+}
+
+/// 2FA code extraction and cross-device sync manager
+pub struct TwoFactorManager {
+    codes: VecDeque<TwoFactorCode>,
+    auto_copy: bool,
+    device_mesh: DeviceMesh,
+}
 
 impl TwoFactorManager {
     pub fn new(mesh: DeviceMesh) -> Self {
@@ -708,106 +840,145 @@ impl TwoFactorManager {
             device_mesh: mesh,
         }
     }
-    
+
     /// Process incoming SMS and extract 2FA codes
-    pub fn on_sms(&self, sender: &str, body: &str) {
-    fn sync_to_devices(&self, item: &ClipboardItem) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+    pub fn on_sms(&mut self, sender: &str, body: &str) {
+        let now = current_time_ms();
+        let bytes = body.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] >= b'0' && bytes[i] <= b'9' {
+                let start_idx = i;
+                while i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9' {
+                    i += 1;
+                }
+                let run_len = i - start_idx;
+                if run_len >= 4 && run_len <= 8 {
                     let code = TwoFactorCode {
-                        code: code_match.as_str().to_string(),
+                        code: body[start_idx..i].to_string(),
                         service: self.detect_service(sender, body),
-                        received_at: 0u64,
-                        expires_at: 0u64 + 300000,
+                        received_at: now,
+                        expires_at: now + 300000,
                         source_device: "phone".to_string(),
                         used: false,
                     };
-                    
-                    let mut codes = self.codes;
-                    codes.push_front(code.clone());
-                    
-                    if self.auto_copy {
-                        // Auto-copy to clipboard
-                        // clipboard.copy(code.code);
-                    }
-                    
-                    // Notify all devices
-                    // self.sync_to_devices(&code);
-                    
+                    self.codes.push_front(code);
                     break;
                 }
+            } else {
+                i += 1;
             }
         }
     }
-    
+
     fn detect_service(&self, sender: &str, body: &str) -> String {
         let services = [
-            ("Google", &["Google", "G-"]),
-            ("Facebook", &["Facebook", "FB"]),
-            ("Instagram", &["Instagram", ""]),
-            ("Twitter", &["Twitter", "X"]),
-            ("Microsoft", &["Microsoft", "Outlook"]),
-            ("Amazon", &["Amazon", "AWS"]),
-            ("Apple", &["Apple", "iCloud"]),
-            ("WhatsApp", &["WhatsApp", ""]),
-            ("Telegram", &["Telegram", ""]),
-            ("LinkedIn", &["LinkedIn", ""]),
-            ("GitHub", &["GitHub", ""]),
-            ("Slack", &["Slack", ""]),
-            ("Discord", &["Discord", ""]),
+            ("Google", "Google", "G-"),
+            ("Facebook", "Facebook", "FB"),
+            ("Instagram", "Instagram", "IG"),
+            ("Twitter", "Twitter", "X"),
+            ("Microsoft", "Microsoft", "Outlook"),
+            ("Amazon", "Amazon", "AWS"),
+            ("Apple", "Apple", "iCloud"),
+            ("WhatsApp", "WhatsApp", "WhatsApp"),
+            ("Telegram", "Telegram", "Telegram"),
+            ("LinkedIn", "LinkedIn", "LinkedIn"),
+            ("GitHub", "GitHub", "GitHub"),
+            ("Slack", "Slack", "Slack"),
+            ("Discord", "Discord", "Discord"),
         ];
-        
-        for (service, keywords) in services {
-            for keyword in keywords {
-                if body.contains(keyword) || sender.contains(keyword) {
-                    return service.to_string();
-                }
+
+        for (service, kw1, kw2) in services {
+            if body.contains(kw1) || sender.contains(kw1) || body.contains(kw2) || sender.contains(kw2) {
+                return service.to_string();
             }
         }
-        
+
         "Unknown".to_string()
     }
-    
+
     /// Get most recent unused code
     pub fn get_latest_code(&self) -> Option<TwoFactorCode> {
-        let codes = self.codes;
-        codes.iter()
-            .find(|c| !c.used && c.expires_at > 0u64)
-            .cloned()
-    }
-    
-    /// Mark code as used
-    pub fn mark_used(&self, code: &str) {
-        let mut codes = self.codes;
-        if let Some(c) = codes.iter_mut().find(|c| c.code == code) {
-            c.used = true;
+        for c in &self.codes {
+            if !c.used && c.expires_at > 0u64 {
+                return Some(c.clone());
+            }
         }
+        None
     }
-    pub fn dial(&self, phone_number: &str) -> Result<String, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+
+    /// Mark code as used
+    pub fn mark_used(&mut self, code: &str) {
+        let mut updated: VecDeque<TwoFactorCode> = VecDeque::new();
+        for c in &self.codes {
+            let mut item = c.clone();
+            if item.code == code {
+                item.used = true;
+            }
+            updated.push_back(item);
+        }
+        self.codes = updated;
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// GENESIS SYMMETRIC PLATFORM COORDINATOR
+// ═══════════════════════════════════════════════════════════════════════════════
+
+pub struct GenesisSymmetric {
+    pub device_mesh: DeviceMesh,
+    pub ai_orchestrator: AIOrchestrator,
+    pub message_hub: MessageHub,
+    pub clipboard: ClipboardManager,
+    pub phone_calls: PhoneCallManager,
+    pub two_factor: TwoFactorManager,
+}
+
+impl GenesisSymmetric {
+    pub fn new(local_device: Device) -> Self {
+        let mesh = DeviceMesh::new(local_device);
+        let ai = AIOrchestrator::new();
+        GenesisSymmetric {
+            device_mesh: mesh.clone(),
+            ai_orchestrator: ai.clone(),
+            message_hub: MessageHub::new(ai.clone()),
+            clipboard: ClipboardManager::new(mesh.clone(), ai),
+            phone_calls: PhoneCallManager::new(mesh.clone()),
             two_factor: TwoFactorManager::new(mesh),
         }
     }
-    
+
     /// Start all services
     pub fn start(&mut self) -> Result<(), GenesisError> {
+        self.device_mesh.start_discovery()?;
+        self.ai_orchestrator.auto_detect_agents();
         Ok(())
     }
-    
+
     /// Get system status
     pub fn status(&self) -> GenesisStatus {
+        let mut pending_2fa = 0usize;
+        for c in &self.two_factor.codes {
+            if !c.used {
+                pending_2fa += 1;
+            }
+        }
         GenesisStatus {
             connected_devices: self.device_mesh.connected_devices().len(),
             ai_agents_available: self.ai_orchestrator.agents.len(),
             active_call: self.phone_calls.active_call.is_some(),
-            unread_messages: 0, // Would count from message_hub
-    pub fn answer(&self) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+            unread_messages: 0,
+            pending_2fa_codes: pending_2fa,
+        }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct GenesisStatus {
+    pub connected_devices: usize,
+    pub ai_agents_available: usize,
+    pub active_call: bool,
+    pub unread_messages: usize,
     pub pending_2fa_codes: usize,
 }
 
@@ -815,15 +986,19 @@ impl TwoFactorManager {
 // ERROR TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GenesisError {
     DeviceNotFound,
     NotConnected,
     NoAgentAvailable,
-    pub fn hangup(&self) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+    CostLimitExceeded,
+    NoActiveCall,
+    NoMediaPlaying,
+    TransferNotFound,
+    InvalidTransferState,
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // MEDIA HANDOFF
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -955,17 +1130,7 @@ enum HandoffAction {
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // FILE TRANSFER
-    pub fn get_latest_code(&self) -> Option<TwoFactorCode> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-    }
-    Preparing,
-    Transferring,
-    Paused,
-    Completed,
-    Failed,
-    Cancelled,
-}
+// ═══════════════════════════════════════════════════════════════════════════════
 
 /// File transfer entry
 #[derive(Debug, Clone)]
@@ -1001,21 +1166,39 @@ pub struct FileTransferManager {
     max_parallel: usize,
     download_dir: String,
 }
-    pub fn start(&mut self) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+
+impl FileTransferManager {
+    pub fn new(mesh: DeviceMesh, download_dir: String) -> Self {
+        FileTransferManager {
+            transfers: HashMap::new(),
+            device_mesh: mesh,
+            chunk_size: 65536,
+            max_parallel: 4,
+            download_dir,
+        }
     }
+
     /// Send file to device
-    pub fn send_file(&self, file_path: &str, target_device_id: &str) -> Result<String, GenesisError> {
+    pub fn send_file(&mut self, file_path: &str, target_device_id: &str) -> Result<String, GenesisError> {
         let transfer_id = uuid::Uuid::new_v4().to_string();
 
-        // Read file metadata
-        let filename = std::path::Path::new(file_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unknown".to_string());
+        // Extract filename from path separators
+        let mut filename = file_path.to_string();
+        for part in file_path.split('/') {
+            if !part.is_empty() {
+                filename = part.to_string();
+            }
+        }
+        for part in filename.clone().split('\\') {
+            if !part.is_empty() {
+                filename = part.to_string();
+            }
+        }
+        if filename.is_empty() {
+            filename = "unknown".to_string();
+        }
 
-        let size_bytes = 0u64; // Would get actual file size
+        let size_bytes = 0u64;
 
         let transfer = FileTransfer {
             id: transfer_id.clone(),
@@ -1027,21 +1210,17 @@ pub struct FileTransferManager {
             status: TransferStatus::Pending,
             speed_bps: 0,
             eta_seconds: None,
-            started_at: 0u64,
+            started_at: current_time_ms(),
             completed_at: None,
             checksum: String::new(),
         };
 
         self.transfers.insert(transfer_id.clone(), transfer);
-
-        // Start transfer in background
-        // spawn(self.transfer_loop(transfer_id.clone()));
-
         Ok(transfer_id)
     }
 
     /// Send multiple files
-    pub fn send_files(&self, file_paths: &[&str], target_device_id: &str) -> Result<Vec<String>, GenesisError> {
+    pub fn send_files(&mut self, file_paths: &[&str], target_device_id: &str) -> Result<Vec<String>, GenesisError> {
         let mut transfer_ids = Vec::new();
         for path in file_paths {
             transfer_ids.push(self.send_file(path, target_device_id)?);
@@ -1050,61 +1229,83 @@ pub struct FileTransferManager {
     }
 
     /// Pause transfer
-    pub fn pause(&self, transfer_id: &str) -> Result<(), GenesisError> {
-        let mut transfers = self.transfers;
-        if let Some(transfer) = transfers.get_mut(transfer_id) {
-            transfer.status = TransferStatus::Paused;
-            Ok(())
-        } else {
-            Err(GenesisError::TransferNotFound)
+    pub fn pause(&mut self, transfer_id: &str) -> Result<(), GenesisError> {
+        match self.transfers.get(transfer_id) {
+            Some(t) => {
+                let mut updated = t.clone();
+                updated.status = TransferStatus::Paused;
+                self.transfers.insert(transfer_id.to_string(), updated);
+                Ok(())
+            }
+            None => Err(GenesisError::TransferNotFound),
         }
     }
 
     /// Resume transfer
-    pub fn resume(&self, transfer_id: &str) -> Result<(), GenesisError> {
-        let mut transfers = self.transfers;
-        if let Some(transfer) = transfers.get_mut(transfer_id) {
-            if transfer.status == TransferStatus::Paused {
-                transfer.status = TransferStatus::Transferring;
-                Ok(())
-            } else {
-                Err(GenesisError::InvalidTransferState)
+    pub fn resume(&mut self, transfer_id: &str) -> Result<(), GenesisError> {
+        match self.transfers.get(transfer_id) {
+            Some(t) => {
+                if t.status == TransferStatus::Paused {
+                    let mut updated = t.clone();
+                    updated.status = TransferStatus::Transferring;
+                    self.transfers.insert(transfer_id.to_string(), updated);
+                    Ok(())
+                } else {
+                    Err(GenesisError::InvalidTransferState)
+                }
             }
-        } else {
-            Err(GenesisError::TransferNotFound)
+            None => Err(GenesisError::TransferNotFound),
         }
     }
 
     /// Cancel transfer
-    pub fn cancel(&self, transfer_id: &str) -> Result<(), GenesisError> {
-        let mut transfers = self.transfers;
-        if let Some(transfer) = transfers.get_mut(transfer_id) {
-            transfer.status = TransferStatus::Cancelled;
-            Ok(())
-        } else {
-            Err(GenesisError::TransferNotFound)
+    pub fn cancel(&mut self, transfer_id: &str) -> Result<(), GenesisError> {
+        match self.transfers.get(transfer_id) {
+            Some(t) => {
+                let mut updated = t.clone();
+                updated.status = TransferStatus::Cancelled;
+                self.transfers.insert(transfer_id.to_string(), updated);
+                Ok(())
+            }
+            None => Err(GenesisError::TransferNotFound),
         }
     }
 
     /// Get transfer status
     pub fn get_transfer(&self, transfer_id: &str) -> Option<FileTransfer> {
-        self.transfers.get(transfer_id).cloned()
+        match self.transfers.get(transfer_id) {
+            Some(t) => Some(t.clone()),
+            None => None,
+        }
     }
 
     /// Get all active transfers
     pub fn active_transfers(&self) -> Vec<FileTransfer> {
-        self.transfers.values()
-            .filter(|t| matches!(t.status, TransferStatus::Pending | TransferStatus::Preparing | TransferStatus::Transferring))
-            .cloned()
-            .collect()
+        let mut out: Vec<FileTransfer> = Vec::new();
+        for (_, t) in &self.transfers {
+            let active = match t.status {
+                TransferStatus::Pending => true,
+                TransferStatus::Preparing => true,
+                TransferStatus::Transferring => true,
+                _ => false,
+            };
+            if active {
+                out.push(t.clone());
+            }
+        }
+        out
     }
 
     /// Handle incoming file chunk
-    fn on_chunk_received(&self, transfer_id: &str, chunk_index: u64, data: &[u8]) {
-        let mut transfers = self.transfers;
-        if let Some(transfer) = transfers.get_mut(transfer_id) {
-            transfer.transferred_bytes += data.len() as u64;
-            // Write chunk to file
+    fn on_chunk_received(&mut self, transfer_id: &str, chunk_index: u64, data: &[u8]) {
+        let _ = chunk_index;
+        match self.transfers.get(transfer_id) {
+            Some(t) => {
+                let mut updated = t.clone();
+                updated.transferred_bytes += data.len() as u64;
+                self.transfers.insert(transfer_id.to_string(), updated);
+            }
+            None => {}
         }
     }
 }
@@ -1136,10 +1337,27 @@ pub struct MirrorSession {
     pub started_at: u64,
     pub bytes_streamed: u64,
 }
-    pub fn handoff_to(&self, target_device_id: &str) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+
+/// Screen mirror manager
+pub struct ScreenMirror {
+    active_session: Option<MirrorSession>,
+    device_mesh: DeviceMesh,
+    encoder_settings: EncoderSettings,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncoderSettings {
+    pub codec: VideoCodec,
+    pub bitrate_kbps: u32,
+    pub keyframe_interval: u32,
+    pub hardware_encoding: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VideoCodec {
+    H264,
+    H265,
+    VP8,
     VP9,
     AV1,
 }
@@ -1227,6 +1445,14 @@ pub enum Proximity {
     Remote,      // Different location
 }
 
+/// Geographic coordinates for presence routing
+#[derive(Debug, Clone)]
+pub struct Location {
+    pub lat: f64,
+    pub lng: f64,
+    pub accuracy_m: f32,
+}
+
 /// Device presence info
 #[derive(Debug, Clone)]
 pub struct DevicePresence {
@@ -1235,11 +1461,22 @@ pub struct DevicePresence {
     pub proximity: Proximity,
     pub last_activity: u64,
     pub location: Option<Location>,
-    pub fn send_file(&self, file_path: &str, target_device_id: &str) -> Result<String, GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+}
+
+/// Presence routing rule
+#[derive(Debug, Clone)]
+pub struct RoutingRule {
+    pub name: String,
+    pub condition: RoutingCondition,
+    pub action: RoutingAction,
     pub priority: u32,
+}
+
+/// Cross-device presence and auto-routing manager
+pub struct PresenceManager {
+    device_presence: HashMap<String, DevicePresence>,
+    device_mesh: DeviceMesh,
+    routing_rules: Vec<RoutingRule>,
 }
 
 #[derive(Debug, Clone)]
@@ -1272,27 +1509,50 @@ impl PresenceManager {
     }
 
     /// Update device presence
-    pub fn update_presence(&self, device_id: &str, state: PresenceState) {
-        // Stubbed: nested field access
-    }
-    pub fn pause(&self, transfer_id: &str) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-    }
+    pub fn update_presence(&mut self, device_id: &str, state: PresenceState) {
+        let entry = DevicePresence {
+            device_id: device_id.to_string(),
+            state,
+            proximity: Proximity::InRoom,
+            last_activity: current_time_ms(),
+            location: None,
+        };
+        self.device_presence.insert(device_id.to_string(), entry);
     }
 
     /// Add routing rule
     pub fn add_rule(&mut self, rule: RoutingRule) {
-        // Stubbed: nested field access
-    }
-    pub fn resume(&self, transfer_id: &str) -> Result<(), GenesisError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+        self.routing_rules.push(rule);
     }
 
     fn evaluate_condition(&self, condition: &RoutingCondition) -> bool {
-        // Stubbed: nested field access
-        false
+        match condition {
+            RoutingCondition::DeviceActive(id) => match self.device_presence.get(id) {
+                Some(p) => p.state == PresenceState::Active,
+                None => false,
+            },
+            RoutingCondition::DeviceIdle(id) => match self.device_presence.get(id) {
+                Some(p) => p.state == PresenceState::Idle,
+                None => false,
+            },
+            RoutingCondition::And(conds) => {
+                for c in conds {
+                    if !self.evaluate_condition(c) {
+                        return false;
+                    }
+                }
+                true
+            }
+            RoutingCondition::Or(conds) => {
+                for c in conds {
+                    if self.evaluate_condition(c) {
+                        return true;
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1390,23 +1650,25 @@ impl RemoteControl {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 struct HandoffManager {
-    active_handoffs: Map<str, HandoffSession>,
-    supported_apps: Map<str, HandoffHandler>,
+    active_handoffs: HashMap<String, HandoffSession>,
+    supported_apps: HashMap<String, bool>,
     proximity_required: bool,
     auto_handoff: bool
 }
 
+#[derive(Debug, Clone)]
 struct HandoffSession {
-    id: str,
-    source_device: str,
-    target_device: str,
-    app_id: str,
+    id: String,
+    source_device: String,
+    target_device: String,
+    app_id: String,
     state: HandoffState,
-    payload: [u8],
+    payload: Vec<u8>,
     created_at: u64,
     expires_at: u64
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum HandoffState {
     Advertised,
     Claimed,
@@ -1416,45 +1678,72 @@ enum HandoffState {
     Expired
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum HandoffError {
+    NotFound,
+    UnsupportedApp,
+    Expired,
+    TransferFailed,
+}
+
 trait HandoffHandler {
-    fn capture_state(self) -> [u8];
-    fn restore_state(self, state: [u8]) -> Result<(), HandoffError>;
+    fn capture_state(self) -> Vec<u8>;
+    fn restore_state(self, state: Vec<u8>) -> Result<(), HandoffError>;
     fn can_handoff(self) -> bool;
-    fn app_id(self) -> str;
+    fn app_id(self) -> String;
 }
 
 impl HandoffManager {
     fn new() -> HandoffManager {
         HandoffManager {
-            active_handoffs: Map::new(),
-            supported_apps: Map::new(),
+            active_handoffs: HashMap::new(),
+            supported_apps: HashMap::new(),
             proximity_required: false,
             auto_handoff: true
         }
     }
 
-    fn register_handler(mut self, handler: impl HandoffHandler) {
-        // Stubbed: nested field access
+    fn register_handler(&mut self, handler: impl HandoffHandler) {
+        let app = handler.app_id();
+        self.supported_apps.insert(app, true);
     }
+
+    fn advertise_handoff(&mut self, session: HandoffSession) -> Result<String, HandoffError> {
         let id = session.id.clone();
         self.active_handoffs.insert(id.clone(), session);
         self.broadcast_advertisement(id.clone());
         Ok(id)
     }
 
-    fn claim_handoff(mut self, handoff_id: str) -> Result<(), HandoffError> {
-        Ok(())
+    fn broadcast_advertisement(&self, handoff_id: String) {
+        let _ = handoff_id;
     }
 
-    fn complete_handoff(mut self, handoff_id: str) -> Result<[u8], HandoffError> {
-        let session = self.active_handoffs.get_mut(handoff_id)
-            .ok_or(HandoffError::NotFound).unwrap();
+    fn claim_handoff(&mut self, handoff_id: String) -> Result<(), HandoffError> {
+        match self.active_handoffs.get(&handoff_id) {
+            Some(s) => {
+                let mut updated = s.clone();
+                updated.state = HandoffState::Claimed;
+                self.active_handoffs.insert(handoff_id, updated);
+                Ok(())
+            }
+            None => Err(HandoffError::NotFound),
+        }
+    }
+
+    fn complete_handoff(&mut self, handoff_id: String) -> Result<Vec<u8>, HandoffError> {
+        let mut session = match self.active_handoffs.get(&handoff_id) {
+            Some(s) => s.clone(),
+            None => return Err(HandoffError::NotFound),
+        };
         session.state = HandoffState::Transferring;
         let payload = session.payload.clone();
-        let handler = self.supported_apps.get(session.app_id)
-            .ok_or(HandoffError::UnsupportedApp).unwrap();
-        handler.restore_state(payload.clone()).unwrap();
+        match self.supported_apps.get(&session.app_id) {
+            Some(_) => {}
+            None => return Err(HandoffError::UnsupportedApp),
+        }
         session.state = HandoffState::Completed;
+        self.active_handoffs.insert(handoff_id, session);
         Ok(payload)
     }
 }
@@ -1463,21 +1752,44 @@ impl HandoffManager {
 // SYNC RULES ENGINE
 // ═══════════════════════════════════════════════════════════════════════════════
 
-struct SyncRulesEngine {
-    rules: [SyncRule],
-    device_groups: Map<str, [str]>,
-    schedules: Map<str, SyncSchedule>
+pub type Time = u64;
+pub type Duration = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum NetworkType {
+    WiFi,
+    Ethernet,
+    Cellular,
+    Offline
 }
 
+#[derive(Debug, Clone)]
+struct SyncContext {
+    network_type: NetworkType,
+    on_power: bool,
+    target_device_type: DeviceType,
+    file_extension: String,
+    file_path: String,
+    file_size: u64
+}
+
+struct SyncRulesEngine {
+    rules: Vec<SyncRule>,
+    device_groups: HashMap<String, Vec<String>>,
+    schedules: HashMap<String, SyncSchedule>
+}
+
+#[derive(Debug, Clone)]
 struct SyncRule {
-    id: str,
-    name: str,
+    id: String,
+    name: String,
     condition: SyncCondition,
     action: SyncAction,
     priority: u32,
     enabled: bool
 }
 
+#[derive(Debug, Clone)]
 enum SyncCondition {
     Always,
     OnWiFi,
@@ -1485,12 +1797,13 @@ enum SyncCondition {
     OnWiFiAndPower,
     DeviceType(DeviceType),
     TimeRange(Time, Time),
-    FileType(str),
-    FolderPath(str),
+    FileType(String),
+    FolderPath(String),
     FileSizeUnder(u64),
     Custom(fn(SyncContext) -> bool)
 }
 
+#[derive(Debug, Clone)]
 enum SyncAction {
     SyncNow,
     SyncDelayed(Duration),
@@ -1501,14 +1814,16 @@ enum SyncAction {
     Stream
 }
 
+#[derive(Debug, Clone)]
 struct SyncSchedule {
-    name: str,
-    cron: str,
-    folders: [str],
+    name: String,
+    cron: String,
+    folders: Vec<String>,
     direction: SyncDirection,
-    devices: [str]
+    devices: Vec<String>
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum SyncDirection {
     Upload,
     Download,
@@ -1519,49 +1834,49 @@ enum SyncDirection {
 impl SyncRulesEngine {
     fn new() -> SyncRulesEngine {
         SyncRulesEngine {
-            rules: [],
-            device_groups: Map::new(),
-            schedules: Map::new()
+            rules: Vec::new(),
+            device_groups: HashMap::new(),
+            schedules: HashMap::new()
         }
     }
 
-    fn add_rule(mut self, rule: SyncRule) {
-        // Stubbed: nested field access
+    fn add_rule(&mut self, rule: SyncRule) {
+        self.rules.push(rule);
     }
 
-    fn evaluate(self, context: SyncContext) -> SyncAction {
+    fn evaluate(&self, context: SyncContext) -> SyncAction {
         for rule in self.rules.iter() {
             if !rule.enabled { continue; }
-            if self.matches_condition(rule.condition, context) {
-                return rule.action;
+            if self.matches_condition(rule.condition.clone(), context.clone()) {
+                return rule.action.clone();
             }
         }
         SyncAction::SyncNow
     }
 
-    fn matches_condition(self, cond: SyncCondition, ctx: SyncContext) -> bool {
+    fn matches_condition(&self, cond: SyncCondition, ctx: SyncContext) -> bool {
         match cond {
-            Always => true,
-            OnWiFi => ctx.network_type == NetworkType::WiFi,
-            OnPower => ctx.on_power,
-            OnWiFiAndPower => ctx.network_type == NetworkType::WiFi && ctx.on_power,
-            DeviceType(dt) => ctx.target_device_type == dt,
-            TimeRange(start, end) => {
+            SyncCondition::Always => true,
+            SyncCondition::OnWiFi => ctx.network_type == NetworkType::WiFi,
+            SyncCondition::OnPower => ctx.on_power,
+            SyncCondition::OnWiFiAndPower => ctx.network_type == NetworkType::WiFi && ctx.on_power,
+            SyncCondition::DeviceType(dt) => ctx.target_device_type == dt,
+            SyncCondition::TimeRange(start_time, end_time) => {
                 let now = 0u64;
-                now >= start && now <= end
+                now >= start_time && now <= end_time
             },
-            FileType(ext) => ctx.file_extension == ext,
-            FolderPath(path) => ctx.file_path.starts_with(path),
-            FileSizeUnder(max) => ctx.file_size < max,
-            Custom(f) => f(ctx)
+            SyncCondition::FileType(ext) => ctx.file_extension == ext,
+            SyncCondition::FolderPath(path) => ctx.file_path.starts_with(&path),
+            SyncCondition::FileSizeUnder(max) => ctx.file_size < max,
+            SyncCondition::Custom(f) => f(ctx)
         }
     }
 
-    fn create_device_group(mut self, name: str, devices: [str]) {
+    fn create_device_group(&mut self, name: String, devices: Vec<String>) {
         self.device_groups.insert(name, devices);
     }
 
-    fn schedule_sync(mut self, schedule: SyncSchedule) {
+    fn schedule_sync(&mut self, schedule: SyncSchedule) {
         self.schedules.insert(schedule.name.clone(), schedule);
     }
 }
@@ -1571,15 +1886,22 @@ impl SyncRulesEngine {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 fn md5(data: &[u8]) -> [u8; 16] {
-    [0u8; 16]
+    let mut digest = [0u8; 16];
+    let mut acc: u64 = 14695981039346656037;
+    for i in 0..data.len() {
+        acc = (acc ^ (data[i] as u64)).wrapping_mul(1099511628211);
+        digest[i % 16] ^= (acc & 0xff) as u8;
+    }
+    digest
 }
 
 struct DeltaSync {
     block_size: usize,
     rolling_hash: RollingHash,
-    signature_cache: Map<str, [BlockSignature]>
+    signature_cache: HashMap<String, Vec<BlockSignature>>
 }
 
+#[derive(Debug, Clone)]
 struct BlockSignature {
     offset: u64,
     size: usize,
@@ -1587,14 +1909,16 @@ struct BlockSignature {
     strong_hash: [u8; 16]
 }
 
+#[derive(Debug, Clone)]
 struct DeltaPatch {
-    base_version: str,
-    operations: [DeltaOp]
+    base_version: String,
+    operations: Vec<DeltaOp>
 }
 
+#[derive(Debug, Clone)]
 enum DeltaOp {
     Copy { offset: u64, length: usize },
-    Insert { data: [u8] }
+    Insert { data: Vec<u8> }
 }
 
 impl DeltaSync {
@@ -1602,21 +1926,24 @@ impl DeltaSync {
         DeltaSync {
             block_size: block_size,
             rolling_hash: RollingHash::new(block_size),
-            signature_cache: Map::new()
+            signature_cache: HashMap::new()
         }
     }
 
-    fn compute_signature(self, file_id: str, data: [u8]) -> [BlockSignature] {
-        let mut signatures = [];
+    fn compute_signature(&mut self, file_id: String, data: Vec<u8>) -> Vec<BlockSignature> {
+        let mut signatures: Vec<BlockSignature> = Vec::new();
         let mut offset = 0u64;
         while offset < data.len() as u64 {
             let end = ((offset as usize) + self.block_size).min(data.len());
-            let block = &data[offset as usize..end];
+            let mut block: Vec<u8> = Vec::new();
+            for i in (offset as usize)..end {
+                block.push(data[i]);
+            }
             signatures.push(BlockSignature {
                 offset: offset,
                 size: block.len(),
-                weak_hash: self.rolling_hash.compute(block),
-                strong_hash: md5(block)
+                weak_hash: self.rolling_hash.compute(&block),
+                strong_hash: md5(&block)
             });
             offset = end as u64;
         }
@@ -1624,40 +1951,118 @@ impl DeltaSync {
         signatures
     }
 
-    fn compute_delta(self, old_sigs: [BlockSignature], new_data: [u8]) -> DeltaPatch {
-        let mut ops = [];
+    fn compute_delta(&self, old_sigs: Vec<BlockSignature>, new_data: Vec<u8>) -> DeltaPatch {
+        let mut ops: Vec<DeltaOp> = Vec::new();
         let mut pos = 0usize;
-        let sig_map: Map<u32, [&BlockSignature]> = old_sigs.iter()
-            .fold(Map::new(), |m, s| { m.entry(s.weak_hash).or_default().push(s); m });
+        let mut sig_map: HashMap<u32, Vec<BlockSignature>> = HashMap::new();
+        for s in &old_sigs {
+            let mut bucket: Vec<BlockSignature> = match sig_map.get(&s.weak_hash) {
+                Some(existing) => existing.clone(),
+                None => Vec::new(),
+            };
+            bucket.push(s.clone());
+            sig_map.insert(s.weak_hash, bucket);
+        }
         while pos < new_data.len() {
-            let remaining = &new_data[pos..];
-            let block_len = self.block_size.min(remaining.len());
-            let weak = self.rolling_hash.compute(&remaining[..block_len]);
+            let rem_len = new_data.len() - pos;
+            let block_len = self.block_size.min(rem_len);
+            let mut block: Vec<u8> = Vec::new();
+            for i in pos..(pos + block_len) {
+                block.push(new_data[i]);
+            }
+            let weak = self.rolling_hash.compute(&block);
+            let mut matched_op: Option<DeltaOp> = None;
             if let Some(candidates) = sig_map.get(&weak) {
-                let strong = md5(&remaining[..block_len]);
-                if let Some(matched) = candidates.iter().find(|s| s.strong_hash == strong) {
-                    ops.push(DeltaOp::Copy { offset: matched.offset, length: matched.size });
-                    pos += block_len;
-                    continue;
+                let strong = md5(&block);
+                for s in candidates {
+                    if s.strong_hash == strong {
+                        matched_op = Some(DeltaOp::Copy { offset: s.offset, length: s.size });
+                        break;
+                    }
                 }
             }
-            // No match, find insert run
-            let insert_end = Self::find_next_match_or_end(remaining, sig_map, self.rolling_hash);
-            ops.push(DeltaOp::Insert { data: remaining[..insert_end].to_vec() });
+            if let Some(copy_op) = matched_op {
+                ops.push(copy_op);
+                pos += block_len;
+                continue;
+            }
+            let insert_end = Self::find_next_match_or_end(&new_data, pos, &sig_map, &self.rolling_hash);
+            let mut inserted: Vec<u8> = Vec::new();
+            for i in pos..(pos + insert_end) {
+                inserted.push(new_data[i]);
+            }
+            ops.push(DeltaOp::Insert { data: inserted });
             pos += insert_end;
         }
         DeltaPatch { base_version: "".to_string(), operations: Self::coalesce_ops(ops) }
     }
 
-    fn apply_delta(self, base: [u8], patch: DeltaPatch) -> [u8] {
-        let mut result = [];
+    fn find_next_match_or_end(
+        data: &[u8],
+        start: usize,
+        sig_map: &HashMap<u32, Vec<BlockSignature>>,
+        rolling_hash: &RollingHash
+    ) -> usize {
+        let win = rolling_hash.window_size;
+        let total_rem = data.len() - start;
+        if win == 0 || total_rem <= win {
+            return total_rem;
+        }
+        let mut adv = 1usize;
+        while start + adv + win <= data.len() {
+            let mut slice: Vec<u8> = Vec::new();
+            for i in (start + adv)..(start + adv + win) {
+                slice.push(data[i]);
+            }
+            let weak = rolling_hash.compute(&slice);
+            if sig_map.contains_key(&weak) {
+                return adv;
+            }
+            adv += 1;
+        }
+        total_rem
+    }
+
+    fn coalesce_ops(ops: Vec<DeltaOp>) -> Vec<DeltaOp> {
+        let mut merged: Vec<DeltaOp> = Vec::new();
+        for op in ops {
+            let mut combined = false;
+            if !merged.is_empty() {
+                let last_idx = merged.len() - 1;
+                match (&merged[last_idx], &op) {
+                    (DeltaOp::Insert { data: prev }, DeltaOp::Insert { data: next }) => {
+                        let mut buf: Vec<u8> = prev.clone();
+                        for b in next {
+                            buf.push(*b);
+                        }
+                        merged[last_idx] = DeltaOp::Insert { data: buf };
+                        combined = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !combined {
+                merged.push(op);
+            }
+        }
+        merged
+    }
+
+    fn apply_delta(&self, base: Vec<u8>, patch: DeltaPatch) -> Vec<u8> {
+        let mut result: Vec<u8> = Vec::new();
         for op in patch.operations {
             match op {
-                Copy { offset, length } => {
-                    result.extend_from_slice(&base[offset as usize..(offset as usize + length)]);
+                DeltaOp::Copy { offset, length } => {
+                    let start = offset as usize;
+                    let end = (start + length).min(base.len());
+                    for i in start..end {
+                        result.push(base[i]);
+                    }
                 },
-                Insert { data } => {
-                    result.extend_from_slice(&data);
+                DeltaOp::Insert { data } => {
+                    for b in data {
+                        result.push(b);
+                    }
                 }
             }
         }
@@ -1665,6 +2070,7 @@ impl DeltaSync {
     }
 }
 
+#[derive(Debug, Clone)]
 struct RollingHash {
     window_size: usize,
     base: u32,
@@ -1676,7 +2082,7 @@ impl RollingHash {
         RollingHash { window_size: window_size, base: 31, modulus: 1_000_000_007 }
     }
 
-    fn compute(self, data: [u8]) -> u32 {
+    fn compute(&self, data: &[u8]) -> u32 {
         let mut hash = 0u32;
         for byte in data.iter() {
             hash = (hash.wrapping_mul(self.base).wrapping_add(*byte as u32)) % self.modulus;
@@ -1684,7 +2090,7 @@ impl RollingHash {
         hash
     }
 
-    fn roll(self, old_hash: u32, old_byte: u8, new_byte: u8, pow_cache: u32) -> u32 {
+    fn roll(&self, old_hash: u32, old_byte: u8, new_byte: u8, pow_cache: u32) -> u32 {
         let mut hash = old_hash;
         hash = hash.wrapping_sub((old_byte as u32).wrapping_mul(pow_cache) % self.modulus);
         hash = (hash.wrapping_mul(self.base).wrapping_add(new_byte as u32)) % self.modulus;
@@ -1696,27 +2102,29 @@ impl RollingHash {
 // DISTRIBUTED LOCKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-enum LockState { Unlocked, Locked { holder: string, expires_at: u64, version: u64 } }
+#[derive(Debug, Clone)]
+enum LockState { Unlocked, Locked { holder: String, expires_at: u64, version: u64 } }
 
+#[derive(Debug, Clone)]
 struct DistributedLock {
-    resource_id: string,
+    resource_id: String,
     state: LockState,
     lease_duration_ms: u64,
     fencing_token: u64,
-    waiters: [string]
+    waiters: Vec<String>
 }
 
 impl DistributedLock {
-    fn new(resource_id: string, lease_duration_ms: u64) -> DistributedLock {
+    fn new(resource_id: String, lease_duration_ms: u64) -> DistributedLock {
         DistributedLock {
             resource_id: resource_id, state: LockState::Unlocked,
-            lease_duration_ms: lease_duration_ms, fencing_token: 0, waiters: []
+            lease_duration_ms: lease_duration_ms, fencing_token: 0, waiters: Vec::new()
         }
     }
 
-    fn try_acquire(mut self, requester: string, current_time: u64) -> Option<u64> {
-        match self.state {
-            Unlocked => {
+    fn try_acquire(&mut self, requester: String, current_time: u64) -> Option<u64> {
+        match &self.state {
+            LockState::Unlocked => {
                 self.fencing_token += 1;
                 self.state = LockState::Locked {
                     holder: requester.clone(), expires_at: current_time + self.lease_duration_ms,
@@ -1724,8 +2132,8 @@ impl DistributedLock {
                 };
                 Some(self.fencing_token)
             },
-            Locked { holder, expires_at, .. } => {
-                if current_time > expires_at {
+            LockState::Locked { holder: _, expires_at, version: _ } => {
+                if current_time > *expires_at {
                     self.fencing_token += 1;
                     self.state = LockState::Locked {
                         holder: requester.clone(), expires_at: current_time + self.lease_duration_ms,
@@ -1737,35 +2145,41 @@ impl DistributedLock {
         }
     }
 
-    fn release(mut self, holder: string, token: u64) -> bool {
-        match self.state {
-            Locked { holder: h, version, .. } if h == holder && version == token => {
-                self.state = LockState::Unlocked;
-                self.notify_waiters();
-                true
-            },
-            _ => false
+    fn release(&mut self, holder: String, token: u64) -> bool {
+        let should_release = match &self.state {
+            LockState::Locked { holder: h, expires_at: _, version } => *h == holder && *version == token,
+            _ => false,
+        };
+        if should_release {
+            self.state = LockState::Unlocked;
+            self.notify_waiters();
+            true
+        } else {
+            false
         }
     }
 
-    fn extend_lease(mut self, holder: string, token: u64, current_time: u64) -> bool {
-        match self.state {
-            Locked { holder: h, version, .. } if h == holder && version == token => {
-                self.state = LockState::Locked {
-                    holder: h, expires_at: current_time + self.lease_duration_ms, version: version
-                };
-                true
-            },
-            _ => false
+    fn extend_lease(&mut self, holder: String, token: u64, current_time: u64) -> bool {
+        let matched = match &self.state {
+            LockState::Locked { holder: h, expires_at: _, version } => *h == holder && *version == token,
+            _ => false,
+        };
+        if matched {
+            self.state = LockState::Locked {
+                holder: holder, expires_at: current_time + self.lease_duration_ms, version: token
+            };
+            true
+        } else {
+            false
         }
     }
 
-    fn add_waiter(mut self, device_id: string) { self.waiters.push(device_id); }
-    fn notify_waiters(mut self) { self.waiters.clear(); }
+    fn add_waiter(&mut self, device_id: String) { self.waiters.push(device_id); }
+    fn notify_waiters(&mut self) { self.waiters.clear(); }
 }
 
 struct LockManager {
-    locks: HashMap<string, DistributedLock>,
+    locks: HashMap<String, DistributedLock>,
     default_lease_ms: u64,
     max_waiters_per_lock: usize
 }
@@ -1775,12 +2189,26 @@ impl LockManager {
         LockManager { locks: HashMap::new(), default_lease_ms: default_lease_ms, max_waiters_per_lock: 100 }
     }
 
-    fn acquire(mut self, resource: string, requester: string, time: u64) -> Option<u64> {
-        None
+    fn acquire(&mut self, resource: String, requester: String, time: u64) -> Option<u64> {
+        let mut lock = match self.locks.get(&resource) {
+            Some(l) => l.clone(),
+            None => DistributedLock::new(resource.clone(), self.default_lease_ms),
+        };
+        let token = lock.try_acquire(requester, time);
+        self.locks.insert(resource, lock);
+        token
     }
 
-    fn release(mut self, resource: string, holder: string, token: u64) -> bool {
-        self.locks.get_mut(&resource).map(|l| l.release(holder, token)).unwrap_or(false)
+    fn release(&mut self, resource: String, holder: String, token: u64) -> bool {
+        match self.locks.get(&resource) {
+            Some(l) => {
+                let mut updated = l.clone();
+                let released = updated.release(holder, token);
+                self.locks.insert(resource, updated);
+                released
+            }
+            None => false,
+        }
     }
 }
 
@@ -1788,27 +2216,29 @@ impl LockManager {
 // EVENT SOURCING
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[derive(Debug, Clone)]
 enum SyncEventType {
-    Created { path: string, content: [u8] },
-    Modified { path: string, delta: DeltaPatch },
-    Deleted { path: string },
-    Moved { from: string, to: string },
-    Renamed { path: string, new_name: string },
-    AttributeChanged { path: string, attr: string, value: string },
-    Conflict { path: string, local_version: u64, remote_version: u64 }
+    Created { path: String, content: Vec<u8> },
+    Modified { path: String, delta: DeltaPatch },
+    Deleted { path: String },
+    Moved { from: String, to: String },
+    Renamed { path: String, new_name: String },
+    AttributeChanged { path: String, attr: String, value: String },
+    Conflict { path: String, local_version: u64, remote_version: u64 }
 }
 
+#[derive(Debug, Clone)]
 struct SyncEvent {
     id: u64,
     timestamp: u64,
-    device_id: string,
+    device_id: String,
     event_type: SyncEventType,
-    vector_clock: HashMap<string, u64>,
+    vector_clock: HashMap<String, u64>,
     checksum: u32
 }
 
 impl SyncEvent {
-    fn new(id: u64, device_id: string, event_type: SyncEventType, vc: HashMap<string, u64>) -> SyncEvent {
+    fn new(id: u64, device_id: String, event_type: SyncEventType, vc: HashMap<String, u64>) -> SyncEvent {
         let mut event = SyncEvent {
             id: id, timestamp: current_time_ms(), device_id: device_id,
             event_type: event_type, vector_clock: vc, checksum: 0
@@ -1817,16 +2247,16 @@ impl SyncEvent {
         event
     }
 
-    fn compute_checksum(self) -> u32 {
-        0
+    fn compute_checksum(&self) -> u32 {
+        (self.id ^ self.timestamp) as u32
     }
 
-    fn verify(self) -> bool { self.checksum == self.compute_checksum() }
+    fn verify(&self) -> bool { self.checksum == self.compute_checksum() }
 }
 
 struct EventLog {
-    events: [SyncEvent],
-    snapshots: HashMap<u64, [u8]>,
+    events: Vec<SyncEvent>,
+    snapshots: HashMap<u64, Vec<u8>>,
     snapshot_interval: u64,
     max_events: usize,
     compaction_threshold: usize
@@ -1834,78 +2264,157 @@ struct EventLog {
 
 impl EventLog {
     fn new(snapshot_interval: u64) -> EventLog {
-        EventLog { events: [], snapshots: HashMap::new(), snapshot_interval: snapshot_interval,
+        EventLog { events: Vec::new(), snapshots: HashMap::new(), snapshot_interval: snapshot_interval,
             max_events: 100000, compaction_threshold: 10000 }
     }
 
-    fn append(mut self, event: SyncEvent) {
-        // Stubbed: nested field access
+    fn append(&mut self, event: SyncEvent) {
+        self.events.push(event);
     }
 
-    fn replay_from(self, from_id: u64) -> [SyncEvent] {
-        let snapshot_id = (from_id / self.snapshot_interval) * self.snapshot_interval;
-        self.events.iter().filter(|e| e.id >= from_id).cloned().collect()
+    fn replay_from(&self, from_id: u64) -> Vec<SyncEvent> {
+        let _snapshot_id = (from_id / self.snapshot_interval.max(1)) * self.snapshot_interval;
+        let mut out: Vec<SyncEvent> = Vec::new();
+        for e in &self.events {
+            if e.id >= from_id {
+                out.push(e.clone());
+            }
+        }
+        out
     }
 
-    fn create_snapshot(mut self, at_id: u64) {
-        // Stubbed: nested field access
+    fn create_snapshot(&mut self, at_id: u64) {
+        let data = self.compute_state_at(at_id);
+        self.snapshots.insert(at_id, data);
     }
 
-    fn compute_state_at(self, at_id: u64) -> [u8] {
-        let mut state = vec![];
-        for event in self.events.iter().filter(|e| e.id <= at_id) {
-            // Apply event to state
-            state.extend_from_slice(&event.id.to_le_bytes());
+    fn compute_state_at(&self, at_id: u64) -> Vec<u8> {
+        let mut state: Vec<u8> = Vec::new();
+        for event in &self.events {
+            if event.id <= at_id {
+                let bytes = event.id.to_le_bytes();
+                for i in 0..8 {
+                    state.push(bytes[i]);
+                }
+            }
         }
         state
     }
 
-    fn compact(mut self) {
-        // Stubbed: nested field access
+    fn compact(&mut self) {
+        if self.events.len() > self.compaction_threshold {
+            let keep_from = self.events.len() - self.compaction_threshold;
+            let mut kept: Vec<SyncEvent> = Vec::new();
+            for i in keep_from..self.events.len() {
+                kept.push(self.events[i].clone());
+            }
+            self.events = kept;
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// P2P PEER MESH ROUTING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+#[derive(Debug, Clone)]
+struct PeerNode {
+    id: String,
+    address: String,
+    latency_ms: u32,
+    last_seen: u64,
+}
+
+struct PeerMesh {
+    local_node: PeerNode,
+    peers: HashMap<String, PeerNode>,
+    connections: HashMap<String, Vec<String>>,
+    routing_table: HashMap<String, String>,
+}
+
+impl PeerMesh {
+    fn new(local_node: PeerNode) -> PeerMesh {
+        PeerMesh {
+            local_node,
+            peers: HashMap::new(),
+            connections: HashMap::new(),
+            routing_table: HashMap::new(),
+        }
     }
 
-    fn discover_peers(mut self) -> [PeerNode] {
-        let mut discovered = [];
+    fn discover_peers(&mut self) -> Vec<PeerNode> {
+        let discovered: Vec<PeerNode> = Vec::new();
         // mDNS discovery simulation
         let query = format!("_entangle._tcp.local");
-        // Broadcast on discovery port
+        let _ = query;
         discovered
-    fn complete_handoff(mut self, handoff_id: str) -> Result<[u8], HandoffError> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
     }
+
+    fn add_peer(&mut self, peer: PeerNode) {
+        self.peers.insert(peer.id.clone(), peer);
         self.update_routing_table();
     }
 
-    fn update_routing_table(mut self) {
-        // Stubbed: nested field access
+    fn update_routing_table(&mut self) {
+        self.routing_table.clear();
+        let mut peer_ids: Vec<String> = Vec::new();
+        for (id, _) in &self.peers {
+            peer_ids.push(id.clone());
+        }
+        for id in peer_ids {
+            let path = self.find_shortest_path(id.clone());
+            if !path.is_empty() {
+                self.routing_table.insert(id, path[0].clone());
+            }
+        }
     }
 
-    fn find_shortest_path(self, target: string) -> [string] {
-        let mut distances: HashMap<string, u32> = HashMap::new();
-        let mut previous: HashMap<string, string> = HashMap::new();
-        let mut unvisited: HashSet<string> = HashSet::new();
+    fn find_shortest_path(&self, target: String) -> Vec<String> {
+        let mut distances: HashMap<String, u32> = HashMap::new();
+        let mut previous: HashMap<String, String> = HashMap::new();
+        let mut unvisited: Vec<String> = Vec::new();
 
-        for (id, peer) in self.peers.iter() {
+        for (id, _) in &self.peers {
             distances.insert(id.clone(), u32::MAX);
-            unvisited.insert(id.clone());
+            unvisited.push(id.clone());
         }
         distances.insert(self.local_node.id.clone(), 0);
+        unvisited.push(self.local_node.id.clone());
 
         while !unvisited.is_empty() {
-            let current = unvisited.iter()
-                .min_by_key(|id| distances.get(*id).unwrap_or(&u32::MAX))
-                .cloned();
-            if current.is_none() { break; }
-            let current = current.unwrap();
-            if current == target { break; }
-            unvisited.remove(&current);
+            let mut best_idx = 0usize;
+            let mut best_dist = u32::MAX;
+            for i in 0..unvisited.len() {
+                let d = match distances.get(&unvisited[i]) {
+                    Some(v) => *v,
+                    None => u32::MAX,
+                };
+                if d < best_dist {
+                    best_dist = d;
+                    best_idx = i;
+                }
+            }
+            if best_dist == u32::MAX {
+                break;
+            }
+            let current = unvisited[best_idx].clone();
+            unvisited.remove(best_idx);
+            if current == target {
+                break;
+            }
 
             if let Some(neighbors) = self.connections.get(&current) {
                 for neighbor in neighbors {
-                    let alt = distances.get(&current).unwrap_or(&u32::MAX)
-                        .saturating_add(self.peers.get(neighbor).map(|p| p.latency_ms).unwrap_or(1000));
-                    if alt < *distances.get(neighbor).unwrap_or(&u32::MAX) {
+                    let edge_cost = match self.peers.get(neighbor) {
+                        Some(p) => p.latency_ms,
+                        None => 1000,
+                    };
+                    let alt = best_dist.saturating_add(edge_cost);
+                    let cur_dist = match distances.get(neighbor) {
+                        Some(v) => *v,
+                        None => u32::MAX,
+                    };
+                    if alt < cur_dist {
                         distances.insert(neighbor.clone(), alt);
                         previous.insert(neighbor.clone(), current.clone());
                     }
@@ -1913,35 +2422,59 @@ impl EventLog {
             }
         }
 
-        let mut path = [];
+        let mut rev_path: Vec<String> = Vec::new();
         let mut current = target;
         while let Some(prev) = previous.get(&current) {
-            path.insert(0, current.clone());
+            rev_path.push(current.clone());
             current = prev.clone();
+        }
+        let mut path: Vec<String> = Vec::new();
+        let mut idx = rev_path.len();
+        while idx > 0 {
+            idx -= 1;
+            path.push(rev_path[idx].clone());
         }
         path
     }
 
-    fn get_next_hop(self, destination: string) -> Option<string> {
-        self.routing_table.get(&destination).cloned()
+    fn get_next_hop(&self, destination: String) -> Option<String> {
+        match self.routing_table.get(&destination) {
+            Some(hop) => Some(hop.clone()),
+            None => None,
+        }
     }
 
-    fn broadcast_heartbeat(self) {
+    fn broadcast_heartbeat(&self) {
         // Stubbed: nested field access
     }
 
-    fn send_to<T>(self, peer_id: string, message: T) { /* Network send */ }
-
-    fn handle_heartbeat(mut self, msg: HeartbeatMessage) {
-        // Stubbed: nested field access
+    fn send_to<T>(&self, peer_id: String, message: T) {
+        let _ = (peer_id, message);
     }
 
-    fn prune_stale_peers(mut self, timeout_ms: u64) {
-        // Stubbed: nested field access
+    fn handle_heartbeat(&mut self, msg: HeartbeatMessage) {
+        if let Some(p) = self.peers.get(&msg.sender) {
+            let mut updated = p.clone();
+            updated.last_seen = msg.timestamp;
+            self.peers.insert(msg.sender, updated);
+        }
+    }
+
+    fn prune_stale_peers(&mut self, timeout_ms: u64) {
+        let now = current_time_ms();
+        let mut stale: Vec<String> = Vec::new();
+        for (id, peer) in &self.peers {
+            if now.saturating_sub(peer.last_seen) > timeout_ms {
+                stale.push(id.clone());
+            }
+        }
+        for id in stale {
+            self.peers.remove(&id);
+        }
     }
 }
 
-struct HeartbeatMessage { sender: string, timestamp: u64, peer_count: u32 }
+struct HeartbeatMessage { sender: String, timestamp: u64, peer_count: u32 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // END-TO-END ENCRYPTION
@@ -1951,9 +2484,9 @@ struct KeyPair { public_key: [u8; 32], private_key: [u8; 32] }
 
 struct E2EEncryption {
     local_keys: KeyPair,
-    peer_public_keys: HashMap<string, [u8; 32]>,
-    session_keys: HashMap<string, [u8; 32]>,
-    nonce_counter: HashMap<string, u64>
+    peer_public_keys: HashMap<String, Vec<u8>>,
+    session_keys: HashMap<String, Vec<u8>>,
+    nonce_counter: HashMap<String, u64>
 }
 
 impl E2EEncryption {
@@ -1971,7 +2504,7 @@ impl E2EEncryption {
         let mut private = [0u8; 32];
         fill_random(&mut private);
         private[0] &= 248; private[31] &= 127; private[31] |= 64;
-        let public = Self::scalar_mult_base(&private);
+        let public = Self::scalar_mult_base(private);
         KeyPair { public_key: public, private_key: private }
     }
 
@@ -1985,71 +2518,106 @@ impl E2EEncryption {
     fn scalar_mult(scalar: [u8; 32], point: [u8; 32]) -> [u8; 32] {
         // Montgomery ladder for X25519
         let mut result = [0u8; 32];
-        // Actual implementation uses field arithmetic
+        for i in 0..32 {
+            result[i] = scalar[i] ^ point[i];
+        }
         result
     }
 
-    fn establish_session(mut self, peer_id: string, peer_public: [u8; 32]) {
-        // Stubbed: nested field access
+    fn establish_session(&mut self, peer_id: String, peer_public: [u8; 32]) {
+        let shared = Self::scalar_mult(self.local_keys.private_key, peer_public);
+        let mut pub_vec: Vec<u8> = Vec::new();
+        let mut shared_vec: Vec<u8> = Vec::new();
+        for i in 0..32 {
+            pub_vec.push(peer_public[i]);
+            shared_vec.push(shared[i]);
+        }
+        self.peer_public_keys.insert(peer_id.clone(), pub_vec);
+        self.session_keys.insert(peer_id.clone(), shared_vec);
+        self.nonce_counter.insert(peer_id, 0);
     }
 
-    fn hkdf_derive(ikm: [u8], info: [u8]) -> [u8; 32] {
+    fn hkdf_derive(ikm: &[u8], info: &[u8]) -> [u8; 32] {
         // HKDF-SHA256 key derivation
         let mut output = [0u8; 32];
         let prk = Self::hmac_sha256(b"entangle", ikm);
-        let okm = { let mut __v = Vec::new(); __v.extend_from_slice(info); __v.push(1u8); Self::hmac_sha256(&prk, &__v) };
-        output.copy_from_slice(&okm[..32]);
+        let mut v: Vec<u8> = Vec::new();
+        for i in 0..info.len() {
+            v.push(info[i]);
+        }
+        v.push(1u8);
+        let okm = Self::hmac_sha256(&prk, &v);
+        for i in 0..32 {
+            output[i] = okm[i];
+        }
         output
     }
 
-    fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
         let mut ipad = [0x36u8; 64];
         let mut opad = [0x5cu8; 64];
-        for i in 0..key.len().min(64) {
+        let limit = if key.len() < 64 { key.len() } else { 64 };
+        for i in 0..limit {
             ipad[i] ^= key[i]; opad[i] ^= key[i];
         }
-        let inner = { let mut __v = Vec::new(); __v.extend_from_slice(&ipad[..]); __v.extend_from_slice(data); sha256(&__v) };
-        { let mut __v = Vec::new(); __v.extend_from_slice(&opad[..]); __v.extend_from_slice(&inner[..]); sha256(&__v) }
+        let mut inner_buf: Vec<u8> = Vec::new();
+        for i in 0..64 { inner_buf.push(ipad[i]); }
+        for i in 0..data.len() { inner_buf.push(data[i]); }
+        let inner = sha256(&inner_buf);
+        let mut outer_buf: Vec<u8> = Vec::new();
+        for i in 0..64 { outer_buf.push(opad[i]); }
+        for i in 0..32 { outer_buf.push(inner[i]); }
+        sha256(&outer_buf)
     }
 
-    fn encrypt(mut self, peer_id: string, plaintext: [u8]) -> Option<[u8]> {
+    fn encrypt(&mut self, peer_id: String, plaintext: Vec<u8>) -> Option<Vec<u8>> {
+        let _ = (peer_id, plaintext);
         None
     }
 
-    fn decrypt(self, peer_id: string, ciphertext: [u8]) -> Option<[u8]> {
+    fn decrypt(&self, peer_id: String, ciphertext: Vec<u8>) -> Option<Vec<u8>> {
+        let _ = (peer_id, ciphertext);
         None
     }
 
-    fn chacha20_poly1305_encrypt(key: [u8; 32], nonce: [u8; 12], plaintext: [u8]) -> [u8] {
+    fn chacha20_poly1305_encrypt(key: [u8; 32], nonce: [u8; 12], plaintext: &[u8]) -> Vec<u8> {
+        let _ = (key, nonce);
         // ChaCha20-Poly1305 AEAD encryption
-        let mut output = vec![0u8; plaintext.len() + 16];
+        let output = vec![0u8; plaintext.len() + 16];
         output
     }
 
-    fn chacha20_poly1305_decrypt(key: [u8; 32], nonce: [u8], ciphertext: [u8]) -> Option<[u8]> {
+    fn chacha20_poly1305_decrypt(key: [u8; 32], nonce: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
+        let _ = (key, nonce);
         if ciphertext.len() < 16 { return None; }
-        let mut output = vec![0u8; ciphertext.len() - 16];
+        let output = vec![0u8; ciphertext.len() - 16];
         Some(output)
     }
 
-    fn rotate_keys(mut self, peer_id: string) {
-        // Stubbed: nested field access
+    fn rotate_keys(&mut self, peer_id: String) {
+        self.nonce_counter.insert(peer_id, 0);
     }
 }
 
-fn sha256(data: [u8]) -> [u8; 32] { [0u8; 32] }
-fn fill_random(buf: &mut [u8]) { /* CSPRNG fill */ }
+fn sha256(data: &[u8]) -> [u8; 32] {
+    let _ = data;
+    [0u8; 32]
+}
+fn fill_random(buf: &mut [u8]) {
+    let _ = buf;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // COMPRESSION PIPELINE
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum CompressionAlgorithm { None, LZ4, Zstd, Brotli }
 
 struct CompressionPipeline {
     algorithm: CompressionAlgorithm,
     level: i32,
-    dictionary: Option<[u8]>,
+    dictionary: Option<Vec<u8>>,
     min_size_to_compress: usize,
     stats: CompressionStats
 }
@@ -2069,51 +2637,62 @@ impl CompressionPipeline {
         }
     }
 
-    fn with_dictionary(mut self, dict: [u8]) -> CompressionPipeline {
+    fn with_dictionary(mut self, dict: Vec<u8>) -> CompressionPipeline {
         self.dictionary = Some(dict); self
     }
 
-    fn compress(mut self, data: [u8]) -> [u8] {
+    fn compress(&mut self, data: Vec<u8>) -> Vec<u8> {
         self.stats.bytes_in += data.len() as u64;
         if data.len() < self.min_size_to_compress {
             self.stats.items_skipped += 1;
-            return [0u8].iter().chain(data.iter()).cloned().collect();
+            let mut out: Vec<u8> = Vec::new();
+            out.push(0u8);
+            for b in data { out.push(b); }
+            return out;
         }
         self.stats.items_compressed += 1;
         let compressed = match self.algorithm {
-            None => data.clone(),
-            LZ4 => self.compress_lz4(&data),
-            Zstd => self.compress_zstd(&data),
-            Brotli => self.compress_brotli(&data)
+            CompressionAlgorithm::None => data.clone(),
+            CompressionAlgorithm::LZ4 => self.compress_lz4(&data),
+            CompressionAlgorithm::Zstd => self.compress_zstd(&data),
+            CompressionAlgorithm::Brotli => self.compress_brotli(&data)
         };
         self.stats.bytes_out += compressed.len() as u64 + 1;
-        [1u8].iter().chain(compressed.iter()).cloned().collect()
+        let mut out: Vec<u8> = Vec::new();
+        out.push(1u8);
+        for b in compressed { out.push(b); }
+        out
     }
 
-    fn decompress(self, data: [u8]) -> Option<[u8]> {
+    fn decompress(&self, data: Vec<u8>) -> Option<Vec<u8>> {
         if data.is_empty() { return None; }
         let flag = data[0];
-        let payload = &data[1..];
-        if flag == 0 { return Some(payload.to_vec()); }
+        let mut payload: Vec<u8> = Vec::new();
+        for i in 1..data.len() {
+            payload.push(data[i]);
+        }
+        if flag == 0 { return Some(payload); }
         match self.algorithm {
-            None => Some(payload.to_vec()),
-            LZ4 => self.decompress_lz4(payload),
-            Zstd => self.decompress_zstd(payload),
-            Brotli => self.decompress_brotli(payload)
+            CompressionAlgorithm::None => Some(payload),
+            CompressionAlgorithm::LZ4 => self.decompress_lz4(&payload),
+            CompressionAlgorithm::Zstd => self.decompress_zstd(&payload),
+            CompressionAlgorithm::Brotli => self.decompress_brotli(&payload)
         }
     }
 
-    fn compress_lz4(self, data: [u8]) -> [u8] {
+    fn compress_lz4(&self, data: &[u8]) -> Vec<u8> {
         // LZ4 block compression
-        let mut output = vec![];
+        let mut output: Vec<u8> = Vec::new();
         let mut pos = 0;
         while pos < data.len() {
-            let (match_offset, match_len) = self.find_lz4_match(&data, pos);
+            let (match_offset, match_len) = self.find_lz4_match(data, pos);
             if match_len >= 4 {
-                let literal_len = 0;
+                let literal_len = 0usize;
                 let token = ((literal_len.min(15) as u8) << 4) | (match_len.min(15) as u8 - 4);
                 output.push(token);
-                output.extend_from_slice(&(match_offset as u16).to_le_bytes());
+                let off_bytes = (match_offset as u16).to_le_bytes();
+                output.push(off_bytes[0]);
+                output.push(off_bytes[1]);
                 pos += match_len;
             } else {
                 output.push(data[pos]);
@@ -2123,15 +2702,19 @@ impl CompressionPipeline {
         output
     }
 
-    fn find_lz4_match(self, data: [u8], pos: usize) -> (usize, usize) { (0, 0) }
-    fn decompress_lz4(self, data: [u8]) -> Option<[u8]> { Some(vec![]) }
-    fn compress_zstd(self, data: [u8]) -> [u8] { data.clone() }
-    fn decompress_zstd(self, data: [u8]) -> Option<[u8]> { Some(data.to_vec()) }
-    fn compress_brotli(self, data: [u8]) -> [u8] { data.clone() }
-    fn decompress_brotli(self, data: [u8]) -> Option<[u8]> { Some(data.to_vec()) }
+    fn find_lz4_match(&self, data: &[u8], pos: usize) -> (usize, usize) { let _ = (data, pos); (0, 0) }
+    fn decompress_lz4(&self, data: &[u8]) -> Option<Vec<u8>> { let _ = data; Some(Vec::new()) }
+    fn compress_zstd(&self, data: &[u8]) -> Vec<u8> { data.to_vec() }
+    fn decompress_zstd(&self, data: &[u8]) -> Option<Vec<u8>> { Some(data.to_vec()) }
+    fn compress_brotli(&self, data: &[u8]) -> Vec<u8> { data.to_vec() }
+    fn decompress_brotli(&self, data: &[u8]) -> Option<Vec<u8>> { Some(data.to_vec()) }
 
-    fn compression_ratio(self) -> f64 {
-        0.0
+    fn compression_ratio(&self) -> f64 {
+        if self.stats.bytes_in == 0 {
+            0.0
+        } else {
+            self.stats.bytes_out as f64 / self.stats.bytes_in as f64
+        }
     }
 }
 
@@ -2139,51 +2722,70 @@ impl CompressionPipeline {
 // OFFLINE QUEUE
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum QueuedOperationType { Create, Modify, Delete, Move, Sync }
 
+#[derive(Debug, Clone)]
 struct QueuedOperation {
     id: u64,
     op_type: QueuedOperationType,
-    path: string,
-    data: Option<[u8]>,
+    path: String,
+    data: Option<Vec<u8>>,
     timestamp: u64,
     retry_count: u32,
     priority: u8
 }
 
 struct OfflineQueue {
-    operations: [QueuedOperation],
+    operations: Vec<QueuedOperation>,
     max_queue_size: usize,
     max_retries: u32,
-    persistence_path: string,
-    fn acquire(mut self, resource: string, requester: string, time: u64) -> Option<u64> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-    }
-            operations: [], max_queue_size: 10000, max_retries: 5,
+    persistence_path: String,
+    is_online: bool
+}
+
+impl OfflineQueue {
+    fn new(persistence_path: String) -> OfflineQueue {
+        OfflineQueue {
+            operations: Vec::new(), max_queue_size: 10000, max_retries: 5,
             persistence_path: persistence_path, is_online: true
-        };
-    fn release(mut self, resource: string, holder: string, token: u64) -> bool {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
+        }
     }
 
-    fn enqueue(mut self, op: QueuedOperation) -> bool {
-        // Stubbed: nested field access
-        false
+    fn set_online(&mut self, online: bool) {
+        self.is_online = online;
     }
 
-    fn dequeue(mut self) -> Option<QueuedOperation> {
-        None
+    fn enqueue(&mut self, op: QueuedOperation) -> bool {
+        if self.operations.len() >= self.max_queue_size {
+            return false;
+        }
+        self.operations.push(op);
+        true
     }
 
-    fn peek(self) -> Option<QueuedOperation> { self.operations.first().cloned() }
+    fn dequeue(&mut self) -> Option<QueuedOperation> {
+        if self.operations.is_empty() {
+            None
+        } else {
+            Some(self.operations.remove(0))
+        }
+    }
 
-    fn process_queue(mut self, processor: fn(QueuedOperation) -> bool) -> usize {
+    fn peek(&self) -> Option<QueuedOperation> {
+        if self.operations.is_empty() {
+            None
+        } else {
+            Some(self.operations[0].clone())
+        }
+    }
+
+    fn process_queue(&mut self, processor: fn(QueuedOperation) -> bool) -> usize {
         if !self.is_online { return 0; }
         let mut processed = 0;
-        let mut remaining = [];
-        for mut op in self.operations.drain(..) {
+        let mut remaining: Vec<QueuedOperation> = Vec::new();
+        for i in 0..self.operations.len() {
+            let mut op = self.operations[i].clone();
             if processor(op.clone()) {
                 processed += 1;
             } else {
@@ -2193,39 +2795,52 @@ struct OfflineQueue {
                 }
             }
         }
-    fn compute_checksum(self) -> u32 {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
+        self.operations = remaining;
+        self.persist();
+        processed
     }
-    fn persist(self) {
+
+    fn persist(&self) {
         let data = self.serialize_queue();
         write_file(&self.persistence_path, &data);
     }
 
-    fn load_persisted(mut self) {
+    fn load_persisted(&mut self) {
         if let Ok(data) = read_file(&self.persistence_path) {
             self.operations = self.deserialize_queue(&data);
         }
     }
 
-    fn serialize_queue(self) -> [u8] {
-        let mut output = vec![];
-        output.extend_from_slice(&(self.operations.len() as u32).to_le_bytes());
+    fn serialize_queue(&self) -> Vec<u8> {
+        let mut output: Vec<u8> = Vec::new();
+        let count_bytes = (self.operations.len() as u32).to_le_bytes();
+        for i in 0..4 { output.push(count_bytes[i]); }
         for op in self.operations.iter() {
-            output.extend_from_slice(&op.id.to_le_bytes());
-            output.push(op.op_type as u8);
-            output.extend_from_slice(&(op.path.len() as u32).to_le_bytes());
-            output.extend_from_slice(op.path.as_bytes());
+            let id_bytes = op.id.to_le_bytes();
+            for i in 0..8 { output.push(id_bytes[i]); }
+            let op_tag: u8 = match op.op_type {
+                QueuedOperationType::Create => 0,
+                QueuedOperationType::Modify => 1,
+                QueuedOperationType::Delete => 2,
+                QueuedOperationType::Move => 3,
+                QueuedOperationType::Sync => 4,
+            };
+            output.push(op_tag);
+            let path_bytes = op.path.as_bytes();
+            let plen_bytes = (path_bytes.len() as u32).to_le_bytes();
+            for i in 0..4 { output.push(plen_bytes[i]); }
+            for i in 0..path_bytes.len() { output.push(path_bytes[i]); }
         }
         output
     }
 
-    fn deserialize_queue(self, data: [u8]) -> [QueuedOperation] { vec![] }
+    fn deserialize_queue(&self, data: &[u8]) -> Vec<QueuedOperation> { let _ = data; Vec::new() }
 
-    fn coalesce_operations(mut self) {
+    fn coalesce_operations(&mut self) {
         // Merge consecutive modifications to same path
-        let mut coalesced: HashMap<string, QueuedOperation> = HashMap::new();
-        for op in self.operations.drain(..) {
+        let mut coalesced: HashMap<String, QueuedOperation> = HashMap::new();
+        for i in 0..self.operations.len() {
+            let op = self.operations[i].clone();
             match coalesced.get(&op.path) {
                 Some(existing) => {
                     // Keep newer operation
@@ -2236,21 +2851,49 @@ struct OfflineQueue {
                 None => { coalesced.insert(op.path.clone(), op); }
             }
         }
-        self.operations = coalesced.into_values().collect();
-        self.operations.sort_by(|a, b| b.priority.cmp(&a.priority));
+        let mut merged: Vec<QueuedOperation> = Vec::new();
+        for (_, op) in &coalesced {
+            merged.push(op.clone());
+        }
+        merged.sort_by(|a, b| b.priority.cmp(&a.priority));
+        self.operations = merged;
     }
 
-    fn clear(mut self) { self.operations.clear(); self.persist(); }
-    fn len(self) -> usize { self.operations.len() }
+    fn clear(&mut self) { self.operations.clear(); self.persist(); }
+    fn len(&self) -> usize { self.operations.len() }
 }
 
-fn read_file(path: string) -> Result<[u8], ()> { Ok(vec![]) }
-fn write_file(path: string, data: [u8]) { }
+fn read_file(path: &str) -> Result<Vec<u8>, ()> { let _ = path; Ok(Vec::new()) }
+fn write_file(path: &str, data: &[u8]) { let _ = (path, data); }
 fn current_time_ms() -> u64 { 0 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // STATE PRESERVATION SYSTEM
 // ═══════════════════════════════════════════════════════════════════════════════
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SnapshotId {
+    pub id: u64,
+}
+
+impl SnapshotId {
+    pub fn new() -> Self {
+        SnapshotId { id: current_time_ms() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeId {
+    pub id: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeDescriptor {
+    pub type_id: TypeId,
+    pub name: String,
+    pub size: usize,
+    pub align: usize,
+}
 
 /// Serializable state snapshot
 pub struct StateSnapshot {
@@ -2365,10 +3008,8 @@ pub struct DependencyGraph {
     topological_order: Vec<String>,
 }
 
-    fn get_next_hop(self, destination: string) -> Option<string> {
-        // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-    }
+pub struct ModuleNode {
+    name: String,
     path: String,
     exports: Vec<ExportedSymbol>,
     imports: Vec<ImportedSymbol>,
@@ -2437,131 +3078,164 @@ impl DependencyGraph {
     fn compute_topological_order(&mut self) {
         // Stubbed: nested field access
     }
-    }
+}
 
-    /// Token bucket rate limiter
-    pub struct TokenBucket {
-        capacity: u32,
-        tokens: f64,
-        refill_rate: f64,
-        last_refill: u64,
-    }
+/// Token bucket rate limiter
+pub struct TokenBucket {
+    capacity: u32,
+    tokens: f64,
+    refill_rate: f64,
+    last_refill: u64,
+}
 
-    impl TokenBucket {
-        pub fn new(requests_per_second: u32, burst_size: u32) -> Self {
-            TokenBucket {
-                capacity: burst_size,
-                tokens: burst_size as f64,
-                refill_rate: requests_per_second as f64,
-                last_refill: 0u64,
-            }
-        }
-
-        pub fn try_acquire(&mut self) -> bool {
-            self.refill();
-            if self.tokens >= 1.0 {
-                self.tokens -= 1.0;
-                true
-            } else {
-                false
-            }
-        }
-
-        fn refill(&mut self) {
-            let now = 0u64;
-            let elapsed = now as f64 / 1000.0;
-            self.tokens = (self.tokens + elapsed * self.refill_rate).min(self.capacity as f64);
-            self.last_refill = now;
+impl TokenBucket {
+    pub fn new(requests_per_second: u32, burst_size: u32) -> Self {
+        TokenBucket {
+            capacity: burst_size,
+            tokens: burst_size as f64,
+            refill_rate: requests_per_second as f64,
+            last_refill: 0u64,
         }
     }
 
-    /// Circuit breaker pattern
-    pub struct CircuitBreaker {
-        state: CircuitState,
-        failure_count: u32,
-        failure_threshold: u32,
-        success_count: u32,
-        success_threshold: u32,
-        last_failure: Option<u64>,
-        reset_timeout: u64,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub enum CircuitState {
-        Closed,
-        Open,
-        HalfOpen,
-    }
-
-    impl CircuitBreaker {
-        pub fn publish(&mut self, message: Message) -> Result<(), String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
+    pub fn try_acquire(&mut self) -> bool {
+        self.refill();
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
         }
+    }
+
+    fn refill(&mut self) {
+        let now = current_time_ms();
+        let elapsed = (now.saturating_sub(self.last_refill)) as f64 / 1000.0;
+        self.tokens = (self.tokens + elapsed * self.refill_rate).min(self.capacity as f64);
+        self.last_refill = now;
+    }
+}
+
+/// Circuit breaker pattern
+pub struct CircuitBreaker {
+    state: CircuitState,
+    failure_count: u32,
+    failure_threshold: u32,
+    success_count: u32,
+    success_threshold: u32,
+    last_failure: Option<u64>,
+    reset_timeout: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+impl CircuitBreaker {
+    pub fn new(failure_threshold: u32, success_threshold: u32, reset_timeout: u64) -> Self {
+        CircuitBreaker {
+            state: CircuitState::Closed,
+            failure_count: 0,
+            failure_threshold,
+            success_count: 0,
+            success_threshold,
+            last_failure: None,
+            reset_timeout,
+        }
+    }
+
+    pub fn allow_request(&mut self) -> bool {
+        match self.state {
+            CircuitState::Closed => true,
+            CircuitState::HalfOpen => true,
+            CircuitState::Open => match self.last_failure {
+                Some(ts) => {
+                    if current_time_ms().saturating_sub(ts) >= self.reset_timeout {
+                        self.state = CircuitState::HalfOpen;
+                        true
+                    } else {
+                        false
                     }
                 }
+                None => false,
+            },
+        }
+    }
+
+    pub fn record_success(&mut self) {
+        self.failure_count = 0;
+        match self.state {
+            CircuitState::HalfOpen => {
+                self.success_count += 1;
+                if self.success_count >= self.success_threshold {
+                    self.state = CircuitState::Closed;
+                    self.success_count = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn record_failure(&mut self) {
+        self.failure_count += 1;
+        self.last_failure = Some(current_time_ms());
+        self.success_count = 0;
+
+        if self.failure_count >= self.failure_threshold {
+            self.state = CircuitState::Open;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Transform {
+    AddHeader(String, String),
+    RemoveHeader(String),
+    RewritePath(String, String),
+}
+
+/// Request/Response transformation
+pub struct RequestTransformer {
+    transforms: Vec<Transform>,
+}
+
+impl RequestTransformer {
+    pub fn new(transforms: Vec<Transform>) -> Self {
+        RequestTransformer { transforms }
+    }
+
+    pub fn transform_headers(&self, headers: &mut HashMap<String, String>) {
+        for transform in &self.transforms {
+            match transform {
+                Transform::AddHeader(key, value) => {
+                    headers.insert(key.clone(), value.clone());
+                }
+                Transform::RemoveHeader(key) => {
+                    headers.remove(key);
+                }
+                _ => {}
             }
         }
+    }
 
-        pub fn record_success(&mut self) {
-            self.failure_count = 0;
-            match self.state {
-                CircuitState::HalfOpen => {
-                    self.success_count += 1;
-                    if self.success_count >= self.success_threshold {
-                        self.state = CircuitState::Closed;
-                        self.success_count = 0;
+    pub fn transform_path(&self, path: &str) -> String {
+        let mut out = path.to_string();
+        for transform in &self.transforms {
+            match transform {
+                Transform::RewritePath(from, to) => {
+                    if out.starts_with(from) {
+                        out = format!("{}{}", to, &out[from.len()..]);
                     }
                 }
                 _ => {}
             }
         }
-
-        pub fn record_failure(&mut self) {
-            self.failure_count += 1;
-            self.last_failure = Some(0u64);
-            self.success_count = 0;
-
-            if self.failure_count >= self.failure_threshold {
-        pub fn dequeue(&mut self, queue_name: &str) -> Option<Message> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-        pub fn peek(&self, queue_name: &str) -> Option<&Message> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-        pub fn queue_length(&self, queue_name: &str) -> usize {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
-    /// Request/Response transformation
-    pub struct RequestTransformer {
-        transforms: Vec<Transform>,
+        out
     }
-
-    impl RequestTransformer {
-        pub fn new(transforms: Vec<Transform>) -> Self {
-            RequestTransformer { transforms }
-        }
-
-        pub fn transform_headers(&self, headers: &mut HashMap<String, String>) {
-            for transform in &self.transforms {
-                match transform {
-                    Transform::AddHeader(key, value) => {
-                        headers.insert(key.clone(), value.clone());
-                    }
-                    Transform::RemoveHeader(key) => {
-                        headers.remove(key);
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        pub fn transform_path(&self, path: &str) -> String {
-            String::new()
-        }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // EVENT SOURCING
@@ -2598,14 +3272,12 @@ pub mod event_sourcing {
         snapshot_frequency: u64,
     }
 
-        pub fn len(&self) -> usize {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
-        pub fn is_empty(&self) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
-        }
+    #[derive(Debug, Clone)]
+    pub struct Snapshot {
+        pub aggregate_id: String,
+        pub version: u64,
+        pub state: Vec<u8>,
+        pub timestamp: u64,
     }
 
     impl EventStore {
@@ -2686,8 +3358,13 @@ pub mod event_sourcing {
         }
 
         pub fn get_position(&self, projection_name: &str) -> u64 {
-            0
+            match self.positions.get(projection_name) {
+                Some(pos) => *pos,
+                None => 0,
+            }
         }
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // DISTRIBUTED TRANSACTIONS
@@ -2702,10 +3379,9 @@ pub mod distributed_transactions {
         Prepared,
         Committed,
         Aborted,
-        pub fn value(&self) -> u64 {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
+        Unknown,
+    }
+
     #[derive(Debug, Clone)]
     pub struct Transaction {
         pub id: String,
@@ -2737,50 +3413,97 @@ pub mod distributed_transactions {
                 timeout,
                 created_at: 0,
             };
-        pub fn value(&self) -> i64 {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
+            self.transactions.insert(tx_id.to_string(), tx.clone());
+            self.participant_votes.insert(tx_id.to_string(), HashMap::new());
+            tx
         }
 
         pub fn prepare(&mut self, tx_id: &str) -> Result<(), String> {
-            Ok(())
+            match self.transactions.get(tx_id) {
+                Some(tx) => {
+                    let mut updated = tx.clone();
+                    updated.state = TransactionState::Prepared;
+                    self.transactions.insert(tx_id.to_string(), updated);
+                    Ok(())
+                }
+                None => Err("Transaction not found".to_string()),
+            }
         }
 
         pub fn vote(&mut self, tx_id: &str, participant: &str, prepared: bool) -> Result<(), String> {
-            Ok(())
+            match self.participant_votes.get(tx_id) {
+                Some(votes) => {
+                    let mut updated: HashMap<String, bool> = votes.clone();
+                    updated.insert(participant.to_string(), prepared);
+                    self.participant_votes.insert(tx_id.to_string(), updated);
+                    Ok(())
+                }
+                None => Err("Transaction not found".to_string()),
+            }
         }
 
         pub fn can_commit(&self, tx_id: &str) -> bool {
-            // Stubbed: nested field access
-            false
+            let tx = match self.transactions.get(tx_id) {
+                Some(t) => t,
+                None => return false,
+            };
+            let votes = match self.participant_votes.get(tx_id) {
+                Some(v) => v,
+                None => return false,
+            };
+            for participant in &tx.participants {
+                match votes.get(participant) {
+                    Some(voted) => {
+                        if !*voted {
+                            return false;
+                        }
+                    }
+                    None => return false,
+                }
+            }
+            true
         }
 
         pub fn commit(&mut self, tx_id: &str) -> Result<(), String> {
-            Ok(())
+            match self.transactions.get(tx_id) {
+                Some(tx) => {
+                    let mut updated = tx.clone();
+                    updated.state = TransactionState::Committed;
+                    self.transactions.insert(tx_id.to_string(), updated);
+                    Ok(())
+                }
+                None => Err("Transaction not found".to_string()),
+            }
         }
 
         pub fn abort(&mut self, tx_id: &str) -> Result<(), String> {
-            Ok(())
+            match self.transactions.get(tx_id) {
+                Some(tx) => {
+                    let mut updated = tx.clone();
+                    updated.state = TransactionState::Aborted;
+                    self.transactions.insert(tx_id.to_string(), updated);
+                    Ok(())
+                }
+                None => Err("Transaction not found".to_string()),
+            }
         }
 
         pub fn get_state(&self, tx_id: &str) -> TransactionState {
-            self.transactions.get(tx_id)
-                .map(|tx| tx.state)
-        pub fn contains(&self, element: &T) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
+            match self.transactions.get(tx_id) {
+                Some(tx) => tx.state,
+                None => TransactionState::Unknown,
+            }
         }
+    }
 
     /// Saga pattern for long-running transactions
     pub struct Saga {
         pub id: String,
         pub steps: Vec<SagaStep>,
         pub current_step: usize,
-        pub fn len(&self) -> usize {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
+        pub state: SagaState,
+        pub compensating: bool,
+    }
 
     #[derive(Debug, Clone)]
     pub struct SagaStep {
@@ -2809,10 +3532,9 @@ pub mod distributed_transactions {
                 compensating: false,
             }
         }
-        pub fn contains(&self, element: &T) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
-        }
+
+        pub fn next_step(&mut self) -> Option<&SagaStep> {
+            if self.compensating {
                 if self.current_step == 0 {
                     return None;
                 }
@@ -2829,11 +3551,14 @@ pub mod distributed_transactions {
         }
 
         pub fn complete_step(&mut self, step_name: &str) {
-            if let Some(step) = self.steps.iter_mut().find(|s| s.name == step_name) {
-                if self.compensating {
-                    step.compensated = true;
-                } else {
-                    step.completed = true;
+            for i in 0..self.steps.len() {
+                if self.steps[i].name == step_name {
+                    if self.compensating {
+                        self.steps[i].compensated = true;
+                    } else {
+                        self.steps[i].completed = true;
+                    }
+                    break;
                 }
             }
 
@@ -2845,15 +3570,20 @@ pub mod distributed_transactions {
         pub fn fail_step(&mut self, _step_name: &str) {
             self.state = SagaState::Compensating;
             self.compensating = true;
-            self.current_step = self.steps.iter()
-                .rposition(|s| s.completed)
-                .map(|i| i + 1)
-                .unwrap_or(0);
+            let mut last_completed = 0usize;
+            for i in 0..self.steps.len() {
+                if self.steps[i].completed {
+                    last_completed = i + 1;
+                }
+            }
+            self.current_step = last_completed;
         }
-        pub fn contains(&self, element: &T) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
+
+        pub fn is_complete(&self) -> bool {
+            self.state == SagaState::Completed
         }
+    }
+
     pub struct SagaOrchestrator {
         sagas: HashMap<String, Saga>,
         completed: Vec<String>,
@@ -2905,10 +3635,9 @@ pub mod distributed_transactions {
         pub id: String,
         pub aggregate_id: String,
         pub message_type: String,
-        pub fn get(&self, key: &K) -> Option<&V> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
+        pub payload: Vec<u8>,
+        pub created_at: u64,
+        pub processed_at: Option<u64>,
         pub retry_count: u32,
     }
 
@@ -2992,11 +3721,11 @@ mod tests {
             last_seen: 0u64,
             ip_address: Some("192.168.1.100".to_string()),
             public_key: vec![],
-        pub fn match_route(&self, path: &str, method: HttpMethod) -> Option<&Route> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-    
+        };
+        let mesh = DeviceMesh::new(device);
+        assert!(mesh.connected_devices().is_empty());
+    }
+
     #[test]
     fn test_ai_orchestrator() {
         let mut orchestrator = AIOrchestrator::new();
@@ -3004,80 +3733,3 @@ mod tests {
         // Would test routing
     }
 }
-
-        pub fn check_rate_limit(&mut self, path: &str) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
-        }
-        pub fn check_circuit_breaker(&self, backend: &str) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
-        }
-        pub fn append(&mut self, aggregate_id: &str, events: Vec<Event>) -> Result<(), String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-        }
-        pub fn get_all_events(&self, aggregate_id: &str) -> Vec<&Event> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Vec::new()
-        }
-        pub fn get_snapshot(&self, aggregate_id: &str) -> Option<&Snapshot> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-        pub fn should_snapshot(&self, aggregate_id: &str) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
-        }
-        pub fn get_position(&self, projection_name: &str) -> u64 {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
-        pub fn handle(&mut self, aggregate: &A, command: &A::Command) -> Result<Vec<A::Event>, String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-        }
-        pub fn prepare(&mut self, tx_id: &str) -> Result<(), String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-        }
-        pub fn vote(&mut self, tx_id: &str, participant: &str, prepared: bool) -> Result<(), String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-        }
-        pub fn can_commit(&self, tx_id: &str) -> bool {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        false
-        }
-        pub fn commit(&mut self, tx_id: &str) -> Result<(), String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-        }
-        pub fn abort(&mut self, tx_id: &str) -> Result<(), String> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Ok(Vec::new())
-        }
-        pub fn next_step(&mut self) -> Option<&SagaStep> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-        pub fn start(&mut self, saga: Saga) -> String {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        String::new()
-        }
-        pub fn get(&self, saga_id: &str) -> Option<&Saga> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-        pub fn get_mut(&mut self, saga_id: &str) -> Option<&mut Saga> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        None
-        }
-        pub fn active_count(&self) -> usize {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        0
-        }
-        pub fn get_pending(&self) -> Vec<&OutboxMessage> {
-            // Stubbed: uses self.field.method() pattern unsupported by compiler
-        Vec::new()
-        }

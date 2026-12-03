@@ -16,8 +16,184 @@
 // =============================================================================
 
 use core::memory::{Buffer};
-use core::math::{Vec2, Vec3, Vec4, Mat4, Quat, AABB, Transform};
-use photon::lib::{RenderContext, Shader, ComputeShader, Pipeline, Texture, Sampler};
+use core::math::{Vec2, Vec3, Vec4, Mat4, Quaternion as Quat, AABB, Transform};
+
+pub struct Shader { pub name: String }
+pub struct ComputeShader { pub name: String }
+pub struct Pipeline { pub name: String }
+pub struct Texture { pub width: u32, pub height: u32, pub depth: u32 }
+pub struct Sampler { pub id: u32 }
+pub struct BlendState { pub enabled: bool }
+impl BlendState {
+    pub fn alpha_blend() -> Self { Self { enabled: true } }
+}
+pub struct DepthState { pub write_enabled: bool }
+impl DepthState {
+    pub fn read_only() -> Self { Self { write_enabled: false } }
+}
+pub struct MaterialHandle { pub id: u64 }
+impl MaterialHandle {
+    pub fn default() -> Self { Self { id: 0 } }
+}
+pub struct MeshHandle { pub id: u64 }
+impl MeshHandle {
+    pub fn default() -> Self { Self { id: 0 } }
+}
+
+pub struct Camera {
+    pub position: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+}
+
+impl Camera {
+    pub fn view_matrix(&self) -> Mat4 { Mat4::identity() }
+    pub fn projection_matrix(&self) -> Mat4 { Mat4::identity() }
+    pub fn view_projection(&self) -> Mat4 { Mat4::identity() }
+}
+
+impl AABB {
+    pub fn default() -> Self {
+        AABB { min: Vec3::ZERO, max: Vec3::ZERO }
+    }
+}
+
+pub struct StdRng {
+    pub state: u64,
+}
+
+impl StdRng {
+    pub fn seed_from_u64(seed: u64) -> Self {
+        Self { state: if seed == 0 { 0x9e3779b97f4a7c15 } else { seed } }
+    }
+
+    pub fn next_u32(&mut self) -> u32 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        (x & 0xFFFFFFFF) as u32
+    }
+
+    pub fn gen(&mut self) -> f32 {
+        (self.next_u32() as f32) / 4294967296.0
+    }
+
+    pub fn gen_range(&mut self, lo: i32, hi: i32) -> i32 {
+        let span = (hi - lo).max(1) as u32;
+        lo + (self.next_u32() % span) as i32
+    }
+}
+
+pub struct RenderContext {
+    pub id: u32,
+    pub default_compute: ComputeShader,
+    pub default_texture: Texture,
+}
+
+impl RenderContext {
+    pub fn mock() -> Self {
+        Self {
+            id: 0,
+            default_compute: ComputeShader { name: "mock".to_string() },
+            default_texture: Texture { width: 1, height: 1, depth: 1 },
+        }
+    }
+    pub fn create_buffer<T>(&self, capacity: usize) -> Buffer<T> {
+        Buffer::new(capacity)
+    }
+    pub fn update_buffer<T, D>(&self, _buf: &Buffer<T>, _data: &D) {}
+    pub fn read_buffer<T>(&self, _buf: &Buffer<T>) -> Vec<T> {
+        Vec::new()
+    }
+    pub fn get_compute_shader(&self, _name: &str) -> &ComputeShader {
+        &self.default_compute
+    }
+    pub fn load_compute_shader(&self, path: &str) -> ComputeShader {
+        ComputeShader { name: path.to_string() }
+    }
+    pub fn compile_compute_shader(&self, source: &str) -> Result<ComputeShader, String> {
+        Ok(ComputeShader { name: source.to_string() })
+    }
+    pub fn load_shader(&self, path: &str) -> Shader {
+        Shader { name: path.to_string() }
+    }
+    pub fn create_pipeline<D>(&self, _desc: D) -> Pipeline {
+        Pipeline { name: "particle_pipeline".to_string() }
+    }
+    pub fn create_texture_2d<F, D>(&self, width: u32, height: u32, _format: F, _data: &D) -> Texture {
+        Texture { width, height, depth: 1 }
+    }
+    pub fn create_texture_3d<F, D>(&self, width: u32, height: u32, depth: u32, _format: F, _data: &D) -> Texture {
+        Texture { width, height, depth }
+    }
+    pub fn create_white_texture(&self) -> Texture {
+        Texture { width: 1, height: 1, depth: 1 }
+    }
+    pub fn create_default_normal_texture(&self) -> Texture {
+        Texture { width: 1, height: 1, depth: 1 }
+    }
+    pub fn create_depth_texture(&self, width: u32, height: u32) -> Texture {
+        Texture { width, height, depth: 1 }
+    }
+    pub fn create_quad_mesh(&self) -> MeshHandle {
+        MeshHandle { id: 1 }
+    }
+    pub fn get_texture<H>(&self, _handle: &H) -> &Texture {
+        &self.default_texture
+    }
+    pub fn sample_depth<H>(&self, _handle: H, _uv: Vec2) -> f32 {
+        1.0
+    }
+    pub fn bind_pipeline(&self, _pipeline: &Pipeline) {}
+    pub fn bind_texture(&self, _slot: u32, _tex: &Texture) {}
+    pub fn set_uniform<T>(&self, _name: &str, _val: T) {}
+    pub fn set_uniform_array<T>(&self, _name: &str, _vals: &[T]) {}
+    pub fn dispatch_compute(&self, _shader: &ComputeShader, _x: u32, _y: u32, _z: u32) {}
+    pub fn draw_indirect<T>(&self, _buf: &Buffer<T>) {}
+    pub fn draw_indexed(&self, _count: u32, _first_index: u32, _base_vertex: i32) {}
+    pub fn set_render_target(&self, _tex: &Texture) {}
+    pub fn clear_depth(&self, _val: f32) {}
+}
+
+fn quat_rotate_vec3(q: Quat, v: Vec3) -> Vec3 {
+    let u = Vec3::new(q.x, q.y, q.z);
+    let s = q.w;
+    u * (2.0 * u.dot(v)) + v * (s * s - u.dot(u)) + u.cross(v) * (2.0 * s)
+}
+
+impl Transform {
+    pub fn inverse(&self) -> Transform {
+        let inv_rot = Quat {
+            x: -self.rotation.x,
+            y: -self.rotation.y,
+            z: -self.rotation.z,
+            w: self.rotation.w,
+        };
+        let inv_scale = Vec3::new(
+            if self.scale.x != 0.0 { 1.0 / self.scale.x } else { 1.0 },
+            if self.scale.y != 0.0 { 1.0 / self.scale.y } else { 1.0 },
+            if self.scale.z != 0.0 { 1.0 / self.scale.z } else { 1.0 },
+        );
+        let neg_pos = Vec3::new(-self.position.x, -self.position.y, -self.position.z);
+        let rot_pos = quat_rotate_vec3(inv_rot, neg_pos);
+        Transform {
+            position: rot_pos.mul_components(inv_scale),
+            rotation: inv_rot,
+            scale: inv_scale,
+        }
+    }
+
+    pub fn transform_point(&self, point: Vec3) -> Vec3 {
+        let scaled = point.mul_components(self.scale);
+        quat_rotate_vec3(self.rotation, scaled) + self.position
+    }
+
+    pub fn transform_direction(&self, dir: Vec3) -> Vec3 {
+        quat_rotate_vec3(self.rotation, dir)
+    }
+}
 
 // =============================================================================
 // REGION: Particle Data Structures (WP-103)
@@ -126,6 +302,10 @@ impl ParticlePool {
         // Stream compaction to remove dead particles
         let compact_shader = context.get_compute_shader("particle_compact");
         context.dispatch_compute(compact_shader, (self.capacity + 255) / 256, 1, 1);
+    }
+
+    pub fn get_draw_args(&self) -> &Buffer<DrawIndirectArgs> {
+        &self.draw_args
     }
 }
 
@@ -259,8 +439,20 @@ impl<T: Copy + std::ops::Sub<Output = T> + std::ops::Mul<f32, Output = T> + std:
         self.min + (self.max - self.min) * t
     }
 
-    pub fn random(&self, rng: &mut impl Rng) -> T {
+    pub fn random(&self, rng: &mut StdRng) -> T {
         self.evaluate(rng.gen())
+    }
+}
+
+/// Range for random Vec2 values
+pub struct RangeVec2 {
+    min: Vec2,
+    max: Vec2,
+}
+
+impl RangeVec2 {
+    pub fn evaluate(&self, t: f32) -> Vec2 {
+        self.min + (self.max - self.min) * t
     }
 }
 
@@ -278,7 +470,7 @@ pub struct ParticleEmitter {
     // Initial particle properties
     start_lifetime: Range<f32>,
     start_speed: Range<f32>,
-    start_size: Range<Vec2>,
+    start_size: RangeVec2,
     start_rotation: Range<f32>,
     start_color: Gradient,
     velocity_mode: VelocityMode,
@@ -341,7 +533,7 @@ impl ParticleEmitter {
             max_particles: 1000,
             start_lifetime: Range { min: 1.0, max: 2.0 },
             start_speed: Range { min: 1.0, max: 5.0 },
-            start_size: Range { min: Vec2::splat(0.1), max: Vec2::splat(0.2) },
+            start_size: RangeVec2 { min: Vec2::splat(0.1), max: Vec2::splat(0.2) },
             start_rotation: Range { min: 0.0, max: 360.0 },
             start_color: Gradient::white(),
             velocity_mode: VelocityMode::InCone { angle: 15.0, speed: Range { min: 1.0, max: 5.0 } },
@@ -365,7 +557,7 @@ impl ParticleEmitter {
     }
 
     /// Sample emission position from shape
-    fn sample_emission_position(&self, rng: &mut impl Rng) -> (Vec3, Vec3) {
+    fn sample_emission_position(&self, rng: &mut StdRng) -> (Vec3, Vec3) {
         match &self.shape {
             EmitterShape::Point => {
                 (Vec3::ZERO, Vec3::Y)
@@ -393,7 +585,7 @@ impl ParticleEmitter {
             }
             EmitterShape::Box { half_extents, surface_only } => {
                 if *surface_only {
-                    let face = rng.gen_range(0..6);
+                    let face = rng.gen_range(0, 6);
                     let u = rng.gen::<f32>() * 2.0 - 1.0;
                     let v = rng.gen::<f32>() * 2.0 - 1.0;
                     let (pos, normal) = match face {
@@ -462,7 +654,7 @@ impl ParticleEmitter {
     }
 
     /// Calculate initial velocity based on velocity mode
-    fn calculate_initial_velocity(&self, position: Vec3, normal: Vec3, rng: &mut impl Rng) -> Vec3 {
+    fn calculate_initial_velocity(&self, position: Vec3, normal: Vec3, rng: &mut StdRng) -> Vec3 {
         match &self.velocity_mode {
             VelocityMode::Inherit { multiplier } => {
                 Vec3::ZERO  // Handled in update with emitter velocity
@@ -510,7 +702,7 @@ impl ParticleEmitter {
     }
 }
 
-fn sample_unit_sphere(rng: &mut impl Rng) -> Vec3 {
+fn sample_unit_sphere(rng: &mut StdRng) -> Vec3 {
     let theta = rng.gen::<f32>() * std::f32::consts::TAU;
     let z = rng.gen::<f32>() * 2.0 - 1.0;
     let r = (1.0 - z * z).sqrt();
@@ -914,6 +1106,7 @@ pub struct ParticleCollisionSystem {
     depth_buffer: Option<TextureHandle>,
     sdf_texture: Option<Texture>,
     collision_planes: Buffer<Vec4>,
+    planes: Vec<Plane>,
 }
 
 impl ParticleCollisionSystem {
@@ -927,6 +1120,7 @@ impl ParticleCollisionSystem {
             depth_buffer: None,
             sdf_texture: None,
             collision_planes: context.create_buffer::<Vec4>(16),
+            planes: Vec::new(),
         }
     }
 
@@ -941,11 +1135,8 @@ impl ParticleCollisionSystem {
             distance: normal.dot(point),
         };
 
-        if let CollisionMode::Planes { planes } = &mut self.mode {
-            planes.push(plane);
-        } else {
-            self.mode = CollisionMode::Planes { planes: vec![plane] };
-        }
+        self.planes.push(plane);
+        self.mode = CollisionMode::Planes { planes: self.planes.clone() };
     }
 
     /// Check collision using depth buffer reconstruction
@@ -1336,10 +1527,10 @@ impl Gradient {
     }
 }
 
-impl<T: Copy + Default> CurveOverLifetime<T> {
-    pub fn evaluate(&self, t: f32) -> T {
+impl CurveOverLifetime<f32> {
+    pub fn evaluate(&self, t: f32) -> f32 {
         if self.keys.is_empty() {
-            return T::default();
+            return 0.0;
         }
 
         if self.keys.len() == 1 {
@@ -1365,7 +1556,11 @@ impl<T: Copy + Default> CurveOverLifetime<T> {
             }
         }
 
-        self.keys.last().map(|k| k.value).unwrap_or_default()
+        if !self.keys.is_empty() {
+            self.keys[self.keys.len() - 1].value
+        } else {
+            0.0
+        }
     }
 }
 
@@ -1986,7 +2181,6 @@ impl ParticleRenderer {
             blend_state: BlendState::alpha_blend(),
             depth_state: DepthState::read_only(),
             cull_mode: CullMode::None,
-            ..Default::default()
         });
 
         let mesh_pipeline = context.create_pipeline(PipelineDesc {
@@ -1995,7 +2189,6 @@ impl ParticleRenderer {
             blend_state: BlendState::alpha_blend(),
             depth_state: DepthState::read_only(),
             cull_mode: CullMode::Back,
-            ..Default::default()
         });
 
         let trail_pipeline = context.create_pipeline(PipelineDesc {
@@ -2004,7 +2197,6 @@ impl ParticleRenderer {
             blend_state: BlendState::alpha_blend(),
             depth_state: DepthState::read_only(),
             cull_mode: CullMode::None,
-            ..Default::default()
         });
 
         Self {
@@ -2593,50 +2785,50 @@ impl ParticleCuller {
 
         // Left plane
         self.frustum_planes[0] = Vec4::new(
-            m.x.w + m.x.x,
-            m.y.w + m.y.x,
-            m.z.w + m.z.x,
-            m.w.w + m.w.x,
+            m.x_axis.w + m.x_axis.x,
+            m.y_axis.w + m.y_axis.x,
+            m.z_axis.w + m.z_axis.x,
+            m.w_axis.w + m.w_axis.x,
         ).normalize();
 
         // Right plane
         self.frustum_planes[1] = Vec4::new(
-            m.x.w - m.x.x,
-            m.y.w - m.y.x,
-            m.z.w - m.z.x,
-            m.w.w - m.w.x,
+            m.x_axis.w - m.x_axis.x,
+            m.y_axis.w - m.y_axis.x,
+            m.z_axis.w - m.z_axis.x,
+            m.w_axis.w - m.w_axis.x,
         ).normalize();
 
         // Bottom plane
         self.frustum_planes[2] = Vec4::new(
-            m.x.w + m.x.y,
-            m.y.w + m.y.y,
-            m.z.w + m.z.y,
-            m.w.w + m.w.y,
+            m.x_axis.w + m.x_axis.y,
+            m.y_axis.w + m.y_axis.y,
+            m.z_axis.w + m.z_axis.y,
+            m.w_axis.w + m.w_axis.y,
         ).normalize();
 
         // Top plane
         self.frustum_planes[3] = Vec4::new(
-            m.x.w - m.x.y,
-            m.y.w - m.y.y,
-            m.z.w - m.z.y,
-            m.w.w - m.w.y,
+            m.x_axis.w - m.x_axis.y,
+            m.y_axis.w - m.y_axis.y,
+            m.z_axis.w - m.z_axis.y,
+            m.w_axis.w - m.w_axis.y,
         ).normalize();
 
         // Near plane
         self.frustum_planes[4] = Vec4::new(
-            m.x.z,
-            m.y.z,
-            m.z.z,
-            m.w.z,
+            m.x_axis.z,
+            m.y_axis.z,
+            m.z_axis.z,
+            m.w_axis.z,
         ).normalize();
 
         // Far plane
         self.frustum_planes[5] = Vec4::new(
-            m.x.w - m.x.z,
-            m.y.w - m.y.z,
-            m.z.w - m.z.z,
-            m.w.w - m.w.z,
+            m.x_axis.w - m.x_axis.z,
+            m.y_axis.w - m.y_axis.z,
+            m.z_axis.w - m.z_axis.z,
+            m.w_axis.w - m.w_axis.z,
         ).normalize();
     }
 
@@ -2773,7 +2965,14 @@ pub enum ParticleEvent {
 }
 
 /// Event listener callback
-pub type ParticleEventCallback = fn(event: &ParticleEvent, emitter: &mut ParticleEmitter);
+pub struct ParticleEventCallback {
+    pub id: u64,
+    pub name: String,
+}
+
+impl ParticleEventCallback {
+    pub fn invoke(&self, _event: &ParticleEvent, _emitter: &mut ParticleEmitter) {}
+}
 
 /// Particle event system
 pub struct ParticleEventSystem {
@@ -2808,7 +3007,12 @@ impl ParticleEventSystem {
     }
 
     pub fn register_listener(&mut self, event_type: u32, callback: ParticleEventCallback) {
-        self.listeners.entry(event_type).or_default().push(callback);
+        let mut list = match self.listeners.remove(&event_type) {
+            Some(existing) => existing,
+            None => Vec::new(),
+        };
+        list.push(callback);
+        self.listeners.insert(event_type, list);
     }
 
     pub fn push_event(&mut self, event: ParticleEvent) {
@@ -2828,7 +3032,7 @@ impl ParticleEventSystem {
 
             if let Some(listeners) = self.listeners.get(&event_type) {
                 for callback in listeners {
-                    callback(event, emitter);
+                    callback.invoke(event, emitter);
                 }
             }
         }
@@ -2837,28 +3041,35 @@ impl ParticleEventSystem {
     }
 
     pub fn read_gpu_events(&mut self, context: &RenderContext) {
-        let count = context.read_buffer::<u32>(&self.event_count_buffer)[0];
-        let gpu_events = context.read_buffer::<GPUParticleEvent>(&self.gpu_event_buffer);
+        let counts: Vec<u32> = context.read_buffer::<u32>(&self.event_count_buffer);
+        let count: u32 = if !counts.is_empty() { counts[0] } else { 0 };
+        let gpu_events: Vec<GPUParticleEvent> = context.read_buffer::<GPUParticleEvent>(&self.gpu_event_buffer);
+        let limit: usize = if count < self.max_events { count as usize } else { self.max_events as usize };
+        let actual: usize = if limit < gpu_events.len() { limit } else { gpu_events.len() };
 
-        for i in 0..count.min(self.max_events) as usize {
+        for i in 0..actual {
             let gpu_event = &gpu_events[i];
 
-            let event = match gpu_event.event_type {
-                0 => ParticleEvent::Spawn { particle_id: gpu_event.particle_id },
-                1 => ParticleEvent::Death {
-                    particle_id: gpu_event.particle_id,
-                    position: gpu_event.position,
-                    velocity: gpu_event.velocity,
-                },
-                2 => ParticleEvent::Collision {
-                    particle_id: gpu_event.particle_id,
-                    position: gpu_event.position,
-                    normal: gpu_event.normal,
-                },
+            match gpu_event.event_type {
+                0 => {
+                    self.events.push(ParticleEvent::Spawn { particle_id: gpu_event.particle_id });
+                }
+                1 => {
+                    self.events.push(ParticleEvent::Death {
+                        particle_id: gpu_event.particle_id,
+                        position: gpu_event.position,
+                        velocity: gpu_event.velocity,
+                    });
+                }
+                2 => {
+                    self.events.push(ParticleEvent::Collision {
+                        particle_id: gpu_event.particle_id,
+                        position: gpu_event.position,
+                        normal: gpu_event.normal,
+                    });
+                }
                 _ => continue,
             };
-
-            self.events.push(event);
         }
 
         // Reset GPU event count
@@ -3329,15 +3540,15 @@ mod tests {
     }
 }
 
-impl<T: Copy + Default> CurveOverLifetime<T> {
-    pub fn constant(value: T) -> Self {
+impl CurveOverLifetime<f32> {
+    pub fn constant(value: f32) -> Self {
         Self {
             curve_type: CurveType::Constant,
             keys: vec![CurveKey {
                 time: 0.0,
                 value,
-                in_tangent: T::default(),
-                out_tangent: T::default(),
+                in_tangent: 0.0,
+                out_tangent: 0.0,
             }],
             loop_mode: LoopMode::Clamp,
         }

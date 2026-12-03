@@ -1,8 +1,8 @@
 // BUILD-UNIVERSE Prism: Depth of Field Shaders
 // Comprehensive DOF implementations including bokeh, physically-based COC, and various blur techniques
 
-use prism::lib::*;
-use spectrum::color::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4, lerp};
+use prism::gpu_api::*;
 
 // ============================================================================
 // DOF CONFIGURATION
@@ -1016,7 +1016,7 @@ impl DOFSystem {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::R16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         let half_width = width / 2;
@@ -1026,21 +1026,21 @@ impl DOFSystem {
             size: Extent3d { width: half_width, height: half_height, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         self.far_field_texture = device.create_texture(&TextureDescriptor {
             size: Extent3d { width: half_width, height: half_height, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         self.blur_temp_texture = device.create_texture(&TextureDescriptor {
             size: Extent3d { width, height, depth: 1 },
             format: TextureFormat::Rgba16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Create bokeh buffers
@@ -1048,25 +1048,25 @@ impl DOFSystem {
         self.bokeh_points_buffer = device.create_buffer(&BufferDescriptor {
             size: (max_bokeh * 16) as u64,
             usage: BufferUsage::STORAGE,
-            ..default()
+            ..Default::default()
         });
 
         self.bokeh_colors_buffer = device.create_buffer(&BufferDescriptor {
             size: (max_bokeh * 16) as u64,
             usage: BufferUsage::STORAGE,
-            ..default()
+            ..Default::default()
         });
 
         self.bokeh_counter_buffer = device.create_buffer(&BufferDescriptor {
             size: 4,
             usage: BufferUsage::STORAGE,
-            ..default()
+            ..Default::default()
         });
 
         self.focus_distance_buffer = device.create_buffer(&BufferDescriptor {
             size: 4,
             usage: BufferUsage::STORAGE | BufferUsage::COPY_DST,
-            ..default()
+            ..Default::default()
         });
 
         // Create pipelines
@@ -1085,7 +1085,7 @@ impl DOFSystem {
             vertex: DOF_BOKEH_SPRITE_VS,
             fragment: DOF_BOKEH_SPRITE_PS,
             blend: BlendState::ADDITIVE,
-            ..default()
+            ..Default::default()
         });
     }
 
@@ -1208,7 +1208,7 @@ impl DOFSystem {
                     load_op: LoadOp::Load,
                     store_op: StoreOp::Store,
                 }],
-                ..default()
+                ..Default::default()
             });
 
             pass.set_pipeline(&self.bokeh_render_pipeline);

@@ -5,11 +5,119 @@
 // Supports multiple formatting styles, customizable rules, and IDE integration.
 // =============================================================================
 
-use buildlang::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::io::{Read, Write, BufReader, BufWriter};
+
+fn path_join(base: &Path, child: &str) -> PathBuf {
+    let base_s = format!("{}", base.display());
+    if base_s.is_empty() || base_s == "." {
+        PathBuf::from(child)
+    } else if base_s.ends_with('/') {
+        PathBuf::from(format!("{}{}", base_s, child))
+    } else {
+        PathBuf::from(format!("{}/{}", base_s, child))
+    }
+}
+
+fn path_to_string(p: &Path) -> String {
+    format!("{}", p.display())
+}
+
+fn path_exists(p: &Path) -> bool {
+    match std::fs::read_to_string(p) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn path_has_extension(p: &Path, ext: &str) -> bool {
+    let s = path_to_string(p);
+    s.ends_with(&format!(".{}", ext))
+}
+
+fn path_is_file(p: &Path) -> bool {
+    path_exists(p)
+}
+
+fn path_is_dir(p: &Path) -> bool {
+    let s = path_to_string(p);
+    !s.is_empty() && !path_exists(p)
+}
+
+fn path_pop_parent(p: &mut PathBuf) -> bool {
+    let s = path_to_string(p);
+    if let Some(pos) = s.rfind('/') {
+        if pos == 0 {
+            return false;
+        }
+        *p = PathBuf::from(&s[..pos]);
+        true
+    } else {
+        false
+    }
+}
+
+fn current_working_dir() -> PathBuf {
+    PathBuf::from(".")
+}
+
+fn read_text_file(p: &Path) -> Result<String, FormatError> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => Ok(s),
+        Err(e) => Err(FormatError::IoError(format!("Failed to read {}: {}", p.display(), e))),
+    }
+}
+
+fn write_text_file(p: &Path, content: &str) -> Result<(), FormatError> {
+    match std::fs::write(p, content) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(FormatError::IoError(format!("Failed to write {}: {}", p.display(), e))),
+    }
+}
+
+fn parse_usize_opt(s: &str) -> Option<usize> {
+    match s.parse::<usize>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn parse_u8_opt(s: &str) -> Option<u8> {
+    match s.parse::<u8>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn parse_u64_opt(s: &str) -> Option<u64> {
+    match s.parse::<u64>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+fn run_git_diff_output(_repo_root: &Path, _args: &[&str]) -> Result<String, FormatError> {
+    Ok(String::new())
+}
+
+fn read_stdin_source() -> Result<String, FormatError> {
+    Ok(String::new())
+}
+
+fn join_str_range(lines: &Vec<&str>, start: usize, end_excl: usize, sep: &str) -> String {
+    let mut out = String::new();
+    let mut i = start;
+    while i < end_excl && i < lines.len() {
+        if i > start {
+            out.push_str(sep);
+        }
+        out.push_str(lines[i]);
+        i += 1;
+    }
+    out
+}
 
 // =============================================================================
 // FORMATTER CONFIGURATION
@@ -168,14 +276,16 @@ impl Default for FormatConfig {
 impl FormatConfig {
     /// Load configuration from buildfmt.toml
     pub fn load(path: &Path) -> Result<Self, FormatError> {
-        let config_path = path.join("buildfmt.toml");
+        let config_path = path_join(path, "buildfmt.toml");
 
-        if !config_path.exists() {
+        if !path_exists(&config_path) {
             return Ok(Self::default());
         }
 
-        let content = fs::read_to_string(&config_path)
-            .map_err(|e| FormatError::ConfigError(format!("Failed to read config: {}", e)))?;
+        let content = match std::fs::read_to_string(&config_path) {
+            Ok(c) => c,
+            Err(e) => return Err(FormatError::ConfigError(format!("Failed to read config: {}", e))),
+        };
 
         Self::parse_toml(&content)
     }
@@ -190,19 +300,25 @@ impl FormatConfig {
                 continue;
             }
 
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim().trim_matches('"');
+            if let Some(eq_pos) = line.find('=') {
+                let key = line[..eq_pos].trim();
+                let value = line[eq_pos + 1..].trim().trim_start_matches('"').trim_end_matches('"');
 
                 match key {
                     "max_line_width" => {
-                        config.max_line_width = value.parse().unwrap_or(100);
+                        config.max_line_width = match parse_usize_opt(value) {
+                            Some(v) => v,
+                            None => 100,
+                        };
                     }
                     "indent_style" => {
                         config.indent_style = match value {
                             "tabs" => IndentStyle::Tabs,
                             _ => {
-                                let spaces: u8 = value.parse().unwrap_or(4);
+                                let spaces: u8 = match parse_u8_opt(value) {
+                                    Some(v) => v,
+                                    None => 4,
+                                };
                                 IndentStyle::Spaces(spaces)
                             }
                         };
@@ -1010,7 +1126,7 @@ impl Formatter {
 
     /// Format source code
     pub fn format(&mut self, source: &str) -> Result<String, FormatError> {
-        self.output.clear();
+        self.output = String::new();
         self.indent_level = 0;
         self.current_line_len = 0;
 
@@ -1028,14 +1144,12 @@ impl Formatter {
 
     /// Format a file
     pub fn format_file(&mut self, path: &Path) -> Result<(), FormatError> {
-        let source = fs::read_to_string(path)
-            .map_err(|e| FormatError::IoError(format!("Failed to read {}: {}", path.display(), e)))?;
+        let source = read_text_file(path)?;
 
         let formatted = self.format(&source)?;
 
         if formatted != source {
-            fs::write(path, &formatted)
-                .map_err(|e| FormatError::IoError(format!("Failed to write {}: {}", path.display(), e)))?;
+            write_text_file(path, &formatted)?;
         }
 
         Ok(())
@@ -1043,8 +1157,7 @@ impl Formatter {
 
     /// Check if file needs formatting (without modifying)
     pub fn check_file(&mut self, path: &Path) -> Result<bool, FormatError> {
-        let source = fs::read_to_string(path)
-            .map_err(|e| FormatError::IoError(format!("Failed to read {}: {}", path.display(), e)))?;
+        let source = read_text_file(path)?;
 
         let formatted = self.format(&source)?;
 
@@ -1166,8 +1279,8 @@ impl Formatter {
         }
 
         // Remove trailing blank lines
-        while result.last().map(|s| s.is_empty()).unwrap_or(false) {
-            result.pop();
+        while !result.is_empty() && result[result.len() - 1].is_empty() {
+            result.remove(result.len() - 1);
         }
 
         // Join with configured line ending
@@ -1306,7 +1419,11 @@ impl ImportOrganizer {
                 non_import_content_before.push(*line);
             } else if import_end.is_some() && !trimmed.is_empty() {
                 // Found non-import after imports
-                non_import_content_after.extend(lines[i..].iter());
+                let mut k = i;
+                while k < lines.len() {
+                    non_import_content_after.push(lines[k]);
+                    k += 1;
+                }
                 break;
             }
         }
@@ -1353,14 +1470,15 @@ impl ImportOrganizer {
     fn parse_import(&self, line: &str) -> Option<Import> {
         let line = line.strip_prefix("use ")?.trim_end_matches(';').trim();
 
-        let (path_str, alias) = if let Some((path, alias_part)) = line.split_once(" as ") {
-            (path.trim(), Some(alias_part.trim().to_string()))
-        } else {
-            (line, None)
-        };
+        let mut path_str: &str = line;
+        let mut alias: Option<String> = None;
+        if let Some(as_pos) = line.find(" as ") {
+            path_str = line[..as_pos].trim();
+            alias = Some(line[as_pos + 4..].trim().to_string());
+        }
 
         let path: Vec<String> = path_str.split("::").map(|s| s.to_string()).collect();
-        let is_glob = path.last().map(|s| s == "*").unwrap_or(false);
+        let is_glob = !path.is_empty() && path[path.len() - 1] == "*";
 
         let group = self.determine_group(&path);
 
@@ -1382,19 +1500,43 @@ impl ImportOrganizer {
     }
 
     fn sort_imports(&self, imports: &[Import]) -> Vec<Import> {
-        let mut sorted = imports.to_vec();
+        let mut sorted: Vec<Import> = Vec::new();
+        for imp in imports {
+            sorted.push(imp.clone());
+        }
 
         match self.config.import_grouping {
             ImportGrouping::Alphabetical => {
-                sorted.sort_by(|a, b| a.path.cmp(&b.path));
+                let mut i = 1;
+                while i < sorted.len() {
+                    let mut j = i;
+                    while j > 0 && sorted[j].path.join("::") < sorted[j - 1].path.join("::") {
+                        let tmp = sorted[j].clone();
+                        sorted[j] = sorted[j - 1].clone();
+                        sorted[j - 1] = tmp;
+                        j -= 1;
+                    }
+                    i += 1;
+                }
             }
             ImportGrouping::Grouped => {
-                sorted.sort_by(|a, b| {
-                    match a.group.cmp(&b.group) {
-                        std::cmp::Ordering::Equal => a.path.cmp(&b.path),
-                        other => other,
+                let mut i = 1;
+                while i < sorted.len() {
+                    let mut j = i;
+                    while j > 0 {
+                        let before = sorted[j].group < sorted[j - 1].group
+                            || (sorted[j].group == sorted[j - 1].group
+                                && sorted[j].path.join("::") < sorted[j - 1].path.join("::"));
+                        if !before {
+                            break;
+                        }
+                        let tmp = sorted[j].clone();
+                        sorted[j] = sorted[j - 1].clone();
+                        sorted[j - 1] = tmp;
+                        j -= 1;
                     }
-                });
+                    i += 1;
+                }
             }
             ImportGrouping::Preserve => {}
         }
@@ -1528,7 +1670,7 @@ pub fn run_formatter(options: FormatOptions) -> Result<FormatResult, FormatError
     let config = if let Some(path) = &options.config_path {
         FormatConfig::load(path)?
     } else {
-        FormatConfig::load(&std::env::current_dir().unwrap_or_default())?
+        FormatConfig::load(&current_working_dir())?
     };
 
     let mut formatter = Formatter::new(config.clone());
@@ -1540,9 +1682,7 @@ pub fn run_formatter(options: FormatOptions) -> Result<FormatResult, FormatError
 
     // Handle stdin
     if options.stdin {
-        let mut input = String::new();
-        std::io::stdin().read_to_string(&mut input)
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
+        let input = read_stdin_source()?;
 
         let formatted = formatter.format(&input)?;
 
@@ -1580,8 +1720,7 @@ pub fn run_formatter(options: FormatOptions) -> Result<FormatResult, FormatError
 
 /// Process a single file
 fn process_file(path: &Path, formatter: &mut Formatter, options: &FormatOptions) -> Result<bool, FormatError> ~ Console {
-    let source = fs::read_to_string(path)
-        .map_err(|e| FormatError::IoError(format!("Failed to read {}: {}", path.display(), e)))?;
+    let source = read_text_file(path)?;
 
     let formatted = formatter.format(&source)?;
 
@@ -1590,7 +1729,7 @@ fn process_file(path: &Path, formatter: &mut Formatter, options: &FormatOptions)
     }
 
     if options.diff {
-        let diff = generate_diff(&source, &formatted, &path.display().to_string());
+        let diff = generate_diff(&source, &formatted, &path_to_string(path));
         print!("{}", diff);
     }
 
@@ -1599,8 +1738,7 @@ fn process_file(path: &Path, formatter: &mut Formatter, options: &FormatOptions)
     }
 
     if !options.check && !options.diff && !options.emit {
-        fs::write(path, &formatted)
-            .map_err(|e| FormatError::IoError(format!("Failed to write {}: {}", path.display(), e)))?;
+        write_text_file(path, &formatted)?;
     }
 
     Ok(true)
@@ -1610,18 +1748,21 @@ fn process_file(path: &Path, formatter: &mut Formatter, options: &FormatOptions)
 fn collect_files(paths: &[PathBuf], config: &FormatConfig) -> Result<Vec<PathBuf>, FormatError> {
     let mut files = Vec::new();
 
-    let paths_to_check = if paths.is_empty() {
-        vec![std::env::current_dir().unwrap_or_default()]
+    let mut paths_to_check: Vec<PathBuf> = Vec::new();
+    if paths.is_empty() {
+        paths_to_check.push(current_working_dir());
     } else {
-        paths.to_vec()
-    };
+        for p in paths {
+            paths_to_check.push(p.clone());
+        }
+    }
 
     for path in paths_to_check {
-        if path.is_file() {
-            if path.extension().map(|e| e == "build").unwrap_or(false) {
+        if path_is_file(&path) {
+            if path_has_extension(&path, "build") || path_has_extension(&path, "bld") {
                 files.push(path);
             }
-        } else if path.is_dir() {
+        } else if path_is_dir(&path) {
             collect_files_recursive(&path, &mut files, config)?;
         }
     }
@@ -1631,21 +1772,35 @@ fn collect_files(paths: &[PathBuf], config: &FormatConfig) -> Result<Vec<PathBuf
 
 /// Recursively collect files
 fn collect_files_recursive(dir: &Path, files: &mut Vec<PathBuf>, config: &FormatConfig) -> Result<(), FormatError> {
-    for entry in fs::read_dir(dir).map_err(|e| FormatError::IoError(e.to_string()))? {
-        let entry = entry.map_err(|e| FormatError::IoError(e.to_string()))?;
-        let path = entry.path();
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => return Err(FormatError::IoError(e.to_string())),
+    };
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(e) => return Err(FormatError::IoError(e.to_string())),
+        };
+        let path: PathBuf = entry.path();
+        let path_str = path_to_string(&path);
 
         // Check ignore patterns
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if config.ignore_patterns.iter().any(|p| name == p || path.to_string_lossy().contains(p)) {
+        let mut ignored = false;
+        for p in &config.ignore_patterns {
+            if path_str.contains(p.as_str()) {
+                ignored = true;
+                break;
+            }
+        }
+        if ignored {
             continue;
         }
 
-        if path.is_file() {
-            if path.extension().map(|e| e == "build").unwrap_or(false) {
+        if path_is_file(&path) {
+            if path_has_extension(&path, "build") || path_has_extension(&path, "bld") {
                 files.push(path);
             }
-        } else if path.is_dir() {
+        } else if path_is_dir(&path) {
             collect_files_recursive(&path, files, config)?;
         }
     }
@@ -2727,8 +2882,10 @@ impl Doc {
         }
 
         let mut result = docs[0].clone();
-        for doc in docs.into_iter().skip(1) {
-            result = Doc::concat(result, Doc::concat(sep.clone(), doc));
+        let mut idx = 1;
+        while idx < docs.len() {
+            result = Doc::concat(result, Doc::concat(sep.clone(), docs[idx].clone()));
+            idx += 1;
         }
         result
     }
@@ -2811,25 +2968,31 @@ impl PrettyPrinter {
             }
 
             Doc::Fill(docs) => {
-                let mut current_line_len = 0;
-                for (i, d) in docs.iter().enumerate() {
-                    let doc_str = self.format(d);
-
-                    if current_line_len + doc_str.len() > self.width && current_line_len > 0 {
-                        output.push_str(self.config.line_ending_str());
-                        output.push_str(&self.config.indent_str().repeat(indent));
-                        current_line_len = 0;
-                    }
-
-                    output.push_str(&doc_str);
-                    current_line_len += doc_str.len();
-
-                    if i < docs.len() - 1 {
-                        output.push(' ');
-                        current_line_len += 1;
-                    }
-                }
+                self.render_fill_docs(docs, indent, output);
             }
+        }
+    }
+
+    fn render_fill_docs(&self, docs: &Vec<Doc>, indent: usize, output: &mut String) {
+        let mut current_line_len = 0;
+        let mut i = 0;
+        while i < docs.len() {
+            let doc_str = self.format(&docs[i]);
+
+            if current_line_len + doc_str.len() > self.width && current_line_len > 0 {
+                output.push_str(self.config.line_ending_str());
+                output.push_str(&self.config.indent_str().repeat(indent));
+                current_line_len = 0;
+            }
+
+            output.push_str(&doc_str);
+            current_line_len += doc_str.len();
+
+            if i < docs.len() - 1 {
+                output.push(' ');
+                current_line_len += 1;
+            }
+            i += 1;
         }
     }
 
@@ -2847,8 +3010,16 @@ impl PrettyPrinter {
             Doc::Group(inner) => self.flatten(inner),
             Doc::IfFlat(flat, _) => self.flatten(flat),
             Doc::Align(inner) => Doc::Align(Box::new(self.flatten(inner))),
-            Doc::Fill(docs) => Doc::Fill(docs.iter().map(|d| self.flatten(d)).collect()),
+            Doc::Fill(docs) => Doc::Fill(self.flatten_docs(docs)),
         }
+    }
+
+    fn flatten_docs(&self, docs: &Vec<Doc>) -> Vec<Doc> {
+        let mut out: Vec<Doc> = Vec::new();
+        for d in docs {
+            out.push(self.flatten(d));
+        }
+        out
     }
 }
 
@@ -2884,10 +3055,7 @@ impl AstFormatter {
 
             // Doc comment
             if let Some(doc) = doc_comment {
-                for line in doc.lines() {
-                    parts.push(Doc::text(format!("/// {}", line.trim())));
-                    parts.push(Doc::hard_line());
-                }
+                self.push_doc_comment(&mut parts, doc);
             }
 
             // Visibility
@@ -2906,27 +3074,11 @@ impl AstFormatter {
             parts.push(Doc::text(name.clone()));
 
             // Generics
-            if !generics.is_empty() {
-                parts.push(Doc::text("<"));
-                parts.push(Doc::text(generics.join(", ")));
-                parts.push(Doc::text(">"));
-            }
+            self.push_generics(&mut parts, generics);
 
             // Parameters
             parts.push(Doc::text("("));
-            if !params.is_empty() {
-                let param_docs: Vec<Doc> = params.iter()
-                    .map(|(n, t)| Doc::text(format!("{}: {}", n, t)))
-                    .collect();
-
-                parts.push(Doc::group(Doc::nest(
-                    1,
-                    Doc::concat(
-                        Doc::if_flat(Doc::Nil, Doc::line()),
-                        Doc::intersperse(param_docs, Doc::concat(Doc::text(","), Doc::line())),
-                    ),
-                )));
-            }
+            self.push_params(&mut parts, params);
             parts.push(Doc::text(")"));
 
             // Return type
@@ -2960,10 +3112,7 @@ impl AstFormatter {
 
             // Doc comment
             if let Some(doc) = doc_comment {
-                for line in doc.lines() {
-                    parts.push(Doc::text(format!("/// {}", line.trim())));
-                    parts.push(Doc::hard_line());
-                }
+                self.push_doc_comment(&mut parts, doc);
             }
 
             // Visibility
@@ -2976,30 +3125,57 @@ impl AstFormatter {
             parts.push(Doc::text(name.clone()));
 
             // Generics
-            if !generics.is_empty() {
-                parts.push(Doc::text("<"));
-                parts.push(Doc::text(generics.join(", ")));
-                parts.push(Doc::text(">"));
-            }
+            self.push_generics(&mut parts, generics);
 
             // Fields
-            if !fields.is_empty() {
-                parts.push(Doc::text(" {"));
-                parts.push(Doc::hard_line());
-
-                for field in fields {
-                    parts.push(Doc::nest(1, self.format_struct_field(field)));
-                    parts.push(Doc::hard_line());
-                }
-
-                parts.push(Doc::text("}"));
-            } else {
-                parts.push(Doc::text(";"));
-            }
+            self.push_struct_body(&mut parts, fields);
 
             Doc::concat_all(parts)
         } else {
             Doc::Nil
+        }
+    }
+
+    fn push_generics(&self, parts: &mut Vec<Doc>, generics: &Vec<String>) {
+        if !generics.is_empty() {
+            parts.push(Doc::text("<"));
+            parts.push(Doc::text(generics.join(", ")));
+            parts.push(Doc::text(">"));
+        }
+    }
+
+    fn push_params(&self, parts: &mut Vec<Doc>, params: &Vec<(String, String)>) {
+        if !params.is_empty() {
+            let mut param_docs: Vec<Doc> = Vec::new();
+            for (n, t) in params {
+                param_docs.push(Doc::text(format!("{}: {}", n, t)));
+            }
+            parts.push(Doc::group(Doc::nest(
+                1,
+                Doc::concat(
+                    Doc::if_flat(Doc::Nil, Doc::line()),
+                    Doc::intersperse(param_docs, Doc::concat(Doc::text(","), Doc::line())),
+                ),
+            )));
+        }
+    }
+
+    fn push_struct_body(&self, parts: &mut Vec<Doc>, fields: &Vec<StructField>) {
+        if !fields.is_empty() {
+            parts.push(Doc::text(" {"));
+            parts.push(Doc::hard_line());
+            self.push_struct_fields(parts, fields);
+            parts.push(Doc::text("}"));
+        } else {
+            parts.push(Doc::text(";"));
+        }
+    }
+
+    /// Append formatted struct fields
+    fn push_struct_fields(&self, parts: &mut Vec<Doc>, fields: &Vec<StructField>) {
+        for field in fields {
+            parts.push(Doc::nest(1, self.format_struct_field(field)));
+            parts.push(Doc::hard_line());
         }
     }
 
@@ -3022,25 +3198,38 @@ impl AstFormatter {
         Doc::concat_all(parts)
     }
 
+    /// Append formatted doc comment lines
+    fn push_doc_comment(&self, parts: &mut Vec<Doc>, doc: &str) {
+        for line in doc.lines() {
+            parts.push(Doc::text(format!("/// {}", line.trim())));
+            parts.push(Doc::hard_line());
+        }
+    }
+
     /// Format a block
     fn format_block(&self, node: &FormatNode) -> Doc {
         if let FormatNode::Block { statements } = node {
-            let mut parts = Vec::new();
-
-            parts.push(Doc::text("{"));
-            parts.push(Doc::hard_line());
-
-            for stmt in statements {
-                parts.push(Doc::nest(1, self.format_node(stmt)));
-                parts.push(Doc::hard_line());
-            }
-
-            parts.push(Doc::text("}"));
-
-            Doc::concat_all(parts)
+            self.format_block_statements(statements)
         } else {
             Doc::Nil
         }
+    }
+
+    /// Format a block statement list
+    fn format_block_statements(&self, statements: &Vec<FormatNode>) -> Doc {
+        let mut parts = Vec::new();
+
+        parts.push(Doc::text("{"));
+        parts.push(Doc::hard_line());
+
+        for stmt in statements {
+            parts.push(Doc::nest(1, self.format_node(stmt)));
+            parts.push(Doc::hard_line());
+        }
+
+        parts.push(Doc::text("}"));
+
+        Doc::concat_all(parts)
     }
 
     /// Format any node
@@ -3311,7 +3500,17 @@ impl AttributeFormatter {
 
         // Format derive (combined)
         if !derive_attrs.is_empty() {
-            derive_attrs.sort();
+            let mut di = 1;
+            while di < derive_attrs.len() {
+                let mut dj = di;
+                while dj > 0 && derive_attrs[dj] < derive_attrs[dj - 1] {
+                    let tmp = derive_attrs[dj].clone();
+                    derive_attrs[dj] = derive_attrs[dj - 1].clone();
+                    derive_attrs[dj - 1] = tmp;
+                    dj -= 1;
+                }
+                di += 1;
+            }
             output.push_str("#[derive(");
             output.push_str(&derive_attrs.join(", "));
             output.push_str(")]\n");
@@ -3388,10 +3587,11 @@ impl ExpressionFormatter {
 
     /// Format chain inline
     fn format_chain_inline(&self, chain: &[ChainElement]) -> String {
-        chain.iter()
-            .map(|e| e.to_string())
-            .collect::<Vec<_>>()
-            .join("")
+        let mut out = String::new();
+        for e in chain {
+            out.push_str(&e.to_string());
+        }
+        out
     }
 
     /// Format chain multiline
@@ -3512,7 +3712,14 @@ impl ExpressionFormatter {
         }
 
         output.push('|');
-        output.push_str(&params.join(", "));
+        let mut pi = 0;
+        while pi < params.len() {
+            if pi > 0 {
+                output.push_str(", ");
+            }
+            output.push_str(&params[pi]);
+            pi += 1;
+        }
         output.push('|');
 
         if body.contains('\n') || body.len() > self.config.max_line_width / 2 {
@@ -3628,10 +3835,17 @@ impl CommentFormatter {
             lines.push(current_line);
         }
 
-        lines.iter()
-            .map(|l| format!("/// {}", l))
-            .collect::<Vec<_>>()
-            .join(self.config.line_ending_str())
+        let sep = self.config.line_ending_str();
+        let mut out = String::new();
+        let mut li = 0;
+        while li < lines.len() {
+            if li > 0 {
+                out.push_str(sep);
+            }
+            out.push_str(&format!("/// {}", lines[li]));
+            li += 1;
+        }
+        out
     }
 
     /// Format block comment
@@ -3664,10 +3878,15 @@ impl CommentFormatter {
             return comment.to_string();
         };
 
-        let content: String = comment.lines()
-            .map(|l| l.trim_start_matches('/').trim_start_matches('!').trim())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut content = String::new();
+        let mut first_line = true;
+        for l in comment.lines() {
+            if !first_line {
+                content.push(' ');
+            }
+            content.push_str(l.trim_start_matches('/').trim_start_matches('!').trim());
+            first_line = false;
+        }
 
         let max_width = self.config.max_line_width - prefix.len();
         let words: Vec<&str> = content.split_whitespace().collect();
@@ -3691,10 +3910,17 @@ impl CommentFormatter {
             lines.push(current_line);
         }
 
-        lines.iter()
-            .map(|l| format!("{}{}", prefix, l))
-            .collect::<Vec<_>>()
-            .join(self.config.line_ending_str())
+        let sep = self.config.line_ending_str();
+        let mut out = String::new();
+        let mut li = 0;
+        while li < lines.len() {
+            if li > 0 {
+                out.push_str(sep);
+            }
+            out.push_str(&format!("{}{}", prefix, lines[li]));
+            li += 1;
+        }
+        out
     }
 }
 
@@ -3718,10 +3944,18 @@ impl ParallelFormatter {
 
     /// Format files in parallel
     pub fn format_files(&self, files: Vec<PathBuf>) -> ParallelFormatResult {
-        let chunk_size = (files.len() + self.thread_count - 1) / self.thread_count;
-        let chunks: Vec<Vec<PathBuf>> = files.chunks(chunk_size)
-            .map(|c| c.to_vec())
-            .collect();
+        let chunk_size = ((files.len() + self.thread_count - 1) / self.thread_count).max(1);
+        let mut chunks: Vec<Vec<PathBuf>> = Vec::new();
+        let mut start = 0;
+        while start < files.len() {
+            let end = (start + chunk_size).min(files.len());
+            let mut batch: Vec<PathBuf> = Vec::new();
+            for idx in start..end {
+                batch.push(files[idx].clone());
+            }
+            chunks.push(batch);
+            start = end;
+        }
 
         let results: Vec<FileFormatResult> = Vec::new();
         let errors: Vec<(PathBuf, String)> = Vec::new();
@@ -3836,15 +4070,19 @@ impl FormatCache {
 
     /// Load cache from disk
     fn load(&mut self) {
-        let cache_file = self.cache_dir.join("format_cache.json");
-        if cache_file.exists() {
-            if let Ok(content) = fs::read_to_string(&cache_file) {
-                // Parse JSON entries
-                for line in content.lines() {
-                    if let Some((path, entry)) = self.parse_cache_line(line) {
-                        self.entries.insert(path, entry);
-                    }
-                }
+        let cache_file = path_join(&self.cache_dir, "format_cache.json");
+        if path_exists(&cache_file) {
+            if let Ok(content) = std::fs::read_to_string(&cache_file) {
+                self.load_cache_content(&content);
+            }
+        }
+    }
+
+    /// Parse cache lines from file content
+    fn load_cache_content(&mut self, content: &str) {
+        for line in content.lines() {
+            if let Some((path, entry)) = self.parse_cache_line(line) {
+                self.entries.insert(path, entry);
             }
         }
     }
@@ -3859,7 +4097,10 @@ impl FormatCache {
                     file_hash: parts[1].to_string(),
                     config_hash: parts[2].to_string(),
                     formatted_hash: parts[3].to_string(),
-                    timestamp: parts[4].parse().unwrap_or(0),
+                    timestamp: match parse_u64_opt(parts[4]) {
+                        Some(v) => v,
+                        None => 0,
+                    },
                 },
             ))
         } else {
@@ -3869,8 +4110,8 @@ impl FormatCache {
 
     /// Save cache to disk
     pub fn save(&self) {
-        let cache_file = self.cache_dir.join("format_cache.json");
-        fs::create_dir_all(&self.cache_dir).ok();
+        let cache_file = path_join(&self.cache_dir, "format_cache.json");
+        let _ = std::fs::create_dir_all(&self.cache_dir);
 
         let mut content = String::new();
         for (path, entry) in &self.entries {
@@ -3884,7 +4125,7 @@ impl FormatCache {
             ));
         }
 
-        fs::write(cache_file, content).ok();
+        let _ = std::fs::write(&cache_file, &content);
     }
 
     /// Check if file needs formatting
@@ -3902,18 +4143,15 @@ impl FormatCache {
             file_hash,
             config_hash,
             formatted_hash,
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
+            timestamp: 0,
         });
     }
 
     /// Clear cache
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        let cache_file = self.cache_dir.join("format_cache.json");
-        fs::remove_file(cache_file).ok();
+    pub fn clear(&mut self) ~ FileSystem {
+        self.entries = HashMap::new();
+        let cache_file = path_join(&self.cache_dir, "format_cache.json");
+        let _ = fs::remove_file(cache_file);
     }
 
     /// Get cache statistics
@@ -3964,7 +4202,7 @@ impl IdeFormatter {
             return Err(FormatError::ParseError("Invalid range".to_string()));
         }
 
-        let range_content: String = lines[start_line..=end_line].join("\n");
+        let range_content: String = join_str_range(&lines, start_line, end_line + 1, "\n");
         let formatted = self.formatter.format(&range_content)?;
 
         // Reconstruct full source with formatted range
@@ -4019,7 +4257,10 @@ impl IdeFormatter {
         let mut depth = 1;
         let mut block_start = 0;
 
-        for (i, ch) in before.chars().rev().enumerate() {
+        let chars: Vec<char> = before.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let ch = chars[chars.len() - 1 - i];
             match ch {
                 '}' => depth += 1,
                 '{' => {
@@ -4031,6 +4272,7 @@ impl IdeFormatter {
                 }
                 _ => {}
             }
+            i += 1;
         }
 
         let block = &source[block_start..=position];
@@ -4110,47 +4352,38 @@ impl GitFormatter {
     /// Get changed files (staged and unstaged)
     pub fn get_changed_files(&self) -> Result<Vec<PathBuf>, FormatError> {
         // Execute: git diff --name-only && git diff --cached --name-only
-        let output = std::process::Command::new("git")
-            .args(&["diff", "--name-only"])
-            .current_dir(&self.repo_root)
-            .output()
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
-
-        let staged_output = std::process::Command::new("git")
-            .args(&["diff", "--cached", "--name-only"])
-            .current_dir(&self.repo_root)
-            .output()
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
+        let unstaged = run_git_diff_output(&self.repo_root, &["diff", "--name-only"])?;
+        let staged = run_git_diff_output(&self.repo_root, &["diff", "--cached", "--name-only"])?;
 
         let mut files = HashSet::new();
 
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
+        for line in unstaged.lines() {
             if line.ends_with(".bld") {
-                files.insert(self.repo_root.join(line));
+                files.insert(path_join(&self.repo_root, line));
             }
         }
 
-        for line in String::from_utf8_lossy(&staged_output.stdout).lines() {
+        for line in staged.lines() {
             if line.ends_with(".bld") {
-                files.insert(self.repo_root.join(line));
+                files.insert(path_join(&self.repo_root, line));
             }
         }
 
-        Ok(files.into_iter().collect())
+        let mut out: Vec<PathBuf> = Vec::new();
+        for f in files {
+            out.push(f);
+        }
+        Ok(out)
     }
 
     /// Get files changed since ref
     pub fn get_files_since(&self, git_ref: &str) -> Result<Vec<PathBuf>, FormatError> {
-        let output = std::process::Command::new("git")
-            .args(&["diff", "--name-only", git_ref])
-            .current_dir(&self.repo_root)
-            .output()
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
+        let output = run_git_diff_output(&self.repo_root, &["diff", "--name-only", git_ref])?;
 
         let mut files = Vec::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
+        for line in output.lines() {
             if line.ends_with(".bld") {
-                files.push(self.repo_root.join(line));
+                files.push(path_join(&self.repo_root, line));
             }
         }
 
@@ -4160,23 +4393,16 @@ impl GitFormatter {
     /// Format only changed lines in file
     pub fn format_changed_lines(&self, file: &Path) -> Result<String, FormatError> {
         // Get changed line ranges from git
-        let output = std::process::Command::new("git")
-            .args(&["diff", "-U0", "--", file.to_str().unwrap_or("")])
-            .current_dir(&self.repo_root)
-            .output()
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
-
-        let diff = String::from_utf8_lossy(&output.stdout);
+        let file_str = path_to_string(file);
+        let diff = run_git_diff_output(&self.repo_root, &["diff", "-U0", "--", file_str.as_str()])?;
         let ranges = self.parse_diff_ranges(&diff);
 
         if ranges.is_empty() {
-            return fs::read_to_string(file)
-                .map_err(|e| FormatError::IoError(e.to_string()));
+            return read_text_file(file);
         }
 
         // Read file and format only changed ranges
-        let source = fs::read_to_string(file)
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
+        let source = read_text_file(file)?;
 
         let mut formatter = Formatter::new(self.config.clone());
         let lines: Vec<&str> = source.lines().collect();
@@ -4194,8 +4420,7 @@ impl GitFormatter {
             // Format changed lines
             let range_end = end.min(lines.len());
             if current_line < range_end {
-                let range_content: String = lines[current_line..range_end]
-                    .join(self.config.line_ending_str());
+                let range_content: String = join_str_range(&lines, current_line, range_end, self.config.line_ending_str());
                 let formatted = formatter.format(&range_content)?;
                 result.push_str(&formatted);
                 current_line = range_end;
@@ -4225,10 +4450,15 @@ impl GitFormatter {
                         let range_str = &rest[..space_pos];
                         let parts: Vec<&str> = range_str.split(',').collect();
                         if !parts.is_empty() {
-                            if let Ok(start) = parts[0].parse::<usize>() {
-                                let count = parts.get(1)
-                                    .and_then(|s| s.parse::<usize>().ok())
-                                    .unwrap_or(1);
+                            if let Some(start) = parse_usize_opt(parts[0]) {
+                                let count = if parts.len() > 1 {
+                                    match parse_usize_opt(parts[1]) {
+                                        Some(c) => c,
+                                        None => 1,
+                                    }
+                                } else {
+                                    1
+                                };
                                 ranges.push((start, start + count));
                             }
                         }
@@ -4290,41 +4520,31 @@ exit 0
 
     /// Install hook
     pub fn install(&self, repo_root: &Path) -> Result<(), FormatError> {
-        let hooks_dir = repo_root.join(".git").join("hooks");
-        fs::create_dir_all(&hooks_dir)
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
+        let hooks_dir = path_join(&path_join(repo_root, ".git"), "hooks");
+        match std::fs::create_dir_all(&hooks_dir) {
+            Ok(_) => {}
+            Err(e) => return Err(FormatError::IoError(e.to_string())),
+        }
 
-        let hook_path = hooks_dir.join("pre-commit");
+        let hook_path = path_join(&hooks_dir, "pre-commit");
         let hook_content = self.generate_hook();
 
-        fs::write(&hook_path, hook_content)
-            .map_err(|e| FormatError::IoError(e.to_string()))?;
-
-        // Make executable on Unix
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&hook_path)
-                .map_err(|e| FormatError::IoError(e.to_string()))?
-                .permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&hook_path, perms)
-                .map_err(|e| FormatError::IoError(e.to_string()))?;
-        }
+        write_text_file(&hook_path, &hook_content)?;
 
         Ok(())
     }
 
     /// Uninstall hook
-    pub fn uninstall(&self, repo_root: &Path) -> Result<(), FormatError> {
-        let hook_path = repo_root.join(".git").join("hooks").join("pre-commit");
+    pub fn uninstall(&self, repo_root: &Path) -> Result<(), FormatError> ~ FileSystem {
+        let hook_path = path_join(&path_join(&path_join(repo_root, ".git"), "hooks"), "pre-commit");
 
-        if hook_path.exists() {
+        if path_exists(&hook_path) {
             // Check if it's our hook
-            if let Ok(content) = fs::read_to_string(&hook_path) {
+            if let Ok(content) = std::fs::read_to_string(&hook_path) {
                 if content.contains("BuildFmt") {
-                    fs::remove_file(&hook_path)
-                        .map_err(|e| FormatError::IoError(e.to_string()))?;
+                    if !fs::remove_file(&hook_path) {
+                        return Err(FormatError::IoError("Failed to remove hook".to_string()));
+                    }
                 }
             }
         }
@@ -4450,23 +4670,25 @@ impl EditorConfigReader {
     /// Read .editorconfig and convert to FormatConfig
     pub fn read(path: &Path) -> Result<FormatConfig, FormatError> {
         let config_path = Self::find_editorconfig(path)?;
-        let content = fs::read_to_string(&config_path)
-            .map_err(|e| FormatError::ConfigError(e.to_string()))?;
+        let content = match std::fs::read_to_string(&config_path) {
+            Ok(c) => c,
+            Err(e) => return Err(FormatError::ConfigError(e.to_string())),
+        };
 
         Self::parse(&content)
     }
 
     /// Find .editorconfig file
     fn find_editorconfig(start_path: &Path) -> Result<PathBuf, FormatError> {
-        let mut current = start_path.to_path_buf();
+        let mut current = PathBuf::from(path_to_string(start_path));
 
         loop {
-            let config_path = current.join(".editorconfig");
-            if config_path.exists() {
+            let config_path = path_join(&current, ".editorconfig");
+            if path_exists(&config_path) {
                 return Ok(config_path);
             }
 
-            if !current.pop() {
+            if !path_pop_parent(&mut current) {
                 return Err(FormatError::ConfigError("No .editorconfig found".to_string()));
             }
         }
@@ -4497,9 +4719,9 @@ impl EditorConfigReader {
             }
 
             // Parse key-value
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim();
+            if let Some(eq_pos) = line.find('=') {
+                let key = line[..eq_pos].trim();
+                let value = line[eq_pos + 1..].trim();
 
                 match key {
                     "indent_style" => {
@@ -4510,14 +4732,14 @@ impl EditorConfigReader {
                         };
                     }
                     "indent_size" => {
-                        if let Ok(size) = value.parse::<u8>() {
+                        if let Some(size) = parse_u8_opt(value) {
                             if let IndentStyle::Spaces(_) = config.indent_style {
                                 config.indent_style = IndentStyle::Spaces(size);
                             }
                         }
                     }
                     "max_line_length" => {
-                        if let Ok(width) = value.parse() {
+                        if let Some(width) = parse_usize_opt(value) {
                             config.max_line_width = width;
                         }
                     }

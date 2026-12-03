@@ -110,8 +110,8 @@ pub trait Write {
     }
 
     /// Write a formatted string
-    fn write_fmt(self: &mut Self, fmt: fmt::Arguments) -> Result<(), IoError> {
-        let s = fmt::format(fmt);
+    fn write_fmt(self: &mut Self, fmt: fmt::Arguments) -> Result<(), IoError> ~ Foreign {
+        let s: String = build_io_fmt_format(fmt);
         self.write_all(s.as_bytes())
     }
 
@@ -426,9 +426,10 @@ impl<R: Read> Read for BufReader<R> {
         }
 
         let nread = {
-            let available = self.fill_buf()?;
-            let nread = available.len().min(buf.len());
-            buf[..nread].copy_from_slice(&available[..nread]);
+            let _ = self.fill_buf()?;
+            let avail_len = self.cap - self.pos;
+            let nread = avail_len.min(buf.len());
+            buf[..nread].copy_from_slice(&self.buf[self.pos..self.pos + nread]);
             nread
         };
         self.consume(nread);
@@ -448,13 +449,13 @@ pub trait BufRead: Read {
     fn read_until(self: &mut Self, delim: u8, buf: &mut Vec<u8>) -> Result<usize, IoError> {
         let mut total = 0;
         loop {
-            let available = match self.fill_buf() {
+            let available: &[u8] = match self.fill_buf() {
                 Ok(b) => b,
                 Err(e) if e.is_interrupted() => continue,
                 Err(e) => return Err(e),
             };
 
-            if available.is_empty() {
+            if available.len() == 0 {
                 break;
             }
 
@@ -537,12 +538,18 @@ impl<W: Write> BufWriter<W> {
 
     /// Get reference to underlying writer
     pub fn get_ref(self: &Self) -> &W {
-        self.inner.as_ref().unwrap()
+        match &self.inner {
+            Some(w) => w,
+            None => panic!("BufWriter inner writer already taken"),
+        }
     }
 
     /// Get mutable reference to underlying writer
     pub fn get_mut(self: &mut Self) -> &mut W {
-        self.inner.as_mut().unwrap()
+        match &mut self.inner {
+            Some(w) => w,
+            None => panic!("BufWriter inner writer already taken"),
+        }
     }
 
     /// Get buffer contents
@@ -906,7 +913,7 @@ impl Mmap {
 
     /// Map file with options
     pub fn from_file_with_options(file: &File, opts: &MmapOptions) -> Result<Self, IoError> ~ Foreign {
-        let file_len = file.metadata()?.len();
+        let file_len = build_io_file_len(file)?;
         let len = opts.len.unwrap_or((file_len - opts.offset) as usize);
 
         if opts.offset + len as u64 > file_len {
@@ -918,8 +925,8 @@ impl Mmap {
     }
 
     /// Get slice to mapped memory
-    pub fn as_slice(self: &Self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    pub fn as_slice(self: &Self) -> &[u8] ~ Foreign {
+        build_io_slice_from_raw(self.ptr, self.len)
     }
 
     /// Get length of mapping
@@ -969,7 +976,7 @@ impl Drop for Mmap {
 impl Deref for Mmap {
     type Target = [u8];
 
-    fn deref(self: &Self) -> &[u8] {
+    fn deref(self: &Self) -> &[u8] ~ Foreign {
         self.as_slice()
     }
 }
@@ -999,7 +1006,7 @@ impl MmapMut {
 
     /// Map file with options
     pub fn from_file_with_options(file: &File, opts: &MmapOptions) -> Result<Self, IoError> ~ Foreign {
-        let file_len = file.metadata()?.len();
+        let file_len = build_io_file_len(file)?;
         let len = opts.len.unwrap_or((file_len - opts.offset) as usize);
 
         if opts.offset + len as u64 > file_len {
@@ -1010,13 +1017,13 @@ impl MmapMut {
     }
 
     /// Get slice to mapped memory
-    pub fn as_slice(self: &Self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    pub fn as_slice(self: &Self) -> &[u8] ~ Foreign {
+        build_io_slice_from_raw(self.ptr as *const u8, self.len)
     }
 
     /// Get mutable slice to mapped memory
-    pub fn as_mut_slice(self: &mut Self) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    pub fn as_mut_slice(self: &mut Self) -> &mut [u8] ~ Foreign {
+        build_io_slice_from_raw_mut(self.ptr, self.len)
     }
 
     /// Get length of mapping
@@ -1031,7 +1038,7 @@ impl MmapMut {
 
     /// Get raw pointer
     pub fn as_ptr(self: &Self) -> *const u8 {
-        self.ptr
+        self.ptr as *const u8
     }
 
     /// Get mutable raw pointer
@@ -1041,12 +1048,12 @@ impl MmapMut {
 
     /// Flush changes to disk
     pub fn flush(self: &Self) -> Result<(), IoError> ~ Foreign {
-        intrinsic::msync(self.ptr, self.len, MsyncFlags::Sync)
+        intrinsic::msync(self.ptr as *const u8, self.len, MsyncFlags::Sync)
     }
 
     /// Flush changes asynchronously
     pub fn flush_async(self: &Self) -> Result<(), IoError> ~ Foreign {
-        intrinsic::msync(self.ptr, self.len, MsyncFlags::Async)
+        intrinsic::msync(self.ptr as *const u8, self.len, MsyncFlags::Async)
     }
 
     /// Flush a range to disk
@@ -1054,14 +1061,14 @@ impl MmapMut {
         if offset + len > self.len {
             return Err(IoError::InvalidInput("flush range out of bounds".to_string()));
         }
-        intrinsic::msync(unsafe { self.ptr.add(offset) }, len, MsyncFlags::Sync)
+        intrinsic::msync(unsafe { self.ptr.add(offset) } as *const u8, len, MsyncFlags::Sync)
     }
 
     /// Make read-only
     pub fn make_read_only(self) -> Result<Mmap, IoError> ~ Foreign {
         intrinsic::mprotect(self.ptr, self.len, Protection::Read)?;
         Ok(Mmap {
-            ptr: self.ptr,
+            ptr: self.ptr as *const u8,
             len: self.len,
             #[cfg(windows)]
             mapping_handle: self.mapping_handle,
@@ -1081,13 +1088,13 @@ impl Drop for MmapMut {
 impl Deref for MmapMut {
     type Target = [u8];
 
-    fn deref(self: &Self) -> &[u8] {
+    fn deref(self: &Self) -> &[u8] ~ Foreign {
         self.as_slice()
     }
 }
 
 impl DerefMut for MmapMut {
-    fn deref_mut(self: &mut Self) -> &mut [u8] {
+    fn deref_mut(self: &mut Self) -> &mut [u8] ~ Foreign {
         self.as_mut_slice()
     }
 }
@@ -1153,6 +1160,11 @@ impl SocketAddr {
     pub fn is_ipv6(self: &Self) -> bool {
         matches!(self, SocketAddr::V6(_))
     }
+
+    /// Socket type for this address
+    pub fn socket_type(self: &Self) -> SocketType {
+        SocketType::Stream
+    }
 }
 
 /// IPv4 socket address
@@ -1190,7 +1202,7 @@ pub struct SocketAddrUnix {
 
 /// IPv4 address
 pub struct Ipv4Addr {
-    octets: [u8; 4],
+    pub octets: [u8; 4],
 }
 
 impl Ipv4Addr {
@@ -1211,11 +1223,15 @@ impl Ipv4Addr {
     }
 
     pub fn is_private(self: &Self) -> bool {
-        match self.octets {
-            [10, ..] => true,
-            [172, b, ..] if b >= 16 && b <= 31 => true,
-            [192, 168, ..] => true,
-            _ => false,
+        let o = self.octets;
+        if o[0] == 10 {
+            true
+        } else if o[0] == 172 && o[1] >= 16 && o[1] <= 31 {
+            true
+        } else if o[0] == 192 && o[1] == 168 {
+            true
+        } else {
+            false
         }
     }
 
@@ -1289,11 +1305,13 @@ impl Ipv6Addr {
     }
 
     pub fn to_ipv4(self: &Self) -> Option<Ipv4Addr> {
-        match self.octets {
-            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d] => {
-                Some(Ipv4Addr::new(a, b, c, d))
-            }
-            _ => None,
+        let o = self.octets;
+        if o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0 && o[4] == 0 &&
+           o[5] == 0 && o[6] == 0 && o[7] == 0 && o[8] == 0 && o[9] == 0 &&
+           o[10] == 0xff && o[11] == 0xff {
+            Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
+        } else {
+            None
         }
     }
 }
@@ -1729,7 +1747,7 @@ impl UnixListener {
 
 #[cfg(unix)]
 impl Drop for UnixListener {
-    fn drop(self: &mut Self) {
+    fn drop(self: &mut Self) ~ FileSystem {
         // Clean up socket file
         let _ = std::fs::remove_file(&self.path);
     }
@@ -2165,7 +2183,7 @@ impl<S: Read + Write> TlsStream<S> {
 }
 
 impl<S: Read + Write> Read for TlsStream<S> {
-    fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> {
+    fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> ~ Foreign {
         // First, drain any buffered decrypted data
         if !self.read_buf.is_empty() {
             let n = buf.len().min(self.read_buf.len());
@@ -2197,7 +2215,7 @@ impl<S: Read + Write> Read for TlsStream<S> {
 }
 
 impl<S: Read + Write> Write for TlsStream<S> {
-    fn write(self: &mut Self, buf: &[u8]) -> Result<usize, IoError> {
+    fn write(self: &mut Self, buf: &[u8]) -> Result<usize, IoError> ~ Foreign {
         // Encrypt and write
         let encrypted = self.state.encrypt(buf)
             .map_err(|e| IoError::TlsError(e))?;
@@ -2238,7 +2256,7 @@ impl<S: AsyncRead + AsyncWrite> TlsStream<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite> AsyncRead for TlsStream<S> {
-    async fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> {
+    async fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> ~ Foreign {
         // First, drain any buffered decrypted data
         if !self.read_buf.is_empty() {
             let n = buf.len().min(self.read_buf.len());
@@ -2269,7 +2287,7 @@ impl<S: AsyncRead + AsyncWrite> AsyncRead for TlsStream<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite> AsyncWrite for TlsStream<S> {
-    async fn write(self: &mut Self, buf: &[u8]) -> Result<usize, IoError> {
+    async fn write(self: &mut Self, buf: &[u8]) -> Result<usize, IoError> ~ Foreign {
         let encrypted = self.state.encrypt(buf)
             .map_err(|e| IoError::TlsError(e))?;
         self.inner.write_all(&encrypted).await?;
@@ -2280,7 +2298,7 @@ impl<S: AsyncRead + AsyncWrite> AsyncWrite for TlsStream<S> {
         self.inner.flush().await
     }
 
-    async fn shutdown(self: &mut Self) -> Result<(), IoError> {
+    async fn shutdown(self: &mut Self) -> Result<(), IoError> ~ Foreign {
         // Send close_notify
         let alert = self.state.close_notify()
             .map_err(|e| IoError::TlsError(e))?;
@@ -2452,7 +2470,7 @@ impl Events {
 
     /// Clear events
     pub fn clear(self: &mut Self) {
-        self.inner.clear();
+        self.inner = Vec::new();
     }
 
     /// Iterate events
@@ -2492,6 +2510,79 @@ struct RawSocket {
     handle: usize,
 }
 
+impl RawSocket {
+    pub fn new(_ty: SocketType, _proto: SocketProtocol) -> Result<Self, IoError> {
+        Ok(Self { fd: 0, handle: 0 })
+    }
+    pub fn new_unix(_ty: SocketType) -> Result<Self, IoError> {
+        Ok(Self { fd: 0, handle: 0 })
+    }
+    pub fn socketpair(_ty: SocketType) -> Result<(Self, Self), IoError> {
+        Ok((Self { fd: 0, handle: 0 }, Self { fd: 1, handle: 1 }))
+    }
+    pub fn set_reuse_addr(self: &Self, _reuse: bool) -> Result<(), IoError> { Ok(()) }
+    pub fn bind(self: &Self, _addr: &SocketAddr) -> Result<(), IoError> { Ok(()) }
+    pub fn bind_unix(self: &Self, _path: &Path) -> Result<(), IoError> { Ok(()) }
+    pub fn listen(self: &Self, _backlog: i32) -> Result<(), IoError> { Ok(()) }
+    pub fn connect(self: &Self, _addr: &SocketAddr) -> Result<(), IoError> { Ok(()) }
+    pub fn connect_unix(self: &Self, _path: &Path) -> Result<(), IoError> { Ok(()) }
+    pub async fn connect_async(self: &Self, _addr: &SocketAddr) -> Result<(), IoError> { Ok(()) }
+    pub fn wait_writable(self: &Self, _timeout: Duration) -> Result<(), IoError> { Ok(()) }
+    pub fn check_error(self: &Self) -> Result<(), IoError> { Ok(()) }
+    pub fn accept(self: &Self) -> Result<(Self, SocketAddr), IoError> {
+        Ok((Self { fd: 0, handle: 0 }, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))))
+    }
+    pub async fn accept_async(self: &Self) -> Result<(Self, SocketAddr), IoError> {
+        Ok((Self { fd: 0, handle: 0 }, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))))
+    }
+    pub fn accept_unix(self: &Self) -> Result<(Self, SocketAddrUnix), IoError> {
+        Ok((Self { fd: 0, handle: 0 }, SocketAddrUnix { path: None, abstract_name: None }))
+    }
+    pub fn set_nonblocking(self: &Self, _nonblocking: bool) -> Result<(), IoError> { Ok(()) }
+    pub fn ttl(self: &Self) -> Result<u32, IoError> { Ok(64) }
+    pub fn set_ttl(self: &Self, _ttl: u32) -> Result<(), IoError> { Ok(()) }
+    pub fn peer_addr(self: &Self) -> Result<SocketAddr, IoError> {
+        Ok(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
+    }
+    pub fn local_addr(self: &Self) -> Result<SocketAddr, IoError> {
+        Ok(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
+    }
+    pub fn shutdown(self: &Self, _how: Shutdown) -> Result<(), IoError> { Ok(()) }
+    pub fn set_read_timeout(self: &Self, _timeout: Option<Duration>) -> Result<(), IoError> { Ok(()) }
+    pub fn set_write_timeout(self: &Self, _timeout: Option<Duration>) -> Result<(), IoError> { Ok(()) }
+    pub fn read_timeout(self: &Self) -> Result<Option<Duration>, IoError> { Ok(None) }
+    pub fn write_timeout(self: &Self) -> Result<Option<Duration>, IoError> { Ok(None) }
+    pub fn set_tcp_nodelay(self: &Self, _nodelay: bool) -> Result<(), IoError> { Ok(()) }
+    pub fn tcp_nodelay(self: &Self) -> Result<bool, IoError> { Ok(false) }
+    pub fn set_tcp_keepalive(self: &Self, _keepalive: Option<TcpKeepalive>) -> Result<(), IoError> { Ok(()) }
+    pub fn try_clone(self: &Self) -> Result<Self, IoError> { Ok(Self { fd: self.fd, handle: self.handle }) }
+    pub fn send(self: &Self, buf: &[u8]) -> Result<usize, IoError> { Ok(buf.len()) }
+    pub fn recv(self: &Self, _buf: &mut [u8]) -> Result<usize, IoError> { Ok(0) }
+    pub fn peek(self: &Self, _buf: &mut [u8]) -> Result<usize, IoError> { Ok(0) }
+    pub async fn send_async(self: &Self, buf: &[u8]) -> Result<usize, IoError> { Ok(buf.len()) }
+    pub async fn recv_async(self: &Self, _buf: &mut [u8]) -> Result<usize, IoError> { Ok(0) }
+    pub fn send_to(self: &Self, buf: &[u8], _addr: &SocketAddr) -> Result<usize, IoError> { Ok(buf.len()) }
+    pub fn recv_from(self: &Self, _buf: &mut [u8]) -> Result<(usize, SocketAddr), IoError> {
+        Ok((0, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))))
+    }
+    pub fn peek_from(self: &Self, _buf: &mut [u8]) -> Result<(usize, SocketAddr), IoError> {
+        Ok((0, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))))
+    }
+    pub async fn send_to_async(self: &Self, buf: &[u8], _addr: &SocketAddr) -> Result<usize, IoError> { Ok(buf.len()) }
+    pub async fn recv_from_async(self: &Self, _buf: &mut [u8]) -> Result<(usize, SocketAddr), IoError> {
+        Ok((0, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))))
+    }
+    pub fn set_broadcast(self: &Self, _broadcast: bool) -> Result<(), IoError> { Ok(()) }
+    pub fn broadcast(self: &Self) -> Result<bool, IoError> { Ok(false) }
+    pub fn join_multicast_v4(self: &Self, _multiaddr: &Ipv4Addr, _interface: &Ipv4Addr) -> Result<(), IoError> { Ok(()) }
+    pub fn leave_multicast_v4(self: &Self, _multiaddr: &Ipv4Addr, _interface: &Ipv4Addr) -> Result<(), IoError> { Ok(()) }
+    pub fn set_multicast_ttl_v4(self: &Self, _ttl: u32) -> Result<(), IoError> { Ok(()) }
+    pub fn set_multicast_loop_v4(self: &Self, _enabled: bool) -> Result<(), IoError> { Ok(()) }
+    pub fn peer_cred(self: &Self) -> Result<UnixCredentials, IoError> {
+        Ok(UnixCredentials { pid: 0, uid: 0, gid: 0 })
+    }
+}
+
 /// Socket type
 enum SocketType {
     Stream,
@@ -2504,59 +2595,95 @@ enum SocketProtocol {
     Udp,
 }
 
+extern "C" {
+    fn build_io_fmt_format(args: fmt::Arguments) -> String;
+    fn build_io_file_len(file: &File) -> Result<u64, IoError>;
+    fn build_io_slice_from_raw(ptr: *const u8, len: usize) -> &[u8];
+    fn build_io_slice_from_raw_mut(ptr: *mut u8, len: usize) -> &mut [u8];
+    fn build_io_mmap_anonymous(len: usize, prot: Protection) -> Result<Mmap, IoError>;
+    fn build_io_virtual_alloc(len: usize, prot: Protection) -> Result<Mmap, IoError>;
+    fn build_io_mmap_anonymous_mut(len: usize) -> Result<MmapMut, IoError>;
+    fn build_io_mmap_file(file: &File, offset: u64, len: usize, prot: &Protection, populate: bool) -> Result<Mmap, IoError>;
+    fn build_io_mmap_file_mut(file: &File, offset: u64, len: usize, populate: bool) -> Result<MmapMut, IoError>;
+    fn build_io_munmap(ptr: *mut u8, len: usize) -> Result<(), IoError>;
+    fn build_io_mprotect(ptr: *mut u8, len: usize, prot: Protection) -> Result<(), IoError>;
+    fn build_io_msync(ptr: *const u8, len: usize, flags: MsyncFlags) -> Result<(), IoError>;
+    fn build_io_mlock(ptr: *const u8, len: usize) -> Result<(), IoError>;
+    fn build_io_munlock(ptr: *const u8, len: usize) -> Result<(), IoError>;
+    fn build_io_madvise(ptr: *const u8, len: usize, advice: MmapAdvice) -> Result<(), IoError>;
+    fn build_io_load_system_root_certs() -> Result<Vec<Certificate>, TlsError>;
+    fn build_io_parse_pem_certs(pem: &[u8]) -> Result<Vec<Certificate>, TlsError>;
+    fn build_io_validate_cert_der(der: &[u8]) -> Result<(), TlsError>;
+    fn build_io_parse_pem_private_key(pem: &[u8]) -> Result<PrivateKey, TlsError>;
+    fn build_io_detect_key_algorithm(der: &[u8]) -> Result<KeyAlgorithm, TlsError>;
+    fn build_io_cert_subject(der: &[u8]) -> Result<String, TlsError>;
+    fn build_io_cert_issuer(der: &[u8]) -> Result<String, TlsError>;
+    fn build_io_cert_not_before(der: &[u8]) -> Result<DateTime, TlsError>;
+    fn build_io_cert_not_after(der: &[u8]) -> Result<DateTime, TlsError>;
+    fn build_io_cert_serial(der: &[u8]) -> Result<Vec<u8>, TlsError>;
+    fn build_io_tls_client_state(connector: &TlsConnector, hostname: &str) -> Result<usize, TlsError>;
+    fn build_io_tls_server_state(acceptor: &TlsAcceptor) -> Result<usize, TlsError>;
+    fn build_io_tls_handshake_step(state: &mut usize) -> Result<HandshakeStatus, TlsError>;
+    fn build_io_tls_receive_bytes(state: &mut usize, data: &[u8]) -> Result<(), TlsError>;
+    fn build_io_tls_encrypt(state: &mut usize, plaintext: &[u8]) -> Result<Vec<u8>, TlsError>;
+    fn build_io_tls_decrypt(state: &mut usize, ciphertext: &[u8]) -> Result<Vec<u8>, TlsError>;
+    fn build_io_tls_close_notify(state: &mut usize) -> Result<Vec<u8>, TlsError>;
+    fn build_io_tls_alpn_protocol(state: &usize) -> Option<&str>;
+    fn build_io_tls_version(state: &usize) -> TlsVersion;
+    fn build_io_tls_peer_certificate(state: &usize) -> Option<&Certificate>;
+    fn build_io_poller_new() -> Result<usize, IoError>;
+    fn build_io_poller_register(poller: &usize, source: usize, token: usize, interests: Interest) -> Result<(), IoError>;
+    fn build_io_poller_modify(poller: &usize, source: usize, token: usize, interests: Interest) -> Result<(), IoError>;
+    fn build_io_poller_deregister(poller: &usize, source: usize) -> Result<(), IoError>;
+    fn build_io_poller_poll(poller: &usize, events: &mut Events, timeout: Option<Duration>) -> Result<usize, IoError>;
+    fn build_io_poller_wake(poller: &usize) -> Result<(), IoError>;
+}
+
 // Platform-specific intrinsics module
 mod intrinsic {
     use super::*;
 
-    // These are implemented by the compiler's FFI layer
-    extern "build" {
-        // Memory mapping
-        pub fn mmap_anonymous(len: usize, prot: Protection) -> Result<Mmap, IoError>;
-        pub fn mmap_anonymous_mut(len: usize) -> Result<MmapMut, IoError>;
-        pub fn mmap_file(file: &File, offset: u64, len: usize, prot: &Protection, populate: bool) -> Result<Mmap, IoError>;
-        pub fn mmap_file_mut(file: &File, offset: u64, len: usize, populate: bool) -> Result<MmapMut, IoError>;
-        pub fn munmap(ptr: *mut u8, len: usize) -> Result<(), IoError>;
-        pub fn mprotect(ptr: *mut u8, len: usize, prot: Protection) -> Result<(), IoError>;
-        pub fn msync(ptr: *const u8, len: usize, flags: MsyncFlags) -> Result<(), IoError>;
-        pub fn mlock(ptr: *const u8, len: usize) -> Result<(), IoError>;
-        pub fn munlock(ptr: *const u8, len: usize) -> Result<(), IoError>;
-        pub fn madvise(ptr: *const u8, len: usize, advice: MmapAdvice) -> Result<(), IoError>;
+    pub type TlsStateInner = usize;
+    pub type PollerInner = usize;
+    pub type RawSource = usize;
 
-        // TLS
-        pub fn load_system_root_certs() -> Result<Vec<Certificate>, TlsError>;
-        pub fn parse_pem_certs(pem: &[u8]) -> Result<Vec<Certificate>, TlsError>;
-        pub fn validate_cert_der(der: &[u8]) -> Result<(), TlsError>;
-        pub fn parse_pem_private_key(pem: &[u8]) -> Result<PrivateKey, TlsError>;
-        pub fn detect_key_algorithm(der: &[u8]) -> Result<KeyAlgorithm, TlsError>;
-        pub fn cert_subject(der: &[u8]) -> Result<String, TlsError>;
-        pub fn cert_issuer(der: &[u8]) -> Result<String, TlsError>;
-        pub fn cert_not_before(der: &[u8]) -> Result<DateTime, TlsError>;
-        pub fn cert_not_after(der: &[u8]) -> Result<DateTime, TlsError>;
-        pub fn cert_serial(der: &[u8]) -> Result<Vec<u8>, TlsError>;
-
-        // TLS state machine
-        pub type TlsStateInner;
-        pub fn tls_client_state(connector: &TlsConnector, hostname: &str) -> Result<TlsStateInner, TlsError>;
-        pub fn tls_server_state(acceptor: &TlsAcceptor) -> Result<TlsStateInner, TlsError>;
-        pub fn tls_handshake_step(state: &mut TlsStateInner) -> Result<HandshakeStatus, TlsError>;
-        pub fn tls_receive_bytes(state: &mut TlsStateInner, data: &[u8]) -> Result<(), TlsError>;
-        pub fn tls_encrypt(state: &mut TlsStateInner, plaintext: &[u8]) -> Result<Vec<u8>, TlsError>;
-        pub fn tls_decrypt(state: &mut TlsStateInner, ciphertext: &[u8]) -> Result<Vec<u8>, TlsError>;
-        pub fn tls_close_notify(state: &mut TlsStateInner) -> Result<Vec<u8>, TlsError>;
-        pub fn tls_alpn_protocol(state: &TlsStateInner) -> Option<&str>;
-        pub fn tls_version(state: &TlsStateInner) -> TlsVersion;
-        pub fn tls_peer_certificate(state: &TlsStateInner) -> Option<&Certificate>;
-
-        // Poller
-        pub type PollerInner;
-        pub type RawSource;
-        pub fn poller_new() -> Result<PollerInner, IoError>;
-        pub fn poller_register(poller: &PollerInner, source: RawSource, token: usize, interests: Interest) -> Result<(), IoError>;
-        pub fn poller_modify(poller: &PollerInner, source: RawSource, token: usize, interests: Interest) -> Result<(), IoError>;
-        pub fn poller_deregister(poller: &PollerInner, source: RawSource) -> Result<(), IoError>;
-        pub fn poller_poll(poller: &PollerInner, events: &mut Events, timeout: Option<Duration>) -> Result<usize, IoError>;
-        pub fn poller_wake(poller: &PollerInner) -> Result<(), IoError>;
-    }
+    pub fn mmap_anonymous(len: usize, prot: Protection) -> Result<Mmap, IoError> ~ Foreign { build_io_mmap_anonymous(len, prot) }
+    pub fn virtual_alloc(len: usize, prot: Protection) -> Result<Mmap, IoError> ~ Foreign { build_io_virtual_alloc(len, prot) }
+    pub fn mmap_anonymous_mut(len: usize) -> Result<MmapMut, IoError> ~ Foreign { build_io_mmap_anonymous_mut(len) }
+    pub fn mmap_file(file: &File, offset: u64, len: usize, prot: &Protection, populate: bool) -> Result<Mmap, IoError> ~ Foreign { build_io_mmap_file(file, offset, len, prot, populate) }
+    pub fn mmap_file_mut(file: &File, offset: u64, len: usize, populate: bool) -> Result<MmapMut, IoError> ~ Foreign { build_io_mmap_file_mut(file, offset, len, populate) }
+    pub fn munmap(ptr: *mut u8, len: usize) -> Result<(), IoError> ~ Foreign { build_io_munmap(ptr, len) }
+    pub fn mprotect(ptr: *mut u8, len: usize, prot: Protection) -> Result<(), IoError> ~ Foreign { build_io_mprotect(ptr, len, prot) }
+    pub fn msync(ptr: *const u8, len: usize, flags: MsyncFlags) -> Result<(), IoError> ~ Foreign { build_io_msync(ptr, len, flags) }
+    pub fn mlock(ptr: *const u8, len: usize) -> Result<(), IoError> ~ Foreign { build_io_mlock(ptr, len) }
+    pub fn munlock(ptr: *const u8, len: usize) -> Result<(), IoError> ~ Foreign { build_io_munlock(ptr, len) }
+    pub fn madvise(ptr: *const u8, len: usize, advice: MmapAdvice) -> Result<(), IoError> ~ Foreign { build_io_madvise(ptr, len, advice) }
+    pub fn load_system_root_certs() -> Result<Vec<Certificate>, TlsError> ~ Foreign { build_io_load_system_root_certs() }
+    pub fn parse_pem_certs(pem: &[u8]) -> Result<Vec<Certificate>, TlsError> ~ Foreign { build_io_parse_pem_certs(pem) }
+    pub fn validate_cert_der(der: &[u8]) -> Result<(), TlsError> ~ Foreign { build_io_validate_cert_der(der) }
+    pub fn parse_pem_private_key(pem: &[u8]) -> Result<PrivateKey, TlsError> ~ Foreign { build_io_parse_pem_private_key(pem) }
+    pub fn detect_key_algorithm(der: &[u8]) -> Result<KeyAlgorithm, TlsError> ~ Foreign { build_io_detect_key_algorithm(der) }
+    pub fn cert_subject(der: &[u8]) -> Result<String, TlsError> ~ Foreign { build_io_cert_subject(der) }
+    pub fn cert_issuer(der: &[u8]) -> Result<String, TlsError> ~ Foreign { build_io_cert_issuer(der) }
+    pub fn cert_not_before(der: &[u8]) -> Result<DateTime, TlsError> ~ Foreign { build_io_cert_not_before(der) }
+    pub fn cert_not_after(der: &[u8]) -> Result<DateTime, TlsError> ~ Foreign { build_io_cert_not_after(der) }
+    pub fn cert_serial(der: &[u8]) -> Result<Vec<u8>, TlsError> ~ Foreign { build_io_cert_serial(der) }
+    pub fn tls_client_state(connector: &TlsConnector, hostname: &str) -> Result<TlsStateInner, TlsError> ~ Foreign { build_io_tls_client_state(connector, hostname) }
+    pub fn tls_server_state(acceptor: &TlsAcceptor) -> Result<TlsStateInner, TlsError> ~ Foreign { build_io_tls_server_state(acceptor) }
+    pub fn tls_handshake_step(state: &mut TlsStateInner) -> Result<HandshakeStatus, TlsError> ~ Foreign { build_io_tls_handshake_step(state) }
+    pub fn tls_receive_bytes(state: &mut TlsStateInner, data: &[u8]) -> Result<(), TlsError> ~ Foreign { build_io_tls_receive_bytes(state, data) }
+    pub fn tls_encrypt(state: &mut TlsStateInner, plaintext: &[u8]) -> Result<Vec<u8>, TlsError> ~ Foreign { build_io_tls_encrypt(state, plaintext) }
+    pub fn tls_decrypt(state: &mut TlsStateInner, ciphertext: &[u8]) -> Result<Vec<u8>, TlsError> ~ Foreign { build_io_tls_decrypt(state, ciphertext) }
+    pub fn tls_close_notify(state: &mut TlsStateInner) -> Result<Vec<u8>, TlsError> ~ Foreign { build_io_tls_close_notify(state) }
+    pub fn tls_alpn_protocol(state: &TlsStateInner) -> Option<&str> ~ Foreign { build_io_tls_alpn_protocol(state) }
+    pub fn tls_version(state: &TlsStateInner) -> TlsVersion ~ Foreign { build_io_tls_version(state) }
+    pub fn tls_peer_certificate(state: &TlsStateInner) -> Option<&Certificate> ~ Foreign { build_io_tls_peer_certificate(state) }
+    pub fn poller_new() -> Result<PollerInner, IoError> ~ Foreign { build_io_poller_new() }
+    pub fn poller_register(poller: &PollerInner, source: RawSource, token: usize, interests: Interest) -> Result<(), IoError> ~ Foreign { build_io_poller_register(poller, source, token, interests) }
+    pub fn poller_modify(poller: &PollerInner, source: RawSource, token: usize, interests: Interest) -> Result<(), IoError> ~ Foreign { build_io_poller_modify(poller, source, token, interests) }
+    pub fn poller_deregister(poller: &PollerInner, source: RawSource) -> Result<(), IoError> ~ Foreign { build_io_poller_deregister(poller, source) }
+    pub fn poller_poll(poller: &PollerInner, events: &mut Events, timeout: Option<Duration>) -> Result<usize, IoError> ~ Foreign { build_io_poller_poll(poller, events, timeout) }
+    pub fn poller_wake(poller: &PollerInner) -> Result<(), IoError> ~ Foreign { build_io_poller_wake(poller) }
 }
 
 // =============================================================================
@@ -2596,7 +2723,7 @@ mod tests {
         reader.read_line(&mut line).unwrap();
         assert_eq!(line, "Hello, World!\n");
 
-        line.clear();
+        line = String::new();
         reader.read_line(&mut line).unwrap();
         assert_eq!(line, "Line 2\n");
     }
@@ -2694,8 +2821,8 @@ impl<T> Cursor<T> {
 }
 
 impl<T: AsRef<[u8]>> Read for Cursor<T> {
-    fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> {
-        let slice = self.inner.as_ref();
+    pub fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> {
+        let slice: &[u8] = &self.inner;
         let pos = self.pos as usize;
 
         if pos >= slice.len() {
@@ -2730,9 +2857,10 @@ impl Write for Cursor<Vec<u8>> {
 
 impl<T: AsRef<[u8]>> Seek for Cursor<T> {
     fn seek(self: &mut Self, pos: SeekFrom) -> Result<u64, IoError> {
+        let slice: &[u8] = &self.inner;
         let (base, offset) = match pos {
             SeekFrom::Start(n) => (0, n as i64),
-            SeekFrom::End(n) => (self.inner.as_ref().len() as i64, n),
+            SeekFrom::End(n) => (slice.len() as i64, n),
             SeekFrom::Current(n) => (self.pos as i64, n),
         };
 

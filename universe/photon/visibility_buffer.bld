@@ -7,10 +7,249 @@
 module photon::visibility_buffer;
 
 use photon::gpu::{GpuBuffer, GpuTexture};
-use core::math::{Vec2, Vec3, Vec4, Mat4, Frustum, AABB};
-use photon::gpu::{CommandBuffer, ComputeShader, RenderPipeline, BindGroup};
-use photon::mesh::{Mesh, MeshInstance, DrawIndirectCommand};
-use photon::material::{Material, MaterialId};
+use core::math::{Vec2, Vec3, Vec4, Mat4, Frustum, AABB, Plane};
+
+impl Plane {
+    fn from_vec4(v: Vec4) -> Self {
+        let len = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        if len > 0.0 {
+            Plane {
+                normal: Vec3::new(v.x / len, v.y / len, v.z / len),
+                distance: v.w / len,
+            }
+        } else {
+            Plane {
+                normal: Vec3::new(0.0, 0.0, 1.0),
+                distance: v.w,
+            }
+        }
+    }
+}
+
+impl Frustum {
+    fn from_view_proj(vp: &Mat4) -> Self {
+        let row0 = vp.row(0);
+        let row1 = vp.row(1);
+        let row2 = vp.row(2);
+        let row3 = vp.row(3);
+        Self {
+            planes: [
+                Plane::from_vec4(row3 + row0),
+                Plane::from_vec4(row3 - row0),
+                Plane::from_vec4(row3 + row1),
+                Plane::from_vec4(row3 - row1),
+                Plane::from_vec4(row3 + row2),
+                Plane::from_vec4(row3 - row2),
+            ],
+        }
+    }
+}
+
+pub struct TextureFormat;
+impl TextureFormat {
+    pub const R32_UINT: u32 = 1;
+    pub const R32G32_UINT: u32 = 2;
+    pub const R16_UINT: u32 = 3;
+    pub const D32_FLOAT: u32 = 4;
+    pub const R32_FLOAT: u32 = 5;
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const RENDER_TARGET: u32 = 1;
+    pub const SHADER_READ: u32 = 2;
+    pub const DEPTH_STENCIL: u32 = 4;
+    pub const SHADER_WRITE: u32 = 8;
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const INDIRECT: u32 = 2;
+}
+
+pub enum BarrierType {
+    BufferWriteToRead,
+    ComputeToCompute,
+    ComputeToIndirect,
+    TextureWriteToRead,
+}
+
+pub enum CompareFunction {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+pub enum ClearValue {
+    Uint(u32),
+}
+
+pub struct TextureDescriptor {
+    pub width: u32,
+    pub height: u32,
+    pub mip_levels: u32,
+    pub sample_count: u32,
+    pub format: u32,
+    pub usage: u32,
+}
+
+pub struct BufferDescriptor {
+    pub size: u64,
+    pub usage: u32,
+}
+
+pub struct ColorTargetState {
+    pub format: u32,
+    pub blend: Option<u32>,
+}
+
+pub struct DepthStencilState {
+    pub format: u32,
+    pub depth_write: bool,
+    pub depth_compare: CompareFunction,
+}
+
+pub struct RenderPipelineDescriptor {
+    pub vertex: &str,
+    pub fragment: Option<&str>,
+    pub color_targets: Vec<ColorTargetState>,
+    pub depth_stencil: Option<DepthStencilState>,
+}
+
+pub struct ColorAttachment {
+    pub texture: *const GpuTexture,
+    pub clear: Option<ClearValue>,
+    pub store: bool,
+}
+
+pub struct DepthStencilAttachment {
+    pub texture: *const GpuTexture,
+    pub clear: Option<f32>,
+    pub store: bool,
+}
+
+pub struct RenderPassDescriptor {
+    pub color_attachments: Vec<ColorAttachment>,
+    pub depth_stencil_attachment: Option<DepthStencilAttachment>,
+}
+
+pub struct HizPushConstants {
+    pub src_mip: u32,
+    pub dst_size: Vec2,
+}
+
+pub struct DrawIndirectCommand {
+    pub vertex_count: u32,
+    pub instance_count: u32,
+    pub first_vertex: u32,
+    pub first_instance: u32,
+}
+
+pub struct GpuInstance {
+    pub world_matrix: Mat4,
+    pub prev_world_matrix: Mat4,
+    pub bounds: Vec4,
+    pub material_id: u32,
+    pub flags: u32,
+    pub _padding: [u32; 2],
+}
+
+pub struct Mesh {
+    pub index_count: u32,
+    pub meshlet_count: u32,
+}
+
+pub struct MeshInstance {
+    pub id: u32,
+    pub mesh: Mesh,
+}
+
+pub struct Scene {
+    pub instances: Vec<MeshInstance>,
+}
+
+impl Scene {
+    pub fn total_meshlet_count(&self) -> u32 {
+        let mut total: u32 = 0;
+        for inst in &self.instances {
+            total += inst.mesh.meshlet_count;
+        }
+        total
+    }
+}
+
+pub struct Camera {
+    pub id: u32,
+}
+
+pub struct Material {
+    pub id: u32,
+}
+
+pub struct MaterialId(pub u32);
+
+pub struct ComputeShader {
+    pub source_len: usize,
+}
+
+pub struct RenderPipeline {
+    pub id: u32,
+}
+
+pub struct BindGroup {
+    pub id: u32,
+}
+
+impl BindGroup {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+}
+
+pub struct GpuDevice {
+    pub id: u32,
+}
+
+impl GpuDevice {
+    pub fn create_texture(&self, desc: &TextureDescriptor) -> GpuTexture {
+        GpuTexture::new(desc.width, desc.height)
+    }
+
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> GpuBuffer {
+        GpuBuffer::new(desc.size as usize, photon::gpu::BufferUsage::Storage)
+    }
+
+    pub fn create_compute_shader(&self, src: &str) -> ComputeShader {
+        ComputeShader { source_len: src.len() }
+    }
+
+    pub fn create_render_pipeline(&self, _desc: &RenderPipelineDescriptor) -> RenderPipeline {
+        RenderPipeline { id: 0 }
+    }
+}
+
+pub struct CommandBuffer {
+    pub dispatched: u32,
+}
+
+impl CommandBuffer {
+    pub fn begin_render_pass(&mut self, _desc: &RenderPassDescriptor) {}
+    pub fn end_render_pass(&mut self) {}
+    pub fn set_pipeline(&mut self, _pipeline: &RenderPipeline) {}
+    pub fn set_compute_shader(&mut self, _shader: &ComputeShader) {}
+    pub fn set_bind_group(&mut self, _slot: u32, _group: &BindGroup) {}
+    pub fn set_push_constants<T>(&mut self, _data: &T) {}
+    pub fn fill_buffer(&mut self, _buf: &GpuBuffer, _offset: u64, _size: u64, _value: u32) {}
+    pub fn barrier(&mut self, _barrier: BarrierType) {}
+    pub fn draw_indexed(&mut self, _index_count: u32, _instance_count: u32, _first_index: u32, _vertex_offset: i32, _first_instance: u32) {}
+    pub fn draw_indirect(&mut self, _buf: &GpuBuffer, _offset: u64) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+    pub fn dispatch_indirect(&mut self, _buf: &GpuBuffer, _offset: u64) {}
+}
 
 // ============================================================================
 // VISIBILITY BUFFER CORE TYPES
@@ -302,7 +541,13 @@ impl MeshletBuilder {
             ];
 
             for edge in &edges {
-                edge_triangles.entry(*edge).or_default().push(tri as u32);
+                if let Some(list) = edge_triangles.get_mut(edge) {
+                    list.push(tri as u32);
+                } else {
+                    let mut list = Vec::new();
+                    list.push(tri as u32);
+                    edge_triangles.insert(*edge, list);
+                }
             }
         }
 
@@ -510,6 +755,8 @@ struct VisibilityBufferRenderer {
     // Material classification
     material_tiles: GpuBuffer,             // Per-tile material mask
     material_worklist: GpuBuffer,          // Per-material pixel lists
+    small_triangle_count_buffer: GpuBuffer,
+    material_pixel_count_buffer: GpuBuffer,
 
     // Pipelines
     depth_prepass_pipeline: RenderPipeline,
@@ -537,6 +784,22 @@ struct VisibilityBufferStats {
     material_batches: u32,
 }
 
+impl VisibilityBufferStats {
+    fn default() -> Self {
+        Self {
+            meshlets_total: 0,
+            meshlets_visible: 0,
+            meshlets_culled_frustum: 0,
+            meshlets_culled_occlusion: 0,
+            meshlets_culled_backface: 0,
+            triangles_rasterized: 0,
+            triangles_software_raster: 0,
+            pixels_shaded: 0,
+            material_batches: 0,
+        }
+    }
+}
+
 impl VisibilityBufferRenderer {
     const MAX_MESHLETS: u32 = 1_000_000;
     const MAX_INSTANCES: u32 = 100_000;
@@ -553,17 +816,19 @@ impl VisibilityBufferRenderer {
         let visibility_buffer = device.create_texture(&TextureDescriptor {
             width: config.width,
             height: config.height,
+            mip_levels: 1,
+            sample_count: 1,
             format: visibility_format,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-            ..Default::default()
         });
 
         let depth_buffer = device.create_texture(&TextureDescriptor {
             width: config.width,
             height: config.height,
+            mip_levels: 1,
+            sample_count: 1,
             format: TextureFormat::D32_FLOAT,
             usage: TextureUsage::DEPTH_STENCIL | TextureUsage::SHADER_READ,
-            ..Default::default()
         });
 
         // Create Hi-Z pyramid
@@ -571,35 +836,31 @@ impl VisibilityBufferRenderer {
         let hiz_pyramid = device.create_texture(&TextureDescriptor {
             width: config.width,
             height: config.height,
-            format: TextureFormat::R32_FLOAT,
             mip_levels: hiz_mips,
+            sample_count: 1,
+            format: TextureFormat::R32_FLOAT,
             usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-            ..Default::default()
         });
 
         // Create buffers
         let meshlet_buffer = device.create_buffer(&BufferDescriptor {
             size: Self::MAX_MESHLETS as u64 * std::mem::size_of::<GpuMeshlet>() as u64,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let vertex_index_buffer = device.create_buffer(&BufferDescriptor {
             size: Self::MAX_MESHLETS as u64 * 64 * 4, // 64 vertices per meshlet
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let triangle_index_buffer = device.create_buffer(&BufferDescriptor {
             size: Self::MAX_MESHLETS as u64 * 124 * 3, // 124 triangles per meshlet
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let instance_buffer = device.create_buffer(&BufferDescriptor {
             size: Self::MAX_INSTANCES as u64 * std::mem::size_of::<GpuInstance>() as u64,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let tile_count = ((config.width + config.material_tile_size - 1) / config.material_tile_size) *
@@ -608,25 +869,31 @@ impl VisibilityBufferRenderer {
         let material_tiles = device.create_buffer(&BufferDescriptor {
             size: tile_count as u64 * (Self::MAX_MATERIALS as u64 / 32) * 4, // Bit mask per tile
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let draw_command_buffer = device.create_buffer(&BufferDescriptor {
             size: Self::MAX_MESHLETS as u64 * std::mem::size_of::<DrawIndirectCommand>() as u64,
             usage: BufferUsage::INDIRECT | BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let visible_meshlet_buffer = device.create_buffer(&BufferDescriptor {
             size: Self::MAX_MESHLETS as u64 * 4,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let material_worklist = device.create_buffer(&BufferDescriptor {
             size: config.width as u64 * config.height as u64 * 4, // Pixel indices per material
             usage: BufferUsage::STORAGE,
-            ..Default::default()
+        });
+
+        let small_triangle_count_buffer = device.create_buffer(&BufferDescriptor {
+            size: 16,
+            usage: BufferUsage::INDIRECT | BufferUsage::STORAGE,
+        });
+
+        let material_pixel_count_buffer = device.create_buffer(&BufferDescriptor {
+            size: Self::MAX_MATERIALS as u64 * 4,
+            usage: BufferUsage::STORAGE,
         });
 
         // Create pipelines
@@ -651,6 +918,8 @@ impl VisibilityBufferRenderer {
             visible_meshlet_buffer,
             material_tiles,
             material_worklist,
+            small_triangle_count_buffer,
+            material_pixel_count_buffer,
             depth_prepass_pipeline,
             visibility_pipeline,
             hiz_pipeline,
@@ -698,12 +967,12 @@ impl VisibilityBufferRenderer {
         device.create_render_pipeline(&RenderPipelineDescriptor {
             vertex: vertex_shader,
             fragment: None, // Depth-only
+            color_targets: Vec::new(),
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::D32_FLOAT,
                 depth_write: true,
                 depth_compare: CompareFunction::Greater, // Reverse-Z
             }),
-            ..Default::default()
         })
     }
 
@@ -796,7 +1065,6 @@ impl VisibilityBufferRenderer {
                 depth_write: true,
                 depth_compare: CompareFunction::Greater,
             }),
-            ..Default::default()
         })
     }
 
@@ -1403,9 +1671,9 @@ impl VisibilityBufferRenderer {
 
     fn render_depth_prepass(&mut self, cmd: &mut CommandBuffer, scene: &Scene, camera: &Camera) {
         cmd.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[],
+            color_attachments: Vec::new(),
             depth_stencil_attachment: Some(DepthStencilAttachment {
-                texture: &self.depth_buffer,
+                texture: &self.depth_buffer as *const GpuTexture,
                 clear: Some(0.0), // Reverse-Z
                 store: true,
             }),
@@ -1496,13 +1764,13 @@ impl VisibilityBufferRenderer {
 
     fn rasterize_visibility(&mut self, cmd: &mut CommandBuffer, scene: &Scene, camera: &Camera) {
         cmd.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[ColorAttachment {
-                texture: &self.visibility_buffer,
+            color_attachments: vec![ColorAttachment {
+                texture: &self.visibility_buffer as *const GpuTexture,
                 clear: Some(ClearValue::Uint(0xFFFFFFFF)),
                 store: true,
             }],
             depth_stencil_attachment: Some(DepthStencilAttachment {
-                texture: &self.depth_buffer,
+                texture: &self.depth_buffer as *const GpuTexture,
                 clear: if !self.config.depth_prepass { Some(0.0) } else { None },
                 store: true,
             }),
@@ -1784,9 +2052,10 @@ impl CompressedVisibilityBuffer {
                     texture: device.create_texture(&TextureDescriptor {
                         width,
                         height,
+                        mip_levels: 1,
+                        sample_count: 1,
                         format: TextureFormat::R32_UINT,
                         usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-                        ..Default::default()
                     }),
                     instance_buffer: None,
                     triangle_buffer: None,
@@ -1798,9 +2067,10 @@ impl CompressedVisibilityBuffer {
                     texture: device.create_texture(&TextureDescriptor {
                         width,
                         height,
+                        mip_levels: 1,
+                        sample_count: 1,
                         format: TextureFormat::R32G32_UINT,
                         usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-                        ..Default::default()
                     }),
                     instance_buffer: None,
                     triangle_buffer: None,
@@ -1812,23 +2082,26 @@ impl CompressedVisibilityBuffer {
                     texture: device.create_texture(&TextureDescriptor {
                         width,
                         height,
+                        mip_levels: 1,
+                        sample_count: 1,
                         format: TextureFormat::R32_UINT,
                         usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-                        ..Default::default()
                     }),
                     instance_buffer: Some(device.create_texture(&TextureDescriptor {
                         width,
                         height,
+                        mip_levels: 1,
+                        sample_count: 1,
                         format: TextureFormat::R16_UINT,
                         usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-                        ..Default::default()
                     })),
                     triangle_buffer: Some(device.create_texture(&TextureDescriptor {
                         width,
                         height,
+                        mip_levels: 1,
+                        sample_count: 1,
                         format: TextureFormat::R16_UINT,
                         usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-                        ..Default::default()
                     })),
                 }
             }
@@ -1838,10 +2111,10 @@ impl CompressedVisibilityBuffer {
                     texture: device.create_texture(&TextureDescriptor {
                         width,
                         height,
-                        format: TextureFormat::R32_UINT,
+                        mip_levels: 1,
                         sample_count,
+                        format: TextureFormat::R32_UINT,
                         usage: TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ,
-                        ..Default::default()
                     }),
                     instance_buffer: None,
                     triangle_buffer: None,
@@ -1886,27 +2159,23 @@ impl MaterialTileClassifier {
         let tile_masks = device.create_buffer(&BufferDescriptor {
             size: total_tiles as u64 * mask_words as u64 * 4,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let tile_prefix_sums = device.create_buffer(&BufferDescriptor {
             size: total_tiles as u64 * 4,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let material_worklists = (0..max_materials)
             .map(|_| device.create_buffer(&BufferDescriptor {
                 size: total_tiles as u64 * 4, // Tile indices
                 usage: BufferUsage::STORAGE,
-                ..Default::default()
             }))
             .collect();
 
         let material_stats = device.create_buffer(&BufferDescriptor {
             size: max_materials as u64 * std::mem::size_of::<MaterialStats>() as u64,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let classify_pipeline = Self::create_classify_pipeline(device, tile_size);

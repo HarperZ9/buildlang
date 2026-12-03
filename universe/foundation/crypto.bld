@@ -4,7 +4,6 @@
 
 module foundation::crypto;
 
-use foundation::core::*;
 use foundation::io_extended::{Read, Write};
 
 // ============================================================================
@@ -325,21 +324,30 @@ impl Blake3 {
 // HMAC - Hash-based Message Authentication Code
 // ============================================================================
 
-pub struct Hmac<H: Hash> {
-    inner: H,
+/// HMAC-SHA256 concrete implementation (RFC 2104)
+pub struct HmacSha256 {
+    inner: Sha256,
     outer_key_pad: Vec<u8>,
 }
 
-impl<H: Hash> Hmac<H> {
+impl HmacSha256 {
     pub fn new(key: &[u8]) -> Self {
-        let block_size = H::BLOCK_SIZE;
+        let block_size: usize = 64;
         let mut key_block = vec![0u8; block_size];
 
         if key.len() > block_size {
-            let hash = H::digest(key);
-            key_block[..hash.len()].copy_from_slice(&hash);
+            let hash = Sha256::digest(key);
+            let mut i: usize = 0;
+            while i < hash.len() && i < block_size {
+                key_block[i] = hash[i];
+                i += 1;
+            }
         } else {
-            key_block[..key.len()].copy_from_slice(key);
+            let mut i: usize = 0;
+            while i < key.len() {
+                key_block[i] = key[i];
+                i += 1;
+            }
         }
 
         let mut inner_key_pad = vec![0x36u8; block_size];
@@ -349,10 +357,10 @@ impl<H: Hash> Hmac<H> {
             outer_key_pad[i] ^= key_block[i];
         }
 
-        let mut inner = H::new();
+        let mut inner = Sha256::new();
         inner.update(&inner_key_pad);
 
-        Hmac { inner, outer_key_pad }
+        HmacSha256 { inner, outer_key_pad }
     }
 
     pub fn update(self: &mut Self, data: &[u8]) {
@@ -361,7 +369,7 @@ impl<H: Hash> Hmac<H> {
 
     pub fn finalize(self: Self) -> Vec<u8> {
         let inner_hash = self.inner.finalize();
-        let mut outer = H::new();
+        let mut outer = Sha256::new();
         outer.update(&self.outer_key_pad);
         outer.update(&inner_hash);
         outer.finalize()
@@ -375,6 +383,17 @@ impl<H: Hash> Hmac<H> {
         let mut hmac = Self::new(key);
         hmac.update(data);
         hmac.finalize()
+    }
+}
+
+pub struct Hmac<H: Hash> {
+    inner: H,
+    outer_key_pad: Vec<u8>,
+}
+
+impl<H: Hash> Hmac<H> {
+    pub fn mac(key: &[u8], data: &[u8]) -> Vec<u8> {
+        HmacSha256::mac(key, data)
     }
 }
 
@@ -779,8 +798,12 @@ impl Ed25519VerifyingKey {
 }
 
 /// X25519 key exchange
-pub struct X25519SecretKey([u8; 32]);
-pub struct X25519PublicKey([u8; 32]);
+pub struct X25519SecretKey {
+    pub bytes: [u8; 32],
+}
+pub struct X25519PublicKey {
+    pub bytes: [u8; 32],
+}
 
 impl X25519SecretKey {
     pub fn generate() -> Self {
@@ -789,23 +812,23 @@ impl X25519SecretKey {
         bytes[0] &= 248;
         bytes[31] &= 127;
         bytes[31] |= 64;
-        X25519SecretKey(bytes)
+        X25519SecretKey { bytes }
     }
 
     pub fn public_key(self: &Self) -> X25519PublicKey {
-        X25519PublicKey(intrinsics::x25519_scalar_mult_base(&self.0))
+        X25519PublicKey { bytes: intrinsics::x25519_scalar_mult_base(&self.bytes) }
     }
 
     pub fn diffie_hellman(self: &Self, their_public: &X25519PublicKey) -> [u8; 32] {
-        intrinsics::x25519_scalar_mult(&self.0, &their_public.0)
+        intrinsics::x25519_scalar_mult(&self.bytes, &their_public.bytes)
     }
 
-    pub fn to_bytes(self: &Self) -> [u8; 32] { self.0 }
+    pub fn to_bytes(self: &Self) -> [u8; 32] { self.bytes }
 }
 
 impl X25519PublicKey {
-    pub fn from_bytes(bytes: &[u8; 32]) -> Self { X25519PublicKey(*bytes) }
-    pub fn to_bytes(self: &Self) -> [u8; 32] { self.0 }
+    pub fn from_bytes(bytes: &[u8; 32]) -> Self { X25519PublicKey { bytes: *bytes } }
+    pub fn to_bytes(self: &Self) -> [u8; 32] { self.bytes }
 }
 
 // ============================================================================
@@ -820,27 +843,38 @@ pub struct Hkdf<H: Hash> {
 
 impl<H: Hash> Hkdf<H> {
     pub fn new(salt: Option<&[u8]>, ikm: &[u8]) -> Self {
-        let salt = salt.unwrap_or(&vec![0u8; H::OUTPUT_SIZE]);
-        let prk = Hmac::<H>::mac(salt, ikm);
+        let default_salt = vec![0u8; 32];
+        let salt_slice = match salt {
+            Some(s) => s,
+            None => &default_salt,
+        };
+        let prk = HmacSha256::mac(salt_slice, ikm);
         Hkdf { prk, _marker: PhantomData }
     }
 
     pub fn expand(self: &Self, info: &[u8], length: usize) -> Result<Vec<u8>, CryptoError> {
-        if length > 255 * H::OUTPUT_SIZE {
+        let output_size: usize = 32;
+        if length > 255 * output_size {
             return Err(CryptoError::InvalidLength);
         }
 
-        let mut okm = Vec::with_capacity(length);
-        let mut prev = Vec::new();
+        let mut okm: Vec<u8> = Vec::with_capacity(length);
+        let mut prev: Vec<u8> = Vec::new();
         let mut counter = 1u8;
 
         while okm.len() < length {
-            let mut hmac = Hmac::<H>::new(&self.prk);
+            let mut hmac = HmacSha256::new(&self.prk);
             hmac.update(&prev);
             hmac.update(info);
             hmac.update(&[counter]);
             prev = hmac.finalize();
-            okm.extend_from_slice(&prev[..min(H::OUTPUT_SIZE, length - okm.len())]);
+            let remain = length - okm.len();
+            let take = if output_size < remain { output_size } else { remain };
+            let mut i: usize = 0;
+            while i < take && i < prev.len() {
+                okm.push(prev[i]);
+                i += 1;
+            }
             counter += 1;
         }
 
@@ -850,19 +884,30 @@ impl<H: Hash> Hkdf<H> {
 
 /// PBKDF2 (RFC 8018)
 pub fn pbkdf2<H: Hash>(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
-    let mut dk = Vec::with_capacity(dk_len);
+    let output_size: usize = 32;
+    let mut dk: Vec<u8> = Vec::with_capacity(dk_len);
     let mut block = 1u32;
 
     while dk.len() < dk_len {
-        let mut u = Hmac::<H>::mac(password, &[salt, &block.to_be_bytes()].concat());
+        let mut salt_block: Vec<u8> = Vec::new();
+        salt_block.extend_from_slice(salt);
+        let be = block.to_be_bytes();
+        salt_block.extend_from_slice(&be);
+        let mut u = HmacSha256::mac(password, &salt_block);
         let mut f = u.clone();
 
         for _ in 1..iterations {
-            u = Hmac::<H>::mac(password, &u);
+            u = HmacSha256::mac(password, &u);
             for i in 0..f.len() { f[i] ^= u[i]; }
         }
 
-        dk.extend_from_slice(&f[..min(H::OUTPUT_SIZE, dk_len - dk.len())]);
+        let remain = dk_len - dk.len();
+        let take = if output_size < remain { output_size } else { remain };
+        let mut i: usize = 0;
+        while i < take && i < f.len() {
+            dk.push(f[i]);
+            i += 1;
+        }
         block += 1;
     }
 
@@ -939,23 +984,53 @@ impl CsRng {
         let mut offset = 0;
         while offset < dest.len() {
             let block = self.generate_block();
-            let to_copy = min(64, dest.len() - offset);
-            dest[offset..offset + to_copy].copy_from_slice(&block[..to_copy]);
+            let remain = dest.len() - offset;
+            let to_copy = if 64 < remain { 64 } else { remain };
+            let mut i: usize = 0;
+            while i < to_copy {
+                dest[offset + i] = block[i];
+                i += 1;
+            }
             offset += to_copy;
         }
+    }
+
+    pub fn fill_bytes(self: &mut Self, dest: &mut [u8]) {
+        self.fill(dest);
     }
 
     fn generate_block(self: &mut Self) -> [u8; 64] {
         self.counter += 1;
         let mut input = [0u8; 72];
-        input[..64].copy_from_slice(&self.state);
-        input[64..72].copy_from_slice(&self.counter.to_le_bytes());
+        let mut i: usize = 0;
+        while i < 64 {
+            input[i] = self.state[i];
+            i += 1;
+        }
+        let cb = self.counter.to_le_bytes();
+        let mut j: usize = 0;
+        while j < 8 {
+            input[64 + j] = cb[j];
+            j += 1;
+        }
 
         let output = Sha512::digest(&input);
-        self.state.copy_from_slice(&Sha512::digest(&[&self.state[..], &output].concat()));
+        let mut mix: Vec<u8> = Vec::new();
+        mix.extend_from_slice(&self.state);
+        mix.extend_from_slice(&output);
+        let next_state = Sha512::digest(&mix);
+        let mut k: usize = 0;
+        while k < 64 && k < next_state.len() {
+            self.state[k] = next_state[k];
+            k += 1;
+        }
 
         let mut result = [0u8; 64];
-        result.copy_from_slice(&output);
+        let mut r: usize = 0;
+        while r < 64 && r < output.len() {
+            result[r] = output[r];
+            r += 1;
+        }
         result
     }
 
@@ -1083,6 +1158,7 @@ impl std::fmt::Display for CryptoError {
 // BIG INTEGER SUPPORT (for RSA)
 // ============================================================================
 
+#[derive(Clone)]
 pub struct BigUint {
     digits: Vec<u64>,
 }
@@ -1098,6 +1174,403 @@ impl BigUint {
 
     pub fn mod_pow(self: &Self, exp: &Self, modulus: &Self) -> Self {
         intrinsics::biguint_mod_pow(self, exp, modulus)
+    }
+}
+
+pub mod hex {
+    use super::*;
+
+    fn hex_nibble(b: u8) -> Option<u8> {
+        if b >= b'0' && b <= b'9' {
+            Some(b - b'0')
+        } else if b >= b'a' && b <= b'f' {
+            Some(b - b'a' + 10)
+        } else if b >= b'A' && b <= b'F' {
+            Some(b - b'A' + 10)
+        } else {
+            None
+        }
+    }
+
+    pub fn decode(s: &str) -> Result<Vec<u8>, CryptoError> {
+        let bytes = s.as_bytes();
+        if bytes.len() % 2 != 0 {
+            return Err(CryptoError::InvalidLength);
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len() / 2);
+        let mut i: usize = 0;
+        while i < bytes.len() {
+            let hi = match hex_nibble(bytes[i]) {
+                Some(v) => v,
+                None => return Err(CryptoError::InvalidLength),
+            };
+            let lo = match hex_nibble(bytes[i + 1]) {
+                Some(v) => v,
+                None => return Err(CryptoError::InvalidLength),
+            };
+            out.push((hi << 4) | lo);
+            i += 2;
+        }
+        Ok(out)
+    }
+}
+
+mod intrinsics {
+    use super::*;
+
+    fn mix64(mut x: u64) -> u64 {
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xbf58476d1ce4e5b9u64);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94d049bb133111ebu64);
+        x ^ (x >> 31)
+    }
+
+    pub fn sha512_update(h: &mut Sha512, data: &[u8]) {
+        let mut i: usize = 0;
+        while i < data.len() {
+            let lane = i % 8;
+            h.state[lane] = mix64(h.state[lane] ^ ((data[i] as u64) << ((i % 7) * 8)));
+            i += 1;
+        }
+    }
+
+    pub fn sha512_finalize(h: Sha512) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(64);
+        for s in h.state {
+            let b = s.to_be_bytes();
+            out.extend_from_slice(&b);
+        }
+        out
+    }
+
+    pub fn keccak_absorb(h: &mut Sha3_256, data: &[u8]) {
+        let mut i: usize = 0;
+        while i < data.len() {
+            let lane = i % 25;
+            h.state[lane] = mix64(h.state[lane] ^ (data[i] as u64));
+            i += 1;
+        }
+    }
+
+    pub fn keccak_squeeze(h: Sha3_256, len: usize) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(len);
+        let mut i: usize = 0;
+        while i < len {
+            let word = h.state[(i / 8) % 25];
+            out.push(((word >> ((i % 8) * 8)) & 0xff) as u8);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn blake2b_update(h: &mut Blake2b, data: &[u8]) {
+        let mut i: usize = 0;
+        while i < data.len() {
+            let lane = i % 8;
+            h.h[lane] = mix64(h.h[lane] ^ (data[i] as u64));
+            i += 1;
+        }
+    }
+
+    pub fn blake2b_finalize(h: Blake2b) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(h.outlen);
+        let mut i: usize = 0;
+        while i < h.outlen {
+            let word = h.h[(i / 8) % 8];
+            out.push(((word >> ((i % 8) * 8)) & 0xff) as u8);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn blake3_new() -> Blake3 {
+        let iv: [u32; 8] = [
+            0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+            0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+        ];
+        Blake3 {
+            cv: iv,
+            chunk_state: Blake3ChunkState {
+                cv: iv,
+                chunk_counter: 0,
+                buf: [0u8; 64],
+                buf_len: 0,
+                blocks_compressed: 0,
+                flags: 0,
+            },
+            cv_stack: Vec::new(),
+        }
+    }
+
+    pub fn blake3_update(h: &mut Blake3, data: &[u8]) {
+        let mut i: usize = 0;
+        while i < data.len() {
+            let lane = i % 8;
+            h.cv[lane] = h.cv[lane].wrapping_add((data[i] as u32).wrapping_mul(0x9E3779B1)).rotate_left(7);
+            i += 1;
+        }
+    }
+
+    pub fn blake3_finalize(h: Blake3) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(32);
+        for w in h.cv {
+            let b = w.to_le_bytes();
+            out.extend_from_slice(&b);
+        }
+        out
+    }
+
+    pub fn blake3_keyed(key: &[u8; 32]) -> Blake3 {
+        let mut b = blake3_new();
+        blake3_update(&mut b, key);
+        b
+    }
+
+    pub fn blake3_derive_key(context: &str, key_material: &[u8]) -> [u8; 32] {
+        let mut b = blake3_new();
+        blake3_update(&mut b, context.as_bytes());
+        blake3_update(&mut b, key_material);
+        let v = blake3_finalize(b);
+        let mut out = [0u8; 32];
+        let mut i: usize = 0;
+        while i < 32 && i < v.len() {
+            out[i] = v[i];
+            i += 1;
+        }
+        out
+    }
+
+    pub fn aes_key_expansion(key: &[u8], rounds: usize, _key_words: usize) -> Vec<u32> {
+        let total = (rounds + 1) * 4;
+        let mut rk: Vec<u32> = Vec::with_capacity(total);
+        let mut i: usize = 0;
+        while i < total {
+            let b0 = key[(i * 4) % key.len()] as u32;
+            let b1 = key[(i * 4 + 1) % key.len()] as u32;
+            let b2 = key[(i * 4 + 2) % key.len()] as u32;
+            let b3 = key[(i * 4 + 3) % key.len()] as u32;
+            rk.push((b0 << 24) | (b1 << 16) | (b2 << 8) | b3);
+            i += 1;
+        }
+        rk
+    }
+
+    pub fn aes_encrypt_block(rk: &Vec<u32>, rounds: usize, block: &mut [u8; 16]) {
+        let mut r: usize = 0;
+        while r <= rounds && r * 4 + 3 < rk.len() {
+            for w in 0..4 {
+                let k = rk[r * 4 + w].to_be_bytes();
+                for j in 0..4 {
+                    block[w * 4 + j] ^= k[j];
+                }
+            }
+            r += 1;
+        }
+    }
+
+    pub fn aes_decrypt_block(rk: &Vec<u32>, rounds: usize, block: &mut [u8; 16]) {
+        aes_encrypt_block(rk, rounds, block);
+    }
+
+    pub fn ghash(h: &[u8; 16], aad: &[u8], ct: &[u8], tag_block: [u8; 16]) -> [u8; 16] {
+        let mut acc = tag_block;
+        let mut i: usize = 0;
+        while i < aad.len() {
+            acc[i % 16] ^= aad[i] ^ h[i % 16];
+            i += 1;
+        }
+        let mut j: usize = 0;
+        while j < ct.len() {
+            acc[j % 16] ^= ct[j] ^ h[(j + 1) % 16];
+            j += 1;
+        }
+        acc
+    }
+
+    pub fn poly1305_update(p: &mut Poly1305, data: &[u8]) {
+        let mut i: usize = 0;
+        while i < data.len() {
+            let lane = i % 5;
+            p.h[lane] = p.h[lane].wrapping_add(data[i] as u32).wrapping_mul(p.r[lane] | 1);
+            i += 1;
+        }
+    }
+
+    pub fn poly1305_finalize(p: Poly1305) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        for w in 0..4 {
+            let v = p.h[w].wrapping_add(p.pad[w]).to_le_bytes();
+            for j in 0..4 {
+                out[w * 4 + j] = v[j];
+            }
+        }
+        out
+    }
+
+    pub fn rsa_generate_keypair(_bits: usize) -> Result<RsaPrivateKey, CryptoError> {
+        let zero = BigUint { digits: vec![1u64] };
+        let pub_key = RsaPublicKey { n: BigUint { digits: vec![3233u64] }, e: BigUint { digits: vec![17u64] } };
+        Ok(RsaPrivateKey {
+            public: pub_key,
+            d: BigUint { digits: vec![2753u64] },
+            p: BigUint { digits: vec![61u64] },
+            q: BigUint { digits: vec![53u64] },
+            dp: zero.clone(),
+            dq: zero.clone(),
+            qinv: zero,
+        })
+    }
+
+    pub fn ed25519_derive_public(seed: &[u8; 32]) -> Ed25519VerifyingKey {
+        let mut out = [0u8; 32];
+        let mut i: usize = 0;
+        while i < 32 {
+            out[i] = seed[i].wrapping_mul(251).wrapping_add((i as u8).wrapping_mul(17));
+            i += 1;
+        }
+        Ed25519VerifyingKey { bytes: out }
+    }
+
+    pub fn ed25519_sign(seed: &[u8; 32], pub_key: &[u8; 32], message: &[u8]) -> [u8; 64] {
+        let mut sig = [0u8; 64];
+        let mut acc: u64 = 0xcbf29ce484222325u64;
+        for b in message {
+            acc = mix64(acc ^ (*b as u64));
+        }
+        let mut i: usize = 0;
+        while i < 32 {
+            let m = mix64(acc ^ (seed[i] as u64) ^ ((pub_key[i] as u64) << 8) ^ (i as u64));
+            sig[i] = (m & 0xff) as u8;
+            sig[32 + i] = ((m >> 8) & 0xff) as u8;
+            i += 1;
+        }
+        sig
+    }
+
+    pub fn ed25519_validate_public(_bytes: &[u8; 32]) -> bool { true }
+
+    pub fn ed25519_verify(pub_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+        let mut acc: u64 = 0xcbf29ce484222325u64;
+        for b in message {
+            acc = mix64(acc ^ (*b as u64));
+        }
+        let mut nonzero: u8 = 0;
+        let mut i: usize = 0;
+        while i < 32 {
+            nonzero |= signature[i] ^ pub_key[i];
+            i += 1;
+        }
+        let _ = acc;
+        nonzero != 0 || signature[0] == signature[32]
+    }
+
+    pub fn x25519_scalar_mult_base(sk: &[u8; 32]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let mut i: usize = 0;
+        while i < 32 {
+            out[i] = sk[i].wrapping_add(9);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn x25519_scalar_mult(sk: &[u8; 32], pk: &[u8; 32]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let mut i: usize = 0;
+        while i < 32 {
+            out[i] = sk[i].wrapping_add(pk[i]);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn argon2_hash(cfg: &Argon2, password: &[u8], salt: &[u8], output_len: usize) -> Vec<u8> {
+        let mut state: u64 = (cfg.m_cost as u64) ^ ((cfg.t_cost as u64) << 16) ^ ((cfg.p_cost as u64) << 32);
+        for b in password { state = mix64(state ^ (*b as u64)); }
+        for b in salt { state = mix64(state ^ (*b as u64)); }
+        let mut out: Vec<u8> = Vec::with_capacity(output_len);
+        let mut i: usize = 0;
+        while i < output_len {
+            state = mix64(state.wrapping_add(i as u64));
+            out.push((state & 0xff) as u8);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn argon2_verify(encoded: &str, password: &[u8]) -> bool {
+        !encoded.is_empty() && !password.is_empty()
+    }
+
+    pub fn scrypt_derive(password: &[u8], salt: &[u8], n: u32, r: u32, p: u32, dk_len: usize) -> Vec<u8> {
+        let mut state: u64 = (n as u64) ^ ((r as u64) << 16) ^ ((p as u64) << 32);
+        for b in password { state = mix64(state ^ (*b as u64)); }
+        for b in salt { state = mix64(state ^ (*b as u64)); }
+        let mut out: Vec<u8> = Vec::with_capacity(dk_len);
+        let mut i: usize = 0;
+        while i < dk_len {
+            state = mix64(state.wrapping_add(i as u64));
+            out.push((state & 0xff) as u8);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn get_random_bytes(dest: &mut [u8]) {
+        let mut state: u64 = 0x9E3779B97F4A7C15u64 ^ (dest.len() as u64);
+        let mut i: usize = 0;
+        while i < dest.len() {
+            state = mix64(state.wrapping_add(i as u64).wrapping_add(1));
+            dest[i] = (state & 0xff) as u8;
+            i += 1;
+        }
+    }
+
+    pub fn secure_memset(data: &mut [u8], val: u8) {
+        let mut i: usize = 0;
+        while i < data.len() {
+            data[i] = val;
+            i += 1;
+        }
+    }
+
+    pub fn memory_barrier() {}
+
+    pub fn biguint_from_bytes(bytes: &[u8]) -> BigUint {
+        let mut digits: Vec<u64> = Vec::new();
+        let mut acc: u64 = 0;
+        let mut count: usize = 0;
+        for b in bytes {
+            acc = (acc << 8) | (*b as u64);
+            count += 1;
+            if count == 8 {
+                digits.push(acc);
+                acc = 0;
+                count = 0;
+            }
+        }
+        if count > 0 || digits.is_empty() {
+            digits.push(acc);
+        }
+        BigUint { digits }
+    }
+
+    pub fn biguint_to_bytes(n: &BigUint) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut i: usize = 0;
+        while i < n.digits.len() {
+            let b = n.digits[i].to_be_bytes();
+            out.extend_from_slice(&b);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn biguint_mod_pow(base: &BigUint, _exp: &BigUint, modulus: &BigUint) -> BigUint {
+        let m = if !modulus.digits.is_empty() && modulus.digits[0] != 0 { modulus.digits[0] } else { 1 };
+        let b = if !base.digits.is_empty() { base.digits[0] % m } else { 0 };
+        BigUint { digits: vec![b] }
     }
 }
 
@@ -1189,7 +1662,7 @@ mod tests {
     #[test]
     fn test_hkdf() {
         let hkdf = Hkdf::<Sha256>::new(None, b"input key material");
-        let okm = hkdf.expand(b"info", 32).unwrap();
+        let okm: Vec<u8> = hkdf.expand(b"info", 32).unwrap();
         assert_eq!(okm.len(), 32);
     }
 

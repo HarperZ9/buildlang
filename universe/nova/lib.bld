@@ -23,8 +23,7 @@ module project_nova
 
 use std::collections::{HashMap, BTreeMap}
 use std::math::{min, max, clamp, lerp}
-use titan_color::{RGB, ToneMapper, PrecisionTier}
-use visual_systems::{PostProcessPipeline, SSAO, Bloom, DepthOfField, MotionBlur}
+use spectrum::{RGB, Vec3, PrecisionTier}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // PRESET CATEGORIES
@@ -64,6 +63,23 @@ pub enum PerformanceTier {
     Unlimited,   // No limits
 }
 
+impl PerformanceTier {
+    pub fn rank(self) -> u32 {
+        match self {
+            PerformanceTier::Potato => 0,
+            PerformanceTier::Low => 1,
+            PerformanceTier::Medium => 2,
+            PerformanceTier::High => 3,
+            PerformanceTier::Ultra => 4,
+            PerformanceTier::Unlimited => 5,
+        }
+    }
+
+    pub fn max_tier(self, other: PerformanceTier) -> PerformanceTier {
+        if self.rank() >= other.rank() { self } else { other }
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // PRESET PARAMETERS
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -78,6 +94,147 @@ pub struct NovaPreset {
     pub effects: EffectsSettings,
     pub performance: PerformanceSettings,
     pub accessibility: AccessibilitySettings,
+}
+
+impl NovaPreset {
+    pub fn default() -> Self {
+        NovaPreset {
+            metadata: PresetMetadata {
+                id: "default".to_string(),
+                name: "Default".to_string(),
+                description: "Default Nova preset".to_string(),
+                author: "Build Studios".to_string(),
+                version: "1.0.0".to_string(),
+                category: PresetCategory::Cinematic,
+                tags: Vec::new(),
+                target_games: Vec::new(),
+                min_performance_tier: PerformanceTier::Medium,
+                display_types: vec![DisplayType::SDR, DisplayType::HDR10],
+                created_at: 0,
+                updated_at: 0,
+                downloads: 0,
+                rating: 5.0,
+            },
+            color: ColorSettings {
+                tonemapper: ToneMapperType::ACES,
+                exposure: 0.0,
+                contrast: 1.0,
+                saturation: 1.0,
+                vibrance: 0.0,
+                temperature: 0.0,
+                tint: 0.0,
+                shadows_lift: RGB::new(0.0, 0.0, 0.0),
+                midtones_gamma: RGB::new(1.0, 1.0, 1.0),
+                highlights_gain: RGB::new(1.0, 1.0, 1.0),
+                shadows_tint: RGB::new(0.5, 0.5, 0.5),
+                highlights_tint: RGB::new(0.5, 0.5, 0.5),
+                split_balance: 0.0,
+                hue_shift: 0.0,
+                selective_color: HashMap::new(),
+                lut_enabled: false,
+                lut_intensity: 1.0,
+                lut_data: None,
+                precision_tier: PrecisionTier::Professional,
+            },
+            post_process: PostProcessSettings {
+                ssao_enabled: true,
+                ssao_radius: 0.5,
+                ssao_intensity: 1.0,
+                ssao_samples: 32,
+                ssgi_enabled: false,
+                ssgi_intensity: 1.0,
+                ssgi_ray_count: 4,
+                bloom_enabled: true,
+                bloom_threshold: 1.0,
+                bloom_intensity: 0.5,
+                bloom_radius: 1.0,
+                dof_enabled: false,
+                dof_focus_distance: 5.0,
+                dof_aperture: 2.8,
+                dof_bokeh_shape: BokehShape::Circle,
+                motion_blur_enabled: false,
+                motion_blur_intensity: 0.5,
+                motion_blur_samples: 16,
+                sharpening_enabled: true,
+                sharpening_intensity: 0.5,
+                sharpening_method: SharpeningMethod::CAS,
+                aa_method: AAMethod::TAA,
+                aa_quality: AAQuality::High,
+                ca_enabled: false,
+                ca_intensity: 0.005,
+                grain_enabled: false,
+                grain_intensity: 0.05,
+                grain_size: 1.0,
+                vignette_enabled: false,
+                vignette_intensity: 0.3,
+                vignette_roundness: 1.0,
+            },
+            lighting: LightingSettings {
+                ambient_intensity: 1.0,
+                ambient_color: RGB::new(0.5, 0.55, 0.65),
+                sun_intensity: 1.0,
+                sun_altitude: 45.0,
+                shadow_intensity: 1.0,
+                shadow_softness: 0.5,
+                volumetric_enabled: false,
+                volumetric_intensity: 1.0,
+                volumetric_samples: 64,
+                god_rays_enabled: false,
+                god_rays_intensity: 0.5,
+                reflection_intensity: 1.0,
+                specular_intensity: 1.0,
+            },
+            effects: EffectsSettings {
+                ssr_enabled: true,
+                ssr_quality: SSRQuality::Medium,
+                ssr_max_distance: 100.0,
+                lens_flare_enabled: false,
+                lens_flare_intensity: 0.5,
+                lens_dirt_enabled: false,
+                lens_dirt_intensity: 0.3,
+                god_rays_enabled: false,
+                bloom_intensity: 0.3,
+                vignette_intensity: 0.2,
+                film_grain: 0.0,
+                chromatic_aberration: 0.0,
+                sharpening: 0.2,
+                rain_enabled: false,
+                rain_intensity: 0.5,
+                wetness: 0.0,
+                rain_ripples: 0.0,
+                fog_enabled: false,
+                fog_density: 0.01,
+                fog_color: RGB::new(0.8, 0.8, 0.9),
+                outline_enabled: false,
+                outline_thickness: 1.0,
+                outline_color: RGB::new(0.0, 0.0, 0.0),
+                posterize_enabled: false,
+                posterize_levels: 8,
+            },
+            performance: PerformanceSettings {
+                target_fps: 60,
+                resolution_scale: 1.0,
+                dynamic_resolution: false,
+                async_compute: true,
+                half_res_effects: false,
+                temporal_upscaling: false,
+                frame_generation: false,
+            },
+            accessibility: AccessibilitySettings {
+                color_blind_mode: ColorBlindMode::None,
+                color_blind_strength: 1.0,
+                high_contrast: false,
+                reduced_motion: false,
+                screen_shake_reduction: 0.0,
+                flash_reduction: false,
+                ui_scale: 1.0,
+                subtitle_size: 1.0,
+                subtitle_background: false,
+                photosensitivity_mode: false,
+                max_brightness: 1.0,
+            },
+        }
+    }
 }
 
 /// Preset metadata
@@ -254,7 +411,9 @@ pub enum AAQuality {
 #[derive(Debug, Clone)]
 pub struct LightingSettings {
     pub ambient_intensity: f32,
+    pub ambient_color: RGB,
     pub sun_intensity: f32,
+    pub sun_altitude: f32,
     pub shadow_intensity: f32,
     pub shadow_softness: f32,
     pub volumetric_enabled: bool,
@@ -273,20 +432,28 @@ pub struct EffectsSettings {
     pub ssr_enabled: bool,
     pub ssr_quality: SSRQuality,
     pub ssr_max_distance: f32,
-    
+
     // Lens effects
     pub lens_flare_enabled: bool,
     pub lens_flare_intensity: f32,
     pub lens_dirt_enabled: bool,
     pub lens_dirt_intensity: f32,
-    
+    pub god_rays_enabled: bool,
+    pub bloom_intensity: f32,
+    pub vignette_intensity: f32,
+    pub film_grain: f32,
+    pub chromatic_aberration: f32,
+    pub sharpening: f32,
+
     // Weather effects
     pub rain_enabled: bool,
     pub rain_intensity: f32,
+    pub wetness: f32,
+    pub rain_ripples: f32,
     pub fog_enabled: bool,
     pub fog_density: f32,
     pub fog_color: RGB,
-    
+
     // Stylization
     pub outline_enabled: bool,
     pub outline_thickness: f32,
@@ -504,7 +671,7 @@ pub fn blend_presets(a: &NovaPreset, b: &NovaPreset, t: f32) -> NovaPreset {
             category: PresetCategory::UserCreated,
             tags: vec!["blend".to_string()],
             target_games: vec![],
-            min_performance_tier: a.metadata.min_performance_tier.max(b.metadata.min_performance_tier),
+            min_performance_tier: a.metadata.min_performance_tier.max_tier(b.metadata.min_performance_tier),
             display_types: vec![DisplayType::SDR, DisplayType::HDR10],
             created_at: 0,
             updated_at: 0,
@@ -591,7 +758,9 @@ fn blend_post_process(a: PostProcessSettings, b: PostProcessSettings, t: f32) ->
 fn blend_lighting(a: LightingSettings, b: LightingSettings, t: f32) -> LightingSettings {
     LightingSettings {
         ambient_intensity: lerp(a.ambient_intensity, b.ambient_intensity, t),
+        ambient_color: blend_rgb(a.ambient_color, b.ambient_color, t),
         sun_intensity: lerp(a.sun_intensity, b.sun_intensity, t),
+        sun_altitude: lerp(a.sun_altitude, b.sun_altitude, t),
         shadow_intensity: lerp(a.shadow_intensity, b.shadow_intensity, t),
         shadow_softness: lerp(a.shadow_softness, b.shadow_softness, t),
         volumetric_enabled: if t < 0.5 { a.volumetric_enabled } else { b.volumetric_enabled },
@@ -613,8 +782,16 @@ fn blend_effects(a: EffectsSettings, b: EffectsSettings, t: f32) -> EffectsSetti
         lens_flare_intensity: lerp(a.lens_flare_intensity, b.lens_flare_intensity, t),
         lens_dirt_enabled: if t < 0.5 { a.lens_dirt_enabled } else { b.lens_dirt_enabled },
         lens_dirt_intensity: lerp(a.lens_dirt_intensity, b.lens_dirt_intensity, t),
+        god_rays_enabled: if t < 0.5 { a.god_rays_enabled } else { b.god_rays_enabled },
+        bloom_intensity: lerp(a.bloom_intensity, b.bloom_intensity, t),
+        vignette_intensity: lerp(a.vignette_intensity, b.vignette_intensity, t),
+        film_grain: lerp(a.film_grain, b.film_grain, t),
+        chromatic_aberration: lerp(a.chromatic_aberration, b.chromatic_aberration, t),
+        sharpening: lerp(a.sharpening, b.sharpening, t),
         rain_enabled: if t < 0.5 { a.rain_enabled } else { b.rain_enabled },
         rain_intensity: lerp(a.rain_intensity, b.rain_intensity, t),
+        wetness: lerp(a.wetness, b.wetness, t),
+        rain_ripples: lerp(a.rain_ripples, b.rain_ripples, t),
         fog_enabled: if t < 0.5 { a.fog_enabled } else { b.fog_enabled },
         fog_density: lerp(a.fog_density, b.fog_density, t),
         fog_color: blend_rgb(a.fog_color, b.fog_color, t),
@@ -719,7 +896,9 @@ mod presets {
     fn default_lighting() -> LightingSettings {
         LightingSettings {
             ambient_intensity: 1.0,
+            ambient_color: RGB::new(0.5, 0.55, 0.65),
             sun_intensity: 1.0,
+            sun_altitude: 45.0,
             shadow_intensity: 1.0,
             shadow_softness: 0.5,
             volumetric_enabled: false,
@@ -731,7 +910,7 @@ mod presets {
             specular_intensity: 1.0,
         }
     }
-    
+
     fn default_effects() -> EffectsSettings {
         EffectsSettings {
             ssr_enabled: true,
@@ -741,8 +920,16 @@ mod presets {
             lens_flare_intensity: 0.5,
             lens_dirt_enabled: false,
             lens_dirt_intensity: 0.3,
+            god_rays_enabled: false,
+            bloom_intensity: 0.3,
+            vignette_intensity: 0.2,
+            film_grain: 0.0,
+            chromatic_aberration: 0.0,
+            sharpening: 0.2,
             rain_enabled: false,
             rain_intensity: 0.5,
+            wetness: 0.0,
+            rain_ripples: 0.0,
             fog_enabled: false,
             fog_density: 0.01,
             fog_color: RGB::new(0.8, 0.8, 0.9),
@@ -1451,7 +1638,7 @@ impl PresetExporter {
         json.push_str(&format!("    \"bloomIntensity\": {}\n", preset.post_process.bloom_intensity));
         json.push_str("  }\n");
         json.push_str("}\n");
-        json.into_bytes()
+        json.as_bytes().to_vec()
     }
 
     fn export_binary(preset: &NovaPreset) -> Vec<u8> {
@@ -1485,7 +1672,7 @@ impl PresetExporter {
         ini.push_str("\n[Bloom.fx]\n");
         ini.push_str(&format!("BloomIntensity={}\n", preset.post_process.bloom_intensity));
         ini.push_str(&format!("BloomThreshold={}\n", preset.post_process.bloom_threshold));
-        ini.into_bytes()
+        ini.as_bytes().to_vec()
     }
 
     fn export_unity(preset: &NovaPreset) -> Vec<u8> {
@@ -1501,7 +1688,7 @@ impl PresetExporter {
         asset.push_str("  bloom:\n");
         asset.push_str(&format!("    enabled: {}\n", preset.post_process.bloom_enabled));
         asset.push_str(&format!("    intensity: {}\n", preset.post_process.bloom_intensity));
-        asset.into_bytes()
+        asset.as_bytes().to_vec()
     }
 
     fn export_unreal(preset: &NovaPreset) -> Vec<u8> {
@@ -1514,7 +1701,7 @@ impl PresetExporter {
         blueprint.push_str(&format!("   bOverride_AutoExposureBias=True\n"));
         blueprint.push_str(&format!("   AutoExposureBias={}\n", preset.color.exposure));
         blueprint.push_str("End Object\n");
-        blueprint.into_bytes()
+        blueprint.as_bytes().to_vec()
     }
 }
 
@@ -3287,7 +3474,7 @@ pub struct ImageStatistics {
 }
 
 fn rand_f32() -> f32 {
-    // Deterministic fallback — real implementation would use proper RNG
+    // Deterministic fallback - real implementation would use proper RNG
     0.5
 }
 
@@ -3508,15 +3695,16 @@ impl EnginePresetRecommender {
 
     /// Record preset usage for learning
     pub fn record_usage(&mut self, preset: &str, duration: u64, rating: Option<u8>, scene: Option<SceneType>) {
+        let ts = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_secs(),
+            Err(_) => 0,
+        };
         self.user_preferences.usage_history.push(PresetUsage {
             preset_name: preset.to_string(),
             duration_seconds: duration,
             rating,
             scene_context: scene,
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            timestamp: ts,
         });
 
         // Update category preferences
@@ -3555,9 +3743,25 @@ impl EnginePresetRecommender {
 
         // Sort by confidence and deduplicate
         recommendations.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-        recommendations.dedup_by(|a, b| a.preset_name == b.preset_name);
+        let mut unique: Vec<PresetRecommendation> = Vec::new();
+        for ri in 0..recommendations.len() {
+            let rec = recommendations[ri].clone();
+            let mut seen = false;
+            for ui in 0..unique.len() {
+                if unique[ui].preset_name == rec.preset_name {
+                    seen = true;
+                    break;
+                }
+            }
+            if !seen {
+                unique.push(rec);
+            }
+            if unique.len() >= 5 {
+                break;
+            }
+        }
 
-        recommendations.into_iter().take(5).collect()
+        unique
     }
 
     fn content_based_recommend(&self, context: &RecommendationContext) -> Vec<PresetRecommendation> {
@@ -3639,8 +3843,8 @@ pub enum RecommendationReason {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Version control for preset modifications
-pub struct PresetVersionControl {
-    presets: HashMap<String, VersionedPreset>,
+pub struct VCSPresetVersionControl {
+    presets: HashMap<String, VCSVersionedPreset>,
     branches: HashMap<String, String>,
     current_branch: String,
 }
@@ -3648,7 +3852,7 @@ pub struct PresetVersionControl {
 #[derive(Debug, Clone)]
 pub struct VCSVersionedPreset {
     name: String,
-    versions: Vec<PresetVersion>,
+    versions: Vec<VCSPresetVersion>,
     current_version: usize,
 }
 
@@ -3691,11 +3895,17 @@ impl VCSPresetVersionControl {
 
     /// Commit changes to preset
     pub fn commit(&mut self, name: &str, preset: NovaPreset, message: &str) -> Result<u64, String> {
-        let versioned = self.presets.get_mut(name)
-            .ok_or_else(|| "Preset not found".to_string())?;
+        let versioned = match self.presets.get_mut(name) {
+            Some(v) => v,
+            None => return Err("Preset not found".to_string()),
+        };
 
         let version_id = versioned.versions.len() as u64 + 1;
-        let parent = versioned.versions.last().map(|v| v.version_id);
+        let parent = if versioned.versions.is_empty() {
+            None
+        } else {
+            Some(versioned.versions[versioned.versions.len() - 1].version_id)
+        };
 
         versioned.versions.push(VCSPresetVersion {
             version_id,
@@ -3712,12 +3922,22 @@ impl VCSPresetVersionControl {
 
     /// Checkout specific version
     pub fn checkout(&mut self, name: &str, version_id: u64) -> Result<&NovaPreset, String> {
-        let versioned = self.presets.get_mut(name)
-            .ok_or_else(|| "Preset not found".to_string())?;
+        let versioned = match self.presets.get_mut(name) {
+            Some(v) => v,
+            None => return Err("Preset not found".to_string()),
+        };
 
-        let idx = versioned.versions.iter()
-            .position(|v| v.version_id == version_id)
-            .ok_or_else(|| "Version not found".to_string())?;
+        let mut found_idx: Option<usize> = None;
+        for i in 0..versioned.versions.len() {
+            if versioned.versions[i].version_id == version_id {
+                found_idx = Some(i);
+                break;
+            }
+        }
+        let idx = match found_idx {
+            Some(i) => i,
+            None => return Err("Version not found".to_string()),
+        };
 
         versioned.current_version = idx;
         Ok(&versioned.versions[idx].preset)
@@ -3725,25 +3945,45 @@ impl VCSPresetVersionControl {
 
     /// Get version history
     pub fn log(&self, name: &str) -> Option<Vec<&VCSPresetVersion>> {
-        self.presets.get(name)
-            .map(|v| v.versions.iter().rev().collect())
+        match self.presets.get(name) {
+            Some(v) => {
+                let mut out: Vec<&VCSPresetVersion> = Vec::with_capacity(v.versions.len());
+                let mut i = v.versions.len();
+                while i > 0 {
+                    i -= 1;
+                    out.push(&v.versions[i]);
+                }
+                Some(out)
+            }
+            None => None,
+        }
     }
 
     /// Tag a version
     pub fn tag(&mut self, name: &str, version_id: u64, tag: &str) -> Result<(), String> {
-        let versioned = self.presets.get_mut(name)
-            .ok_or_else(|| "Preset not found".to_string())?;
+        let versioned = match self.presets.get_mut(name) {
+            Some(v) => v,
+            None => return Err("Preset not found".to_string()),
+        };
 
-        let version = versioned.versions.iter_mut()
-            .find(|v| v.version_id == version_id)
-            .ok_or_else(|| "Version not found".to_string())?;
-
-        version.tags.push(tag.to_string());
-        Ok(())
+        let mut found_idx: Option<usize> = None;
+        for i in 0..versioned.versions.len() {
+            if versioned.versions[i].version_id == version_id {
+                found_idx = Some(i);
+                break;
+            }
+        }
+        match found_idx {
+            Some(idx) => {
+                versioned.versions[idx].tags.push(tag.to_string());
+                Ok(())
+            }
+            None => Err("Version not found".to_string()),
+        }
     }
 
     /// Diff two versions
-    pub fn diff(&self, name: &str, v1: u64, v2: u64) -> Option<PresetDiff> {
+    pub fn diff(&self, name: &str, v1: u64, v2: u64) -> Option<VCSPresetDiff> {
         let versioned = self.presets.get(name)?;
 
         let preset1 = versioned.versions.iter().find(|v| v.version_id == v1)?;
@@ -3759,8 +3999,10 @@ impl VCSPresetVersionControl {
 
     /// Revert to previous version
     pub fn revert(&mut self, name: &str) -> Result<u64, String> {
-        let versioned = self.presets.get_mut(name)
-            .ok_or_else(|| "Preset not found".to_string())?;
+        let versioned = match self.presets.get_mut(name) {
+            Some(v) => v,
+            None => return Err("Preset not found".to_string()),
+        };
 
         if versioned.current_version == 0 {
             return Err("Already at initial version".to_string());
@@ -3771,10 +4013,10 @@ impl VCSPresetVersionControl {
     }
 
     fn now() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_secs(),
+            Err(_) => 0,
+        }
     }
 }
 
@@ -3862,7 +4104,7 @@ impl PresetSerializer {
         json.push_str(&format!("    \"temperature\": {}\n", preset.color.temperature));
         json.push_str("  }\n");
         json.push_str("}\n");
-        Ok(json.into_bytes())
+        Ok(json.as_bytes().to_vec())
     }
 
     fn from_json(&self, _data: &[u8]) -> Result<NovaPreset, String> {
@@ -3952,7 +4194,7 @@ impl PresetSerializer {
             }
         }
 
-        Ok(cube.into_bytes())
+        Ok(cube.as_bytes().to_vec())
     }
 
     fn from_cube(&self, _data: &[u8]) -> Result<NovaPreset, String> {
@@ -4076,21 +4318,18 @@ void main
         }
 
         // Detect format by magic bytes
-        match &data[0..4] {
-            [0x28, 0xB5, 0x2F, 0xFD] => {
-                // Zstd
-                let len = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
-                Ok(data[8..8+len].to_vec())
-            },
-            [0x04, 0x22, 0x4D, 0x18] => {
-                // LZ4
-                Ok(data[4..].to_vec())
-            },
-            [0x1F, 0x8B, ..] => {
-                // Gzip
-                Ok(data[2..].to_vec())
-            },
-            _ => Ok(data.to_vec()),
+        if data[0] == 0x28 && data[1] == 0xB5 && data[2] == 0x2F && data[3] == 0xFD {
+            // Zstd
+            let len = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+            Ok(data[8..8+len].to_vec())
+        } else if data[0] == 0x04 && data[1] == 0x22 && data[2] == 0x4D && data[3] == 0x18 {
+            // LZ4
+            Ok(data[4..].to_vec())
+        } else if data[0] == 0x1F && data[1] == 0x8B {
+            // Gzip
+            Ok(data[2..].to_vec())
+        } else {
+            Ok(data.to_vec())
         }
     }
 }
@@ -4584,12 +4823,27 @@ impl MorphPlayer {
 
     pub fn update(&mut self, delta: f32) -> HashMap<String, f32> {
         if self.crossfade_progress < 1.0 { self.crossfade_progress = (self.crossfade_progress + delta / self.crossfade_duration).min(1.0); }
-        let Some(morph_name) = &self.active_morph else { return HashMap::new(); };
-        let Some(morph) = self.morphs.get_mut(morph_name) else { return HashMap::new(); };
-        morph.update(delta);
-        let Some((idx_a, idx_b, t)) = morph.get_blend_info() else { return HashMap::new(); };
-        let preset_a = self.presets.get(&morph.keyframes[idx_a].preset_id);
-        let preset_b = self.presets.get(&morph.keyframes[idx_b].preset_id);
+        let morph_name = match &self.active_morph {
+            Some(name) => name.clone(),
+            None => return HashMap::new(),
+        };
+        let blend_info = match self.morphs.get_mut(&morph_name) {
+            Some(morph) => {
+                morph.update(delta);
+                match morph.get_blend_info() {
+                    Some((idx_a, idx_b, t)) => {
+                        let id_a = morph.keyframes[idx_a].preset_id.clone();
+                        let id_b = morph.keyframes[idx_b].preset_id.clone();
+                        (id_a, id_b, t)
+                    }
+                    None => return HashMap::new(),
+                }
+            }
+            None => return HashMap::new(),
+        };
+        let (id_a, id_b, t) = blend_info;
+        let preset_a = self.presets.get(&id_a);
+        let preset_b = self.presets.get(&id_b);
         let mut result = HashMap::new();
         if let (Some(a), Some(b)) = (preset_a, preset_b) {
             for (k, &va) in &a.values {
@@ -4748,7 +5002,7 @@ impl PresetHistory {
 
     pub fn diff(&self, v1: u32, v2: u32) -> Vec<(String, Option<f32>, Option<f32>)> {
         let pv1 = self.checkout(v1); let pv2 = self.checkout(v2);
-        let mut changes = Vec::new();
+        let mut changes: Vec<(String, Option<f32>, Option<f32>)> = Vec::new();
         let (vals1, vals2) = match (pv1, pv2) { (Some(a), Some(b)) => (&a.values, &b.values), _ => return changes };
         for (k, &v1) in vals1 {
             let v2_opt = vals2.get(k).copied();
@@ -4809,7 +5063,7 @@ impl PresetSchema {
     }
 
     pub fn validate(&self, values: &HashMap<String, f32>) -> Vec<String> {
-        let mut errors = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
         for req in &self.required_params { if !values.contains_key(req) { errors.push(format!("Missing required parameter: {}", req)); } }
         for param in &self.parameters {
             if let Some(&value) = values.get(&param.name) {
@@ -4864,7 +5118,8 @@ impl SyncCloudPreset {
         let mut sorted: Vec<_> = values.iter().collect();
         sorted.sort_by_key(|(k, _)| *k);
         let data: String = sorted.iter().map(|(k, v)| format!("{}:{:.6}", k, v)).collect::<Vec<_>>().join("|");
-        format!("{:x}", md5_hash(&data))
+        let h = md5_hash(&data);
+        format!("{:016x}{:016x}", (h >> 64) as u64, h as u64)
     }
 }
 
@@ -5008,7 +5263,7 @@ impl FlatPresetImporter {
             if let Some(colon) = line.find(':') {
                 let key_part = line[..colon].trim().trim_matches('"').trim_matches('{').trim();
                 if key_part.is_empty() || key_part == "values" { continue; }
-                let val_part = line[colon + 1..].trim().trim_matches(',').trim_matches('}');
+                let val_part: String = line[colon + 1..].trim().trim_matches(',').trim_matches('}').to_string();
                 if let Ok(v) = val_part.parse::<f32>() { preset.values.insert(key_part.to_string(), v); }
             }
         }
@@ -5022,7 +5277,8 @@ impl FlatPresetImporter {
             if line.starts_with('[') && line.ends_with(']') { preset.name = line[1..line.len()-1].to_string(); }
             else if let Some(eq) = line.find('=') {
                 let key = line[..eq].trim();
-                if let Ok(v) = line[eq + 1..].trim().parse::<f32>() { preset.values.insert(key.to_string(), v); }
+                let val_s: String = line[eq + 1..].trim().to_string();
+                if let Ok(v) = val_s.parse::<f32>() { preset.values.insert(key.to_string(), v); }
             }
         }
         Some(preset)
@@ -5363,6 +5619,34 @@ pub mod mood_generator {
         pub highlight_bloom: f32,
     }
 
+    /// Deterministic PRNG for preset generation
+    #[derive(Debug, Clone)]
+    pub struct SimpleRng {
+        state: u64,
+    }
+
+    impl SimpleRng {
+        pub fn new(seed: u64) -> Self {
+            Self { state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
+        }
+
+        pub fn next_u64(&mut self) -> u64 {
+            let mut x = self.state;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.state = x;
+            x.wrapping_mul(0x2545F4914F6CDD1D)
+        }
+
+        pub fn next_index(&mut self, len: usize) -> usize {
+            if len == 0 {
+                return 0;
+            }
+            (self.next_u64() as usize) % len
+        }
+    }
+
     /// Preset generator that combines mood, time, and genre
     pub struct PresetGenerator {
         pub base_preset: NovaPreset,
@@ -5463,7 +5747,7 @@ pub mod mood_generator {
         }
 
         /// Generate a random preset with weighted randomization
-        pub fn generate_random(&self, rng: &mut impl Rng) -> NovaPreset {
+        pub fn generate_random(&self, rng: &mut SimpleRng) -> NovaPreset {
             let moods = [
                 Mood::Joyful, Mood::Melancholic, Mood::Tense, Mood::Peaceful,
                 Mood::Dramatic, Mood::Mysterious, Mood::Nostalgic, Mood::Energetic,
@@ -5481,9 +5765,9 @@ pub mod mood_generator {
                 Genre::Cyberpunk, Genre::PostApocalyptic,
             ];
 
-            let mood = moods[rng.gen_range(0..moods.len())];
-            let time = times[rng.gen_range(0..times.len())];
-            let genre = genres[rng.gen_range(0..genres.len())];
+            let mood = moods[rng.next_index(moods.len())];
+            let time = times[rng.next_index(times.len())];
+            let genre = genres[rng.next_index(genres.len())];
 
             self.generate(mood, time, genre)
         }
@@ -6165,6 +6449,19 @@ pub mod scene_analysis {
     }
 
     impl PresetAdjustments {
+        pub fn default() -> Self {
+            Self {
+                exposure_offset: 0.0,
+                contrast_multiplier: 1.0,
+                saturation_offset: 0.0,
+                vibrance_offset: 0.0,
+                temperature_offset: 0.0,
+                tint_offset: 0.0,
+                shadow_lift: 0.0,
+                highlight_recovery: 0.0,
+            }
+        }
+
         /// Apply adjustments to a preset
         pub fn apply_to(&self, preset: &mut NovaPreset) {
             preset.color.exposure += self.exposure_offset;
@@ -6466,6 +6763,27 @@ pub mod weather {
         pub visibility_reduction: f32,
     }
 
+    impl WeatherPresetAdjustments {
+        pub fn default() -> Self {
+            Self {
+                contrast_reduction: 0.0,
+                saturation_reduction: 0.0,
+                brightness_boost: 0.0,
+                brightness_reduction: 0.0,
+                temperature_shift: 0.0,
+                fog_intensity: 0.0,
+                fog_color: RGB::new(0.8, 0.8, 0.85),
+                wetness: 0.0,
+                specular_boost: 0.0,
+                ripple_intensity: 0.0,
+                snow_coverage: 0.0,
+                color_overlay: None,
+                overlay_intensity: 0.0,
+                visibility_reduction: 0.0,
+            }
+        }
+    }
+
     /// Weather particle parameters
     #[derive(Debug, Clone)]
     pub struct WeatherParticles {
@@ -6546,7 +6864,7 @@ pub mod versioning {
 
     /// Preset history manager
     pub struct VersioningPresetHistory {
-        versions: Vec<PresetVersion>,
+        versions: Vec<VersioningPresetVersion>,
         current_version: u64,
         next_version_id: u64,
         max_versions: usize,
@@ -6602,12 +6920,12 @@ pub mod versioning {
         }
 
         /// Get a specific version
-        pub fn get_version(&self, version_id: u64) -> Option<&PresetVersion> {
+        pub fn get_version(&self, version_id: u64) -> Option<&VersioningPresetVersion> {
             self.versions.iter().find(|v| v.version_id == version_id)
         }
 
         /// Get the current version
-        pub fn current(&self) -> Option<&PresetVersion> {
+        pub fn current(&self) -> Option<&VersioningPresetVersion> {
             self.get_version(self.current_version)
         }
 
@@ -6629,7 +6947,7 @@ pub mod versioning {
         }
 
         /// Compare two versions
-        pub fn diff(&self, from_version: u64, to_version: u64) -> Option<PresetDiff> {
+        pub fn diff(&self, from_version: u64, to_version: u64) -> Option<VersioningPresetDiff> {
             let from = self.get_version(from_version)?;
             let to = self.get_version(to_version)?;
             Some(Self::compute_diff(&from.preset, &to.preset))
@@ -6697,7 +7015,7 @@ pub mod versioning {
         }
 
         /// Get version history
-        pub fn history(&self) -> &[PresetVersion] {
+        pub fn history(&self) -> &[VersioningPresetVersion] {
             &self.versions
         }
 
@@ -6711,7 +7029,7 @@ pub mod versioning {
         }
 
         /// Find versions by tag
-        pub fn find_by_tag(&self, tag: &str) -> Vec<&PresetVersion> {
+        pub fn find_by_tag(&self, tag: &str) -> Vec<&VersioningPresetVersion> {
             self.versions.iter()
                 .filter(|v| v.tags.contains(&tag.to_string()))
                 .collect()
@@ -6899,7 +7217,7 @@ pub mod formats {
     impl FormatConverter for JsonConverter {
         fn export(&self, preset: &NovaPreset) -> Result<Vec<u8>, String> {
             let json = self.preset_to_json(preset);
-            Ok(json.into_bytes())
+            Ok(json.as_bytes().to_vec())
         }
 
         fn import(&self, data: &[u8]) -> Result<NovaPreset, String> {
@@ -6948,7 +7266,11 @@ pub mod formats {
                 let rest = rest.trim_start();
                 let end = rest.find(|c: char| !c.is_numeric() && c != '.' && c != '-')
                     .unwrap_or(rest.len());
-                rest[..end].parse().ok()
+                let num_s: String = rest[..end].to_string();
+                match num_s.parse::<f32>() {
+                    Ok(v) => Some(v),
+                    Err(_) => None,
+                }
             } else {
                 None
             }
@@ -7006,7 +7328,7 @@ pub mod formats {
             ini.push_str("[ChromaticAberration.fx]\n");
             ini.push_str(&format!("ChromaticAberration={}\n", preset.effects.chromatic_aberration * 100.0));
 
-            Ok(ini.into_bytes())
+            Ok(ini.as_bytes().to_vec())
         }
 
         fn import(&self, data: &[u8]) -> Result<NovaPreset, String> {
@@ -7020,18 +7342,22 @@ pub mod formats {
                 let line = line.trim();
                 if let Some(eq_pos) = line.find('=') {
                     let key = line[..eq_pos].trim();
-                    let value = line[eq_pos + 1..].trim();
+                    let value: String = line[eq_pos + 1..].trim().to_string();
+                    let parsed_f32 = match value.parse::<f32>() {
+                        Ok(v) => Some(v),
+                        Err(_) => None,
+                    };
 
                     match key {
-                        "Exposure" => preset.color.exposure = value.parse().unwrap_or(0.0),
-                        "Contrast" => preset.color.contrast = value.parse().unwrap_or(1.0),
-                        "Saturation" => preset.color.saturation = value.parse().unwrap_or(1.0),
-                        "BloomIntensity" => preset.post_process.bloom_intensity = value.parse().unwrap_or(0.5),
-                        "BloomThreshold" => preset.post_process.bloom_threshold = value.parse().unwrap_or(0.8),
-                        "VignetteIntensity" => preset.effects.vignette_intensity = value.parse().unwrap_or(0.0),
-                        "GrainIntensity" => preset.effects.film_grain = value.parse().unwrap_or(0.0),
+                        "Exposure" => preset.color.exposure = parsed_f32.unwrap_or(0.0),
+                        "Contrast" => preset.color.contrast = parsed_f32.unwrap_or(1.0),
+                        "Saturation" => preset.color.saturation = parsed_f32.unwrap_or(1.0),
+                        "BloomIntensity" => preset.post_process.bloom_intensity = parsed_f32.unwrap_or(0.5),
+                        "BloomThreshold" => preset.post_process.bloom_threshold = parsed_f32.unwrap_or(0.8),
+                        "VignetteIntensity" => preset.effects.vignette_intensity = parsed_f32.unwrap_or(0.0),
+                        "GrainIntensity" => preset.effects.film_grain = parsed_f32.unwrap_or(0.0),
                         "ChromaticAberration" => {
-                            let val: f32 = value.parse().unwrap_or(0.0);
+                            let val: f32 = parsed_f32.unwrap_or(0.0);
                             preset.effects.chromatic_aberration = val / 100.0;
                         },
                         _ => {},
@@ -7094,7 +7420,7 @@ pub mod formats {
             ini.push_str(&format!("GrainAmount={:.4}\n", preset.effects.film_grain));
             ini.push_str("GrainSize=1.0\n");
 
-            Ok(ini.into_bytes())
+            Ok(ini.as_bytes().to_vec())
         }
 
         fn import(&self, data: &[u8]) -> Result<NovaPreset, String> {
@@ -7108,19 +7434,23 @@ pub mod formats {
                 let line = line.trim();
                 if let Some(eq_pos) = line.find('=') {
                     let key = line[..eq_pos].trim();
-                    let value = line[eq_pos + 1..].trim();
+                    let value: String = line[eq_pos + 1..].trim().to_string();
+                    let parsed_f32 = match value.parse::<f32>() {
+                        Ok(v) => Some(v),
+                        Err(_) => None,
+                    };
 
                     match key {
-                        "BloomAmount" => preset.post_process.bloom_intensity = value.parse().unwrap_or(0.5),
+                        "BloomAmount" => preset.post_process.bloom_intensity = parsed_f32.unwrap_or(0.5),
                         "Brightness" => {
-                            let val: f32 = value.parse().unwrap_or(1.0);
+                            let val: f32 = parsed_f32.unwrap_or(1.0);
                             preset.color.exposure = (val - 1.0) * 10.0;
                         },
-                        "Contrast" => preset.color.contrast = value.parse().unwrap_or(1.0),
-                        "Saturation" => preset.color.saturation = value.parse().unwrap_or(1.0),
-                        "Vibrance" => preset.color.vibrance = value.parse().unwrap_or(0.0),
-                        "VignetteAmount" => preset.effects.vignette_intensity = value.parse().unwrap_or(0.0),
-                        "GrainAmount" => preset.effects.film_grain = value.parse().unwrap_or(0.0),
+                        "Contrast" => preset.color.contrast = parsed_f32.unwrap_or(1.0),
+                        "Saturation" => preset.color.saturation = parsed_f32.unwrap_or(1.0),
+                        "Vibrance" => preset.color.vibrance = parsed_f32.unwrap_or(0.0),
+                        "VignetteAmount" => preset.effects.vignette_intensity = parsed_f32.unwrap_or(0.0),
+                        "GrainAmount" => preset.effects.film_grain = parsed_f32.unwrap_or(0.0),
                         _ => {},
                     }
                 }
@@ -7174,7 +7504,7 @@ pub mod formats {
             text.push_str("// --- Film ---\n");
             text.push_str(&format!("Settings.FilmGrainIntensity = {:.3}f;\n", preset.effects.film_grain));
 
-            Ok(text.into_bytes())
+            Ok(text.as_bytes().to_vec())
         }
 
         fn import(&self, _data: &[u8]) -> Result<NovaPreset, String> {
@@ -7222,7 +7552,7 @@ pub mod formats {
             drx.push_str("  </Wheels>\n");
             drx.push_str("</ColorGrade>\n");
 
-            Ok(drx.into_bytes())
+            Ok(drx.as_bytes().to_vec())
         }
 
         fn import(&self, _data: &[u8]) -> Result<NovaPreset, String> {
@@ -7267,7 +7597,7 @@ pub mod formats {
             xmp.push_str("  </rdf:RDF>\n");
             xmp.push_str("</x:xmpmeta>\n");
 
-            Ok(xmp.into_bytes())
+            Ok(xmp.as_bytes().to_vec())
         }
 
         fn import(&self, _data: &[u8]) -> Result<NovaPreset, String> {
@@ -7283,18 +7613,74 @@ pub mod formats {
         }
     }
 
+    /// Concrete enum wrapper for format converters
+    pub enum AnyFormatConverter {
+        Json(JsonConverter),
+        ReShade(ReShadeConverter),
+        ENB(ENBConverter),
+        Unreal(UnrealConverter),
+        DaVinci(DaVinciConverter),
+        Adobe(AdobeConverter),
+    }
+
+    impl FormatConverter for AnyFormatConverter {
+        fn export(&self, preset: &NovaPreset) -> Result<Vec<u8>, String> {
+            match self {
+                AnyFormatConverter::Json(c) => c.export(preset),
+                AnyFormatConverter::ReShade(c) => c.export(preset),
+                AnyFormatConverter::ENB(c) => c.export(preset),
+                AnyFormatConverter::Unreal(c) => c.export(preset),
+                AnyFormatConverter::DaVinci(c) => c.export(preset),
+                AnyFormatConverter::Adobe(c) => c.export(preset),
+            }
+        }
+
+        fn import(&self, data: &[u8]) -> Result<NovaPreset, String> {
+            match self {
+                AnyFormatConverter::Json(c) => c.import(data),
+                AnyFormatConverter::ReShade(c) => c.import(data),
+                AnyFormatConverter::ENB(c) => c.import(data),
+                AnyFormatConverter::Unreal(c) => c.import(data),
+                AnyFormatConverter::DaVinci(c) => c.import(data),
+                AnyFormatConverter::Adobe(c) => c.import(data),
+            }
+        }
+
+        fn format(&self) -> FormatExportFormat {
+            match self {
+                AnyFormatConverter::Json(c) => c.format(),
+                AnyFormatConverter::ReShade(c) => c.format(),
+                AnyFormatConverter::ENB(c) => c.format(),
+                AnyFormatConverter::Unreal(c) => c.format(),
+                AnyFormatConverter::DaVinci(c) => c.format(),
+                AnyFormatConverter::Adobe(c) => c.format(),
+            }
+        }
+
+        fn file_extension(&self) -> &str {
+            match self {
+                AnyFormatConverter::Json(c) => c.file_extension(),
+                AnyFormatConverter::ReShade(c) => c.file_extension(),
+                AnyFormatConverter::ENB(c) => c.file_extension(),
+                AnyFormatConverter::Unreal(c) => c.file_extension(),
+                AnyFormatConverter::DaVinci(c) => c.file_extension(),
+                AnyFormatConverter::Adobe(c) => c.file_extension(),
+            }
+        }
+    }
+
     /// Format converter factory
-    pub fn get_converter(format: FormatExportFormat) -> Box<dyn FormatConverter> {
+    pub fn get_converter(format: FormatExportFormat) -> AnyFormatConverter {
         match format {
-            FormatExportFormat::NovaJson => Box::new(JsonConverter::new(true)),
-            FormatExportFormat::ReShade => Box::new(ReShadeConverter::new()),
-            FormatExportFormat::ENBSeries => Box::new(ENBConverter::new()),
-            FormatExportFormat::UnrealEngine => Box::new(UnrealConverter::new()),
-            FormatExportFormat::DaVinciResolve => Box::new(DaVinciConverter::new()),
+            FormatExportFormat::NovaJson => AnyFormatConverter::Json(JsonConverter::new(true)),
+            FormatExportFormat::ReShade => AnyFormatConverter::ReShade(ReShadeConverter::new()),
+            FormatExportFormat::ENBSeries => AnyFormatConverter::ENB(ENBConverter::new()),
+            FormatExportFormat::UnrealEngine => AnyFormatConverter::Unreal(UnrealConverter::new()),
+            FormatExportFormat::DaVinciResolve => AnyFormatConverter::DaVinci(DaVinciConverter::new()),
             FormatExportFormat::Lightroom | FormatExportFormat::Photoshop | FormatExportFormat::AdobePremiere => {
-                Box::new(AdobeConverter::new())
+                AnyFormatConverter::Adobe(AdobeConverter::new())
             },
-            _ => Box::new(JsonConverter::new(true)),
+            _ => AnyFormatConverter::Json(JsonConverter::new(true)),
         }
     }
 }
@@ -7528,7 +7914,9 @@ pub mod blending {
             let mut accumulated_weight = self.presets[0].1 / total_weight;
 
             // Blend in remaining presets
-            for (preset, weight) in self.presets.iter().skip(1) {
+            for pi in 1..self.presets.len() {
+                let preset = &self.presets[pi].0;
+                let weight = self.presets[pi].1;
                 let normalized_weight = weight / total_weight;
                 let blend_t = normalized_weight / (accumulated_weight + normalized_weight);
 

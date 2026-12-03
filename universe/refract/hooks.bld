@@ -4,7 +4,12 @@
 
 module refract::hooks;
 
-use super::lib::*;
+use refract::lib::{
+    HookPoint, RenderStage, RenderContext, ENBError, ENBShaderConstants, RenderTargets,
+    ID3D11Device, ID3D11DeviceContext, IDXGISwapChain, ID3D11RenderTargetView,
+    ID3D11DepthStencilView, ID3D11ShaderResourceView, ID3D11VertexShader,
+    ID3D11PixelShader, DXGI_FORMAT,
+};
 
 // ============================================================================
 // D3D11 VTABLE DEFINITIONS
@@ -554,7 +559,7 @@ impl HookManager {
     }
 
     /// Install a hook at the specified point
-    pub fn install_hook(&mut self, hook_point: HookPoint) -> Result<(), ENBError> {
+    pub fn install_hook(&mut self, hook_point: HookPoint) -> Result<(), ENBError> ~ Foreign {
         let (vtable, index, detour) = self.get_hook_info(hook_point)?;
 
         // Get the target address from vtable
@@ -570,11 +575,16 @@ impl HookManager {
         self.install_detour(target, detour, &trampoline)?;
 
         // Store hook entry
+        let original_address = if trampoline.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            &trampoline[0] as *const u8 as *mut c_void
+        };
         let entry = HookEntry {
             hook_point,
             target_address: target,
             detour_address: detour,
-            original_address: trampoline.as_ptr() as *mut c_void,
+            original_address,
             trampoline,
             installed: true,
             enabled: true,
@@ -585,7 +595,7 @@ impl HookManager {
     }
 
     /// Remove a hook at the specified point
-    pub fn remove_hook(&mut self, hook_point: HookPoint) -> Result<(), ENBError> {
+    pub fn remove_hook(&mut self, hook_point: HookPoint) -> Result<(), ENBError> ~ Foreign {
         if let Some(entry) = self.hooks.get_mut(&hook_point) {
             if entry.installed {
                 // Restore original bytes
@@ -595,6 +605,18 @@ impl HookManager {
             }
         }
         Ok(())
+    }
+
+    /// Remove all installed hooks
+    pub fn remove_all_hooks(&mut self) ~ Foreign {
+        for (_, entry) in &mut self.hooks {
+            if entry.installed {
+                let _ = self.restore_original(entry);
+                entry.installed = false;
+                entry.enabled = false;
+            }
+        }
+        self.hooks.clear();
     }
 
     /// Enable or disable a hook without removing it
@@ -669,7 +691,7 @@ impl HookManager {
     }
 
     /// Create a trampoline for the original function
-    fn create_trampoline(&self, target: *mut c_void) -> Result<Vec<u8>, ENBError> {
+    fn create_trampoline(&self, target: *mut c_void) -> Result<Vec<u8>, ENBError> ~ Foreign {
         // Allocate executable memory for trampoline
         let trampoline_size = 32; // Enough for most prologues + jump
         let trampoline = unsafe {
@@ -688,7 +710,7 @@ impl HookManager {
         // Copy original bytes (minimum 5 for x86, 14 for x64)
         let copy_size = self.calculate_prologue_size(target);
         unsafe {
-            std::ptr::copy_nonoverlapping(target as *const u8, trampoline, copy_size);
+            core::ptr::copy_nonoverlapping(target as *const u8, trampoline, copy_size);
 
             // Add jump back to original function + copy_size
             let jump_target = (target as usize + copy_size) as u64;
@@ -698,7 +720,7 @@ impl HookManager {
                 // mov rax, target
                 *trampoline.add(copy_size) = 0x48;
                 *trampoline.add(copy_size + 1) = 0xB8;
-                std::ptr::copy_nonoverlapping(
+                core::ptr::copy_nonoverlapping(
                     &jump_target as *const u64 as *const u8,
                     trampoline.add(copy_size + 2),
                     8
@@ -713,7 +735,7 @@ impl HookManager {
                 // jmp relative
                 *trampoline.add(copy_size) = 0xE9;
                 let relative = (jump_target as i64 - (trampoline.add(copy_size + 5) as i64)) as i32;
-                std::ptr::copy_nonoverlapping(
+                core::ptr::copy_nonoverlapping(
                     &relative as *const i32 as *const u8,
                     trampoline.add(copy_size + 1),
                     4
@@ -721,9 +743,16 @@ impl HookManager {
             }
         }
 
-        Ok(unsafe {
-            Vec::from_raw_parts(trampoline, trampoline_size, trampoline_size)
-        })
+        let mut trampoline_bytes = vec![0u8; trampoline_size];
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                trampoline as *const u8,
+                &mut trampoline_bytes[0] as *mut u8,
+                trampoline_size
+            );
+        }
+
+        Ok(trampoline_bytes)
     }
 
     /// Calculate the size of the function prologue to copy
@@ -737,18 +766,18 @@ impl HookManager {
     }
 
     /// Install a detour at the target address
-    fn install_detour(&self, target: *mut c_void, detour: *mut c_void, _trampoline: &[u8]) -> Result<(), ENBError> {
+    fn install_detour(&self, target: *mut c_void, detour: *mut c_void, _trampoline: &[u8]) -> Result<(), ENBError> ~ Foreign {
         unsafe {
             // Unprotect memory
             let mut old_protect: u32 = 0;
-            VirtualProtect(target, 14, PAGE_EXECUTE_READWRITE, &mut old_protect);
+            VirtualProtect(target, 14, PAGE_EXECUTE_READWRITE, &mut old_protect as *mut u32);
 
             #[cfg(target_arch = "x86_64")]
             {
                 // mov rax, detour
                 *(target as *mut u8) = 0x48;
                 *(target as *mut u8).add(1) = 0xB8;
-                std::ptr::copy_nonoverlapping(
+                core::ptr::copy_nonoverlapping(
                     &(detour as u64) as *const u64 as *const u8,
                     (target as *mut u8).add(2),
                     8
@@ -763,7 +792,7 @@ impl HookManager {
                 // jmp relative
                 *(target as *mut u8) = 0xE9;
                 let relative = (detour as i64 - ((target as usize + 5) as i64)) as i32;
-                std::ptr::copy_nonoverlapping(
+                core::ptr::copy_nonoverlapping(
                     &relative as *const i32 as *const u8,
                     (target as *mut u8).add(1),
                     4
@@ -771,27 +800,29 @@ impl HookManager {
             }
 
             // Restore protection
-            VirtualProtect(target, 14, old_protect, &mut old_protect);
+            VirtualProtect(target, 14, old_protect, &mut old_protect as *mut u32);
         }
 
         Ok(())
     }
 
     /// Restore original bytes at the target address
-    fn restore_original(&self, entry: &HookEntry) -> Result<(), ENBError> {
+    fn restore_original(&self, entry: &HookEntry) -> Result<(), ENBError> ~ Foreign {
         unsafe {
             let mut old_protect: u32 = 0;
             let copy_size = self.calculate_prologue_size(entry.target_address);
 
-            VirtualProtect(entry.target_address, copy_size, PAGE_EXECUTE_READWRITE, &mut old_protect);
+            VirtualProtect(entry.target_address, copy_size, PAGE_EXECUTE_READWRITE, &mut old_protect as *mut u32);
 
-            std::ptr::copy_nonoverlapping(
-                entry.trampoline.as_ptr(),
-                entry.target_address as *mut u8,
-                copy_size
-            );
+            if !entry.trampoline.is_empty() {
+                core::ptr::copy_nonoverlapping(
+                    &entry.trampoline[0] as *const u8,
+                    entry.target_address as *mut u8,
+                    copy_size
+                );
+            }
 
-            VirtualProtect(entry.target_address, copy_size, old_protect, &mut old_protect);
+            VirtualProtect(entry.target_address, copy_size, old_protect, &mut old_protect as *mut u32);
         }
 
         Ok(())
@@ -987,12 +1018,11 @@ impl HookManager {
 /// Get the global hook manager instance
 fn get_hook_manager() -> &'static mut HookManager {
     static mut HOOK_MANAGER: Option<HookManager> = None;
-    static INIT: std::sync::Once = std::sync::Once::new();
 
     unsafe {
-        INIT.call_once(|| {
+        if HOOK_MANAGER.is_none() {
             HOOK_MANAGER = Some(HookManager::new());
-        });
+        }
         HOOK_MANAGER.as_mut().unwrap()
     }
 }
@@ -1186,21 +1216,9 @@ extern "system" {
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-const S_OK: HRESULT = 0;
 
 type HRESULT = i32;
-type DXGI_FORMAT = u32;
 type D3D11_PRIMITIVE_TOPOLOGY = u32;
-
-// D3D11 interface placeholders
-pub struct ID3D11Device;
-pub struct ID3D11DeviceContext;
-pub struct IDXGISwapChain;
-pub struct ID3D11RenderTargetView;
-pub struct ID3D11DepthStencilView;
-pub struct ID3D11ShaderResourceView;
-pub struct ID3D11VertexShader;
-pub struct ID3D11PixelShader;
 
 // ============================================================================
 // MODULE EXPORTS

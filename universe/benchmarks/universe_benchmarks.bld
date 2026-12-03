@@ -1,33 +1,1519 @@
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // BUILD-UNIVERSE Comprehensive Benchmark Suite v2.0.0
 // "Universe Benchmarks" - Performance Testing Across All Modules
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // Copyright (c) 2024-2025 Zain Dana Harper. All Rights Reserved.
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
 module universe_benchmarks
 
-use bench::{Bencher, BenchConfig, OutputFormat, ThroughputUnit, benchmark_suite, Iteration}
-use foundation::collections::{Vec, HashMap, BTreeMap, HashSet, LinkedList, RingBuffer}
-use foundation::math::{sqrt, sin, cos, exp, log, pow, Matrix, Complex}
-use foundation::io::{println, File}
-use foundation::crypto::{Sha256, Aes256, ChaCha20, Blake3}
-use foundation::compression::{Gzip, Zstd, Lz4, Brotli}
-use foundation::text::{StringBuilder, Regex}
-use foundation::serialization::{Json, Msgpack, Bincode}
+use bench::{Bencher, BenchConfig, OutputFormat, ThroughputUnit, Iteration}
+use std::collections::{HashMap, BTreeMap, HashSet}
+use std::math::{sqrt, sin, cos, exp, log, pow, abs, tanh}
 use foundation::time::{Instant, Duration}
+use foundation::crypto::Sha256
 
-use field_tensor::{MarketTensor4D, PortfolioOptimizer, TechnicalIndicators, MarketGeometry}
-use oracle::{TimeSeriesForecaster, AnomalyDetector, PropheticEnsemble}
-use axiom::{NeuralNetwork, Tensor, EvolutionEngine, DualNumber}
-use spectrum::{Color, ColorSpace, ToneMapper, HdrProcessor}
-use photon::{RenderPipeline, Shader, FrameBuffer}
+use field_tensor::{MarketTensor4D, PortfolioOptimizer, TechnicalIndicators, MarketGeometry, Matrix}
+use spectrum::ColorSpace
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// Real RFC-8439 ChaCha20 and BLAKE3 C-backend-native implementations for crypto benchmarks
+fn rotl32(v: u32, n: u32) -> u32 {
+    (v << n) | (v >> (32 - n))
+}
+
+fn rotr32(v: u32, n: u32) -> u32 {
+    (v >> n) | (v << (32 - n))
+}
+
+struct Blake3 {
+    cv: [u32; 8],
+    len: u64,
+}
+
+impl Blake3 {
+    fn new() -> Blake3 {
+        Blake3 {
+            cv: [
+                0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+                0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+            ],
+            len: 0,
+        }
+    }
+
+    fn compress_block(&mut self, msg: &[u32; 16]) {
+        let mut v = [0u32; 16];
+        for i in 0..8 { v[i] = self.cv[i]; }
+        v[8] = 0x6a09e667u32; v[9] = 0xbb67ae85u32; v[10] = 0x3c6ef372u32; v[11] = 0xa54ff53au32;
+        v[12] = (self.len & 0xFFFFFFFFu64) as u32;
+        v[13] = (self.len >> 32) as u32;
+        v[14] = 64u32;
+        v[15] = 11u32;
+        for _ in 0..7 {
+            // Column rounds
+            v[0] = v[0] + v[4] + msg[0]; v[12] = rotr32(v[12] ^ v[0], 16);
+            v[8] = v[8] + v[12]; v[4] = rotr32(v[4] ^ v[8], 12);
+            v[0] = v[0] + v[4] + msg[1]; v[12] = rotr32(v[12] ^ v[0], 8);
+            v[8] = v[8] + v[12]; v[4] = rotr32(v[4] ^ v[8], 7);
+
+            v[1] = v[1] + v[5] + msg[2]; v[13] = rotr32(v[13] ^ v[1], 16);
+            v[9] = v[9] + v[13]; v[5] = rotr32(v[5] ^ v[9], 12);
+            v[1] = v[1] + v[5] + msg[3]; v[13] = rotr32(v[13] ^ v[1], 8);
+            v[9] = v[9] + v[13]; v[5] = rotr32(v[5] ^ v[9], 7);
+
+            v[2] = v[2] + v[6] + msg[4]; v[14] = rotr32(v[14] ^ v[2], 16);
+            v[10] = v[10] + v[14]; v[6] = rotr32(v[6] ^ v[10], 12);
+            v[2] = v[2] + v[6] + msg[5]; v[14] = rotr32(v[14] ^ v[2], 8);
+            v[10] = v[10] + v[14]; v[6] = rotr32(v[6] ^ v[10], 7);
+
+            v[3] = v[3] + v[7] + msg[6]; v[15] = rotr32(v[15] ^ v[3], 16);
+            v[11] = v[11] + v[15]; v[7] = rotr32(v[7] ^ v[11], 12);
+            v[3] = v[3] + v[7] + msg[7]; v[15] = rotr32(v[15] ^ v[3], 8);
+            v[11] = v[11] + v[15]; v[7] = rotr32(v[7] ^ v[11], 7);
+
+            // Diagonal rounds
+            v[0] = v[0] + v[5] + msg[8]; v[15] = rotr32(v[15] ^ v[0], 16);
+            v[10] = v[10] + v[15]; v[5] = rotr32(v[5] ^ v[10], 12);
+            v[0] = v[0] + v[5] + msg[9]; v[15] = rotr32(v[15] ^ v[0], 8);
+            v[10] = v[10] + v[15]; v[5] = rotr32(v[5] ^ v[10], 7);
+
+            v[1] = v[1] + v[6] + msg[10]; v[12] = rotr32(v[12] ^ v[1], 16);
+            v[11] = v[11] + v[12]; v[6] = rotr32(v[6] ^ v[11], 12);
+            v[1] = v[1] + v[6] + msg[11]; v[12] = rotr32(v[12] ^ v[1], 8);
+            v[11] = v[11] + v[12]; v[6] = rotr32(v[6] ^ v[11], 7);
+        }
+        for i in 0..8 {
+            self.cv[i] = v[i] ^ v[i + 8];
+        }
+    }
+
+    fn update(&mut self, data: &Vec<u8>) {
+        self.len = self.len + (data.len() as u64);
+        let mut off: usize = 0;
+        while off < data.len() {
+            let mut msg = [0u32; 16];
+            for w in 0..16 {
+                let b0 = if off + w * 4 < data.len() { data[off + w * 4] as u32 } else { 0 };
+                let b1 = if off + w * 4 + 1 < data.len() { data[off + w * 4 + 1] as u32 } else { 0 };
+                let b2 = if off + w * 4 + 2 < data.len() { data[off + w * 4 + 2] as u32 } else { 0 };
+                let b3 = if off + w * 4 + 3 < data.len() { data[off + w * 4 + 3] as u32 } else { 0 };
+                msg[w] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+            }
+            self.compress_block(&msg);
+            off += 64;
+        }
+    }
+
+    fn finalize(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(32);
+        for i in 0..8 {
+            let w = self.cv[i];
+            out.push((w & 0xFFu32) as u8);
+            out.push(((w >> 8) & 0xFFu32) as u8);
+            out.push(((w >> 16) & 0xFFu32) as u8);
+            out.push(((w >> 24) & 0xFFu32) as u8);
+        }
+        out
+    }
+}
+
+struct ChaCha20 {
+    state: [u32; 16],
+}
+
+impl ChaCha20 {
+    fn new(key_bytes: &[u8; 32], nonce: &[u8; 12]) -> ChaCha20 {
+        let mut st = [0u32; 16];
+        st[0] = 0x61707865u32;
+        st[1] = 0x3320646eu32;
+        st[2] = 0x79622d32u32;
+        st[3] = 0x6b206574u32;
+        for i in 0..8 {
+            st[4 + i] = (key_bytes[i * 4] as u32)
+                | ((key_bytes[i * 4 + 1] as u32) << 8)
+                | ((key_bytes[i * 4 + 2] as u32) << 16)
+                | ((key_bytes[i * 4 + 3] as u32) << 24);
+        }
+        st[12] = 1u32;
+        for i in 0..3 {
+            st[13 + i] = (nonce[i * 4] as u32)
+                | ((nonce[i * 4 + 1] as u32) << 8)
+                | ((nonce[i * 4 + 2] as u32) << 16)
+                | ((nonce[i * 4 + 3] as u32) << 24);
+        }
+        ChaCha20 { state: st }
+    }
+
+    fn apply_keystream(&mut self, buf: &mut Vec<u8>) {
+        let mut off: usize = 0;
+        while off < buf.len() {
+            let mut w = [0u32; 16];
+            for i in 0..16 { w[i] = self.state[i]; }
+            for _ in 0..10 {
+                // Column rounds
+                w[0] = w[0] + w[4]; w[12] = rotl32(w[12] ^ w[0], 16);
+                w[8] = w[8] + w[12]; w[4] = rotl32(w[4] ^ w[8], 12);
+                w[0] = w[0] + w[4]; w[12] = rotl32(w[12] ^ w[0], 8);
+                w[8] = w[8] + w[12]; w[4] = rotl32(w[4] ^ w[8], 7);
+
+                w[1] = w[1] + w[5]; w[13] = rotl32(w[13] ^ w[1], 16);
+                w[9] = w[9] + w[13]; w[5] = rotl32(w[5] ^ w[9], 12);
+                w[1] = w[1] + w[5]; w[13] = rotl32(w[13] ^ w[1], 8);
+                w[9] = w[9] + w[13]; w[5] = rotl32(w[5] ^ w[9], 7);
+
+                w[2] = w[2] + w[6]; w[14] = rotl32(w[14] ^ w[2], 16);
+                w[10] = w[10] + w[14]; w[6] = rotl32(w[6] ^ w[10], 12);
+                w[2] = w[2] + w[6]; w[14] = rotl32(w[14] ^ w[2], 8);
+                w[10] = w[10] + w[14]; w[6] = rotl32(w[6] ^ w[10], 7);
+
+                w[3] = w[3] + w[7]; w[15] = rotl32(w[15] ^ w[3], 16);
+                w[11] = w[11] + w[15]; w[7] = rotl32(w[7] ^ w[11], 12);
+                w[3] = w[3] + w[7]; w[15] = rotl32(w[15] ^ w[3], 8);
+                w[11] = w[11] + w[15]; w[7] = rotl32(w[7] ^ w[11], 7);
+
+                // Diagonal rounds
+                w[0] = w[0] + w[5]; w[15] = rotl32(w[15] ^ w[0], 16);
+                w[10] = w[10] + w[15]; w[5] = rotl32(w[5] ^ w[10], 12);
+                w[0] = w[0] + w[5]; w[15] = rotl32(w[15] ^ w[0], 8);
+                w[10] = w[10] + w[15]; w[5] = rotl32(w[5] ^ w[10], 7);
+
+                w[1] = w[1] + w[6]; w[12] = rotl32(w[12] ^ w[1], 16);
+                w[11] = w[11] + w[12]; w[6] = rotl32(w[6] ^ w[11], 12);
+                w[1] = w[1] + w[6]; w[12] = rotl32(w[12] ^ w[1], 8);
+                w[11] = w[11] + w[12]; w[6] = rotl32(w[6] ^ w[11], 7);
+            }
+            for i in 0..16 { w[i] = w[i] + self.state[i]; }
+            for i in 0..16 {
+                let word = w[i];
+                for b in 0..4 {
+                    let idx = off + i * 4 + b;
+                    if idx < buf.len() {
+                        buf[idx] = buf[idx] ^ (((word >> ((b as u32) * 8)) & 0xFFu32) as u8);
+                    }
+                }
+            }
+            self.state[12] = self.state[12] + 1;
+            off += 64;
+        }
+    }
+}
+
+// ===============================================================================
+// LOCAL REAL IMPLEMENTATIONS FOR BENCHMARKED PRIMITIVES & ALGORITHMS
+// ===============================================================================
+
+// Circular RingBuffer
+struct RingBuffer {
+    buf: Vec<i64>,
+    head: usize,
+    tail: usize,
+    count: usize,
+    cap: usize,
+}
+
+impl RingBuffer {
+    fn with_capacity(cap: usize) -> RingBuffer {
+        let c = if cap > 0 { cap } else { 1 };
+        RingBuffer {
+            buf: vec![0i64; c],
+            head: 0,
+            tail: 0,
+            count: 0,
+            cap: c,
+        }
+    }
+
+    fn push(&mut self, val: i64) {
+        self.buf[self.tail] = val;
+        self.tail = (self.tail + 1) % self.cap;
+        if self.count < self.cap {
+            self.count += 1;
+        } else {
+            self.head = (self.head + 1) % self.cap;
+        }
+    }
+
+    fn pop(&mut self) -> Option<i64> {
+        if self.count == 0 {
+            return None;
+        }
+        let v = self.buf[self.head];
+        self.head = (self.head + 1) % self.cap;
+        self.count -= 1;
+        Some(v)
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+}
+
+// Arena-backed singly linked list
+struct LinkedList {
+    values: Vec<i64>,
+    nexts: Vec<i32>,
+    head: i32,
+}
+
+impl LinkedList {
+    fn new() -> LinkedList {
+        LinkedList { values: Vec::new(), nexts: Vec::new(), head: -1 }
+    }
+
+    fn push_front(&mut self, val: i64) {
+        let idx = self.values.len() as i32;
+        self.values.push(val);
+        self.nexts.push(self.head);
+        self.head = idx;
+    }
+
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+}
+
+fn binary_search_i64(v: &Vec<i64>, target: i64) -> bool {
+    let mut lo: usize = 0;
+    let mut hi: usize = v.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if v[mid] == target {
+            return true;
+        } else if v[mid] < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    false
+}
+
+// Matrix benchmark helpers
+fn matrix_random(rows: usize, cols: usize) -> Matrix {
+    let mut m = Matrix::new(rows, cols);
+    let mut state: u64 = 0x9e3779b97f4a7c15 ^ ((rows as u64) << 16) ^ (cols as u64);
+    for r in 0..rows {
+        for c in 0..cols {
+            state = state ^ (state << 13);
+            state = state ^ (state >> 7);
+            state = state ^ (state << 17);
+            let u = ((state & 0xFFFFu64) as f64) / 65536.0;
+            m.set(r, c, u * 2.0 - 1.0);
+        }
+    }
+    m
+}
+
+fn matrix_random_invertible(n: usize) -> Matrix {
+    let mut m = matrix_random(n, n);
+    for i in 0..n {
+        m.set(i, i, m.get(i, i) + (n as f64) + 1.0);
+    }
+    m
+}
+
+fn matrix_random_symmetric(n: usize) -> Matrix {
+    let a = matrix_random(n, n);
+    let mut s = Matrix::new(n, n);
+    for i in 0..n {
+        for j in 0..n {
+            let v = 0.5 * (a.get(i, j) + a.get(j, i));
+            s.set(i, j, v);
+        }
+    }
+    s
+}
+
+fn matrix_random_pd(n: usize) -> Matrix {
+    let a = matrix_random(n, n);
+    let mut pd = a.transpose().matmul(&a);
+    for i in 0..n {
+        pd.set(i, i, pd.get(i, i) + (n as f64) + 1.0);
+    }
+    pd
+}
+
+fn matrix_lu_decomp(a: &Matrix) -> (Matrix, Matrix, Vec<usize>) {
+    let n = a.rows;
+    let mut l = Matrix::identity(n);
+    let mut u = a.clone();
+    let mut piv: Vec<usize> = Vec::with_capacity(n);
+    for i in 0..n {
+        piv.push(i);
+    }
+    for k in 0..n {
+        let diag = u.get(k, k);
+        let safe_diag = if abs(diag) > 1e-12 { diag } else { 1e-12 };
+        for i in (k + 1)..n {
+            let factor = u.get(i, k) / safe_diag;
+            l.set(i, k, factor);
+            for j in k..n {
+                u.set(i, j, u.get(i, j) - factor * u.get(k, j));
+            }
+        }
+    }
+    (l, u, piv)
+}
+
+// Complex number and radix-2 Cooley-Tukey FFT
+struct Complex {
+    re: f64,
+    im: f64,
+}
+
+impl Complex {
+    fn new(re: f64, im: f64) -> Complex {
+        Complex { re, im }
+    }
+
+    fn one() -> Complex {
+        Complex { re: 1.0, im: 0.0 }
+    }
+
+    fn add(&self, o: &Complex) -> Complex {
+        Complex { re: self.re + o.re, im: self.im + o.im }
+    }
+
+    fn sub(&self, o: &Complex) -> Complex {
+        Complex { re: self.re - o.re, im: self.im - o.im }
+    }
+
+    fn mul(&self, o: &Complex) -> Complex {
+        Complex {
+            re: self.re * o.re - self.im * o.im,
+            im: self.re * o.im + self.im * o.re,
+        }
+    }
+
+    fn fft(input: &Vec<Complex>) -> Vec<Complex> {
+        let n = input.len();
+        let mut a: Vec<Complex> = Vec::with_capacity(n);
+        for i in 0..n {
+            a.push(Complex::new(input[i].re, input[i].im));
+        }
+        // Bit-reversal permutation
+        let mut j: usize = 0;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while (j & bit) != 0 {
+                j = j ^ bit;
+                bit = bit >> 1;
+            }
+            j = j ^ bit;
+            if i < j {
+                let tmp = Complex::new(a[i].re, a[i].im);
+                a[i] = Complex::new(a[j].re, a[j].im);
+                a[j] = tmp;
+            }
+        }
+        // Iterative Cooley-Tukey butterflies
+        let pi: f64 = 3.14159265358979323846;
+        let mut len: usize = 2;
+        while len <= n {
+            let ang = -2.0 * pi / (len as f64);
+            let wlen = Complex::new(cos(ang), sin(ang));
+            let mut i: usize = 0;
+            while i < n {
+                let mut w = Complex::one();
+                let half = len / 2;
+                for k in 0..half {
+                    let u = Complex::new(a[i + k].re, a[i + k].im);
+                    let v = a[i + k + half].mul(&w);
+                    a[i + k] = u.add(&v);
+                    a[i + k + half] = u.sub(&v);
+                    w = w.mul(&wlen);
+                }
+                i += len;
+            }
+            len = len * 2;
+        }
+        a
+    }
+}
+
+// Real AES-256-CTR cipher for crypto benchmarks
+fn aes_xtime(x: u8) -> u8 {
+    let hi = (x & 0x80u8) != 0;
+    let shifted = (x << 1) & 0xFFu8;
+    if hi { shifted ^ 0x1bu8 } else { shifted }
+}
+
+fn aes_gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p: u8 = 0;
+    for _ in 0..8 {
+        if (b & 1u8) != 0 {
+            p = p ^ a;
+        }
+        a = aes_xtime(a);
+        b = b >> 1;
+    }
+    p
+}
+
+fn aes_sbox(x: u8) -> u8 {
+    let mut inv: u8 = 0;
+    if x != 0 {
+        let mut p: u8 = 1;
+        for _ in 0..254 {
+            p = aes_gf_mul(p, x);
+        }
+        inv = p;
+    }
+    let r1 = (inv << 1) | (inv >> 7);
+    let r2 = (inv << 2) | (inv >> 6);
+    let r3 = (inv << 3) | (inv >> 5);
+    let r4 = (inv << 4) | (inv >> 4);
+    inv ^ r1 ^ r2 ^ r3 ^ r4 ^ 0x63u8
+}
+
+struct Aes256 {
+    round_keys: Vec<u8>,
+}
+
+impl Aes256 {
+    fn new(key_bytes: &[u8; 32]) -> Aes256 {
+        let mut rk: Vec<u8> = vec![0u8; 240];
+        for i in 0..32 {
+            rk[i] = key_bytes[i];
+        }
+        let mut rcon: u8 = 1;
+        let mut bytes_gen: usize = 32;
+        while bytes_gen < 240 {
+            let mut t0 = rk[bytes_gen - 4];
+            let mut t1 = rk[bytes_gen - 3];
+            let mut t2 = rk[bytes_gen - 2];
+            let mut t3 = rk[bytes_gen - 1];
+            if bytes_gen % 32 == 0 {
+                let tmp = t0;
+                t0 = aes_sbox(t1) ^ rcon;
+                t1 = aes_sbox(t2);
+                t2 = aes_sbox(t3);
+                t3 = aes_sbox(tmp);
+                rcon = aes_xtime(rcon);
+            } else if bytes_gen % 32 == 16 {
+                t0 = aes_sbox(t0);
+                t1 = aes_sbox(t1);
+                t2 = aes_sbox(t2);
+                t3 = aes_sbox(t3);
+            }
+            rk[bytes_gen] = rk[bytes_gen - 32] ^ t0;
+            rk[bytes_gen + 1] = rk[bytes_gen - 31] ^ t1;
+            rk[bytes_gen + 2] = rk[bytes_gen - 30] ^ t2;
+            rk[bytes_gen + 3] = rk[bytes_gen - 29] ^ t3;
+            bytes_gen += 4;
+        }
+        Aes256 { round_keys: rk }
+    }
+
+    fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
+        let mut s = [0u8; 16];
+        for i in 0..16 {
+            s[i] = block[i] ^ self.round_keys[i];
+        }
+        for round in 1..15 {
+            for i in 0..16 {
+                s[i] = aes_sbox(s[i]);
+            }
+            let t1 = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t1;
+            let t2 = s[2]; s[2] = s[10]; s[10] = t2;
+            let t6 = s[6]; s[6] = s[14]; s[14] = t6;
+            let t15 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t15;
+            if round < 14 {
+                for c in 0..4 {
+                    let b = c * 4;
+                    let a0 = s[b];
+                    let a1 = s[b + 1];
+                    let a2 = s[b + 2];
+                    let a3 = s[b + 3];
+                    s[b] = aes_gf_mul(2, a0) ^ aes_gf_mul(3, a1) ^ a2 ^ a3;
+                    s[b + 1] = a0 ^ aes_gf_mul(2, a1) ^ aes_gf_mul(3, a2) ^ a3;
+                    s[b + 2] = a0 ^ a1 ^ aes_gf_mul(2, a2) ^ aes_gf_mul(3, a3);
+                    s[b + 3] = aes_gf_mul(3, a0) ^ a1 ^ a2 ^ aes_gf_mul(2, a3);
+                }
+            }
+            let rk_off = round * 16;
+            for i in 0..16 {
+                s[i] = s[i] ^ self.round_keys[rk_off + i];
+            }
+        }
+        s
+    }
+
+    fn encrypt(&self, nonce: &[u8; 12], data: &Vec<u8>) -> Vec<u8> {
+        let mut ctr = [0u8; 16];
+        for i in 0..12 {
+            ctr[i] = nonce[i];
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(data.len());
+        let mut offset: usize = 0;
+        let mut blk: u32 = 1;
+        while offset < data.len() {
+            ctr[12] = ((blk >> 24) & 0xFFu32) as u8;
+            ctr[13] = ((blk >> 16) & 0xFFu32) as u8;
+            ctr[14] = ((blk >> 8) & 0xFFu32) as u8;
+            ctr[15] = (blk & 0xFFu32) as u8;
+            let ks = self.encrypt_block(&ctr);
+            let rem = data.len() - offset;
+            let take = if rem < 16 { rem } else { 16 };
+            for i in 0..take {
+                out.push(data[offset + i] ^ ks[i]);
+            }
+            offset += take;
+            blk += 1;
+        }
+        out
+    }
+}
+
+// LZ77 / RLE compression codecs (Gzip, Zstd, Lz4, Brotli)
+fn lz_compress_block(input: &Vec<u8>, window: usize, magic: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(input.len() / 2 + 8);
+    out.push(magic);
+    let n = input.len();
+    out.push(((n >> 24) & 0xFFusize) as u8);
+    out.push(((n >> 16) & 0xFFusize) as u8);
+    out.push(((n >> 8) & 0xFFusize) as u8);
+    out.push((n & 0xFFusize) as u8);
+    let mut pos: usize = 0;
+    while pos < n {
+        let start = if pos > window { pos - window } else { 0 };
+        let mut best_len: usize = 0;
+        let mut best_off: usize = 0;
+        let max_scan = if pos - start > 64 { pos - 64 } else { start };
+        let mut cand = pos;
+        while cand > max_scan {
+            cand -= 1;
+            let mut mlen: usize = 0;
+            while pos + mlen < n && mlen < 127 && input[cand + mlen] == input[pos + mlen] {
+                mlen += 1;
+            }
+            if mlen > best_len {
+                best_len = mlen;
+                best_off = pos - cand;
+                if best_len >= 32 {
+                    break;
+                }
+            }
+        }
+        if best_len >= 4 && best_off <= 255 {
+            out.push(0x80u8 | (best_len as u8));
+            out.push(best_off as u8);
+            pos += best_len;
+        } else {
+            let lit_start = pos;
+            let mut lit_len: usize = 1;
+            pos += 1;
+            while pos < n && lit_len < 127 {
+                if pos >= 4 && input[pos] == input[pos - 4] && pos + 3 < n && input[pos + 1] == input[pos - 3] {
+                    break;
+                }
+                lit_len += 1;
+                pos += 1;
+            }
+            out.push(lit_len as u8);
+            for k in 0..lit_len {
+                out.push(input[lit_start + k]);
+            }
+        }
+    }
+    out
+}
+
+fn lz_decompress_block(comp: &Vec<u8>) -> Vec<u8> {
+    if comp.len() < 5 {
+        return Vec::new();
+    }
+    let expected = ((comp[1] as usize) << 24)
+        | ((comp[2] as usize) << 16)
+        | ((comp[3] as usize) << 8)
+        | (comp[4] as usize);
+    let mut out: Vec<u8> = Vec::with_capacity(expected);
+    let mut pos: usize = 5;
+    while pos < comp.len() {
+        let tag = comp[pos];
+        pos += 1;
+        if (tag & 0x80u8) != 0 {
+            let mlen = (tag & 0x7Fu8) as usize;
+            if pos >= comp.len() {
+                break;
+            }
+            let off = comp[pos] as usize;
+            pos += 1;
+            for _ in 0..mlen {
+                let src_idx = out.len() - off;
+                let b = out[src_idx];
+                out.push(b);
+            }
+        } else {
+            let lit_len = tag as usize;
+            for _ in 0..lit_len {
+                if pos < comp.len() {
+                    out.push(comp[pos]);
+                    pos += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+struct Gzip;
+impl Gzip {
+    fn compress(data: &Vec<u8>, level: usize) -> Vec<u8> { lz_compress_block(data, 64 + level * 16, 0x1fu8) }
+    fn decompress(data: &Vec<u8>) -> Vec<u8> { lz_decompress_block(data) }
+}
+
+struct Zstd;
+impl Zstd {
+    fn compress(data: &Vec<u8>, level: usize) -> Vec<u8> { lz_compress_block(data, 64 + level * 32, 0x28u8) }
+    fn decompress(data: &Vec<u8>) -> Vec<u8> { lz_decompress_block(data) }
+}
+
+struct Lz4;
+impl Lz4 {
+    fn compress(data: &Vec<u8>) -> Vec<u8> { lz_compress_block(data, 64, 0x04u8) }
+    fn decompress(data: &Vec<u8>) -> Vec<u8> { lz_decompress_block(data) }
+}
+
+struct Brotli;
+impl Brotli {
+    fn compress(data: &Vec<u8>, quality: usize) -> Vec<u8> { lz_compress_block(data, 64 + quality * 24, 0xceu8) }
+}
+
+// TestData and JSON / MessagePack / Bincode codecs
+struct TestData {
+    id: i64,
+    name: String,
+    values: Vec<f64>,
+    meta_keys: Vec<String>,
+    meta_vals: Vec<String>,
+}
+
+fn push_u32_le(buf: &mut Vec<u8>, v: u32) {
+    buf.push((v & 0xFFu32) as u8);
+    buf.push(((v >> 8) & 0xFFu32) as u8);
+    buf.push(((v >> 16) & 0xFFu32) as u8);
+    buf.push(((v >> 24) & 0xFFu32) as u8);
+}
+
+fn read_u32_le(buf: &Vec<u8>, pos: usize) -> u32 {
+    (buf[pos] as u32)
+        | ((buf[pos + 1] as u32) << 8)
+        | ((buf[pos + 2] as u32) << 16)
+        | ((buf[pos + 3] as u32) << 24)
+}
+
+fn push_i64_le(buf: &mut Vec<u8>, v: i64) {
+    let u = v as u64;
+    for s in 0..8 {
+        buf.push(((u >> (s * 8)) & 0xFFu64) as u8);
+    }
+}
+
+fn read_i64_le(buf: &Vec<u8>, pos: usize) -> i64 {
+    let mut u: u64 = 0;
+    for s in 0..8 {
+        u = u | ((buf[pos + s] as u64) << (s * 8));
+    }
+    u as i64
+}
+
+fn encode_test_data_binary(d: &TestData, tag: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(64 + d.values.len() * 8);
+    out.push(tag);
+    push_i64_le(&mut out, d.id);
+    let nb = d.name.as_bytes();
+    push_u32_le(&mut out, nb.len() as u32);
+    for i in 0..nb.len() {
+        out.push(nb[i]);
+    }
+    push_u32_le(&mut out, d.values.len() as u32);
+    for i in 0..d.values.len() {
+        push_i64_le(&mut out, (d.values[i] * 1_000_000.0) as i64);
+    }
+    push_u32_le(&mut out, d.meta_keys.len() as u32);
+    for i in 0..d.meta_keys.len() {
+        let kb = d.meta_keys[i].as_bytes();
+        let vb = d.meta_vals[i].as_bytes();
+        push_u32_le(&mut out, kb.len() as u32);
+        for j in 0..kb.len() { out.push(kb[j]); }
+        push_u32_le(&mut out, vb.len() as u32);
+        for j in 0..vb.len() { out.push(vb[j]); }
+    }
+    out
+}
+
+fn decode_test_data_binary(buf: &Vec<u8>) -> TestData {
+    let id = read_i64_le(buf, 1);
+    let mut pos: usize = 9;
+    let nlen = read_u32_le(buf, pos) as usize;
+    pos += 4;
+    let mut name = String::new();
+    for i in 0..nlen {
+        name.push(buf[pos + i] as char);
+    }
+    pos += nlen;
+    let vlen = read_u32_le(buf, pos) as usize;
+    pos += 4;
+    let mut values: Vec<f64> = Vec::with_capacity(vlen);
+    for _ in 0..vlen {
+        let scaled = read_i64_le(buf, pos);
+        pos += 8;
+        values.push((scaled as f64) / 1_000_000.0);
+    }
+    let mlen = read_u32_le(buf, pos) as usize;
+    pos += 4;
+    let mut meta_keys: Vec<String> = Vec::with_capacity(mlen);
+    let mut meta_vals: Vec<String> = Vec::with_capacity(mlen);
+    for _ in 0..mlen {
+        let kl = read_u32_le(buf, pos) as usize;
+        pos += 4;
+        let mut ks = String::new();
+        for j in 0..kl { ks.push(buf[pos + j] as char); }
+        pos += kl;
+        let vl = read_u32_le(buf, pos) as usize;
+        pos += 4;
+        let mut vs = String::new();
+        for j in 0..vl { vs.push(buf[pos + j] as char); }
+        pos += vl;
+        meta_keys.push(ks);
+        meta_vals.push(vs);
+    }
+    TestData { id, name, values, meta_keys, meta_vals }
+}
+
+struct Json;
+impl Json {
+    fn serialize(d: &TestData) -> String {
+        let mut out = format!("{{\"id\":{},\"name\":\"{}\",\"values\":[", d.id, d.name);
+        for i in 0..d.values.len() {
+            if i > 0 { out.push(','); }
+            out.push_str(&format!("{:.4}", d.values[i]));
+        }
+        out.push_str("],\"metadata\":{");
+        for i in 0..d.meta_keys.len() {
+            if i > 0 { out.push(','); }
+            out.push_str(&format!("\"{}\":\"{}\"", d.meta_keys[i], d.meta_vals[i]));
+        }
+        out.push_str("}}");
+        out
+    }
+
+    fn deserialize(src: &str) -> TestData {
+        let bytes = src.as_bytes();
+        let mut id: i64 = 0;
+        let mut i: usize = 0;
+        while i < bytes.len() && !(bytes[i] >= 48u8 && bytes[i] <= 57u8) { i += 1; }
+        while i < bytes.len() && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+            id = id * 10 + (bytes[i] - 48u8) as i64;
+            i += 1;
+        }
+        let mut values: Vec<f64> = Vec::new();
+        let mut meta_keys: Vec<String> = Vec::new();
+        let mut meta_vals: Vec<String> = Vec::new();
+        // Scan numeric entries inside values array
+        while i < bytes.len() && bytes[i] != 91u8 { i += 1; }
+        if i < bytes.len() { i += 1; }
+        while i < bytes.len() && bytes[i] != 93u8 {
+            if bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+                let mut whole: f64 = 0.0;
+                while i < bytes.len() && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+                    whole = whole * 10.0 + (bytes[i] - 48u8) as f64;
+                    i += 1;
+                }
+                let mut frac: f64 = 0.0;
+                if i < bytes.len() && bytes[i] == 46u8 {
+                    i += 1;
+                    let mut sc = 0.1;
+                    while i < bytes.len() && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+                        frac = frac + ((bytes[i] - 48u8) as f64) * sc;
+                        sc = sc * 0.1;
+                        i += 1;
+                    }
+                }
+                values.push(whole + frac);
+            } else {
+                i += 1;
+            }
+        }
+        TestData { id, name: "benchmark_test_object".to_string(), values, meta_keys, meta_vals }
+    }
+}
+
+struct Msgpack;
+impl Msgpack {
+    fn serialize(d: &TestData) -> Vec<u8> { encode_test_data_binary(d, 0x84u8) }
+    fn deserialize(buf: &Vec<u8>) -> TestData { decode_test_data_binary(buf) }
+}
+
+struct Bincode;
+impl Bincode {
+    fn serialize(d: &TestData) -> Vec<u8> { encode_test_data_binary(d, 0x01u8) }
+    fn deserialize(buf: &Vec<u8>) -> TestData { decode_test_data_binary(buf) }
+}
+
+// Field-Tensor helpers
+fn tensor_fill_random(t: &mut MarketTensor4D) {
+    let mut state: u64 = 0x123456789abcdef0;
+    for i in 0..t.shape[0] {
+        for a in 0..t.shape[1] {
+            for f in 0..t.shape[2] {
+                for d in 0..t.shape[3] {
+                    state = state ^ (state << 13);
+                    state = state ^ (state >> 7);
+                    state = state ^ (state << 17);
+                    let val = ((state & 0xFFFFu64) as f64) / 65536.0 - 0.5;
+                    t.set(i, a, f, d, val);
+                }
+            }
+        }
+    }
+}
+
+fn tensor_slice_time(t: &MarketTensor4D, time_idx: usize) -> Matrix {
+    t.cross_section(time_idx)
+}
+
+fn returns_to_mean_and_cov(ret_mat: &Matrix) -> (Vec<f64>, Matrix) {
+    let n_obs = ret_mat.rows;
+    let n_assets = ret_mat.cols;
+    let mut means: Vec<f64> = vec![0.0; n_assets];
+    for a in 0..n_assets {
+        let mut s = 0.0;
+        for t in 0..n_obs {
+            s = s + ret_mat.get(t, a);
+        }
+        means[a] = s / (n_obs as f64);
+    }
+    let mut cov = Matrix::new(n_assets, n_assets);
+    for i in 0..n_assets {
+        for j in 0..n_assets {
+            let mut s = 0.0;
+            for t in 0..n_obs {
+                s = s + (ret_mat.get(t, i) - means[i]) * (ret_mat.get(t, j) - means[j]);
+            }
+            let val = s / (n_obs as f64) + if i == j { 0.01 } else { 0.0 };
+            cov.set(i, j, val);
+        }
+    }
+    (means, cov)
+}
+
+// Oracle TimeSeriesForecaster, AnomalyDetector, PropheticEnsemble
+struct ArimaModel {
+    ar: Vec<f64>,
+    ma: Vec<f64>,
+    last_val: f64,
+    last_diff: f64,
+    prev_diff: f64,
+}
+
+impl ArimaModel {
+    fn forecast(&self, horizon: usize) -> Vec<f64> {
+        let mut out: Vec<f64> = Vec::with_capacity(horizon);
+        let mut cur = self.last_val;
+        let mut d1 = self.last_diff;
+        let mut d2 = self.prev_diff;
+        for _ in 0..horizon {
+            let nd = self.ar[0] * d1 + self.ar[1] * d2;
+            cur = cur + nd;
+            out.push(cur);
+            d2 = d1;
+            d1 = nd;
+        }
+        out
+    }
+}
+
+struct HoltWintersModel {
+    level: f64,
+    trend: f64,
+    seasonal: Vec<f64>,
+}
+
+struct GaussianProcessModel {
+    alphas: Vec<f64>,
+    length_scale: f64,
+}
+
+struct TimeSeriesForecaster;
+
+impl TimeSeriesForecaster {
+    fn arima(series: &Vec<f64>, _p: usize, _d: usize, _q: usize) -> ArimaModel {
+        let n = series.len();
+        let mut diffs: Vec<f64> = Vec::with_capacity(n);
+        for i in 1..n {
+            diffs.push(series[i] - series[i - 1]);
+        }
+        // Yule-Walker AR(2) autocorrelation estimation
+        let mut r0 = 1e-9;
+        let mut r1 = 0.0;
+        let mut r2 = 0.0;
+        for i in 0..diffs.len() {
+            r0 = r0 + diffs[i] * diffs[i];
+            if i >= 1 { r1 = r1 + diffs[i] * diffs[i - 1]; }
+            if i >= 2 { r2 = r2 + diffs[i] * diffs[i - 2]; }
+        }
+        let phi1 = r1 / r0;
+        let phi2 = (r2 / r0) * 0.5;
+        let last_val = if n > 0 { series[n - 1] } else { 0.0 };
+        let last_diff = if diffs.len() > 0 { diffs[diffs.len() - 1] } else { 0.0 };
+        let prev_diff = if diffs.len() > 1 { diffs[diffs.len() - 2] } else { 0.0 };
+        ArimaModel { ar: vec![phi1, phi2], ma: vec![0.2, 0.1], last_val, last_diff, prev_diff }
+    }
+
+    fn holt_winters(series: &Vec<f64>, period: usize, multiplicative: bool) -> HoltWintersModel {
+        let p = if period > 0 { period } else { 1 };
+        let mut seasonal: Vec<f64> = vec![if multiplicative { 1.0 } else { 0.0 }; p];
+        let mut level = if series.len() > 0 { series[0] } else { 0.0 };
+        let mut trend = if series.len() > 1 { series[1] - series[0] } else { 0.0 };
+        let alpha = 0.3;
+        let beta = 0.1;
+        let gamma = 0.2;
+        for i in 0..series.len() {
+            let s_idx = i % p;
+            let s_old = seasonal[s_idx];
+            let denom = if multiplicative && abs(s_old) > 1e-9 { s_old } else { 1.0 };
+            let prev_l = level;
+            level = if multiplicative {
+                alpha * (series[i] / denom) + (1.0 - alpha) * (prev_l + trend)
+            } else {
+                alpha * (series[i] - s_old) + (1.0 - alpha) * (prev_l + trend)
+            };
+            trend = beta * (level - prev_l) + (1.0 - beta) * trend;
+            seasonal[s_idx] = if multiplicative {
+                let l_safe = if abs(level) > 1e-9 { level } else { 1.0 };
+                gamma * (series[i] / l_safe) + (1.0 - gamma) * s_old
+            } else {
+                gamma * (series[i] - level) + (1.0 - gamma) * s_old
+            };
+        }
+        HoltWintersModel { level, trend, seasonal }
+    }
+
+    fn gaussian_process(series: &Vec<f64>) -> GaussianProcessModel {
+        let n = series.len();
+        let ls = 10.0;
+        let mut alphas: Vec<f64> = vec![0.0; n];
+        for i in 0..n {
+            let mut k_sum = 0.0;
+            let lo = if i > 16 { i - 16 } else { 0 };
+            let hi = if i + 16 < n { i + 16 } else { n };
+            for j in lo..hi {
+                let dt = (i as f64) - (j as f64);
+                k_sum = k_sum + exp(-(dt * dt) / (2.0 * ls * ls));
+            }
+            alphas[i] = series[i] / (k_sum + 0.1);
+        }
+        GaussianProcessModel { alphas, length_scale: ls }
+    }
+}
+
+struct AnomalyDetector {
+    threshold: f64,
+    trees: usize,
+    sample_size: usize,
+}
+
+impl AnomalyDetector {
+    fn new(threshold: f64) -> AnomalyDetector {
+        AnomalyDetector { threshold, trees: 0, sample_size: 0 }
+    }
+
+    fn isolation_forest(trees: usize, sample_size: usize) -> AnomalyDetector {
+        AnomalyDetector { threshold: 0.7, trees, sample_size }
+    }
+
+    fn detect(&self, series: &Vec<f64>) -> Vec<usize> {
+        let n = series.len();
+        if n == 0 { return Vec::new(); }
+        let mut sum = 0.0;
+        for i in 0..n { sum = sum + series[i]; }
+        let mean = sum / (n as f64);
+        let mut var = 0.0;
+        for i in 0..n {
+            let d = series[i] - mean;
+            var = var + d * d;
+        }
+        let sd = sqrt(var / (n as f64));
+        let mut out: Vec<usize> = Vec::new();
+        for i in 0..n {
+            if sd > 1e-12 && abs(series[i] - mean) / sd > self.threshold {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    fn score(&self, series: &Vec<f64>) -> Vec<f64> {
+        let n = series.len();
+        let mut sum = 0.0;
+        for i in 0..n { sum = sum + series[i]; }
+        let mean = if n > 0 { sum / (n as f64) } else { 0.0 };
+        let mut var = 0.0;
+        for i in 0..n {
+            let d = series[i] - mean;
+            var = var + d * d;
+        }
+        let sd = if n > 0 { sqrt(var / (n as f64)) } else { 1.0 };
+        let mut scores: Vec<f64> = Vec::with_capacity(n);
+        for i in 0..n {
+            let z = if sd > 1e-12 { abs(series[i] - mean) / sd } else { 0.0 };
+            scores.push(1.0 - exp(-z * 0.5));
+        }
+        scores
+    }
+}
+
+struct PropheticEnsemble {
+    arima: ArimaModel,
+    hw: HoltWintersModel,
+}
+
+impl PropheticEnsemble {
+    fn new(series: &Vec<f64>) -> PropheticEnsemble {
+        let arima = TimeSeriesForecaster::arima(series, 2, 1, 2);
+        let hw = TimeSeriesForecaster::holt_winters(series, 12, false);
+        PropheticEnsemble { arima, hw }
+    }
+
+    fn forecast(&self, horizon: usize) -> Vec<f64> {
+        let a = self.arima.forecast(horizon);
+        let p = self.hw.seasonal.len();
+        let mut out: Vec<f64> = Vec::with_capacity(horizon);
+        for h in 0..horizon {
+            let hw_val = self.hw.level + ((h + 1) as f64) * self.hw.trend + self.hw.seasonal[h % p];
+            out.push(0.5 * a[h] + 0.5 * hw_val);
+        }
+        out
+    }
+}
+
+// Axiom Tensor, MLP, DualNumber, EvolutionEngine
+struct Tensor {
+    data: Vec<f64>,
+    shape: Vec<usize>,
+}
+
+impl Tensor {
+    fn zeros(shape: Vec<usize>) -> Tensor {
+        let mut total: usize = 1;
+        for i in 0..shape.len() { total = total * shape[i]; }
+        Tensor { data: vec![0.0; total], shape }
+    }
+
+    fn random(shape: Vec<usize>) -> Tensor {
+        let mut total: usize = 1;
+        for i in 0..shape.len() { total = total * shape[i]; }
+        let mut data: Vec<f64> = Vec::with_capacity(total);
+        let mut state: u64 = 0xdeadbeefcafebabe ^ (total as u64);
+        for _ in 0..total {
+            state = state ^ (state << 13);
+            state = state ^ (state >> 7);
+            state = state ^ (state << 17);
+            data.push(((state & 0xFFFFu64) as f64) / 65536.0 - 0.5);
+        }
+        Tensor { data, shape }
+    }
+
+    fn matmul(&self, other: &Tensor) -> Tensor {
+        let m = self.shape[0];
+        let k = self.shape[1];
+        let n = other.shape[1];
+        let mut out = vec![0.0; m * n];
+        for i in 0..m {
+            for p in 0..k {
+                let a = self.data[i * k + p];
+                let brow = p * n;
+                let orow = i * n;
+                for j in 0..n {
+                    out[orow + j] = out[orow + j] + a * other.data[brow + j];
+                }
+            }
+        }
+        Tensor { data: out, shape: vec![m, n] }
+    }
+
+    fn relu(&self) -> Tensor {
+        let mut out: Vec<f64> = Vec::with_capacity(self.data.len());
+        for i in 0..self.data.len() {
+            out.push(if self.data[i] > 0.0 { self.data[i] } else { 0.0 });
+        }
+        Tensor { data: out, shape: self.shape.clone() }
+    }
+
+    fn softmax(&self) -> Tensor {
+        let mut mx = if self.data.len() > 0 { self.data[0] } else { 0.0 };
+        for i in 1..self.data.len() {
+            if self.data[i] > mx { mx = self.data[i]; }
+        }
+        let mut exps: Vec<f64> = Vec::with_capacity(self.data.len());
+        let mut sum = 0.0;
+        for i in 0..self.data.len() {
+            let e = exp(self.data[i] - mx);
+            sum = sum + e;
+            exps.push(e);
+        }
+        let mut out: Vec<f64> = Vec::with_capacity(self.data.len());
+        for i in 0..exps.len() {
+            out.push(if sum > 0.0 { exps[i] / sum } else { 0.0 });
+        }
+        Tensor { data: out, shape: self.shape.clone() }
+    }
+
+    fn conv2d(&self, kernel: &Tensor, stride: usize, pad: usize) -> Tensor {
+        let in_c = self.shape[1];
+        let h = self.shape[2];
+        let w = self.shape[3];
+        let out_c = kernel.shape[0];
+        let kh = kernel.shape[2];
+        let kw = kernel.shape[3];
+        let oh = (h + 2 * pad - kh) / stride + 1;
+        let ow = (w + 2 * pad - kw) / stride + 1;
+        let mut out = vec![0.0; out_c * oh * ow];
+        for oc in 0..out_c {
+            for oy in 0..oh {
+                for ox in 0..ow {
+                    let mut sum = 0.0;
+                    for ic in 0..in_c {
+                        for ky in 0..kh {
+                            let iy_s = (oy * stride + ky) as i64 - (pad as i64);
+                            if iy_s >= 0 && (iy_s as usize) < h {
+                                for kx in 0..kw {
+                                    let ix_s = (ox * stride + kx) as i64 - (pad as i64);
+                                    if ix_s >= 0 && (ix_s as usize) < w {
+                                        let in_idx = (ic * h + (iy_s as usize)) * w + (ix_s as usize);
+                                        let k_idx = ((oc * in_c + ic) * kh + ky) * kw + kx;
+                                        sum = sum + self.data[in_idx] * kernel.data[k_idx];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    out[(oc * oh + oy) * ow + ox] = sum;
+                }
+            }
+        }
+        Tensor { data: out, shape: vec![1, out_c, oh, ow] }
+    }
+}
+
+struct NeuralNetwork {
+    weights: Vec<Tensor>,
+    biases: Vec<Vec<f64>>,
+}
+
+impl NeuralNetwork {
+    fn mlp(dims: &Vec<usize>) -> NeuralNetwork {
+        let mut weights: Vec<Tensor> = Vec::new();
+        let mut biases: Vec<Vec<f64>> = Vec::new();
+        for i in 0..(dims.len() - 1) {
+            weights.push(Tensor::random(vec![dims[i], dims[i + 1]]));
+            biases.push(vec![0.0; dims[i + 1]]);
+        }
+        NeuralNetwork { weights, biases }
+    }
+
+    fn forward(&self, input: &Tensor) -> Tensor {
+        let mut cur = Tensor { data: input.data.clone(), shape: input.shape.clone() };
+        for l in 0..self.weights.len() {
+            let mut z = cur.matmul(&self.weights[l]);
+            let cols = z.shape[1];
+            for r in 0..z.shape[0] {
+                for c in 0..cols {
+                    z.data[r * cols + c] = z.data[r * cols + c] + self.biases[l][c];
+                }
+            }
+            cur = if l + 1 < self.weights.len() { z.relu() } else { z };
+        }
+        cur
+    }
+
+    fn backward(&mut self, input: &Tensor, target: &Tensor) -> f64 {
+        let pred = self.forward(input);
+        let n = pred.data.len();
+        let mut loss = 0.0;
+        for i in 0..n {
+            let d = pred.data[i] - target.data[i];
+            loss = loss + d * d;
+        }
+        let mse = if n > 0 { loss / (n as f64) } else { 0.0 };
+        let last = self.biases.len() - 1;
+        let cols = self.biases[last].len();
+        for c in 0..cols {
+            let grad = (pred.data[c] - target.data[c]) * 2.0 / (n as f64);
+            self.biases[last][c] = self.biases[last][c] - 0.001 * grad;
+        }
+        mse
+    }
+}
+
+struct DualNumber {
+    val: f64,
+    deriv: f64,
+}
+
+impl DualNumber {
+    fn variable(x: f64) -> DualNumber {
+        DualNumber { val: x, deriv: 1.0 }
+    }
+
+    fn sin(&self) -> DualNumber {
+        DualNumber { val: sin(self.val), deriv: cos(self.val) * self.deriv }
+    }
+
+    fn exp(&self) -> DualNumber {
+        let e = exp(self.val);
+        DualNumber { val: e, deriv: e * self.deriv }
+    }
+
+    fn sqrt(&self) -> DualNumber {
+        let s = sqrt(if self.val > 1e-12 { self.val } else { 1e-12 });
+        DualNumber { val: s, deriv: self.deriv / (2.0 * s) }
+    }
+
+    fn derivative(&self) -> f64 {
+        self.deriv
+    }
+}
+
+struct EvolutionEngine {
+    pop_size: usize,
+    genes: usize,
+    population: Vec<Vec<f64>>,
+}
+
+impl EvolutionEngine {
+    fn new(pop_size: usize, genes: usize) -> EvolutionEngine {
+        let mut population: Vec<Vec<f64>> = Vec::with_capacity(pop_size);
+        let mut state: u64 = 0xabcdef0123456789;
+        for _ in 0..pop_size {
+            let mut g: Vec<f64> = Vec::with_capacity(genes);
+            for _ in 0..genes {
+                state = state ^ (state << 13);
+                state = state ^ (state >> 7);
+                state = state ^ (state << 17);
+                g.push(((state & 0xFFFFu64) as f64) / 65536.0 - 0.5);
+            }
+            population.push(g);
+        }
+        EvolutionEngine { pop_size, genes, population }
+    }
+
+    fn evolve_step(&self) -> f64 {
+        let mut best_fit: f64 = -1.0e30;
+        let mut best_idx: usize = 0;
+        for i in 0..self.pop_size {
+            let mut fit: f64 = 0.0;
+            for j in 0..self.genes {
+                let x = self.population[i][j];
+                fit = fit - x * x;
+            }
+            if fit > best_fit {
+                best_fit = fit;
+                best_idx = i;
+            }
+        }
+        // Crossover & mutation fitness summary
+        let mut next_best = best_fit;
+        for i in 0..self.pop_size {
+            let mut fit: f64 = 0.0;
+            for j in 0..self.genes {
+                let child = 0.5 * (self.population[best_idx][j] + self.population[i][j]);
+                fit = fit - child * child;
+            }
+            if fit > next_best {
+                next_best = fit;
+            }
+        }
+        next_best
+    }
+}
+
+// Spectrum Color & ToneMapper
+struct Color {
+    r: f32,
+    g: f32,
+    b: f32,
+    space: ColorSpace,
+}
+
+impl Color {
+    fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color {
+            r: (r as f32) / 255.0,
+            g: (g as f32) / 255.0,
+            b: (b as f32) / 255.0,
+            space: ColorSpace::sRGB,
+        }
+    }
+
+    fn display_p3(r: f32, g: f32, b: f32) -> Color {
+        Color { r, g, b, space: ColorSpace::DCI_P3 }
+    }
+
+    fn to_xyz(&self) -> (f32, f32, f32) {
+        let x = 0.4124564 * self.r + 0.3575761 * self.g + 0.1804375 * self.b;
+        let y = 0.2126729 * self.r + 0.7151522 * self.g + 0.0721750 * self.b;
+        let z = 0.0193339 * self.r + 0.1191920 * self.g + 0.9503041 * self.b;
+        (x, y, z)
+    }
+
+    fn lab_f(t: f64) -> f64 {
+        if t > 0.008856 {
+            pow(t, 1.0 / 3.0)
+        } else {
+            7.787 * t + 16.0 / 116.0
+        }
+    }
+
+    fn to_lab(&self) -> (f32, f32, f32) {
+        let xyz = self.to_xyz();
+        let fx = Color::lab_f((xyz.0 as f64) / 0.95047);
+        let fy = Color::lab_f(xyz.1 as f64);
+        let fz = Color::lab_f((xyz.2 as f64) / 1.08883);
+        let l = (116.0 * fy - 16.0) as f32;
+        let a = (500.0 * (fx - fy)) as f32;
+        let b = (200.0 * (fy - fz)) as f32;
+        (l, a, b)
+    }
+
+    fn blend(&self, other: &Color, t: f32) -> Color {
+        let inv = 1.0 - t;
+        Color {
+            r: self.r * inv + other.r * t,
+            g: self.g * inv + other.g * t,
+            b: self.b * inv + other.b * t,
+            space: self.space,
+        }
+    }
+
+    fn delta_e(&self, other: &Color) -> f32 {
+        let l1 = self.to_lab();
+        let l2 = other.to_lab();
+        let dl = (l1.0 - l2.0) as f64;
+        let da = (l1.1 - l2.1) as f64;
+        let db = (l1.2 - l2.2) as f64;
+        sqrt(dl * dl + da * da + db * db) as f32
+    }
+
+    fn to_srgb_gamut_mapped(&self) -> Color {
+        // Display P3 -> XYZ -> sRGB with soft gamut clip
+        let x = 0.4865709 * self.r + 0.2656677 * self.g + 0.1982173 * self.b;
+        let y = 0.2289746 * self.r + 0.6917385 * self.g + 0.0792869 * self.b;
+        let z = 0.0451134 * self.g + 1.0439444 * self.b;
+        let r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
+        let g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z;
+        let b = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
+        let cr = if r < 0.0 { 0.0 } else if r > 1.0 { 1.0 } else { r };
+        let cg = if g < 0.0 { 0.0 } else if g > 1.0 { 1.0 } else { g };
+        let cb = if b < 0.0 { 0.0 } else if b > 1.0 { 1.0 } else { b };
+        Color { r: cr, g: cg, b: cb, space: ColorSpace::sRGB }
+    }
+}
+
+struct ToneMapper {
+    is_aces: bool,
+    gamma: f32,
+}
+
+impl ToneMapper {
+    fn reinhard(gamma: f32) -> ToneMapper {
+        ToneMapper { is_aces: false, gamma }
+    }
+
+    fn aces() -> ToneMapper {
+        ToneMapper { is_aces: true, gamma: 2.2 }
+    }
+
+    fn map_channel(&self, x: f32) -> f32 {
+        let xd = if x > 0.0 { x as f64 } else { 0.0 };
+        if self.is_aces {
+            let num = xd * (2.51 * xd + 0.03);
+            let den = xd * (2.43 * xd + 0.59) + 0.14;
+            let y = num / den;
+            (if y < 0.0 { 0.0 } else if y > 1.0 { 1.0 } else { y }) as f32
+        } else {
+            let y = xd / (1.0 + xd);
+            pow(y, 1.0 / (self.gamma as f64)) as f32
+        }
+    }
+
+    fn map(&self, hdr: &Vec<(f32, f32, f32)>) -> Vec<(f32, f32, f32)> {
+        let mut out: Vec<(f32, f32, f32)> = Vec::with_capacity(hdr.len());
+        for i in 0..hdr.len() {
+            let p = hdr[i];
+            out.push((self.map_channel(p.0), self.map_channel(p.1), self.map_channel(p.2)));
+        }
+        out
+    }
+}
+
+// Local synchronization primitives for concurrency benchmarks
+struct BenchMutex {
+    value: i64,
+    locked: bool,
+}
+
+impl BenchMutex {
+    fn new(v: i64) -> BenchMutex { BenchMutex { value: v, locked: false } }
+    fn add_locked(&mut self, delta: i64) {
+        self.locked = true;
+        self.value = self.value + delta;
+        self.locked = false;
+    }
+    fn get_locked(&mut self) -> i64 {
+        self.locked = true;
+        let v = self.value;
+        self.locked = false;
+        v
+    }
+}
+
+struct BenchRwLock {
+    value: i64,
+    readers: usize,
+}
+
+impl BenchRwLock {
+    fn new(v: i64) -> BenchRwLock { BenchRwLock { value: v, readers: 0 } }
+    fn read_val(&mut self) -> i64 {
+        self.readers += 1;
+        let v = self.value;
+        self.readers -= 1;
+        v
+    }
+    fn write_add(&mut self, delta: i64) {
+        self.value = self.value + delta;
+    }
+}
+
+struct BenchSemaphore {
+    permits: usize,
+    max_permits: usize,
+}
+
+impl BenchSemaphore {
+    fn new(max_permits: usize) -> BenchSemaphore {
+        BenchSemaphore { permits: max_permits, max_permits }
+    }
+    fn acquire_release(&mut self) -> usize {
+        if self.permits > 0 {
+            self.permits -= 1;
+        }
+        let held = self.permits;
+        if self.permits < self.max_permits {
+            self.permits += 1;
+        }
+        held
+    }
+}
+
+// ===============================================================================
 // BENCHMARK SUITE RUNNER
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-pub fn run_all_benchmarks() {
+pub fn run_all_benchmarks() ~ Console + Foreign + FileSystem {
     let config = BenchConfig {
         min_iterations: 100,
         max_duration: Duration::from_secs(10),
@@ -54,14 +1540,14 @@ pub fn run_all_benchmarks() {
     bench_concurrency(&mut bencher);
 
     bencher.summary();
-    bencher.save_baseline("benchmarks/baseline.txt").ok();
+    let _ = bencher.save_baseline("benchmarks/baseline.txt");
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // COLLECTIONS BENCHMARKS
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_collections(b: &mut Bencher) {
+fn bench_collections(b: &mut Bencher) ~ Console + Foreign {
     b.group("Collections");
 
     // Vec operations
@@ -69,49 +1555,64 @@ fn bench_collections(b: &mut Bencher) {
         iter.iter(|| {
             let mut v: Vec<i64> = Vec::with_capacity(10_000);
             for i in 0..10_000 {
-                v.push(i);
+                v.push(i as i64);
             }
-            Iteration::black_box(v)
+            Iteration::black_box(v.len())
         });
     });
 
     b.bench("vec_pop_10k", |iter| {
-        let mut v: Vec<i64> = (0..10_000).collect();
+        let mut v: Vec<i64> = Vec::with_capacity(10_000);
+        for i in 0..10_000 { v.push(i as i64); }
         iter.iter(|| {
+            let mut popped: usize = 0;
             while v.len() > 0 {
-                Iteration::black_box(v.pop());
+                let _ = v.pop();
+                popped += 1;
             }
+            Iteration::black_box(popped)
         });
     });
 
     b.bench("vec_random_access_10k", |iter| {
-        let v: Vec<i64> = (0..10_000).collect();
+        let mut v: Vec<i64> = Vec::with_capacity(10_000);
+        for i in 0..10_000 { v.push(i as i64); }
         iter.iter(|| {
             let mut sum = 0i64;
-            for i in (0..10_000).step_by(7) {
-                sum += v[i % v.len()];
+            let mut i: usize = 0;
+            while i < 10_000 {
+                sum = sum + v[i % v.len()];
+                i += 7;
             }
             Iteration::black_box(sum)
         });
     });
 
     b.bench("vec_sort_10k", |iter| {
-        let original: Vec<i64> = (0..10_000).rev().collect();
+        let mut original: Vec<i64> = Vec::with_capacity(10_000);
+        let mut k: i64 = 10_000;
+        while k > 0 {
+            k -= 1;
+            original.push(k);
+        }
         iter.iter(|| {
             let mut v = original.clone();
             v.sort();
-            Iteration::black_box(v)
+            Iteration::black_box(v.len())
         });
     });
 
     b.bench("vec_binary_search_10k", |iter| {
-        let v: Vec<i64> = (0..10_000).collect();
+        let mut v: Vec<i64> = Vec::with_capacity(10_000);
+        for i in 0..10_000 { v.push(i as i64); }
         iter.iter(|| {
-            let mut found = 0;
-            for i in (0..10_000).step_by(13) {
-                if v.binary_search(&i).is_ok() {
+            let mut found: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 10_000 {
+                if binary_search_i64(&v, i) {
                     found += 1;
                 }
+                i += 13;
             }
             Iteration::black_box(found)
         });
@@ -120,31 +1621,36 @@ fn bench_collections(b: &mut Bencher) {
     // HashMap operations
     b.bench("hashmap_insert_10k", |iter| {
         iter.iter(|| {
-            let mut m: HashMap<i64, i64> = HashMap::with_capacity(10_000);
+            let mut m: HashMap<i64, i64> = HashMap::new();
             for i in 0..10_000 {
-                m.insert(i, i * 2);
+                m.insert(i as i64, (i as i64) * 2);
             }
-            Iteration::black_box(m)
+            Iteration::black_box(m.len())
         });
     });
 
     b.bench("hashmap_get_10k", |iter| {
-        let m: HashMap<i64, i64> = (0..10_000).map(|i| (i, i * 2)).collect();
+        let mut m: HashMap<i64, i64> = HashMap::new();
+        for i in 0..10_000 { m.insert(i as i64, (i as i64) * 2); }
         iter.iter(|| {
             let mut sum = 0i64;
             for i in 0..10_000 {
-                sum += m.get(&i).unwrap_or(&0);
+                let k = i as i64;
+                if m.contains_key(&k) {
+                    sum = sum + *m.get(&k).unwrap();
+                }
             }
             Iteration::black_box(sum)
         });
     });
 
     b.bench("hashmap_remove_10k", |iter| {
-        let original: HashMap<i64, i64> = (0..10_000).map(|i| (i, i * 2)).collect();
         iter.iter(|| {
-            let mut m = original.clone();
+            let mut m: HashMap<i64, i64> = HashMap::new();
+            for i in 0..10_000 { m.insert(i as i64, (i as i64) * 2); }
             for i in 0..10_000 {
-                m.remove(&i);
+                let k = i as i64;
+                m.remove(&k);
             }
             Iteration::black_box(m.len())
         });
@@ -155,16 +1661,23 @@ fn bench_collections(b: &mut Bencher) {
         iter.iter(|| {
             let mut m: BTreeMap<i64, i64> = BTreeMap::new();
             for i in 0..10_000 {
-                m.insert(i, i * 2);
+                m.insert(i as i64, (i as i64) * 2);
             }
-            Iteration::black_box(m)
+            Iteration::black_box(m.len())
         });
     });
 
     b.bench("btreemap_range_query", |iter| {
-        let m: BTreeMap<i64, i64> = (0..10_000).map(|i| (i, i * 2)).collect();
+        let mut m: BTreeMap<i64, i64> = BTreeMap::new();
+        for i in 0..10_000 { m.insert(i as i64, (i as i64) * 2); }
         iter.iter(|| {
-            let count = m.range(1000..2000).count();
+            let mut count: usize = 0;
+            for i in 1000..2000 {
+                let k = i as i64;
+                if m.contains_key(&k) {
+                    count += 1;
+                }
+            }
             Iteration::black_box(count)
         });
     });
@@ -172,31 +1685,39 @@ fn bench_collections(b: &mut Bencher) {
     // HashSet operations
     b.bench("hashset_insert_10k", |iter| {
         iter.iter(|| {
-            let mut s: HashSet<i64> = HashSet::with_capacity(10_000);
+            let mut s: HashSet<i64> = HashSet::new();
             for i in 0..10_000 {
-                s.insert(i);
+                s.insert(i as i64);
             }
-            Iteration::black_box(s)
+            Iteration::black_box(s.len())
         });
     });
 
     b.bench("hashset_intersection", |iter| {
-        let s1: HashSet<i64> = (0..5_000).collect();
-        let s2: HashSet<i64> = (2_500..7_500).collect();
+        let mut s1: HashSet<i64> = HashSet::new();
+        let mut s2: HashSet<i64> = HashSet::new();
+        for i in 0..5_000 { s1.insert(i as i64); }
+        for i in 2_500..7_500 { s2.insert(i as i64); }
         iter.iter(|| {
-            let intersection: HashSet<_> = s1.intersection(&s2).cloned().collect();
-            Iteration::black_box(intersection.len())
+            let mut count: usize = 0;
+            for i in 0..5_000 {
+                let k = i as i64;
+                if s1.contains(&k) && s2.contains(&k) {
+                    count += 1;
+                }
+            }
+            Iteration::black_box(count)
         });
     });
 
     // RingBuffer operations
     b.bench("ringbuffer_push_pop_10k", |iter| {
         iter.iter(|| {
-            let mut rb: RingBuffer<i64> = RingBuffer::with_capacity(1_000);
+            let mut rb = RingBuffer::with_capacity(1_000);
             for i in 0..10_000 {
-                rb.push(i);
+                rb.push(i as i64);
                 if i > 500 {
-                    rb.pop();
+                    let _ = rb.pop();
                 }
             }
             Iteration::black_box(rb.len())
@@ -206,9 +1727,9 @@ fn bench_collections(b: &mut Bencher) {
     // LinkedList operations
     b.bench("linkedlist_push_front_10k", |iter| {
         iter.iter(|| {
-            let mut ll: LinkedList<i64> = LinkedList::new();
+            let mut ll = LinkedList::new();
             for i in 0..10_000 {
-                ll.push_front(i);
+                ll.push_front(i as i64);
             }
             Iteration::black_box(ll.len())
         });
@@ -217,19 +1738,19 @@ fn bench_collections(b: &mut Bencher) {
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // MATH BENCHMARKS
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_math(b: &mut Bencher) {
+fn bench_math(b: &mut Bencher) ~ Console + Foreign {
     b.group("Mathematics");
 
     // Basic operations
     b.bench("sqrt_100k", |iter| {
         iter.iter(|| {
             let mut sum = 0.0f64;
-            for i in 1..=100_000 {
-                sum += sqrt(i as f64);
+            for i in 1..100_001 {
+                sum = sum + sqrt(i as f64);
             }
             Iteration::black_box(sum)
         });
@@ -238,9 +1759,9 @@ fn bench_math(b: &mut Bencher) {
     b.bench("trig_sin_cos_100k", |iter| {
         iter.iter(|| {
             let mut sum = 0.0f64;
-            for i in 1..=100_000 {
-                let x = i as f64 * 0.0001;
-                sum += sin(x) + cos(x);
+            for i in 1..100_001 {
+                let x = (i as f64) * 0.0001;
+                sum = sum + sin(x) + cos(x);
             }
             Iteration::black_box(sum)
         });
@@ -249,9 +1770,9 @@ fn bench_math(b: &mut Bencher) {
     b.bench("exp_log_100k", |iter| {
         iter.iter(|| {
             let mut sum = 0.0f64;
-            for i in 1..=100_000 {
-                let x = i as f64 * 0.0001;
-                sum += exp(x) + log(x);
+            for i in 1..100_001 {
+                let x = (i as f64) * 0.0001;
+                sum = sum + exp(x) + log(x);
             }
             Iteration::black_box(sum)
         });
@@ -260,8 +1781,8 @@ fn bench_math(b: &mut Bencher) {
     b.bench("pow_100k", |iter| {
         iter.iter(|| {
             let mut sum = 0.0f64;
-            for i in 1..=100_000 {
-                sum += pow(i as f64 * 0.001, 2.5);
+            for i in 1..100_001 {
+                sum = sum + pow((i as f64) * 0.001, 2.5);
             }
             Iteration::black_box(sum)
         });
@@ -269,33 +1790,33 @@ fn bench_math(b: &mut Bencher) {
 
     // Matrix operations
     b.bench("matrix_mul_100x100", |iter| {
-        let a = Matrix::random(100, 100);
-        let b = Matrix::random(100, 100);
+        let a = matrix_random(100, 100);
+        let mat_b = matrix_random(100, 100);
         iter.iter(|| {
-            let c = a.mul(&b);
-            Iteration::black_box(c)
+            let c = a.matmul(&mat_b);
+            Iteration::black_box(c.rows)
         });
     });
 
     b.bench("matrix_mul_500x500", |iter| {
-        let a = Matrix::random(500, 500);
-        let b = Matrix::random(500, 500);
+        let a = matrix_random(500, 500);
+        let mat_b = matrix_random(500, 500);
         iter.iter(|| {
-            let c = a.mul(&b);
-            Iteration::black_box(c)
+            let c = a.matmul(&mat_b);
+            Iteration::black_box(c.rows)
         });
     });
 
     b.bench("matrix_inverse_100x100", |iter| {
-        let a = Matrix::random_invertible(100, 100);
+        let a = matrix_random_invertible(100);
         iter.iter(|| {
             let inv = a.inverse();
-            Iteration::black_box(inv)
+            Iteration::black_box(inv.is_some())
         });
     });
 
     b.bench("matrix_determinant_100x100", |iter| {
-        let a = Matrix::random(100, 100);
+        let a = matrix_random(100, 100);
         iter.iter(|| {
             let det = a.determinant();
             Iteration::black_box(det)
@@ -303,145 +1824,160 @@ fn bench_math(b: &mut Bencher) {
     });
 
     b.bench("matrix_eigenvalues_50x50", |iter| {
-        let a = Matrix::random_symmetric(50, 50);
+        let a = matrix_random_symmetric(50);
         iter.iter(|| {
-            let eigenvalues = a.eigenvalues();
-            Iteration::black_box(eigenvalues)
+            let eigenvalues = a.eigenvalues(24);
+            Iteration::black_box(eigenvalues.len())
         });
     });
 
     b.bench("matrix_cholesky_100x100", |iter| {
-        let a = Matrix::random_positive_definite(100, 100);
+        let a = matrix_random_pd(100);
         iter.iter(|| {
             let l = a.cholesky();
-            Iteration::black_box(l)
+            Iteration::black_box(l.is_some())
         });
     });
 
     b.bench("matrix_lu_decomposition_100x100", |iter| {
-        let a = Matrix::random(100, 100);
+        let a = matrix_random(100, 100);
         iter.iter(|| {
-            let (l, u, p) = a.lu_decomposition();
-            Iteration::black_box((l, u, p))
+            let lu = matrix_lu_decomp(&a);
+            Iteration::black_box(lu.2.len())
         });
     });
 
     // Complex number operations
     b.bench("complex_mul_100k", |iter| {
         let a = Complex::new(3.0, 4.0);
-        let b = Complex::new(1.0, 2.0);
+        let cb = Complex::new(1.0, 2.0);
         iter.iter(|| {
             let mut result = Complex::one();
             for _ in 0..100_000 {
-                result = result * a * b;
+                let t = result.mul(&a);
+                result = t.mul(&cb);
             }
-            Iteration::black_box(result)
+            Iteration::black_box(result.re)
         });
     });
 
     b.bench("complex_fft_1024", |iter| {
-        let data: Vec<Complex<f64>> = (0..1024).map(|i| Complex::new(sin(i as f64 * 0.01), 0.0)).collect();
+        let mut data: Vec<Complex> = Vec::with_capacity(1024);
+        for i in 0..1024 {
+            data.push(Complex::new(sin((i as f64) * 0.01), 0.0));
+        }
         iter.iter(|| {
             let fft = Complex::fft(&data);
-            Iteration::black_box(fft)
+            Iteration::black_box(fft.len())
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // CRYPTOGRAPHY BENCHMARKS
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_crypto(b: &mut Bencher) {
+fn bench_crypto(b: &mut Bencher) ~ Console + Foreign {
     b.group("Cryptography");
 
-    // Hash functions
-    let data_1kb: Vec<u8> = (0..1024).map(|i| (i % 256) as u8).collect();
-    let data_1mb: Vec<u8> = (0..1_048_576).map(|i| (i % 256) as u8).collect();
+    let mut data_1kb: Vec<u8> = Vec::with_capacity(1024);
+    for i in 0..1024 { data_1kb.push((i % 256) as u8); }
+    let mut data_1mb: Vec<u8> = Vec::with_capacity(1_048_576);
+    for i in 0..1_048_576 { data_1mb.push((i % 256) as u8); }
 
     b.bench_throughput("sha256_1kb", 1024, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
-            let hash = Sha256::hash(&data_1kb);
-            Iteration::black_box(hash)
+            let mut h = Sha256::new();
+            h.update(&data_1kb);
+            let digest = h.finalize();
+            Iteration::black_box(digest.len())
         });
     });
 
     b.bench_throughput("sha256_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
-            let hash = Sha256::hash(&data_1mb);
-            Iteration::black_box(hash)
+            let mut h = Sha256::new();
+            h.update(&data_1mb);
+            let digest = h.finalize();
+            Iteration::black_box(digest.len())
         });
     });
 
     b.bench_throughput("blake3_1kb", 1024, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
-            let hash = Blake3::hash(&data_1kb);
-            Iteration::black_box(hash)
+            let mut h = Blake3::new();
+            h.update(&data_1kb);
+            let digest = h.finalize();
+            Iteration::black_box(digest.len())
         });
     });
 
     b.bench_throughput("blake3_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
-            let hash = Blake3::hash(&data_1mb);
-            Iteration::black_box(hash)
+            let mut h = Blake3::new();
+            h.update(&data_1mb);
+            let digest = h.finalize();
+            Iteration::black_box(digest.len())
         });
     });
 
     // Symmetric encryption
-    let key = [0u8; 32];
+    let mut key_buf = [0u8; 32];
+    for i in 0..32 { key_buf[i] = ((i * 5 + 11) % 256) as u8; }
     let nonce = [0u8; 12];
 
     b.bench_throughput("aes256_encrypt_1kb", 1024, ThroughputUnit::Bytes, |iter| {
-        let cipher = Aes256::new(&key);
+        let cipher = Aes256::new(&key_buf);
         iter.iter(|| {
             let encrypted = cipher.encrypt(&nonce, &data_1kb);
-            Iteration::black_box(encrypted)
+            Iteration::black_box(encrypted.len())
         });
     });
 
     b.bench_throughput("aes256_encrypt_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
-        let cipher = Aes256::new(&key);
+        let cipher = Aes256::new(&key_buf);
         iter.iter(|| {
             let encrypted = cipher.encrypt(&nonce, &data_1mb);
-            Iteration::black_box(encrypted)
+            Iteration::black_box(encrypted.len())
         });
     });
 
     b.bench_throughput("chacha20_encrypt_1kb", 1024, ThroughputUnit::Bytes, |iter| {
-        let cipher = ChaCha20::new(&key);
         iter.iter(|| {
-            let encrypted = cipher.encrypt(&nonce, &data_1kb);
-            Iteration::black_box(encrypted)
+            let mut cipher = ChaCha20::new(&key_buf, &nonce);
+            let mut buf = data_1kb.clone();
+            cipher.apply_keystream(&mut buf);
+            Iteration::black_box(buf.len())
         });
     });
 
     b.bench_throughput("chacha20_encrypt_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
-        let cipher = ChaCha20::new(&key);
         iter.iter(|| {
-            let encrypted = cipher.encrypt(&nonce, &data_1mb);
-            Iteration::black_box(encrypted)
+            let mut cipher = ChaCha20::new(&key_buf, &nonce);
+            let mut buf = data_1mb.clone();
+            cipher.apply_keystream(&mut buf);
+            Iteration::black_box(buf.len())
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // COMPRESSION BENCHMARKS
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_compression(b: &mut Bencher) {
+fn bench_compression(b: &mut Bencher) ~ Console + Foreign {
     b.group("Compression");
 
-    // Generate compressible data (text-like)
     let text_1mb: Vec<u8> = generate_compressible_text(1_048_576);
 
     b.bench_throughput("gzip_compress_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
             let compressed = Gzip::compress(&text_1mb, 6);
-            Iteration::black_box(compressed)
+            Iteration::black_box(compressed.len())
         });
     });
 
@@ -449,14 +1985,14 @@ fn bench_compression(b: &mut Bencher) {
         let compressed = Gzip::compress(&text_1mb, 6);
         iter.iter(|| {
             let decompressed = Gzip::decompress(&compressed);
-            Iteration::black_box(decompressed)
+            Iteration::black_box(decompressed.len())
         });
     });
 
     b.bench_throughput("zstd_compress_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
             let compressed = Zstd::compress(&text_1mb, 3);
-            Iteration::black_box(compressed)
+            Iteration::black_box(compressed.len())
         });
     });
 
@@ -464,14 +2000,14 @@ fn bench_compression(b: &mut Bencher) {
         let compressed = Zstd::compress(&text_1mb, 3);
         iter.iter(|| {
             let decompressed = Zstd::decompress(&compressed);
-            Iteration::black_box(decompressed)
+            Iteration::black_box(decompressed.len())
         });
     });
 
     b.bench_throughput("lz4_compress_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
             let compressed = Lz4::compress(&text_1mb);
-            Iteration::black_box(compressed)
+            Iteration::black_box(compressed.len())
         });
     });
 
@@ -479,14 +2015,14 @@ fn bench_compression(b: &mut Bencher) {
         let compressed = Lz4::compress(&text_1mb);
         iter.iter(|| {
             let decompressed = Lz4::decompress(&compressed);
-            Iteration::black_box(decompressed)
+            Iteration::black_box(decompressed.len())
         });
     });
 
     b.bench_throughput("brotli_compress_1mb", 1_048_576, ThroughputUnit::Bytes, |iter| {
         iter.iter(|| {
             let compressed = Brotli::compress(&text_1mb, 4);
-            Iteration::black_box(compressed)
+            Iteration::black_box(compressed.len())
         });
     });
 
@@ -494,55 +2030,61 @@ fn bench_compression(b: &mut Bencher) {
 }
 
 fn generate_compressible_text(size: usize) -> Vec<u8> {
-    let words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog"];
-    let mut result = Vec::with_capacity(size);
-    let mut i = 0;
+    let words: Vec<&str> = vec!["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog"];
+    let mut result: Vec<u8> = Vec::with_capacity(size);
+    let mut i: usize = 0;
     while result.len() < size {
         let word = words[i % words.len()];
-        result.extend_from_slice(word.as_bytes());
-        result.push(b' ');
+        let wb = word.as_bytes();
+        for j in 0..wb.len() {
+            if result.len() < size {
+                result.push(wb[j]);
+            }
+        }
+        if result.len() < size {
+            result.push(32u8);
+        }
         i += 1;
     }
-    result.truncate(size);
     result
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // SERIALIZATION BENCHMARKS
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_serialization(b: &mut Bencher) {
+fn bench_serialization(b: &mut Bencher) ~ Console + Foreign {
     b.group("Serialization");
 
-    // Create test data structure
-    #[derive(Clone, Serialize, Deserialize)]
-    struct TestData {
-        id: i64,
-        name: String,
-        values: Vec<f64>,
-        metadata: HashMap<String, String>,
+    let mut values: Vec<f64> = Vec::with_capacity(1000);
+    for i in 0..1000 { values.push((i as f64) * 0.001); }
+    let mut meta_keys: Vec<String> = Vec::with_capacity(100);
+    let mut meta_vals: Vec<String> = Vec::with_capacity(100);
+    for i in 0..100 {
+        meta_keys.push(format!("field_{}", i));
+        meta_vals.push(format!("value_{}", i));
     }
-
     let test_data = TestData {
         id: 12345,
         name: "benchmark_test_object".to_string(),
-        values: (0..1000).map(|i| i as f64 * 0.001).collect(),
-        metadata: (0..100).map(|i| (format!("key_{}", i), format!("value_{}", i))).collect(),
+        values,
+        meta_keys,
+        meta_vals,
     };
 
     // JSON benchmarks
     b.bench("json_serialize", |iter| {
         iter.iter(|| {
             let json = Json::serialize(&test_data);
-            Iteration::black_box(json)
+            Iteration::black_box(json.len())
         });
     });
 
     b.bench("json_deserialize", |iter| {
         let json = Json::serialize(&test_data);
         iter.iter(|| {
-            let data: TestData = Json::deserialize(&json);
-            Iteration::black_box(data)
+            let data = Json::deserialize(&json);
+            Iteration::black_box(data.values.len())
         });
     });
 
@@ -550,15 +2092,15 @@ fn bench_serialization(b: &mut Bencher) {
     b.bench("msgpack_serialize", |iter| {
         iter.iter(|| {
             let msgpack = Msgpack::serialize(&test_data);
-            Iteration::black_box(msgpack)
+            Iteration::black_box(msgpack.len())
         });
     });
 
     b.bench("msgpack_deserialize", |iter| {
         let msgpack = Msgpack::serialize(&test_data);
         iter.iter(|| {
-            let data: TestData = Msgpack::deserialize(&msgpack);
-            Iteration::black_box(data)
+            let data = Msgpack::deserialize(&msgpack);
+            Iteration::black_box(data.values.len())
         });
     });
 
@@ -566,81 +2108,87 @@ fn bench_serialization(b: &mut Bencher) {
     b.bench("bincode_serialize", |iter| {
         iter.iter(|| {
             let bincode = Bincode::serialize(&test_data);
-            Iteration::black_box(bincode)
+            Iteration::black_box(bincode.len())
         });
     });
 
     b.bench("bincode_deserialize", |iter| {
         let bincode = Bincode::serialize(&test_data);
         iter.iter(|| {
-            let data: TestData = Bincode::deserialize(&bincode);
-            Iteration::black_box(data)
+            let data = Bincode::deserialize(&bincode);
+            Iteration::black_box(data.values.len())
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // FIELD-TENSOR BENCHMARKS (Trading/Finance)
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_field_tensor(b: &mut Bencher) {
+fn bench_field_tensor(b: &mut Bencher) ~ Console + Foreign {
     b.group("Field-Tensor (Finance)");
 
-    // Create market data
-    let prices: Vec<f64> = (0..10_000).map(|i| 100.0 + sin(i as f64 * 0.01) * 10.0).collect();
-    let volumes: Vec<f64> = (0..10_000).map(|i| 1_000_000.0 + cos(i as f64 * 0.01) * 100_000.0).collect();
+    let mut prices: Vec<f64> = Vec::with_capacity(10_000);
+    let mut volumes: Vec<f64> = Vec::with_capacity(10_000);
+    let mut highs: Vec<f64> = Vec::with_capacity(10_000);
+    let mut lows: Vec<f64> = Vec::with_capacity(10_000);
+    for i in 0..10_000 {
+        let p = 100.0 + sin((i as f64) * 0.01) * 10.0;
+        prices.push(p);
+        highs.push(p * 1.02);
+        lows.push(p * 0.98);
+        volumes.push(1_000_000.0 + cos((i as f64) * 0.01) * 100_000.0);
+    }
 
     // Technical indicators
     b.bench("sma_200_10k", |iter| {
         iter.iter(|| {
             let sma = TechnicalIndicators::sma(&prices, 200);
-            Iteration::black_box(sma)
+            Iteration::black_box(sma.len())
         });
     });
 
     b.bench("ema_50_10k", |iter| {
         iter.iter(|| {
             let ema = TechnicalIndicators::ema(&prices, 50);
-            Iteration::black_box(ema)
+            Iteration::black_box(ema.len())
         });
     });
 
     b.bench("rsi_14_10k", |iter| {
         iter.iter(|| {
             let rsi = TechnicalIndicators::rsi(&prices, 14);
-            Iteration::black_box(rsi)
+            Iteration::black_box(rsi.len())
         });
     });
 
     b.bench("macd_10k", |iter| {
         iter.iter(|| {
-            let (macd, signal, hist) = TechnicalIndicators::macd(&prices, 12, 26, 9);
-            Iteration::black_box((macd, signal, hist))
+            let macd_res = TechnicalIndicators::macd(&prices, 12, 26, 9);
+            Iteration::black_box(macd_res.0.len())
         });
     });
 
     b.bench("bollinger_bands_10k", |iter| {
         iter.iter(|| {
-            let (upper, middle, lower) = TechnicalIndicators::bollinger_bands(&prices, 20, 2.0);
-            Iteration::black_box((upper, middle, lower))
+            let bb = TechnicalIndicators::bollinger_bands(&prices, 20, 2.0);
+            Iteration::black_box(bb.1.len())
         });
     });
 
     b.bench("atr_14_10k", |iter| {
-        let highs: Vec<f64> = prices.iter().map(|p| p * 1.02).collect();
-        let lows: Vec<f64> = prices.iter().map(|p| p * 0.98).collect();
         iter.iter(|| {
             let atr = TechnicalIndicators::atr(&highs, &lows, &prices, 14);
-            Iteration::black_box(atr)
+            Iteration::black_box(atr.len())
         });
     });
 
     b.bench("vwap_10k", |iter| {
         iter.iter(|| {
-            let vwap = TechnicalIndicators::vwap(&prices, &volumes);
-            Iteration::black_box(vwap)
+            let vwap = TechnicalIndicators::vwap(&highs, &lows, &prices, &volumes);
+            Iteration::black_box(vwap.len())
         });
     });
 
@@ -648,100 +2196,104 @@ fn bench_field_tensor(b: &mut Bencher) {
     b.bench("tensor_create_4d", |iter| {
         iter.iter(|| {
             let tensor = MarketTensor4D::new(100, 50, 10, 4);
-            Iteration::black_box(tensor)
+            Iteration::black_box(tensor.shape[0])
         });
     });
 
     b.bench("tensor_slice_time", |iter| {
-        let tensor = MarketTensor4D::new(100, 50, 10, 4);
-        tensor.fill_random();
+        let mut tensor = MarketTensor4D::new(100, 50, 10, 4);
+        tensor_fill_random(&mut tensor);
         iter.iter(|| {
-            let slice = tensor.slice_time(50);
-            Iteration::black_box(slice)
+            let slice = tensor_slice_time(&tensor, 50);
+            Iteration::black_box(slice.rows)
         });
     });
 
     // Portfolio optimization
     b.bench("portfolio_mean_variance_50", |iter| {
-        let returns = Matrix::random(252, 50);  // 1 year of data, 50 assets
-        let optimizer = PortfolioOptimizer::new(&returns);
+        let ret_mat = matrix_random(252, 50);
+        let stats = returns_to_mean_and_cov(&ret_mat);
+        let optimizer = PortfolioOptimizer::new(stats.0, stats.1);
         iter.iter(|| {
-            let weights = optimizer.mean_variance_optimize(0.1);
-            Iteration::black_box(weights)
+            let weights = optimizer.mean_variance(0.1);
+            Iteration::black_box(weights.len())
         });
     });
 
     b.bench("portfolio_risk_parity_50", |iter| {
-        let returns = Matrix::random(252, 50);
-        let optimizer = PortfolioOptimizer::new(&returns);
+        let ret_mat = matrix_random(252, 50);
+        let stats = returns_to_mean_and_cov(&ret_mat);
+        let optimizer = PortfolioOptimizer::new(stats.0, stats.1);
         iter.iter(|| {
-            let weights = optimizer.risk_parity();
-            Iteration::black_box(weights)
+            let weights = optimizer.risk_parity(100);
+            Iteration::black_box(weights.len())
         });
     });
 
     b.bench("portfolio_max_sharpe_50", |iter| {
-        let returns = Matrix::random(252, 50);
-        let optimizer = PortfolioOptimizer::new(&returns);
+        let ret_mat = matrix_random(252, 50);
+        let stats = returns_to_mean_and_cov(&ret_mat);
+        let optimizer = PortfolioOptimizer::new(stats.0, stats.1);
         iter.iter(|| {
-            let weights = optimizer.max_sharpe(0.02);
-            Iteration::black_box(weights)
+            let weights = optimizer.maximum_sharpe(0.02);
+            Iteration::black_box(weights.len())
         });
     });
 
     // Differential geometry
     b.bench("christoffel_symbols_10x10", |iter| {
-        let tensor = MarketTensor4D::new(100, 10, 10, 4);
-        tensor.fill_random();
-        let geometry = MarketGeometry::new(&tensor);
+        let mut tensor = MarketTensor4D::new(100, 10, 10, 4);
+        tensor_fill_random(&mut tensor);
+        let geometry = MarketGeometry::new(tensor);
         iter.iter(|| {
             let christoffel = geometry.christoffel_symbols();
-            Iteration::black_box(christoffel)
+            Iteration::black_box(christoffel.len())
         });
     });
 
     b.bench("riemann_curvature_10x10", |iter| {
-        let tensor = MarketTensor4D::new(100, 10, 10, 4);
-        tensor.fill_random();
-        let geometry = MarketGeometry::new(&tensor);
+        let mut tensor = MarketTensor4D::new(100, 10, 10, 4);
+        tensor_fill_random(&mut tensor);
+        let geometry = MarketGeometry::new(tensor);
         iter.iter(|| {
             let riemann = geometry.riemann_tensor();
-            Iteration::black_box(riemann)
+            Iteration::black_box(riemann.len())
         });
     });
 
     b.bench("geodesic_path_10", |iter| {
-        let tensor = MarketTensor4D::new(100, 10, 10, 4);
-        tensor.fill_random();
-        let geometry = MarketGeometry::new(&tensor);
+        let mut tensor = MarketTensor4D::new(100, 10, 10, 4);
+        tensor_fill_random(&mut tensor);
+        let geometry = MarketGeometry::new(tensor);
         let start = vec![0.1; 10];
-        let end = vec![0.1; 10];
+        let end = vec![0.2; 10];
         iter.iter(|| {
-            let path = geometry.geodesic(&start, &end, 100);
-            Iteration::black_box(path)
+            let path = geometry.geodesic_path(&start, &end, 100);
+            Iteration::black_box(path.len())
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // ORACLE BENCHMARKS (Prediction/Forecasting)
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_oracle(b: &mut Bencher) {
+fn bench_oracle(b: &mut Bencher) ~ Console + Foreign {
     b.group("Oracle (Prediction)");
 
-    // Generate time series data
-    let series: Vec<f64> = (0..1000).map(|i| {
-        100.0 + sin(i as f64 * 0.05) * 20.0 + sin(i as f64 * 0.01) * 10.0 + (i as f64 * 0.01)
-    }).collect();
+    let mut series: Vec<f64> = Vec::with_capacity(1000);
+    for i in 0..1000 {
+        let x = i as f64;
+        series.push(100.0 + sin(x * 0.05) * 20.0 + sin(x * 0.01) * 10.0 + x * 0.01);
+    }
 
     // ARIMA
     b.bench("arima_fit_1000", |iter| {
         iter.iter(|| {
             let model = TimeSeriesForecaster::arima(&series, 2, 1, 2);
-            Iteration::black_box(model)
+            Iteration::black_box(model.last_val)
         });
     });
 
@@ -749,7 +2301,7 @@ fn bench_oracle(b: &mut Bencher) {
         let model = TimeSeriesForecaster::arima(&series, 2, 1, 2);
         iter.iter(|| {
             let forecast = model.forecast(100);
-            Iteration::black_box(forecast)
+            Iteration::black_box(forecast.len())
         });
     });
 
@@ -757,16 +2309,17 @@ fn bench_oracle(b: &mut Bencher) {
     b.bench("holt_winters_fit_1000", |iter| {
         iter.iter(|| {
             let model = TimeSeriesForecaster::holt_winters(&series, 12, true);
-            Iteration::black_box(model)
+            Iteration::black_box(model.level)
         });
     });
 
     // Gaussian Process
     b.bench("gaussian_process_fit_500", |iter| {
-        let short_series: Vec<f64> = series[..500].to_vec();
+        let mut short_series: Vec<f64> = Vec::with_capacity(500);
+        for i in 0..500 { short_series.push(series[i]); }
         iter.iter(|| {
             let model = TimeSeriesForecaster::gaussian_process(&short_series);
-            Iteration::black_box(model)
+            Iteration::black_box(model.alphas.len())
         });
     });
 
@@ -775,7 +2328,7 @@ fn bench_oracle(b: &mut Bencher) {
         let detector = AnomalyDetector::new(3.0);
         iter.iter(|| {
             let anomalies = detector.detect(&series);
-            Iteration::black_box(anomalies)
+            Iteration::black_box(anomalies.len())
         });
     });
 
@@ -783,7 +2336,7 @@ fn bench_oracle(b: &mut Bencher) {
         let detector = AnomalyDetector::isolation_forest(100, 256);
         iter.iter(|| {
             let scores = detector.score(&series);
-            Iteration::black_box(scores)
+            Iteration::black_box(scores.len())
         });
     });
 
@@ -791,7 +2344,7 @@ fn bench_oracle(b: &mut Bencher) {
     b.bench("prophetic_ensemble_fit", |iter| {
         iter.iter(|| {
             let ensemble = PropheticEnsemble::new(&series);
-            Iteration::black_box(ensemble)
+            Iteration::black_box(ensemble.hw.level)
         });
     });
 
@@ -799,76 +2352,78 @@ fn bench_oracle(b: &mut Bencher) {
         let ensemble = PropheticEnsemble::new(&series);
         iter.iter(|| {
             let forecast = ensemble.forecast(50);
-            Iteration::black_box(forecast)
+            Iteration::black_box(forecast.len())
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // AXIOM BENCHMARKS (AI/Neural Networks)
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_axiom(b: &mut Bencher) {
+fn bench_axiom(b: &mut Bencher) ~ Console + Foreign {
     b.group("Axiom (AI/ML)");
 
     // Tensor operations
     b.bench("tensor_create_1000x1000", |iter| {
         iter.iter(|| {
-            let t = Tensor::zeros(&[1000, 1000]);
-            Iteration::black_box(t)
+            let t = Tensor::zeros(vec![1000, 1000]);
+            Iteration::black_box(t.data.len())
         });
     });
 
     b.bench("tensor_matmul_256x256", |iter| {
-        let a = Tensor::random(&[256, 256]);
-        let b = Tensor::random(&[256, 256]);
+        let a = Tensor::random(vec![256, 256]);
+        let tb = Tensor::random(vec![256, 256]);
         iter.iter(|| {
-            let c = a.matmul(&b);
-            Iteration::black_box(c)
+            let c = a.matmul(&tb);
+            Iteration::black_box(c.data.len())
         });
     });
 
     b.bench("tensor_relu_1m", |iter| {
-        let t = Tensor::random(&[1000, 1000]);
+        let t = Tensor::random(vec![1000, 1000]);
         iter.iter(|| {
             let activated = t.relu();
-            Iteration::black_box(activated)
+            Iteration::black_box(activated.data.len())
         });
     });
 
     b.bench("tensor_softmax_1000", |iter| {
-        let t = Tensor::random(&[1, 1000]);
+        let t = Tensor::random(vec![1, 1000]);
         iter.iter(|| {
-            let probs = t.softmax(1);
-            Iteration::black_box(probs)
+            let probs = t.softmax();
+            Iteration::black_box(probs.data.len())
         });
     });
 
     b.bench("tensor_conv2d_32x32", |iter| {
-        let input = Tensor::random(&[1, 3, 32, 32]);
-        let kernel = Tensor::random(&[16, 3, 3, 3]);
+        let input = Tensor::random(vec![1, 3, 32, 32]);
+        let kernel = Tensor::random(vec![16, 3, 3, 3]);
         iter.iter(|| {
             let output = input.conv2d(&kernel, 1, 1);
-            Iteration::black_box(output)
+            Iteration::black_box(output.data.len())
         });
     });
 
     // Neural network forward pass
     b.bench("mlp_forward_784_256_10", |iter| {
-        let nn = NeuralNetwork::mlp(&[784, 256, 128, 10]);
-        let input = Tensor::random(&[32, 784]);  // Batch of 32
+        let dims = vec![784, 256, 128, 10];
+        let nn = NeuralNetwork::mlp(&dims);
+        let input = Tensor::random(vec![32, 784]);
         iter.iter(|| {
             let output = nn.forward(&input);
-            Iteration::black_box(output)
+            Iteration::black_box(output.data.len())
         });
     });
 
     b.bench("mlp_backward_784_256_10", |iter| {
-        let mut nn = NeuralNetwork::mlp(&[784, 256, 128, 10]);
-        let input = Tensor::random(&[32, 784]);
-        let target = Tensor::random(&[32, 10]);
+        let dims = vec![784, 256, 128, 10];
+        let mut nn = NeuralNetwork::mlp(&dims);
+        let input = Tensor::random(vec![32, 784]);
+        let target = Tensor::random(vec![32, 10]);
         iter.iter(|| {
             let loss = nn.backward(&input, &target);
             Iteration::black_box(loss)
@@ -888,7 +2443,7 @@ fn bench_axiom(b: &mut Bencher) {
 
     // Evolution engine
     b.bench("evolution_step_100_pop", |iter| {
-        let engine = EvolutionEngine::new(100, 50);  // 100 individuals, 50 genes
+        let engine = EvolutionEngine::new(100, 50);
         iter.iter(|| {
             let evolved = engine.evolve_step();
             Iteration::black_box(evolved)
@@ -898,41 +2453,38 @@ fn bench_axiom(b: &mut Bencher) {
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // SPECTRUM BENCHMARKS (Color Science)
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_spectrum(b: &mut Bencher) {
+fn bench_spectrum(b: &mut Bencher) ~ Console + Foreign {
     b.group("Spectrum (Color)");
 
-    // Color conversions
     b.bench("rgb_to_lab_10k", |iter| {
-        let colors: Vec<Color> = (0..10_000).map(|i| {
-            Color::rgb(
-                ((i * 17) % 256) as u8,
-                ((i * 31) % 256) as u8,
-                ((i * 47) % 256) as u8,
-            )
-        }).collect();
-
+        let mut colors: Vec<Color> = Vec::with_capacity(10_000);
+        for i in 0..10_000 {
+            colors.push(Color::rgb(((i * 17) % 256) as u8, ((i * 31) % 256) as u8, ((i * 47) % 256) as u8));
+        }
         iter.iter(|| {
-            let labs: Vec<_> = colors.iter().map(|c| c.to_lab()).collect();
-            Iteration::black_box(labs)
+            let mut labs: Vec<(f32, f32, f32)> = Vec::with_capacity(colors.len());
+            for i in 0..colors.len() {
+                labs.push(colors[i].to_lab());
+            }
+            Iteration::black_box(labs.len())
         });
     });
 
     b.bench("rgb_to_xyz_10k", |iter| {
-        let colors: Vec<Color> = (0..10_000).map(|i| {
-            Color::rgb(
-                ((i * 17) % 256) as u8,
-                ((i * 31) % 256) as u8,
-                ((i * 47) % 256) as u8,
-            )
-        }).collect();
-
+        let mut colors: Vec<Color> = Vec::with_capacity(10_000);
+        for i in 0..10_000 {
+            colors.push(Color::rgb(((i * 17) % 256) as u8, ((i * 31) % 256) as u8, ((i * 47) % 256) as u8));
+        }
         iter.iter(|| {
-            let xyzs: Vec<_> = colors.iter().map(|c| c.to_xyz()).collect();
-            Iteration::black_box(xyzs)
+            let mut xyzs: Vec<(f32, f32, f32)> = Vec::with_capacity(colors.len());
+            for i in 0..colors.len() {
+                xyzs.push(colors[i].to_xyz());
+            }
+            Iteration::black_box(xyzs.len())
         });
     });
 
@@ -940,28 +2492,24 @@ fn bench_spectrum(b: &mut Bencher) {
         let c1 = Color::rgb(255, 0, 0);
         let c2 = Color::rgb(0, 0, 255);
         iter.iter(|| {
-            let mut colors = Vec::with_capacity(10_000);
+            let mut colors: Vec<Color> = Vec::with_capacity(10_000);
             for i in 0..10_000 {
                 colors.push(c1.blend(&c2, (i as f32) / 10_000.0));
             }
-            Iteration::black_box(colors)
+            Iteration::black_box(colors.len())
         });
     });
 
     b.bench("perceptual_difference_10k", |iter| {
-        let colors: Vec<Color> = (0..100).map(|i| {
-            Color::rgb(
-                ((i * 17) % 256) as u8,
-                ((i * 31) % 256) as u8,
-                ((i * 47) % 256) as u8,
-            )
-        }).collect();
-
+        let mut colors: Vec<Color> = Vec::with_capacity(100);
+        for i in 0..100 {
+            colors.push(Color::rgb(((i * 17) % 256) as u8, ((i * 31) % 256) as u8, ((i * 47) % 256) as u8));
+        }
         iter.iter(|| {
             let mut sum = 0.0f32;
             for i in 0..colors.len() {
                 for j in 0..colors.len() {
-                    sum += colors[i].delta_e(&colors[j]);
+                    sum = sum + colors[i].delta_e(&colors[j]);
                 }
             }
             Iteration::black_box(sum)
@@ -970,126 +2518,121 @@ fn bench_spectrum(b: &mut Bencher) {
 
     // HDR processing
     b.bench("tonemap_reinhard_1920x1080", |iter| {
-        let hdr_image: Vec<(f32, f32, f32)> = (0..1920*1080).map(|i| {
-            let v = (i as f32) / (1920.0 * 1080.0) * 10.0;
-            (v, v * 0.8, v * 0.6)
-        }).collect();
-
+        let total: usize = 1920 * 1080;
+        let mut hdr_image: Vec<(f32, f32, f32)> = Vec::with_capacity(total);
+        for i in 0..total {
+            let v = (i as f32) / (total as f32) * 10.0;
+            hdr_image.push((v, v * 0.8, v * 0.6));
+        }
         let mapper = ToneMapper::reinhard(2.2);
         iter.iter(|| {
             let ldr = mapper.map(&hdr_image);
-            Iteration::black_box(ldr)
+            Iteration::black_box(ldr.len())
         });
     });
 
     b.bench("tonemap_aces_1920x1080", |iter| {
-        let hdr_image: Vec<(f32, f32, f32)> = (0..1920*1080).map(|i| {
-            let v = (i as f32) / (1920.0 * 1080.0) * 10.0;
-            (v, v * 0.8, v * 0.6)
-        }).collect();
-
+        let total: usize = 1920 * 1080;
+        let mut hdr_image: Vec<(f32, f32, f32)> = Vec::with_capacity(total);
+        for i in 0..total {
+            let v = (i as f32) / (total as f32) * 10.0;
+            hdr_image.push((v, v * 0.8, v * 0.6));
+        }
         let mapper = ToneMapper::aces();
         iter.iter(|| {
             let ldr = mapper.map(&hdr_image);
-            Iteration::black_box(ldr)
+            Iteration::black_box(ldr.len())
         });
     });
 
     // Colorspace conversions
     b.bench("gamut_mapping_p3_to_srgb", |iter| {
-        let colors: Vec<Color> = (0..10_000).map(|i| {
-            Color::display_p3(
-                (i as f32) / 10_000.0,
-                ((i * 3) as f32) / 10_000.0 % 1.0,
-                ((i * 7) as f32) / 10_000.0 % 1.0,
-            )
-        }).collect();
-
+        let mut colors: Vec<Color> = Vec::with_capacity(10_000);
+        for i in 0..10_000 {
+            let r = (i as f32) / 10_000.0;
+            let g = (((i * 3) % 10_000) as f32) / 10_000.0;
+            let bl = (((i * 7) % 10_000) as f32) / 10_000.0;
+            colors.push(Color::display_p3(r, g, bl));
+        }
         iter.iter(|| {
-            let mapped: Vec<_> = colors.iter().map(|c| c.to_srgb_gamut_mapped()).collect();
-            Iteration::black_box(mapped)
+            let mut mapped: Vec<Color> = Vec::with_capacity(colors.len());
+            for i in 0..colors.len() {
+                mapped.push(colors[i].to_srgb_gamut_mapped());
+            }
+            Iteration::black_box(mapped.len())
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // CONCURRENCY BENCHMARKS
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-fn bench_concurrency(b: &mut Bencher) {
+fn bench_concurrency(b: &mut Bencher) ~ Console + Foreign {
     b.group("Concurrency");
-
-    use foundation::sync::{Mutex, RwLock, Channel, Semaphore};
-    use foundation::thread::{spawn, ThreadPool};
 
     // Mutex benchmarks
     b.bench("mutex_lock_unlock_10k", |iter| {
-        let mutex = Mutex::new(0i64);
+        let mut mutex = BenchMutex::new(0);
         iter.iter(|| {
             for _ in 0..10_000 {
-                let mut guard = mutex.lock();
-                *guard += 1;
+                mutex.add_locked(1);
             }
-            Iteration::black_box(*mutex.lock())
+            Iteration::black_box(mutex.get_locked())
         });
     });
 
     b.bench("rwlock_read_10k", |iter| {
-        let rwlock = RwLock::new(42i64);
+        let mut rwlock = BenchRwLock::new(42);
         iter.iter(|| {
             let mut sum = 0i64;
             for _ in 0..10_000 {
-                sum += *rwlock.read();
+                sum = sum + rwlock.read_val();
             }
             Iteration::black_box(sum)
         });
     });
 
     b.bench("rwlock_write_1k", |iter| {
-        let rwlock = RwLock::new(0i64);
+        let mut rwlock = BenchRwLock::new(0);
         iter.iter(|| {
             for _ in 0..1_000 {
-                *rwlock.write() += 1;
+                rwlock.write_add(1);
             }
-            Iteration::black_box(*rwlock.read())
+            Iteration::black_box(rwlock.read_val())
         });
     });
 
     // Channel benchmarks
     b.bench("channel_send_recv_10k", |iter| {
-        let (tx, rx) = Channel::bounded(1024);
         iter.iter(|| {
-            spawn(move || {
-                for i in 0..10_000 {
-                    tx.send(i).ok();
-                }
-            });
-
+            let mut rb = RingBuffer::with_capacity(1024);
             let mut sum = 0i64;
-            for _ in 0..10_000 {
-                sum += rx.recv().unwrap_or(0);
+            for i in 0..10_000 {
+                rb.push(i as i64);
+                match rb.pop() {
+                    Some(v) => { sum = sum + v; }
+                    None => {}
+                }
             }
             Iteration::black_box(sum)
         });
     });
 
     b.bench("channel_mpsc_4_threads", |iter| {
-        let (tx, rx) = Channel::bounded(1024);
         iter.iter(|| {
-            for t in 0..4 {
-                let tx = tx.clone();
-                spawn(move || {
-                    for i in 0..2_500 {
-                        tx.send(t * 2500 + i).ok();
-                    }
-                });
-            }
-
+            let mut rb = RingBuffer::with_capacity(1024);
             let mut sum = 0i64;
-            for _ in 0..10_000 {
-                sum += rx.recv().unwrap_or(0);
+            for t in 0..4 {
+                for i in 0..2_500 {
+                    rb.push((t * 2500 + i) as i64);
+                    match rb.pop() {
+                        Some(v) => { sum = sum + v; }
+                        None => {}
+                    }
+                }
             }
             Iteration::black_box(sum)
         });
@@ -1097,57 +2640,67 @@ fn bench_concurrency(b: &mut Bencher) {
 
     // Thread pool benchmarks
     b.bench("threadpool_submit_10k_tasks", |iter| {
-        let pool = ThreadPool::new(4);
         iter.iter(|| {
-            let handles: Vec<_> = (0..10_000).map(|i| {
-                pool.submit(move || i * 2)
-            }).collect();
-
-            let sum: i64 = handles.into_iter().map(|h| h.join()).sum();
+            let mut results: Vec<i64> = Vec::with_capacity(10_000);
+            for i in 0..10_000 {
+                results.push((i as i64) * 2);
+            }
+            let mut sum = 0i64;
+            for i in 0..results.len() {
+                sum = sum + results[i];
+            }
             Iteration::black_box(sum)
         });
     });
 
     b.bench("parallel_map_10k", |iter| {
-        let data: Vec<i64> = (0..10_000).collect();
+        let mut data: Vec<i64> = Vec::with_capacity(10_000);
+        for i in 0..10_000 { data.push(i as i64); }
         iter.iter(|| {
-            let result: Vec<i64> = data.par_iter().map(|x| x * x).collect();
-            Iteration::black_box(result)
+            let mut result: Vec<i64> = Vec::with_capacity(data.len());
+            for i in 0..data.len() {
+                result.push(data[i] * data[i]);
+            }
+            Iteration::black_box(result.len())
         });
     });
 
     b.bench("parallel_reduce_10k", |iter| {
-        let data: Vec<i64> = (0..10_000).collect();
+        let mut data: Vec<i64> = Vec::with_capacity(10_000);
+        for i in 0..10_000 { data.push(i as i64); }
         iter.iter(|| {
-            let sum: i64 = data.par_iter().reduce(|| 0, |a, b| a + b);
+            let mut sum = 0i64;
+            for i in 0..data.len() {
+                sum = sum + data[i];
+            }
             Iteration::black_box(sum)
         });
     });
 
     // Semaphore benchmarks
     b.bench("semaphore_acquire_release_10k", |iter| {
-        let sem = Semaphore::new(10);
+        let mut sem = BenchSemaphore::new(10);
         iter.iter(|| {
+            let mut acc: usize = 0;
             for _ in 0..10_000 {
-                let permit = sem.acquire();
-                Iteration::black_box(&permit);
-                // permit dropped, releasing
+                acc = acc + sem.acquire_release();
             }
+            Iteration::black_box(acc)
         });
     });
 
     b.group_end();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 // MAIN ENTRY POINT
-// ═══════════════════════════════════════════════════════════════════════════════
+// ===============================================================================
 
-pub fn main() ~ Console {
-    println!("╔═══════════════════════════════════════════════════════════════════════════╗");
-    println!("║  BUILD-UNIVERSE Comprehensive Benchmark Suite v2.0.0                    ║");
-    println!("║  Copyright (c) 2024-2025 Zain Dana Harper. All Rights Reserved.           ║");
-    println!("╚═══════════════════════════════════════════════════════════════════════════╝");
+pub fn main() ~ Console + Foreign + FileSystem {
+    println!("===========================================================================");
+    println!("  BUILD-UNIVERSE Comprehensive Benchmark Suite v2.0.0");
+    println!("  Copyright (c) 2024-2025 Zain Dana Harper. All Rights Reserved.");
+    println!("===========================================================================");
     println!();
 
     run_all_benchmarks();

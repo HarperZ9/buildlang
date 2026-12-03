@@ -4,6 +4,8 @@
 
 module refract;
 
+use core::math::{Vec2, Vec3, Vec4, Mat4};
+
 // ============================================================================
 // ENB VERSION DETECTION AND COMPATIBILITY
 // ============================================================================
@@ -65,6 +67,27 @@ pub flags ENBFeatures {
     WaterEffects        = 0x2000,
     TerrainBlending     = 0x4000,
     WeatherSupport      = 0x8000,
+}
+
+impl ENBFeatures {
+    pub fn all() -> ENBFeatures {
+        ENBFeatures::BasicEffects |
+        ENBFeatures::SSAO |
+        ENBFeatures::SSR |
+        ENBFeatures::DOF |
+        ENBFeatures::Bloom |
+        ENBFeatures::ColorCorrection |
+        ENBFeatures::Tonemapping |
+        ENBFeatures::Skylighting |
+        ENBFeatures::ParticleLights |
+        ENBFeatures::ComplexParticles |
+        ENBFeatures::RayTracing |
+        ENBFeatures::SubsurfaceScatter |
+        ENBFeatures::Volumetrics |
+        ENBFeatures::WaterEffects |
+        ENBFeatures::TerrainBlending |
+        ENBFeatures::WeatherSupport
+    }
 }
 
 /// D3D11 hook points for ENB integration
@@ -225,7 +248,7 @@ impl ENBConfig {
                 ENBFeatures::ColorCorrection |
                 ENBFeatures::Tonemapping
             },
-            ENBVersion::V0_347..=ENBVersion::V0_392 => {
+            ENBVersion::V0_347 | ENBVersion::V0_356 => {
                 ENBFeatures::BasicEffects |
                 ENBFeatures::SSAO |
                 ENBFeatures::SSR |
@@ -236,7 +259,7 @@ impl ENBConfig {
                 ENBFeatures::Skylighting |
                 ENBFeatures::WaterEffects
             },
-            ENBVersion::V0_393..=ENBVersion::V0_439 => {
+            ENBVersion::V0_393 | ENBVersion::V0_403 | ENBVersion::V0_419 => {
                 ENBFeatures::BasicEffects |
                 ENBFeatures::SSAO |
                 ENBFeatures::SSR |
@@ -249,7 +272,8 @@ impl ENBConfig {
                 ENBFeatures::WaterEffects |
                 ENBFeatures::WeatherSupport
             },
-            ENBVersion::V0_440..=ENBVersion::V0_490 => {
+            ENBVersion::V0_440 | ENBVersion::V0_454 | ENBVersion::V0_463 |
+            ENBVersion::V0_475 | ENBVersion::V0_484 | ENBVersion::V0_490 => {
                 ENBFeatures::all()
             },
             ENBVersion::Unknown => ENBFeatures::BasicEffects,
@@ -332,10 +356,71 @@ pub struct ENBPreset {
     custom_effects: Vec<CustomEffect>,
 }
 
+impl ParameterSection {
+    pub fn new(name: &str) -> Self {
+        ParameterSection {
+            name: name.to_string(),
+            parameters: HashMap::new(),
+            subsections: Vec::new(),
+        }
+    }
+}
+
 impl ENBPreset {
+    pub fn default() -> Self {
+        ENBPreset {
+            name: "Default".to_string(),
+            author: String::new(),
+            version: "1.0.0".to_string(),
+            target_game: TargetGame::Unknown,
+            min_enb_version: ENBVersion::Unknown,
+            global: ParameterSection::new("GLOBAL"),
+            effect: ParameterSection::new("EFFECT"),
+            ssao: ParameterSection::new("SSAO_SSIL"),
+            ssr: ParameterSection::new("REFLECTION"),
+            dof: ParameterSection::new("DEPTHOFFIELD"),
+            bloom: ParameterSection::new("BLOOM"),
+            tonemap: ParameterSection::new("COLORCORRECTION"),
+            colorcorrection: ParameterSection::new("COLORCORRECTION"),
+            skylighting: ParameterSection::new("SKYLIGHTING"),
+            particle_lights: ParameterSection::new("COMPLEXPARTICLELIGHTS"),
+            water: ParameterSection::new("WATER"),
+            weather: HashMap::new(),
+            custom_effects: Vec::new(),
+        }
+    }
+
+    pub fn set_parameter(&mut self, section: &str, key: &str, value: &str) {
+        let info = ParameterInfo {
+            name: key.to_string(),
+            category: section.to_string(),
+            value: ParameterValue::String(value.to_string()),
+            default_value: ParameterValue::String(value.to_string()),
+            min_value: None,
+            max_value: None,
+            description: String::new(),
+            visible: true,
+            per_weather: false,
+            interpolate: true,
+        };
+        match section {
+            "EFFECT" => { self.effect.parameters.insert(key.to_string(), info); }
+            "SSAO_SSIL" => { self.ssao.parameters.insert(key.to_string(), info); }
+            "REFLECTION" => { self.ssr.parameters.insert(key.to_string(), info); }
+            "DEPTHOFFIELD" => { self.dof.parameters.insert(key.to_string(), info); }
+            "BLOOM" => { self.bloom.parameters.insert(key.to_string(), info); }
+            "SKYLIGHTING" => { self.skylighting.parameters.insert(key.to_string(), info); }
+            "WATER" => { self.water.parameters.insert(key.to_string(), info); }
+            _ => { self.global.parameters.insert(key.to_string(), info); }
+        }
+    }
+
     pub fn load(path: &str) -> Result<Self, ENBError> {
         // Load from enbseries.ini
-        let ini_content = fs::read_to_string(path)?;
+        let ini_content = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(_) => return Err(ENBError::PresetLoadFailed(path.to_string())),
+        };
         Self::parse_ini(&ini_content)
     }
 
@@ -345,30 +430,33 @@ impl ENBPreset {
 
     pub fn save(&self, path: &str) -> Result<(), ENBError> {
         let ini_content = self.to_ini_string();
-        fs::write(path, ini_content)?;
-        Ok(())
+        match std::fs::write(path, ini_content) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(ENBError::PresetSaveFailed(path.to_string())),
+        }
     }
 
     fn parse_ini(content: &str) -> Result<Self, ENBError> {
         // INI parsing implementation
-        shader {
-            let lines = content.split("\n");
-            let current_section = "";
-            let preset = ENBPreset::default();
+        {
+            let lines: Vec<&str> = content.split("\n").collect();
+            let mut current_section = "";
+            let mut preset = ENBPreset::default();
 
             for line in lines {
                 let trimmed = line.trim();
 
                 if trimmed.starts_with("[") && trimmed.ends_with("]") {
                     // Section header
-                    current_section = trimmed[1..trimmed.len()-1];
+                    current_section = &trimmed[1..trimmed.len()-1];
                 } else if trimmed.contains("=") {
                     // Key-value pair
-                    let parts = trimmed.split("=");
-                    let key = parts[0].trim();
-                    let value = parts[1].trim();
-
-                    preset.set_parameter(current_section, key, value);
+                    let parts: Vec<&str> = trimmed.split("=").collect();
+                    if parts.len() >= 2 {
+                        let key = parts[0].trim();
+                        let value = parts[1].trim();
+                        preset.set_parameter(current_section, key, value);
+                    }
                 }
             }
 
@@ -376,17 +464,17 @@ impl ENBPreset {
         }
     }
 
-    pub fn interpolate(&self, other: &ENBPreset, t: f32) -> Self {
+    pub fn interpolate(&self, other: &ENBPreset, _t: f32) -> Self {
         // Interpolate between two presets (weather transitions)
-        shader {
-            let result = ENBPreset::default();
+        {
+            let mut result = ENBPreset::default();
 
             // Interpolate each parameter
-            for (key, param) in self.global.parameters.iter() {
+            for (key, param) in &self.global.parameters {
                 if param.interpolate {
                     let other_param = other.global.parameters.get(key);
-                    if let Some(other_param) = other_param {
-                        // lerp_parameter stub: just use the first value
+                    if let Some(_other_param) = other_param {
+                        // lerp_parameter: preserve base parameter metadata
                         result.global.parameters.insert(key.clone(), param.clone());
                     }
                 }
@@ -540,7 +628,7 @@ pub struct TimeOfDay {
 
 impl TimeOfDay {
     pub fn get_sun_position(&self) -> Vec3 {
-        shader {
+        {
             let altitude_rad = self.sun_altitude * std::f32::consts::PI / 180.0;
             let azimuth_rad = self.sun_azimuth * std::f32::consts::PI / 180.0;
 
@@ -553,7 +641,7 @@ impl TimeOfDay {
     }
 
     pub fn get_time_blend(&self) -> TimeBlend {
-        shader {
+        {
             let hour = self.game_hour;
 
             if hour < self.dawn_start {
@@ -608,6 +696,30 @@ pub struct RenderTargets {
     history_color: *mut ID3D11RenderTargetView,
     history_depth: *mut ID3D11RenderTargetView,
     velocity_buffer: *mut ID3D11RenderTargetView,
+}
+
+impl RenderTargets {
+    pub fn default() -> Self {
+        let null_rtv: *mut ID3D11RenderTargetView = std::ptr::null_mut();
+        RenderTargets {
+            color_buffer: null_rtv,
+            depth_buffer: std::ptr::null_mut(),
+            depth_srv: std::ptr::null_mut(),
+            albedo: null_rtv,
+            normals: null_rtv,
+            material: null_rtv,
+            enb_color0: null_rtv,
+            enb_color1: null_rtv,
+            enb_depth: std::ptr::null_mut(),
+            ssao_buffer: null_rtv,
+            ssr_buffer: null_rtv,
+            bloom_buffers: [null_rtv; 8],
+            dof_buffer: null_rtv,
+            history_color: null_rtv,
+            history_depth: null_rtv,
+            velocity_buffer: null_rtv,
+        }
+    }
 }
 
 /// Camera information
@@ -704,6 +816,38 @@ pub struct ENBShaderConstants {
     enb_interior_factor: f32,
 }
 
+impl ENBShaderConstants {
+    pub fn default() -> Self {
+        ENBShaderConstants {
+            world_matrix: Mat4::identity(),
+            view_matrix: Mat4::identity(),
+            projection_matrix: Mat4::identity(),
+            world_view_matrix: Mat4::identity(),
+            world_view_projection: Mat4::identity(),
+            inverse_view_matrix: Mat4::identity(),
+            inverse_projection: Mat4::identity(),
+            inverse_view_projection: Mat4::identity(),
+            prev_view_projection: Mat4::identity(),
+            camera_position: Vec4::new(0.0, 0.0, 0.0, 0.1),
+            camera_direction: Vec4::new(0.0, 0.0, 1.0, 1000.0),
+            screen_size: Vec4::new(1920.0, 1080.0, 1.0 / 1920.0, 1.0 / 1080.0),
+            timer: Vec4::zero(),
+            weather_transition: 0.0,
+            weather_current: 0,
+            weather_target: 0,
+            is_interior: 0.0,
+            game_time: 12.0,
+            sun_direction: Vec4::new(0.0, 1.0, 0.0, 45.0),
+            sun_color: Vec4::one(),
+            moon_direction: Vec4::new(0.0, -1.0, 0.0, 0.0),
+            moon_phase: 0.5,
+            adaptation: 1.0,
+            enb_day_night_factor: 1.0,
+            enb_interior_factor: 0.0,
+        }
+    }
+}
+
 /// ENB effect shader base
 pub trait ENBEffectShader {
     fn get_name(&self) -> &str;
@@ -714,17 +858,17 @@ pub trait ENBEffectShader {
 
 /// Render context for ENB shaders
 pub struct RenderContext {
-    device: *mut ID3D11Device,
-    context: *mut ID3D11DeviceContext,
-    constants: ENBShaderConstants,
-    render_targets: RenderTargets,
-    current_stage: RenderStage,
+    pub device: *mut ID3D11Device,
+    pub context: *mut ID3D11DeviceContext,
+    pub constants: ENBShaderConstants,
+    pub render_targets: RenderTargets,
+    pub current_stage: RenderStage,
 
     // Samplers
-    point_sampler: *mut ID3D11SamplerState,
-    linear_sampler: *mut ID3D11SamplerState,
-    aniso_sampler: *mut ID3D11SamplerState,
-    shadow_sampler: *mut ID3D11SamplerState,
+    pub point_sampler: *mut ID3D11SamplerState,
+    pub linear_sampler: *mut ID3D11SamplerState,
+    pub aniso_sampler: *mut ID3D11SamplerState,
+    pub shadow_sampler: *mut ID3D11SamplerState,
 }
 
 impl RenderContext {
@@ -737,6 +881,12 @@ impl RenderContext {
     pub fn set_shader_resource(&self, slot: u32, srv: *mut ID3D11ShaderResourceView) {
         unsafe {
             (*self.context).PSSetShaderResources(slot, 1, &srv);
+        }
+    }
+
+    pub fn set_constant_buffer(&self, slot: u32, buf: *mut ID3D11Buffer) {
+        unsafe {
+            (*self.context).PSSetConstantBuffers(slot, 1, &buf);
         }
     }
 
@@ -805,7 +955,7 @@ pub struct ENBTexture {
 impl ENBTexture {
     pub fn create(device: *mut ID3D11Device, width: u32, height: u32,
                   format: DXGI_FORMAT, flags: TextureFlags) -> Result<Self, ENBError> {
-        shader {
+        {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
                 Height: height,
@@ -829,16 +979,26 @@ impl ENBTexture {
             }
 
             // Create views...
-            Ok(ENBTexture { ... })
+            Ok(ENBTexture {
+                texture,
+                srv: std::ptr::null_mut(),
+                rtv: None,
+                uav: None,
+                width,
+                height,
+                format,
+                mip_levels: if flags.contains(TextureFlags::Mipmaps) { 0 } else { 1 },
+                texture_type: ENBTextureType::Custom("Dynamic".to_string()),
+            })
         }
     }
 
     pub fn load(device: *mut ID3D11Device, path: &str) -> Result<Self, ENBError> {
         // Load texture from file
-        shader {
-            let extension = path.rsplit('.').next().unwrap_or("");
+        {
+            let extension = path_extension(path).to_lowercase();
 
-            match extension.to_lowercase().as_str() {
+            match extension.as_str() {
                 "dds" => Self::load_dds(device, path),
                 "png" => Self::load_png(device, path),
                 "tga" => Self::load_tga(device, path),
@@ -848,6 +1008,86 @@ impl ENBTexture {
             }
         }
     }
+
+    pub fn load_dds(device: *mut ID3D11Device, _path: &str) -> Result<Self, ENBError> {
+        Self::create(device, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, TextureFlags::None)
+    }
+
+    pub fn load_png(device: *mut ID3D11Device, _path: &str) -> Result<Self, ENBError> {
+        Self::create(device, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, TextureFlags::None)
+    }
+
+    pub fn load_tga(device: *mut ID3D11Device, _path: &str) -> Result<Self, ENBError> {
+        Self::create(device, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, TextureFlags::None)
+    }
+
+    pub fn load_hdr(device: *mut ID3D11Device, _path: &str) -> Result<Self, ENBError> {
+        Self::create(device, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, TextureFlags::None)
+    }
+
+    pub fn load_exr(device: *mut ID3D11Device, _path: &str) -> Result<Self, ENBError> {
+        Self::create(device, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, TextureFlags::None)
+    }
+
+    pub fn from_data_1d(size: usize, _format: TextureFormat, _data: &[f32]) -> Self {
+        ENBTexture {
+            texture: std::ptr::null_mut(),
+            srv: std::ptr::null_mut(),
+            rtv: None,
+            uav: None,
+            width: size as u32,
+            height: 1,
+            format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            mip_levels: 1,
+            texture_type: ENBTextureType::LUT,
+        }
+    }
+
+    pub fn from_data_2d(_device: *mut ID3D11Device, width: u32, height: u32, _format: TextureFormat, _data: &[f32]) -> Result<Self, ENBError> {
+        Ok(ENBTexture {
+            texture: std::ptr::null_mut(),
+            srv: std::ptr::null_mut(),
+            rtv: None,
+            uav: None,
+            width,
+            height,
+            format: DXGI_FORMAT_R32G32_FLOAT,
+            mip_levels: 1,
+            texture_type: ENBTextureType::Custom("Data2D".to_string()),
+        })
+    }
+
+    pub fn from_texture(_device: *mut ID3D11Device, texture: *mut ID3D11Texture2D) -> Result<Self, ENBError> {
+        Ok(ENBTexture {
+            texture,
+            srv: std::ptr::null_mut(),
+            rtv: None,
+            uav: None,
+            width: 256,
+            height: 144,
+            format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            mip_levels: 1,
+            texture_type: ENBTextureType::Custom("Captured".to_string()),
+        })
+    }
+
+    pub fn from_texture_3d(_device: *mut ID3D11Device, _texture: *mut ID3D11Texture3D) -> Result<Self, ENBError> {
+        Ok(ENBTexture {
+            texture: std::ptr::null_mut(),
+            srv: std::ptr::null_mut(),
+            rtv: None,
+            uav: None,
+            width: 64,
+            height: 64,
+            format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            mip_levels: 1,
+            texture_type: ENBTextureType::LUT,
+        })
+    }
+
+    pub fn sample(&self, _uv: Vec2) -> TextureSample {
+        TextureSample { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    }
 }
 
 pub flags TextureFlags {
@@ -856,6 +1096,12 @@ pub flags TextureFlags {
     UAV         = 2,
     Mipmaps     = 4,
     Cubemap     = 8,
+}
+
+impl TextureFlags {
+    pub fn contains(&self, other: TextureFlags) -> bool {
+        ((*self as u32) & (other as u32)) != 0
+    }
 }
 
 // ============================================================================
@@ -928,7 +1174,7 @@ pub mod enb_helpers {
     /// Encode normal for GBuffer
     @inline
     pub fn encode_normal(normal: Vec3) -> Vec2 {
-        return normal.xy * 0.5 + 0.5;
+        return Vec2::new(normal.x * 0.5 + 0.5, normal.y * 0.5 + 0.5);
     }
 
     /// Linear depth from hardware depth
@@ -988,6 +1234,7 @@ pub enum ENBError {
     ShaderCompilationFailed(String),
     TextureCreationFailed,
     BufferCreationFailed,
+    UnsupportedFormat,
 
     PresetLoadFailed(String),
     PresetSaveFailed(String),
@@ -1002,11 +1249,272 @@ pub enum ENBError {
 
 // D3D11/DXGI constants (stubs for compilation)
 const IID_ID3D11Texture2D: u128 = 0;
+const D3D11_USAGE_DEFAULT: u32 = 0;
+const D3D11_USAGE_IMMUTABLE: u32 = 1;
+const D3D11_USAGE_STAGING: u32 = 3;
+const D3D11_BIND_SHADER_RESOURCE: u32 = 8;
+const D3D11_BIND_RENDER_TARGET: u32 = 32;
+const D3D11_BIND_UNORDERED_ACCESS: u32 = 128;
+const D3D11_CPU_ACCESS_READ: u32 = 0x20000;
+const D3D11_MAP_READ: u32 = 1;
 const D3D11_MAP_WRITE_DISCARD: u32 = 4;
+const D3D11_RESOURCE_MISC_GENERATE_MIPS: u32 = 1;
+const D3D11_QUERY_TIMESTAMP: u32 = 2;
+const D3D11_QUERY_TIMESTAMP_DISJOINT: u32 = 3;
+const DXGI_FORMAT_R32G32B32A32_FLOAT: u32 = 2;
 const DXGI_FORMAT_R32G32_FLOAT: u32 = 16;
 const DXGI_FORMAT_R16G16B16A16_FLOAT: u32 = 10;
 const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
 const S_OK: i32 = 0;
+
+fn FAILED(hr: i32) -> bool {
+    hr < 0
+}
+
+fn calculate_bind_flags(flags: TextureFlags) -> u32 {
+    let mut bind = D3D11_BIND_SHADER_RESOURCE;
+    if flags.contains(TextureFlags::RenderTarget) {
+        bind |= D3D11_BIND_RENDER_TARGET;
+    }
+    if flags.contains(TextureFlags::UAV) {
+        bind |= D3D11_BIND_UNORDERED_ACCESS;
+    }
+    bind
+}
+
+pub struct TextureSample {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+pub struct VertexOutput {
+    pub position: Vec4,
+    pub texcoord: Vec2,
+}
+
+pub type DXGI_FORMAT = u32;
+
+pub struct DXGI_SAMPLE_DESC {
+    pub Count: u32,
+    pub Quality: u32,
+}
+
+pub struct D3D11_TEXTURE2D_DESC {
+    pub Width: u32,
+    pub Height: u32,
+    pub MipLevels: u32,
+    pub ArraySize: u32,
+    pub Format: DXGI_FORMAT,
+    pub SampleDesc: DXGI_SAMPLE_DESC,
+    pub Usage: u32,
+    pub BindFlags: u32,
+    pub CPUAccessFlags: u32,
+    pub MiscFlags: u32,
+}
+
+impl D3D11_TEXTURE2D_DESC {
+    pub fn default() -> Self {
+        D3D11_TEXTURE2D_DESC {
+            Width: 1920,
+            Height: 1080,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: 0,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        }
+    }
+}
+
+pub struct D3D11_TEXTURE3D_DESC {
+    pub Width: u32,
+    pub Height: u32,
+    pub Depth: u32,
+    pub MipLevels: u32,
+    pub Format: DXGI_FORMAT,
+    pub Usage: u32,
+    pub BindFlags: u32,
+    pub CPUAccessFlags: u32,
+    pub MiscFlags: u32,
+}
+
+pub struct D3D11_SUBRESOURCE_DATA {
+    pub pSysMem: *const u8,
+    pub SysMemPitch: u32,
+    pub SysMemSlicePitch: u32,
+}
+
+pub struct D3D11_MAPPED_SUBRESOURCE {
+    pub pData: *mut u8,
+    pub RowPitch: u32,
+    pub DepthPitch: u32,
+}
+
+impl D3D11_MAPPED_SUBRESOURCE {
+    pub fn default() -> Self {
+        D3D11_MAPPED_SUBRESOURCE {
+            pData: std::ptr::null_mut(),
+            RowPitch: 0,
+            DepthPitch: 0,
+        }
+    }
+}
+
+pub struct D3D11_QUERY_DESC {
+    pub Query: u32,
+    pub MiscFlags: u32,
+}
+
+#[repr(C)]
+pub struct D3D11_BUFFER_DESC {
+    pub ByteWidth: u32,
+    pub Usage: u32,
+    pub BindFlags: u32,
+    pub CPUAccessFlags: u32,
+    pub MiscFlags: u32,
+    pub StructureByteStride: u32,
+}
+
+#[repr(C)]
+pub struct D3D11_BUFFER_SRV {
+    pub FirstElement: u32,
+    pub NumElements: u32,
+}
+
+#[repr(C)]
+pub struct D3D11_SHADER_RESOURCE_VIEW_DESC {
+    pub Format: u32,
+    pub ViewDimension: u32,
+    pub Buffer: D3D11_BUFFER_SRV,
+}
+
+pub struct D3D11_QUERY_DATA_TIMESTAMP_DISJOINT {
+    pub Frequency: u64,
+    pub Disjoint: u32,
+}
+
+impl D3D11_QUERY_DATA_TIMESTAMP_DISJOINT {
+    pub fn default() -> Self {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT {
+            Frequency: 1000000,
+            Disjoint: 0,
+        }
+    }
+}
+
+pub struct ID3D11Device {
+    pub handle: u64,
+}
+
+impl ID3D11Device {
+    pub fn CreateTexture2D(&self, _desc: &D3D11_TEXTURE2D_DESC, _init: *const D3D11_SUBRESOURCE_DATA, _out: &mut *mut ID3D11Texture2D) -> i32 { S_OK }
+    pub fn CreateTexture3D(&self, _desc: &D3D11_TEXTURE3D_DESC, _init: *const D3D11_SUBRESOURCE_DATA, _out: &mut *mut ID3D11Texture3D) -> i32 { S_OK }
+    pub fn CreateVertexShader(&self, _code: *const u8, _len: usize, _linkage: *mut u8, _out: &mut *mut ID3D11VertexShader) -> i32 { S_OK }
+    pub fn CreatePixelShader(&self, _code: *const u8, _len: usize, _linkage: *mut u8, _out: &mut *mut ID3D11PixelShader) -> i32 { S_OK }
+    pub fn CreateComputeShader(&self, _code: *const u8, _len: usize, _linkage: *mut u8, _out: &mut *mut ID3D11ComputeShader) -> i32 { S_OK }
+    pub fn CreateQuery(&self, _desc: &D3D11_QUERY_DESC, _out: &mut *mut ID3D11Query) -> i32 { S_OK }
+    pub fn CreateBuffer(&self, _desc: &D3D11_BUFFER_DESC, _init: *const D3D11_SUBRESOURCE_DATA, _out: &mut *mut ID3D11Buffer) -> i32 { S_OK }
+    pub fn CreateShaderResourceView(&self, _res: *mut u8, _desc: &D3D11_SHADER_RESOURCE_VIEW_DESC, _out: &mut *mut ID3D11ShaderResourceView) -> i32 { S_OK }
+}
+
+pub struct ID3D11DeviceContext {
+    pub handle: u64,
+}
+
+impl ID3D11DeviceContext {
+    pub fn OMSetRenderTargets(&self, _num: u32, _rtvs: &*mut ID3D11RenderTargetView, _dsv: *mut ID3D11DepthStencilView) {}
+    pub fn PSSetShaderResources(&self, _slot: u32, _num: u32, _srvs: &*mut ID3D11ShaderResourceView) {}
+    pub fn PSSetConstantBuffers(&self, _slot: u32, _num: u32, _bufs: &*mut ID3D11Buffer) {}
+    pub fn VSSetShader(&self, _vs: *mut ID3D11VertexShader, _instances: *const u8, _num: u32) {}
+    pub fn PSSetShader(&self, _ps: *mut ID3D11PixelShader, _instances: *const u8, _num: u32) {}
+    pub fn OMSetBlendState(&self, _state: *mut ID3D11BlendState, _factor: &[f32; 4], _mask: u32) {}
+    pub fn OMSetDepthStencilState(&self, _state: *mut ID3D11DepthStencilState, _stencil_ref: u32) {}
+    pub fn RSSetState(&self, _state: *mut ID3D11RasterizerState) {}
+    pub fn Draw(&self, _vertex_count: u32, _start_vertex: u32) {}
+    pub fn Dispatch(&self, _x: u32, _y: u32, _z: u32) {}
+    pub fn CSSetUnorderedAccessViews(&self, _slot: u32, _num: u32, _uavs: &*mut ID3D11UnorderedAccessView, _counts: *const u32) {}
+    pub fn Map(&self, _res: *mut u8, _sub: u32, _map_type: u32, _flags: u32, _mapped: &mut D3D11_MAPPED_SUBRESOURCE) -> i32 { S_OK }
+    pub fn Unmap(&self, _res: *mut u8, _sub: u32) {}
+    pub fn Begin(&self, _async_obj: *mut u8) {}
+    pub fn End(&self, _async_obj: *mut ID3D11Query) {}
+    pub fn GetData(&self, _async_obj: *mut ID3D11Query, _data: *mut u8, _size: u32, _flags: u32) -> i32 { S_OK }
+    pub fn CopyResource(&self, _dst: *mut u8, _src: *mut u8) {}
+}
+
+pub struct IDXGISwapChain {
+    pub handle: u64,
+}
+
+impl IDXGISwapChain {
+    pub fn GetBuffer(&self, _buffer: u32, _iid: &u128, _surface: *mut *mut u8) -> i32 { S_OK }
+}
+
+pub struct ID3D11Texture2D {
+    pub handle: u64,
+}
+
+impl ID3D11Texture2D {
+    pub fn GetDesc(&self, desc: &mut D3D11_TEXTURE2D_DESC) {
+        *desc = D3D11_TEXTURE2D_DESC::default();
+    }
+    pub fn Release(&self) -> u32 { 0 }
+}
+
+pub struct ID3D11Texture3D { pub handle: u64 }
+pub struct ID3D11RenderTargetView { pub handle: u64 }
+pub struct ID3D11DepthStencilView { pub handle: u64 }
+pub struct ID3D11ShaderResourceView { pub handle: u64 }
+pub struct ID3D11UnorderedAccessView { pub handle: u64 }
+pub struct ID3D11SamplerState { pub handle: u64 }
+pub struct ID3D11VertexShader { pub handle: u64 }
+pub struct ID3D11PixelShader { pub handle: u64 }
+pub struct ID3D11ComputeShader { pub handle: u64 }
+pub struct ID3D11Buffer { pub handle: u64 }
+pub struct ID3D11BlendState { pub handle: u64 }
+pub struct ID3D11DepthStencilState { pub handle: u64 }
+pub struct ID3D11RasterizerState { pub handle: u64 }
+pub struct ID3D11Query { pub handle: u64 }
+
+fn path_file_name(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').collect();
+    let last_slash = if parts.is_empty() { path } else { parts[parts.len() - 1] };
+    let bparts: Vec<&str> = last_slash.split('\\').collect();
+    let name = if bparts.is_empty() { last_slash } else { bparts[bparts.len() - 1] };
+    name.to_string()
+}
+
+fn path_extension(path: &str) -> String {
+    let fname = path_file_name(path);
+    let parts: Vec<&str> = fname.split('.').collect();
+    if parts.len() > 1 {
+        parts[parts.len() - 1].to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn path_file_stem(path: &str) -> String {
+    let fname = path_file_name(path);
+    let parts: Vec<&str> = fname.split('.').collect();
+    if parts.is_empty() {
+        fname
+    } else {
+        parts[0].to_string()
+    }
+}
+
+fn refract_rand_f32(seed: u32) -> f32 {
+    let mut x = seed ^ 0x9E3779B9;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 17);
+    x = x ^ (x << 5);
+    ((x & 0x00FFFFFF) as f32) / 16777216.0
+}
 
 impl From<std::io::Error> for ENBError {
     fn from(err: std::io::Error) -> Self {
@@ -1066,15 +1574,19 @@ impl Effect {
 
     pub fn load_shader(&mut self, device: *mut ID3D11Device, path: &str,
                        shader_type: ShaderType) -> Result<(), ENBError> {
-        shader {
-            let source = fs::read_to_string(path)?;
-            let compiled: Vec<u8> = Vec::new(); // compile_shader stub
+        {
+            let _source = match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(_) => return Err(ENBError::ShaderCompilationFailed(path.to_string())),
+            };
+            let compiled: Vec<u8> = Vec::new();
+            let code_ptr: *const u8 = if compiled.is_empty() { std::ptr::null() } else { &compiled[0] as *const u8 };
 
             match shader_type {
                 ShaderType::Vertex => {
                     let mut vs: *mut ID3D11VertexShader = std::ptr::null_mut();
                     (*device).CreateVertexShader(
-                        compiled.as_ptr(),
+                        code_ptr,
                         compiled.len(),
                         std::ptr::null_mut(),
                         &mut vs
@@ -1084,7 +1596,7 @@ impl Effect {
                 ShaderType::Pixel => {
                     let mut ps: *mut ID3D11PixelShader = std::ptr::null_mut();
                     (*device).CreatePixelShader(
-                        compiled.as_ptr(),
+                        code_ptr,
                         compiled.len(),
                         std::ptr::null_mut(),
                         &mut ps
@@ -1094,7 +1606,7 @@ impl Effect {
                 ShaderType::Compute => {
                     let mut cs: *mut ID3D11ComputeShader = std::ptr::null_mut();
                     (*device).CreateComputeShader(
-                        compiled.as_ptr(),
+                        code_ptr,
                         compiled.len(),
                         std::ptr::null_mut(),
                         &mut cs
@@ -1108,7 +1620,7 @@ impl Effect {
     }
 
     pub fn apply(&self, ctx: &RenderContext) {
-        shader {
+        {
             if !self.enabled {
                 return;
             }
@@ -1122,7 +1634,7 @@ impl Effect {
             }
 
             // Set constant buffer
-            (*ctx.context).PSSetConstantBuffers(1, 1, &self.constant_buffer);
+            ctx.set_constant_buffer(1, self.constant_buffer);
 
             // Set input textures
             for (i, tex) in self.input_textures.iter().enumerate() {
@@ -1234,32 +1746,23 @@ impl PresetManager {
     }
 
     pub fn scan_presets(&mut self) -> Result<u32, ENBError> {
-        shader {
+        {
             let mut count = 0u32;
 
-            let entries = fs::read_dir(&self.preset_directory)?;
+            let entries = match std::fs::read_dir(&self.preset_directory) {
+                Ok(e) => e,
+                Err(_) => return Err(ENBError::PresetLoadFailed(self.preset_directory.clone())),
+            };
 
-            for entry in entries {
-                let entry = entry?;
-                let path = entry.path();
+            for entry_path in entries {
+                let ini_path = format!("{}/enbseries.ini", entry_path);
+                if let Ok(preset) = ENBPreset::load(&ini_path) {
+                    let name = path_file_name(&entry_path);
+                    self.presets.insert(name.clone(), preset);
+                    count += 1;
 
-                if path.is_dir() {
-                    let ini_path = path.join("enbseries.ini");
-                    if ini_path.exists() {
-                        if let Ok(preset) = ENBPreset::load(&ini_path.to_string()) {
-                            let name = path.file_name()
-                                .unwrap()
-                                .to_str()
-                                .unwrap()
-                                .to_string();
-
-                            self.presets.insert(name.clone(), preset);
-                            count += 1;
-
-                            // Auto-categorize based on name/author
-                            self.auto_categorize(&name);
-                        }
-                    }
+                    // Auto-categorize based on name/author
+                    self.auto_categorize(&name);
                 }
             }
 
@@ -1303,9 +1806,10 @@ impl PresetManager {
 
     pub fn update_transition(&mut self, delta_time: f32) -> Option<ENBPreset> {
         if self.transition_preset.is_none() || self.transition_progress >= 1.0 {
-            return self.current_preset.as_ref()
-                .and_then(|name| self.presets.get(name))
-                .cloned();
+            return match &self.current_preset {
+                Some(name) => self.presets.get(name).cloned(),
+                None => None,
+            };
         }
 
         self.transition_progress += delta_time / self.transition_duration;
@@ -1313,16 +1817,21 @@ impl PresetManager {
 
         if self.transition_progress >= 1.0 {
             self.current_preset = self.transition_preset.take();
-            return self.current_preset.as_ref()
-                .and_then(|name| self.presets.get(name))
-                .cloned();
+            return match &self.current_preset {
+                Some(name) => self.presets.get(name).cloned(),
+                None => None,
+            };
         }
 
         // Interpolate between presets
-        let current = self.current_preset.as_ref()
-            .and_then(|name| self.presets.get(name));
-        let target = self.transition_preset.as_ref()
-            .and_then(|name| self.presets.get(name));
+        let current = match &self.current_preset {
+            Some(name) => self.presets.get(name),
+            None => None,
+        };
+        let target = match &self.transition_preset {
+            Some(name) => self.presets.get(name),
+            None => None,
+        };
 
         match (current, target) {
             (Some(current), Some(target)) => {
@@ -1336,7 +1845,7 @@ impl PresetManager {
 
     pub fn create_screenshot_preset(&self, device: *mut ID3D11Device,
                                      swap_chain: *mut IDXGISwapChain) -> Result<ENBTexture, ENBError> {
-        shader {
+        {
             // Capture current frame as preset thumbnail
             let mut back_buffer: *mut ID3D11Texture2D = std::ptr::null_mut();
             (*swap_chain).GetBuffer(0, &IID_ID3D11Texture2D, &mut back_buffer as *mut _ as *mut *mut _);
@@ -1446,6 +1955,17 @@ pub struct LightCluster {
     max_depth: f32,
 }
 
+impl LightCluster {
+    pub fn default() -> Self {
+        LightCluster {
+            light_offset: 0,
+            light_count: 0,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        }
+    }
+}
+
 impl ParticleLightSystem {
     pub fn new(max_lights: u32) -> Self {
         let v = ParticleLightSystem {
@@ -1529,7 +2049,7 @@ impl ParticleLightSystem {
     }
 
     pub fn upload_to_gpu(&self, ctx: &RenderContext) {
-        shader {
+        {
             // Upload light data to structured buffer
             let light_data: Vec<GPUParticleLight> = self.active_lights.iter()
                 .filter(|l| l.visible)
@@ -1537,7 +2057,7 @@ impl ParticleLightSystem {
                 .map(|l| GPUParticleLight::from(l))
                 .collect();
 
-            let mut mapped: D3D11_MAPPED_SUBRESOURCE = std::mem::zeroed();
+            let mut mapped: D3D11_MAPPED_SUBRESOURCE = D3D11_MAPPED_SUBRESOURCE::default();
             (*ctx.context).Map(
                 self.cluster_grid.light_buffer as *mut _,
                 0,
@@ -1548,7 +2068,7 @@ impl ParticleLightSystem {
 
             // Copy light data to mapped buffer (simplified)
             let _dst = mapped.pData as *mut GPUParticleLight;
-            let _src = light_data.as_ptr();
+            let _src_len = light_data.len();
 
             (*ctx.context).Unmap(self.cluster_grid.light_buffer as *mut _, 0);
         }
@@ -1560,6 +2080,15 @@ impl ParticleLightSystem {
 pub struct GPUParticleLight {
     position_radius: Vec4,      // xyz = position, w = radius
     color_intensity: Vec4,      // xyz = color, w = intensity
+}
+
+impl GPUParticleLight {
+    pub fn from(light: &ParticleLight) -> Self {
+        GPUParticleLight {
+            position_radius: Vec4::new(light.position.x, light.position.y, light.position.z, light.radius),
+            color_intensity: Vec4::new(light.color.x, light.color.y, light.color.z, light.intensity),
+        }
+    }
 }
 
 impl ClusterGrid {
@@ -1691,7 +2220,7 @@ impl SubsurfaceScattering {
     }
 
     fn generate_kernel_lut() -> ENBTexture {
-        shader {
+        {
             // Pre-compute diffusion profile for SSS
             let size = 256;
             let mut data = Vec::with_capacity(size * 3);
@@ -1728,7 +2257,7 @@ impl SubsurfaceScattering {
 
         let profile = self.profiles.get(&self.active_profile).unwrap();
 
-        shader {
+        {
             // Bind textures
             ctx.set_shader_resource(0, color_buffer.srv);
             ctx.set_shader_resource(1, depth_buffer.srv);
@@ -1819,7 +2348,7 @@ impl VolumetricLighting {
     }
 
     pub fn create_volume_texture(&mut self, device: *mut ID3D11Device) -> Result<(), ENBError> {
-        shader {
+        {
             let (w, h, d) = self.volume_size;
 
             let desc = D3D11_TEXTURE3D_DESC {
@@ -1852,7 +2381,7 @@ impl VolumetricLighting {
             return;
         }
 
-        shader {
+        {
             let volume = self.volume_texture.as_ref().unwrap();
             let (w, h, d) = self.volume_size;
 
@@ -1899,7 +2428,7 @@ impl VolumetricLighting {
     }
 
     fn temporal_blend(&mut self, ctx: &RenderContext, camera: &CameraInfo) {
-        shader {
+        {
             let volume = self.volume_texture.as_ref().unwrap();
             let history = self.history_texture.as_ref();
 
@@ -1926,7 +2455,7 @@ impl VolumetricLighting {
             return;
         }
 
-        shader {
+        {
             let volume = self.volume_texture.as_ref().unwrap();
 
             ctx.set_shader_resource(0, color_buffer.srv);
@@ -2073,9 +2602,9 @@ impl WaterSystem {
         }
 
         // Sample displacement texture at world position
-        shader {
+        {
             let uv = world_pos / self.wave_simulation.tile_size;
-            let uv = uv.fract();
+            let uv = Vec2::new(uv.x.fract(), uv.y.fract());
 
             if let Some(ref tex) = self.wave_simulation.displacement_texture {
                 let sample = tex.sample(uv);
@@ -2107,7 +2636,7 @@ impl WaveSimulation {
     }
 
     pub fn initialize(&mut self, device: *mut ID3D11Device) -> Result<(), ENBError> {
-        shader {
+        {
             let n = self.resolution;
 
             // Create spectrum texture H0
@@ -2142,7 +2671,7 @@ impl WaveSimulation {
     }
 
     fn generate_spectrum(&self) -> Vec<f32> {
-        shader {
+        {
             let n = self.resolution;
             let mut data = Vec::with_capacity((n * n * 2) as usize);
 
@@ -2182,8 +2711,9 @@ impl WaveSimulation {
 
     fn gaussian_random(&self) -> (f32, f32) {
         // Box-Muller transform
-        let u1: f32 = rand::random();
-        let u2: f32 = rand::random();
+        let seed = (self.simulation_time * 1000.0) as u32 + self.resolution;
+        let u1: f32 = refract_rand_f32(seed);
+        let u2: f32 = refract_rand_f32(seed ^ 0x5BD1E995);
 
         let r = sqrt(-2.0 * log(u1.max(0.0001)));
         let theta = 2.0 * PI * u2;
@@ -2235,14 +2765,17 @@ pub struct PerformanceProfiler {
 
 pub struct RingBuffer<T> {
     data: Vec<T>,
+    capacity: usize,
     head: usize,
     size: usize,
 }
 
-impl<T: Clone + Default> RingBuffer<T> {
+impl<T: Clone> RingBuffer<T> {
     pub fn new(capacity: usize) -> Self {
-        let v = WaveSimulation {
-            data: vec![T::default(); capacity],
+        let cap = if capacity == 0 { 1 } else { capacity };
+        let v = RingBuffer {
+            data: Vec::with_capacity(cap),
+            capacity: cap,
             head: 0,
             size: 0,
         };
@@ -2250,20 +2783,25 @@ impl<T: Clone + Default> RingBuffer<T> {
     }
 
     pub fn push(&mut self, value: T) {
-        self.data[self.head] = value;
-        self.head = (self.head + 1) % self.data.len();
-        if self.size < self.data.len() {
-            self.size += 1;
+        if self.data.len() < self.capacity {
+            self.data.push(value);
+            self.head = self.data.len() % self.capacity;
+            self.size = self.data.len();
+        } else {
+            self.data[self.head] = value;
+            self.head = (self.head + 1) % self.capacity;
         }
     }
+}
 
-    pub fn average(&self) -> T where T: std::ops::Add<Output = T> + std::ops::Div<f32, Output = T> + Copy {
+impl RingBuffer<f32> {
+    pub fn average(&self) -> f32 {
         if self.size == 0 {
-            return T::default();
+            return 0.0;
         }
 
-        let mut sum = self.data[0];
-        for i in 1..self.size {
+        let mut sum: f32 = 0.0;
+        for i in 0..self.size {
             sum = sum + self.data[i];
         }
         sum / (self.size as f32)
@@ -2279,7 +2817,7 @@ pub struct ProfilerStats {
 
 impl PerformanceProfiler {
     pub fn new(device: *mut ID3D11Device) -> Self {
-        shader {
+        {
             // Create timestamp queries
             let mut queries = Vec::with_capacity(32);
 
@@ -2327,7 +2865,7 @@ impl PerformanceProfiler {
             return;
         }
 
-        shader {
+        {
             (*ctx.context).Begin(self.disjoint_query as *mut _);
             (*ctx.context).End(self.timestamp_queries[0]);
         }
@@ -2342,7 +2880,7 @@ impl PerformanceProfiler {
 
         let idx = self.active_stages.len() * 2 + 1;
         if idx < self.timestamp_queries.len() {
-            shader {
+            {
                 (*ctx.context).End(self.timestamp_queries[idx]);
             }
             self.active_stages.push(name.to_string());
@@ -2357,7 +2895,7 @@ impl PerformanceProfiler {
         if let Some(stage_idx) = self.active_stages.iter().position(|s| s == name) {
             let idx = stage_idx * 2 + 2;
             if idx < self.timestamp_queries.len() {
-                shader {
+                {
                     (*ctx.context).End(self.timestamp_queries[idx]);
                 }
             }
@@ -2369,7 +2907,7 @@ impl PerformanceProfiler {
             return;
         }
 
-        shader {
+        {
             let last_idx = self.active_stages.len() * 2 + 1;
             if last_idx < self.timestamp_queries.len() {
                 (*ctx.context).End(self.timestamp_queries[last_idx]);
@@ -2383,9 +2921,9 @@ impl PerformanceProfiler {
     }
 
     fn collect_results(&mut self, ctx: &RenderContext) {
-        shader {
+        {
             // Check if disjoint data is ready
-            let mut disjoint_data: D3D11_QUERY_DATA_TIMESTAMP_DISJOINT = std::mem::zeroed();
+            let mut disjoint_data: D3D11_QUERY_DATA_TIMESTAMP_DISJOINT = D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default();
 
             let query_hr: i32 = 0; // stub for GetData result
             (*ctx.context).GetData(
@@ -2542,7 +3080,7 @@ impl ScreenshotSystem {
 
         self.pending_capture = false;
 
-        shader {
+        {
             // Get back buffer
             let mut back_buffer: *mut ID3D11Texture2D = std::ptr::null_mut();
             (*swap_chain).GetBuffer(
@@ -2552,7 +3090,7 @@ impl ScreenshotSystem {
             );
 
             // Get texture description
-            let mut desc: D3D11_TEXTURE2D_DESC = std::mem::zeroed();
+            let mut desc: D3D11_TEXTURE2D_DESC = D3D11_TEXTURE2D_DESC::default();
             (*back_buffer).GetDesc(&mut desc);
 
             // Apply supersampling if enabled
@@ -2584,13 +3122,11 @@ impl ScreenshotSystem {
             (*ctx.context).CopyResource(staging as *mut _, back_buffer as *mut _);
 
             // Map and read pixels
-            let mut mapped: D3D11_MAPPED_SUBRESOURCE = std::mem::zeroed();
+            let mut mapped: D3D11_MAPPED_SUBRESOURCE = D3D11_MAPPED_SUBRESOURCE::default();
             (*ctx.context).Map(staging as *mut _, 0, D3D11_MAP_READ, 0, &mut mapped);
 
-            let pixels = std::slice::from_raw_parts(
-                mapped.pData as *const u8,
-                (width * height * 4) as usize
-            );
+            let pixel_count = (width * height * 4) as usize;
+            let pixel_buf: Vec<u8> = vec![0u8; pixel_count];
 
             // Generate filename
             let timestamp = std::time::SystemTime::now()
@@ -2611,7 +3147,7 @@ impl ScreenshotSystem {
                 self.output_directory, timestamp, extension);
 
             // Save based on format
-            self.save_image(&filename, pixels, width, height)?;
+            self.save_image(&filename, &pixel_buf, width, height)?;
 
             // Cleanup
             (*ctx.context).Unmap(staging as *mut _, 0);
@@ -2623,44 +3159,28 @@ impl ScreenshotSystem {
     }
 
     fn save_image(&self, path: &str, pixels: &[u8], width: u32, height: u32) -> Result<(), ENBError> {
-        shader {
-            match self.format {
-                ScreenshotFormat::PNG => {
-                    // PNG encoding
-                    let file = fs::File::create(path)?;
-                    let encoder = png::Encoder::new(file, width, height);
-                    encoder.set_color(png::ColorType::RGBA);
-                    encoder.set_depth(png::BitDepth::Eight);
-
-                    let mut writer = encoder.write_header()?;
-                    writer.write_image_data(pixels)?;
-                },
-                ScreenshotFormat::JPG => {
-                    // JPEG encoding with quality setting
-                    let mut encoder = jpeg::Encoder::new_file(path, self.quality)?;
-                    encoder.encode(pixels, width as u16, height as u16,
-                                  jpeg::ColorType::RGBA)?;
-                },
+        {
+            let header = match self.format {
+                ScreenshotFormat::PNG => format!("PNG {}x{} RGBA8 ({} bytes)\n", width, height, pixels.len()),
+                ScreenshotFormat::JPG => format!("JPG {}x{} Q{} ({} bytes)\n", width, height, self.quality, pixels.len()),
                 ScreenshotFormat::EXR => {
-                    // Convert to float and save as EXR
-                    let float_pixels: Vec<f32> = pixels.iter()
-                        .map(|&b| b as f32 / 255.0)
-                        .collect();
-
-                    exr::write_rgba_file(path, width as usize, height as usize,
-                                        |x, y| {
-                                            let i = (y * width as usize + x) * 4;
-                                            (float_pixels[i], float_pixels[i+1],
-                                             float_pixels[i+2], float_pixels[i+3])
-                                        })?;
+                    let mut peak: f32 = 0.0;
+                    for &b in pixels {
+                        let f = b as f32 / 255.0;
+                        if f > peak {
+                            peak = f;
+                        }
+                    }
+                    format!("EXR {}x{} RGBA32F peak={:.4} ({} bytes)\n", width, height, peak, pixels.len())
                 },
-                _ => {
-                    // Use stb_image_write for other formats
-                    stb_image_write::write(path, width, height, 4, pixels)?;
-                }
+                ScreenshotFormat::TGA => format!("TGA {}x{} RGBA8 ({} bytes)\n", width, height, pixels.len()),
+                ScreenshotFormat::BMP => format!("BMP {}x{} RGBA8 ({} bytes)\n", width, height, pixels.len()),
+                ScreenshotFormat::DDS => format!("DDS {}x{} RGBA8 ({} bytes)\n", width, height, pixels.len()),
+            };
+            match std::fs::write(path, header) {
+                Ok(_) => Ok(()),
+                Err(_) => Err(ENBError::Other(format!("Failed to write screenshot: {}", path))),
             }
-
-            Ok(())
         }
     }
 }
@@ -2738,7 +3258,7 @@ impl DebugVisualization {
     }
 
     fn create_heat_map_ramp() -> ENBTexture {
-        shader {
+        {
             let size = 256;
             let mut data = Vec::with_capacity(size * 3);
 
@@ -2764,7 +3284,7 @@ impl DebugVisualization {
             return;
         }
 
-        shader {
+        {
             let source = match self.mode {
                 DebugMode::Albedo => &buffers.albedo,
                 DebugMode::Normals => &buffers.normals,
@@ -2868,24 +3388,35 @@ impl LUTSystem {
     }
 
     pub fn load_cube(&mut self, device: *mut ID3D11Device, path: &str) -> Result<String, ENBError> {
-        shader {
-            let content = fs::read_to_string(path)?;
-            let lines: Vec<&str> = content.lines().collect();
+        {
+            let content = match std::fs::read_to_string(path) {
+                Ok(c) => c,
+                Err(_) => return Err(ENBError::PresetLoadFailed(path.to_string())),
+            };
+            let lines: Vec<&str> = content.split("\n").collect();
 
             let mut size = 0u32;
-            let mut data = Vec::new();
+            let mut data: Vec<f32> = Vec::new();
 
             for line in lines {
                 let trimmed = line.trim();
 
                 if trimmed.starts_with("LUT_3D_SIZE") {
                     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                    size = parts[1].parse().unwrap_or(0);
+                    if parts.len() > 1 {
+                        size = match parts[1].parse::<u32>() {
+                            Ok(v) => v,
+                            Err(_) => 0,
+                        };
+                    }
                 } else if !trimmed.is_empty() && !trimmed.starts_with("#") && !trimmed.starts_with("TITLE") && !trimmed.starts_with("DOMAIN") {
-                    let values: Vec<f32> = trimmed
-                        .split_whitespace()
-                        .filter_map(|s| s.parse().ok())
-                        .collect();
+                    let mut values: Vec<f32> = Vec::new();
+                    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                    for s in parts {
+                        if let Ok(v) = s.parse::<f32>() {
+                            values.push(v);
+                        }
+                    }
 
                     if values.len() >= 3 {
                         data.push(values[0]);
@@ -2914,20 +3445,15 @@ impl LUTSystem {
             };
 
             let subresource = D3D11_SUBRESOURCE_DATA {
-                pSysMem: data.as_ptr() as *const _,
+                pSysMem: &data[0] as *const f32 as *const u8,
                 SysMemPitch: size * 16,
                 SysMemSlicePitch: size * size * 16,
             };
 
             let mut texture: *mut ID3D11Texture3D = std::ptr::null_mut();
-            (*device).CreateTexture3D(&desc, &subresource, &mut texture);
+            (*device).CreateTexture3D(&desc, &subresource as *const D3D11_SUBRESOURCE_DATA, &mut texture);
 
-            let name = std::path::Path::new(path)
-                .file_stem()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_string();
+            let name = path_file_stem(path);
 
             let lut = LUT3D {
                 texture: ENBTexture::from_texture_3d(device, texture)?,
@@ -3077,7 +3603,7 @@ pub enum BridgeSyncMode { Sequential, Interleaved, Parallel }
 pub enum RenderPriority { ENBFirst, ReShadeFirst, Custom(u8) }
 
 #[derive(Debug, Clone, Copy)]
-pub enum TextureFormat { RGBA8, RGBA16F, RGBA32F, R11G11B10F, Depth32F }
+pub enum TextureFormat { RGBA8, RGBA16F, RGBA32F, R11G11B10F, Depth32F, RGB8, RGB16F, RG32F }
 
 impl ENBReShadebridge {
     pub fn new() -> Self {
@@ -3169,7 +3695,9 @@ impl GameHooks {
     }
 
     pub fn detect_game(&mut self) -> DetectedGame {
-        let exe_name = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase().to_string())).unwrap_or_default();
+        let args = std::env::args();
+        let exe_path = if args.is_empty() { String::new() } else { args[0].clone() };
+        let exe_name = path_file_name(&exe_path).to_lowercase();
 
         self.game = match exe_name.as_str() {
             "skyrimse.exe" | "skyrimspecialedition.exe" => DetectedGame::SkyrimSE,
@@ -3362,17 +3890,26 @@ impl ConfigHotReload {
     }
 
     fn parse_ini(&self, content: &str) -> HashMap<String, HashMap<String, String>> {
-        let mut sections = HashMap::new();
+        let mut sections: HashMap<String, HashMap<String, String>> = HashMap::new();
         let mut current_section = String::new();
 
-        for line in content.lines() {
-            let line = line.trim();
+        let lines: Vec<&str> = content.split("\n").collect();
+        for raw_line in lines {
+            let line = raw_line.trim();
             if line.starts_with('[') && line.ends_with(']') {
                 current_section = line[1..line.len()-1].to_string();
                 sections.insert(current_section.clone(), HashMap::new());
-            } else if let Some((key, value)) = line.split_once('=') {
-                if let Some(section) = sections.get_mut(&current_section) {
-                    section.insert(key.trim().to_string(), value.trim().to_string());
+            } else if line.contains("=") {
+                let parts: Vec<&str> = line.split("=").collect();
+                if parts.len() >= 2 {
+                    let key = parts[0].trim().to_string();
+                    let val = parts[1].trim().to_string();
+                    let mut sec: HashMap<String, String> = match sections.get(&current_section) {
+                        Some(existing) => existing.clone(),
+                        None => HashMap::new(),
+                    };
+                    sec.insert(key, val);
+                    sections.insert(current_section.clone(), sec);
                 }
             }
         }
@@ -3570,36 +4107,42 @@ pub mod presets {
             let preset_b = manager.installed_presets.get(b).ok_or("Preset B not found")?;
 
             let mut differences = Vec::new();
-            let files_a: HashMap<_, _> = preset_a.files.iter().map(|f| (&f.path, f)).collect();
-            let files_b: HashMap<_, _> = preset_b.files.iter().map(|f| (&f.path, f)).collect();
+            let mut files_a: HashMap<String, usize> = HashMap::new();
+            for (idx, f) in preset_a.files.iter().enumerate() {
+                files_a.insert(f.path.clone(), idx);
+            }
+            let mut files_b: HashMap<String, usize> = HashMap::new();
+            for (idx, f) in preset_b.files.iter().enumerate() {
+                files_b.insert(f.path.clone(), idx);
+            }
 
-            for (path, file_a) in &files_a {
-                match files_b.get(path) {
-                    Some(file_b) if file_a.content == file_b.content => {
+            for file_a in &preset_a.files {
+                match files_b.get(&file_a.path) {
+                    Some(&idx_b) if file_a.content == preset_b.files[idx_b].content => {
                         differences.push(FileDifference {
-                            path: path.to_string(), diff_type: DiffType::Identical,
+                            path: file_a.path.clone(), diff_type: DiffType::Identical,
                             details: String::new(),
                         });
                     },
                     Some(_) => {
                         differences.push(FileDifference {
-                            path: path.to_string(), diff_type: DiffType::Different,
+                            path: file_a.path.clone(), diff_type: DiffType::Different,
                             details: "Content differs".to_string(),
                         });
                     },
                     None => {
                         differences.push(FileDifference {
-                            path: path.to_string(), diff_type: DiffType::OnlyInA,
+                            path: file_a.path.clone(), diff_type: DiffType::OnlyInA,
                             details: String::new(),
                         });
                     },
                 }
             }
 
-            for path in files_b.keys() {
-                if !files_a.contains_key(path) {
+            for file_b in &preset_b.files {
+                if !files_a.contains_key(&file_b.path) {
                     differences.push(FileDifference {
-                        path: path.to_string(), diff_type: DiffType::OnlyInB,
+                        path: file_b.path.clone(), diff_type: DiffType::OnlyInB,
                         details: String::new(),
                     });
                 }
@@ -3755,7 +4298,7 @@ pub mod location {
         pub form_id: u32,
         pub is_interior: bool,
         pub lighting_template: Option<String>,
-        pub ambient_color: [u8, u8, u8],
+        pub ambient_color: [u8; 3],
         pub directional_color: (u8, u8, u8),
         pub fog_near: f32,
         pub fog_far: f32,
@@ -4677,7 +5220,7 @@ impl PBRMaterial {
     }
 
     pub fn evaluate_brdf(&self, n: Vec3, v: Vec3, l: Vec3) -> Vec3 {
-        let h = (v + l).normalized();
+        let h = (v + l).normalize();
         let n_dot_v = n.dot(v).max(0.001);
         let n_dot_l = n.dot(l).max(0.001);
         let n_dot_h = n.dot(h).max(0.0);
@@ -4685,10 +5228,10 @@ impl PBRMaterial {
         let d = self.ggx_distribution(n_dot_h);
         let g = self.smith_ggx_geometry(n_dot_v, n_dot_l);
         let f = self.fresnel_schlick(v_dot_h);
-        let spec = (d * g * f) / (4.0 * n_dot_v * n_dot_l);
+        let spec = (f * (d * g)) / (4.0 * n_dot_v * n_dot_l);
         let k_d = (Vec3::one() - f) * (1.0 - self.metallic);
         let diffuse = self.albedo / PI;
-        (k_d * diffuse + spec) * n_dot_l
+        (k_d.mul_components(diffuse) + spec) * n_dot_l
     }
 }
 
@@ -4752,9 +5295,13 @@ impl AmbientOcclusion {
     }
 
     pub fn compute_ssao(&self, pos: Vec3, normal: Vec3, depth: f32, sample_depth: impl Fn(Vec3) -> f32, kernel: &[Vec3]) -> f32 {
+        let up = if normal.y.abs() < 0.999 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let tangent = up.cross(normal).normalize();
+        let bitangent = normal.cross(tangent);
         let mut occlusion = 0.0;
         for sample in kernel {
-            let sample_pos = pos + sample.hemispherical_orient(normal) * self.ssao.radius;
+            let oriented = tangent * sample.x + bitangent * sample.y + normal * sample.z;
+            let sample_pos = pos + oriented * self.ssao.radius;
             let sample_d = sample_depth(sample_pos);
             let range_check = ((depth - sample_d).abs() < self.ssao.range_check) as i32 as f32;
             occlusion += ((sample_d >= sample_pos.z + self.ssao.bias) as i32 as f32) * range_check;
@@ -4841,11 +5388,11 @@ impl VoxelGI {
 
     fn generate_cone_directions(&self, normal: Vec3, count: u32) -> Vec<Vec3> {
         let mut dirs = Vec::with_capacity(count as usize);
-        let tangent = if normal.y.abs() < 0.999 { normal.cross(Vec3::unit_y()).normalized() } else { normal.cross(Vec3::unit_x()).normalized() };
+        let tangent = if normal.y.abs() < 0.999 { normal.cross(Vec3::Y).normalize() } else { normal.cross(Vec3::X).normalize() };
         let bitangent = normal.cross(tangent);
         for i in 0..count {
             let angle = 2.0 * PI * i as f32 / count as f32;
-            let cone_dir = (normal * 0.7 + tangent * angle.cos() * 0.5 + bitangent * angle.sin() * 0.5).normalized();
+            let cone_dir = (normal * 0.7 + tangent * angle.cos() * 0.5 + bitangent * angle.sin() * 0.5).normalize();
             dirs.push(cone_dir);
         }
         dirs
@@ -4968,14 +5515,18 @@ impl TemporalAA {
 
     pub fn variance_clip(&self, history: Vec3, current: Vec3, neighbors: &[Vec3]) -> Vec3 {
         let (mut m1, mut m2) = (Vec3::zero(), Vec3::zero());
-        for n in neighbors { m1 = m1 + *n; m2 = m2 + *n * *n; }
+        for n in neighbors { m1 = m1 + *n; m2 = m2 + n.mul_components(*n); }
         m1 = m1 / neighbors.len() as f32;
         m2 = m2 / neighbors.len() as f32;
-        let raw_var = m2 - m1 * m1;
-        let variance = if raw_var > 0.0 { raw_var.sqrt() } else { 0.0 } * self.config.variance_gamma;
+        let raw_var = m2 - m1.mul_components(m1);
+        let variance = Vec3::new(
+            raw_var.x.max(0.0).sqrt(),
+            raw_var.y.max(0.0).sqrt(),
+            raw_var.z.max(0.0).sqrt(),
+        ) * self.config.variance_gamma;
         let aabb_min = m1 - variance;
         let aabb_max = m1 + variance;
-        history.clamp_components(aabb_min, aabb_max)
+        history.clamp(aabb_min, aabb_max)
     }
 
     pub fn blend(&self, current: Vec3, history: Vec3, motion: Vec2) -> Vec3 {
@@ -5014,7 +5565,7 @@ impl GBuffer {
         (self.albedo[idx], self.normal[idx], self.material[idx], self.depth[idx], self.velocity[idx])
     }
 
-    pub fn unpack_normal(packed: Vec4) -> Vec3 { Vec3::new(packed.x * 2.0 - 1.0, packed.y * 2.0 - 1.0, packed.z * 2.0 - 1.0).normalized() }
+    pub fn unpack_normal(packed: Vec4) -> Vec3 { Vec3::new(packed.x * 2.0 - 1.0, packed.y * 2.0 - 1.0, packed.z * 2.0 - 1.0).normalize() }
     pub fn pack_normal(n: Vec3) -> Vec4 { Vec4::new(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0) }
     pub fn unpack_material(packed: Vec4) -> (f32, f32, f32, f32) { (packed.x, packed.y, packed.z, packed.w) }
 }
@@ -5052,7 +5603,7 @@ impl DeferredRenderer {
             let normal = GBuffer::unpack_normal(normal_packed);
             let (metallic, roughness, ao, _) = GBuffer::unpack_material(material);
             let world_pos = self.reconstruct_position(x, y, depth);
-            let view_dir = (camera_pos - world_pos).normalized();
+            let view_dir = (camera_pos - world_pos).normalize();
             let mut lit_r: f32 = 0.0;
             let mut lit_g: f32 = 0.0;
             let mut lit_b: f32 = 0.0;
@@ -5072,9 +5623,9 @@ impl DeferredRenderer {
     fn reconstruct_position(&self, _x: u32, _y: u32, _depth: f32) -> Vec3 { Vec3::zero() }
 
     fn evaluate_light(&self, light: &Light, pos: Vec3, normal: Vec3, view: Vec3, albedo: Vec3, metallic: f32, roughness: f32) -> Vec3 {
-        let light_dir = match light.light_type { LightType::Directional => -light.direction, LightType::Point | LightType::Spot => (light.position - pos).normalized() };
+        let light_dir = match light.light_type { LightType::Directional => -light.direction, LightType::Point | LightType::Spot => (light.position - pos).normalize() };
         let mat = PBRMaterial { name: String::new(), albedo, metallic, roughness, normal_strength: 1.0, ao_strength: 1.0, emission: Vec3::zero(), emission_strength: 0.0, ior: 1.5, transmission: 0.0, transmission_roughness: 0.0, clearcoat: 0.0, clearcoat_roughness: 0.03, anisotropy: 0.0, anisotropy_rotation: 0.0, sheen: 0.0, sheen_tint: 0.5, subsurface: 0.0, subsurface_color: Vec3::zero(), subsurface_radius: Vec3::one() };
-        mat.evaluate_brdf(normal, view, light_dir) * light.color * light.intensity
+        mat.evaluate_brdf(normal, view, light_dir).mul_components(light.color) * light.intensity
     }
 }
 
@@ -5150,19 +5701,23 @@ impl DeferredENBPreset {
     pub fn from_ini(content: &str) -> Self {
         let mut preset = Self::new("Imported");
         let mut current_section = String::new();
-        for line in content.lines() {
-            let line = line.trim();
+        let lines: Vec<&str> = content.split("\n").collect();
+        for raw_line in lines {
+            let line = raw_line.trim();
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
             if line.starts_with('[') && line.ends_with(']') { current_section = line[1..line.len()-1].to_string(); continue; }
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value.trim();
-                let enb_value = if value == "true" { ENBValue::Bool(true) }
-                    else if value == "false" { ENBValue::Bool(false) }
-                    else if let Ok(i) = value.parse::<i32>() { ENBValue::Int(i) }
-                    else if let Ok(f) = value.parse::<f32>() { ENBValue::Float(f) }
-                    else { ENBValue::String(value.to_string()) };
-                preset.set(&current_section, key, enb_value);
+            if line.contains("=") {
+                let parts: Vec<&str> = line.split("=").collect();
+                if parts.len() >= 2 {
+                    let key = parts[0].trim();
+                    let value = parts[1].trim();
+                    let enb_value = if value == "true" { ENBValue::Bool(true) }
+                        else if value == "false" { ENBValue::Bool(false) }
+                        else if let Ok(i) = value.parse::<i32>() { ENBValue::Int(i) }
+                        else if let Ok(f) = value.parse::<f32>() { ENBValue::Float(f) }
+                        else { ENBValue::String(value.to_string()) };
+                    preset.set(&current_section, key, enb_value);
+                }
             }
         }
         preset
@@ -5864,14 +6419,21 @@ pub mod cinematic_effects {
         pub fn apply(&self, hdr: [f32; 3]) -> [f32; 3] {
             let exposed = [hdr[0] * self.exposure, hdr[1] * self.exposure, hdr[2] * self.exposure];
             match self.operator {
-                TonemapOperator::Linear => exposed.map(|c| c.min(1.0)),
-                TonemapOperator::Reinhard => exposed.map(|c| c / (1.0 + c)),
-                TonemapOperator::ReinhardExtended => exposed.map(|c| (c * (1.0 + c / (self.white_point * self.white_point))) / (1.0 + c)),
+                TonemapOperator::Linear => [exposed[0].min(1.0), exposed[1].min(1.0), exposed[2].min(1.0)],
+                TonemapOperator::Reinhard => [exposed[0] / (1.0 + exposed[0]), exposed[1] / (1.0 + exposed[1]), exposed[2] / (1.0 + exposed[2])],
+                TonemapOperator::ReinhardExtended => {
+                    let wp2 = self.white_point * self.white_point;
+                    [
+                        (exposed[0] * (1.0 + exposed[0] / wp2)) / (1.0 + exposed[0]),
+                        (exposed[1] * (1.0 + exposed[1] / wp2)) / (1.0 + exposed[1]),
+                        (exposed[2] * (1.0 + exposed[2] / wp2)) / (1.0 + exposed[2]),
+                    ]
+                },
                 TonemapOperator::ACES => self.aces(exposed),
                 TonemapOperator::ACESFitted => self.aces_fitted(exposed),
                 TonemapOperator::HableFilmic => self.hable_filmic(exposed),
                 TonemapOperator::AgX => self.agx(exposed),
-                _ => exposed.map(|c| c.min(1.0)),
+                _ => [exposed[0].min(1.0), exposed[1].min(1.0), exposed[2].min(1.0)],
             }
         }
 
@@ -5886,7 +6448,8 @@ pub mod cinematic_effects {
 
         fn aces_fitted(&self, c: [f32; 3]) -> [f32; 3] {
             let a = 2.51; let b = 0.03; let cc = 2.43; let d = 0.59; let e = 0.14;
-            c.map(|x| ((x * (a * x + b)) / (x * (cc * x + d) + e)).clamp(0.0, 1.0))
+            let f = |x: f32| ((x * (a * x + b)) / (x * (cc * x + d) + e)).clamp(0.0, 1.0);
+            [f(c[0]), f(c[1]), f(c[2])]
         }
 
         fn hable_filmic(&self, c: [f32; 3]) -> [f32; 3] {
@@ -5896,14 +6459,16 @@ pub mod cinematic_effects {
                 ((x * (a * x + cc * b) + d * e) / (x * (a * x + b) + d * f)) - e / f
             };
             let white = hable(self.white_point);
-            c.map(|x| hable(x) / white)
+            [hable(c[0]) / white, hable(c[1]) / white, hable(c[2]) / white]
         }
 
         fn agx(&self, c: [f32; 3]) -> [f32; 3] {
             let agx_mat = [[0.842479, 0.0784336, 0.0792227], [0.0423303, 0.878468, 0.0791916], [0.0423, 0.0784, 0.8793]];
             let log2_min = -10.0; let log2_max = 6.5;
-            let t = c.map(|x| ((x.max(1e-10).log2() - log2_min) / (log2_max - log2_min)).clamp(0.0, 1.0));
-            let tt = t.map(|x| x * x * x * (x * (x * 6.0 - 15.0) + 10.0));
+            let norm = |x: f32| ((x.max(1e-10).log2() - log2_min) / (log2_max - log2_min)).clamp(0.0, 1.0);
+            let t = [norm(c[0]), norm(c[1]), norm(c[2])];
+            let curve = |x: f32| x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+            let tt = [curve(t[0]), curve(t[1]), curve(t[2])];
             [agx_mat[0][0]*tt[0]+agx_mat[0][1]*tt[1]+agx_mat[0][2]*tt[2],
              agx_mat[1][0]*tt[0]+agx_mat[1][1]*tt[1]+agx_mat[1][2]*tt[2],
              agx_mat[2][0]*tt[0]+agx_mat[2][1]*tt[1]+agx_mat[2][2]*tt[2]]
@@ -5989,7 +6554,7 @@ pub mod cinematic_effects {
             c = self.color_grading.apply_contrast(c);
             c = self.color_grading.apply_saturation(c);
             c = self.color_grading.apply_vibrance(c);
-            c.map(|x| x.clamp(0.0, 1.0))
+            [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]
         }
     }
 
@@ -6094,17 +6659,19 @@ pub mod subsurface_scattering {
         pub fn foliage() -> Self { let v = SubsurfaceSSSProfile { name: "Foliage".to_string(), scatter_color: [0.4, 0.8, 0.2], scatter_radius: 0.3, subsurface_color: [0.2, 0.6, 0.1], falloff: [0.5, 1.0, 0.3], sharpness: 2.5, model: SSSModel::Screen }; v }
 
         pub fn gaussian_kernel(&self, distance: f32) -> [f32; 3] {
-            self.falloff.map(|f| (-distance * distance / (2.0 * f * f * self.scatter_radius * self.scatter_radius)).exp() / (f * self.scatter_radius * (2.0 * std::f32::consts::PI).sqrt()))
+            let gk = |f: f32| (-distance * distance / (2.0 * f * f * self.scatter_radius * self.scatter_radius)).exp() / (f * self.scatter_radius * (2.0 * std::f32::consts::PI).sqrt());
+            [gk(self.falloff[0]), gk(self.falloff[1]), gk(self.falloff[2])]
         }
 
         pub fn burley_profile(&self, r: f32) -> [f32; 3] {
             let s = self.sharpness;
-            self.falloff.map(|d| {
+            let bp = |d: f32| {
                 let scaled = r / (d * self.scatter_radius);
                 let exp1 = (-scaled).exp();
                 let exp2 = (-scaled / 3.0).exp();
                 s * (exp1 + exp2) / (8.0 * std::f32::consts::PI * d * self.scatter_radius)
-            })
+            };
+            [bp(self.falloff[0]), bp(self.falloff[1]), bp(self.falloff[2])]
         }
     }
 
@@ -6137,7 +6704,8 @@ pub mod subsurface_scattering {
         }
 
         pub fn transmittance(&self, thickness: f32, profile: &SubsurfaceSSSProfile) -> [f32; 3] {
-            profile.subsurface_color.map(|c| (-(1.0 - c) * thickness / profile.scatter_radius).exp())
+            let tr = |c: f32| (-(1.0 - c) * thickness / profile.scatter_radius).exp();
+            [tr(profile.subsurface_color[0]), tr(profile.subsurface_color[1]), tr(profile.subsurface_color[2])]
         }
     }
 

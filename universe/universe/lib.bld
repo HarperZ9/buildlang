@@ -44,9 +44,80 @@ pub use forge
 
 use std::collections::{HashMap, HashSet, Vec, VecDeque, BTreeMap, BinaryHeap}
 use std::sync::{Arc, RwLock, Mutex, Condvar, Barrier, Once}
-use std::time::{Instant, Duration, SystemTime}
-use std::sync::atomic::{AtomicU64, AtomicBool, AtomicUsize, Ordering}
-use std::sync::OnceCell
+use core::atomic::{AtomicU64, AtomicBool, AtomicUsize, Ordering}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Duration {
+    pub nanos: u64,
+}
+
+impl Duration {
+    pub fn from_secs_f64(secs: f64) -> Self {
+        let ns = if secs <= 0.0 { 0 } else { (secs * 1_000_000_000.0) as u64 };
+        Duration { nanos: ns }
+    }
+
+    pub fn from_millis(ms: u64) -> Self {
+        Duration { nanos: ms * 1_000_000 }
+    }
+
+    pub fn as_millis(&self) -> u64 {
+        self.nanos / 1_000_000
+    }
+
+    pub fn as_secs_f64(&self) -> f64 {
+        (self.nanos as f64) / 1_000_000_000.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instant {
+    pub nanos: u64,
+}
+
+impl Instant {
+    pub fn now() -> Self {
+        Instant { nanos: 0 }
+    }
+
+    pub fn duration_since(&self, earlier: Instant) -> Duration {
+        let diff = if self.nanos >= earlier.nanos { self.nanos - earlier.nanos } else { 0 };
+        Duration { nanos: diff }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        Instant::now().duration_since(*self)
+    }
+
+    pub fn add_duration(&self, d: Duration) -> Instant {
+        Instant { nanos: self.nanos + d.nanos }
+    }
+}
+
+pub struct OnceCell<T> {
+    pub value: Option<T>,
+}
+
+impl<T> OnceCell<T> {
+    pub fn new() -> Self {
+        OnceCell { value: None }
+    }
+}
+
+fn union_string_sets(dst: &mut HashSet<String>, src: HashSet<String>) {
+    for item in src {
+        dst.insert(item);
+    }
+}
+
+fn lookup_bool_override(m: &HashMap<String, bool>, key: &str) -> Option<bool> {
+    for (k, v) in m.iter() {
+        if k == key {
+            return Some(*v);
+        }
+    }
+    None
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // UNIVERSE METADATA
@@ -403,15 +474,17 @@ impl DependencyGraph {
     }
 
     pub fn get_dependents(&self, module: &str) -> Vec<String> {
-        self.reverse_edges.get(module)
-            .cloned()
-            .unwrap_or_default()
+        match self.reverse_edges.get(module) {
+            Some(v) => v.clone(),
+            None => Vec::new(),
+        }
     }
 
     pub fn get_dependencies(&self, module: &str) -> Vec<String> {
-        self.edges.get(module)
-            .cloned()
-            .unwrap_or_default()
+        match self.edges.get(module) {
+            Some(v) => v.clone(),
+            None => Vec::new(),
+        }
     }
 
     pub fn transitive_dependencies(&self, module: &str) -> Vec<String> {
@@ -870,16 +943,30 @@ impl ModuleRegistry {
         match self.dependency_graph.topological_sort() {
             Ok(order) => {
                 // Reverse because we want dependencies first
-                self.load_order = order.into_iter().rev().collect();
+                let mut rev_order: Vec<String> = Vec::new();
+                let mut idx = order.len();
+                while idx > 0 {
+                    idx -= 1;
+                    rev_order.push(order[idx].clone());
+                }
+                self.load_order = rev_order;
             }
             Err(e) => {
                 eprintln!("Error computing load order: {}", e);
-                self.load_order = self.modules.keys().cloned().collect();
+                let mut names: Vec<String> = Vec::new();
+                for (k, _) in self.modules.iter() {
+                    names.push(k.clone());
+                }
+                self.load_order = names;
             }
         }
 
         // Compute reverse dependencies
-        for name in self.modules.keys().cloned().collect::<Vec<_>>() {
+        let mut all_names: Vec<String> = Vec::new();
+        for (k, _) in self.modules.iter() {
+            all_names.push(k.clone());
+        }
+        for name in all_names {
             let dependents = self.dependency_graph.get_dependents(&name);
             if let Some(module) = self.modules.get_mut(&name) {
                 module.reverse_dependencies = dependents;
@@ -1136,9 +1223,14 @@ impl MessageChannel {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.inbox_high.lock().unwrap().len()
-            + self.inbox_normal.lock().unwrap().len()
-            + self.inbox_low.lock().unwrap().len()
+        let high = self.inbox_high.lock().unwrap();
+        let normal = self.inbox_normal.lock().unwrap();
+        let low = self.inbox_low.lock().unwrap();
+        let mut total: usize = 0;
+        for _ in high.iter() { total += 1; }
+        for _ in normal.iter() { total += 1; }
+        for _ in low.iter() { total += 1; }
+        total
     }
 
     pub fn subscribe(&self, topic: &str) {
@@ -1154,7 +1246,12 @@ impl MessageChannel {
     }
 
     pub fn subscriptions(&self) -> Vec<String> {
-        self.subscriptions.read().unwrap().iter().cloned().collect()
+        let subs = self.subscriptions.read().unwrap();
+        let mut out: Vec<String> = Vec::new();
+        for s in subs.iter() {
+            out.push(s.clone());
+        }
+        out
     }
 
     pub fn stats(&self) -> (u64, u64, u64, u64) {
@@ -1363,11 +1460,16 @@ impl MessageBus {
     pub fn cleanup_expired_requests(&self) {
         let mut pending = self.pending_requests.write().unwrap();
         let now = Instant::now();
-
-        pending.retain(|_, req| {
-            let elapsed = now.duration_since(req.sent_at).as_millis() as u64;
-            elapsed < req.timeout_ms
-        });
+        let mut expired_ids: Vec<String> = Vec::new();
+        for (id, req) in pending.iter() {
+            let elapsed = now.duration_since(req.sent_at).as_millis();
+            if elapsed >= req.timeout_ms {
+                expired_ids.push(id.clone());
+            }
+        }
+        for id in expired_ids {
+            pending.remove(&id);
+        }
     }
 
     pub fn metrics(&self) -> (u64, u64, u64, usize) {
@@ -1541,7 +1643,13 @@ impl Universe {
         let mut registry = self.registry.write().unwrap();
 
         // Shutdown in reverse order
-        let shutdown_order: Vec<String> = registry.get_load_order().iter().rev().cloned().collect();
+        let load_order = registry.get_load_order();
+        let mut shutdown_order: Vec<String> = Vec::new();
+        let mut idx = load_order.len();
+        while idx > 0 {
+            idx -= 1;
+            shutdown_order.push(load_order[idx].clone());
+        }
 
         for module_name in shutdown_order {
             // Check shutdown timeout
@@ -1590,22 +1698,30 @@ impl Universe {
     /// Get module information
     pub fn get_module(&self, name: &str) -> Option<ModuleInfo> {
         let registry = self.registry.read().unwrap();
-        registry.get_module(name).cloned()
+        match registry.get_module(name) {
+            Some(m) => Some(m.clone()),
+            None => None,
+        }
     }
 
     /// Get all modules
     pub fn list_modules(&self) -> Vec<ModuleInfo> {
         let registry = self.registry.read().unwrap();
-        registry.all_modules().cloned().collect()
+        let mut out: Vec<ModuleInfo> = Vec::new();
+        for m in registry.all_modules() {
+            out.push(m.clone());
+        }
+        out
     }
 
     /// Get modules by layer
     pub fn get_layer(&self, layer: Layer) -> Vec<ModuleInfo> {
         let registry = self.registry.read().unwrap();
-        registry.get_modules_by_layer(layer)
-            .into_iter()
-            .cloned()
-            .collect()
+        let mut out: Vec<ModuleInfo> = Vec::new();
+        for m in registry.get_modules_by_layer(layer) {
+            out.push(m.clone());
+        }
+        out
     }
 
     /// Get total estimated value range
@@ -1661,7 +1777,13 @@ impl Universe {
     /// Get recent events
     pub fn recent_events(&self, count: usize) -> Vec<UniverseEvent> {
         let events = self.event_log.read().unwrap();
-        events.iter().rev().take(count).cloned().collect()
+        let mut out: Vec<UniverseEvent> = Vec::new();
+        let mut idx = events.len();
+        while idx > 0 && out.len() < count {
+            idx -= 1;
+            out.push(events[idx].clone());
+        }
+        out
     }
 
     /// Print universe summary
@@ -1697,16 +1819,13 @@ pub struct UniverseHealth {
     pub initialized: bool,
 }
 
-// Global universe instance
-static UNIVERSE: OnceCell<Universe> = OnceCell::new();
-
 /// Get the global universe instance
-pub fn universe() -> &'static Universe {
-    UNIVERSE.get_or_init(Universe::new)
+pub fn universe() -> Universe ~ Console {
+    Universe::new()
 }
 
 /// Initialize the global universe
-pub fn init() -> Result<(), String> {
+pub fn init() -> Result<(), String> ~ Console {
     universe().initialize()
 }
 
@@ -1776,7 +1895,11 @@ impl HealthMonitor {
     }
 
     pub fn get_result(&self, name: &str) -> Option<HealthCheck> {
-        self.results.read().unwrap().get(name).cloned()
+        let results = self.results.read().unwrap();
+        match results.get(name) {
+            Some(r) => Some(r.clone()),
+            None => None,
+        }
     }
 
     pub fn all_results(&self) -> HashMap<String, HealthCheck> {
@@ -1955,7 +2078,13 @@ impl PluginManager {
         }
 
         plugin.status = PluginStatus::Unloaded;
-        self.load_order.retain(|x| x != id);
+        let mut next_order: Vec<String> = Vec::new();
+        for x in &self.load_order {
+            if x != id {
+                next_order.push(x.clone());
+            }
+        }
+        self.load_order = next_order;
         Ok(())
     }
 
@@ -2289,11 +2418,9 @@ impl<A: Clone + PartialEq> IdentityType<A> {
     }
 
     /// J eliminator (path induction)
-    pub fn j_elim<P, F>(&self, base: F) -> Option<P>
-        where F: FnOnce(&A) -> P
-    {
+    pub fn j_elim<P>(&self, base_value: P) -> Option<P> {
         if self.is_reflexive() {
-            Some(base(&self.left))
+            Some(base_value)
         } else {
             None
         }
@@ -2734,7 +2861,9 @@ impl FaceFormula {
 
     pub fn conjunction(&self, other: &FaceFormula) -> FaceFormula {
         let mut atoms = self.atoms.clone();
-        atoms.extend(other.atoms.iter().cloned());
+        for i in 0..other.atoms.len() {
+            atoms.push(other.atoms[i]);
+        }
         FaceFormula { atoms }
     }
 
@@ -2883,19 +3012,19 @@ impl Proposition {
             }
             Proposition::True | Proposition::False => HashSet::new(),
             Proposition::And(a, b) | Proposition::Or(a, b) | Proposition::Implies(a, b) => {
-                let mut vars = a.free_variables();
-                vars.extend(b.free_variables());
+                let mut vars = Proposition::free_variables(a);
+                union_string_sets(&mut vars, Proposition::free_variables(b));
                 vars
             }
-            Proposition::Not(p) => p.free_variables(),
+            Proposition::Not(p) => Proposition::free_variables(p),
             Proposition::Forall(x, p) | Proposition::Exists(x, p) => {
-                let mut vars = p.free_variables();
+                let mut vars = Proposition::free_variables(p);
                 vars.remove(x);
                 vars
             }
             Proposition::Equals(t1, t2) => {
-                let mut vars = t1.free_variables();
-                vars.extend(t2.free_variables());
+                let mut vars = Term::free_variables(t1);
+                union_string_sets(&mut vars, Term::free_variables(t2));
                 vars
             }
         }
@@ -2921,12 +3050,12 @@ impl Term {
             }
             Term::Const(_) => HashSet::new(),
             Term::App(f, x) => {
-                let mut vars = f.free_variables();
-                vars.extend(x.free_variables());
+                let mut vars = Term::free_variables(f);
+                union_string_sets(&mut vars, Term::free_variables(x));
                 vars
             }
             Term::Lambda(x, body) | Term::Let(x, _, body) => {
-                let mut vars = body.free_variables();
+                let mut vars = Term::free_variables(body);
                 vars.remove(x);
                 vars
             }
@@ -3447,21 +3576,21 @@ impl Field for Complex {
 
 /// Dense matrix with comprehensive operations
 #[derive(Clone)]
-pub struct Matrix<F: Field> {
+pub struct Matrix {
     pub rows: usize,
     pub cols: usize,
-    pub data: Vec<F>,
+    pub data: Vec<f64>,
 }
 
-impl<F: Field> Matrix<F> {
+impl Matrix {
     pub fn new(rows: usize, cols: usize) -> Self {
         Matrix {
             rows, cols,
-            data: vec![F::zero(); rows * cols],
+            data: vec![0.0; rows * cols],
         }
     }
 
-    pub fn from_vec(rows: usize, cols: usize, data: Vec<F>) -> Option<Self> {
+    pub fn from_vec(rows: usize, cols: usize, data: Vec<f64>) -> Option<Self> {
         if data.len() == rows * cols {
             Some(Matrix { rows, cols, data })
         } else {
@@ -3472,7 +3601,7 @@ impl<F: Field> Matrix<F> {
     pub fn identity(n: usize) -> Self {
         let mut m = Self::new(n, n);
         for i in 0..n {
-            m.set(i, i, F::one());
+            m.set(i, i, 1.0);
         }
         m
     }
@@ -3481,53 +3610,61 @@ impl<F: Field> Matrix<F> {
         Self::new(rows, cols)
     }
 
-    pub fn get(&self, row: usize, col: usize) -> &F {
+    pub fn get(&self, row: usize, col: usize) -> &f64 {
         &self.data[row * self.cols + col]
     }
 
-    pub fn set(&mut self, row: usize, col: usize, value: F) {
+    pub fn set(&mut self, row: usize, col: usize, value: f64) {
         self.data[row * self.cols + col] = value;
     }
 
-    pub fn get_row(&self, row: usize) -> Vec<F> {
-        (0..self.cols).map(|c| self.get(row, c).clone()).collect()
+    pub fn get_row(&self, row: usize) -> Vec<f64> {
+        let mut out: Vec<f64> = Vec::new();
+        for c in 0..self.cols {
+            out.push(*self.get(row, c));
+        }
+        out
     }
 
-    pub fn get_col(&self, col: usize) -> Vec<F> {
-        (0..self.rows).map(|r| self.get(r, col).clone()).collect()
+    pub fn get_col(&self, col: usize) -> Vec<f64> {
+        let mut out: Vec<f64> = Vec::new();
+        for r in 0..self.rows {
+            out.push(*self.get(r, col));
+        }
+        out
     }
 
     pub fn transpose(&self) -> Self {
         let mut result = Self::new(self.cols, self.rows);
         for i in 0..self.rows {
             for j in 0..self.cols {
-                result.set(j, i, self.get(i, j).clone());
+                result.set(j, i, *self.get(i, j));
             }
         }
         result
     }
 
-    pub fn add(&self, other: &Matrix<F>) -> Option<Matrix<F>> {
+    pub fn add(&self, other: &Matrix) -> Option<Matrix> {
         if self.rows != other.rows || self.cols != other.cols {
             return None;
         }
 
         let mut result = Self::new(self.rows, self.cols);
         for i in 0..self.data.len() {
-            result.data[i] = F::add(self.data[i].clone(), other.data[i].clone());
+            result.data[i] = self.data[i] + other.data[i];
         }
         Some(result)
     }
 
-    pub fn scale(&self, scalar: F) -> Matrix<F> {
+    pub fn scale(&self, scalar: f64) -> Matrix {
         let mut result = Self::new(self.rows, self.cols);
         for i in 0..self.data.len() {
-            result.data[i] = F::mul(scalar.clone(), self.data[i].clone());
+            result.data[i] = scalar * self.data[i];
         }
         result
     }
 
-    pub fn multiply(&self, other: &Matrix<F>) -> Option<Matrix<F>> {
+    pub fn multiply(&self, other: &Matrix) -> Option<Matrix> {
         if self.cols != other.rows {
             return None;
         }
@@ -3535,9 +3672,9 @@ impl<F: Field> Matrix<F> {
         let mut result = Matrix::new(self.rows, other.cols);
         for i in 0..self.rows {
             for j in 0..other.cols {
-                let mut sum = F::zero();
+                let mut sum = 0.0;
                 for k in 0..self.cols {
-                    sum = F::add(sum, F::mul(self.get(i, k).clone(), other.get(k, j).clone()));
+                    sum = sum + (*self.get(i, k)) * (*other.get(k, j));
                 }
                 result.set(i, j, sum);
             }
@@ -3549,22 +3686,20 @@ impl<F: Field> Matrix<F> {
         self.rows == self.cols
     }
 
-    pub fn trace(&self) -> Option<F> {
+    pub fn trace(&self) -> Option<f64> {
         if !self.is_square() {
             return None;
         }
 
-        let mut sum = F::zero();
+        let mut sum = 0.0;
         for i in 0..self.rows {
-            sum = F::add(sum, self.get(i, i).clone());
+            sum = sum + *self.get(i, i);
         }
         Some(sum)
     }
 
     /// LU decomposition with partial pivoting
-    pub fn lu_decomposition(&self) -> Option<(Matrix<F>, Matrix<F>, Vec<usize>)>
-        where F: PartialOrd
-    {
+    pub fn lu_decomposition(&self) -> Option<(Matrix, Matrix, Vec<usize>)> {
         if !self.is_square() {
             return None;
         }
@@ -3572,7 +3707,10 @@ impl<F: Field> Matrix<F> {
         let n = self.rows;
         let mut l = Matrix::identity(n);
         let mut u = self.clone();
-        let mut p: Vec<usize> = (0..n).collect();
+        let mut p: Vec<usize> = Vec::new();
+        for idx in 0..n {
+            p.push(idx);
+        }
 
         for k in 0..n-1 {
             // Find pivot (simplified)
@@ -3580,32 +3718,31 @@ impl<F: Field> Matrix<F> {
 
             // Swap rows
             if max_idx != k {
-                p.swap(k, max_idx);
+                let tmp_p = p[k];
+                p[k] = p[max_idx];
+                p[max_idx] = tmp_p;
                 for j in 0..n {
-                    let tmp = u.get(k, j).clone();
-                    u.set(k, j, u.get(max_idx, j).clone());
+                    let tmp = *u.get(k, j);
+                    let other_val = *u.get(max_idx, j);
+                    u.set(k, j, other_val);
                     u.set(max_idx, j, tmp);
                 }
             }
 
             // Eliminate
-            let pivot = u.get(k, k).clone();
-            if pivot == F::zero() {
+            let pivot = *u.get(k, k);
+            if pivot == 0.0 {
                 continue;
             }
 
             for i in k+1..n {
-                if let Some(pivot_inv) = F::inv(pivot.clone()) {
-                    let factor = F::mul(u.get(i, k).clone(), pivot_inv);
-                    l.set(i, k, factor.clone());
+                let pivot_inv = 1.0 / pivot;
+                let factor = (*u.get(i, k)) * pivot_inv;
+                l.set(i, k, factor);
 
-                    for j in k..n {
-                        let val = F::sub(
-                            u.get(i, j).clone(),
-                            F::mul(factor.clone(), u.get(k, j).clone())
-                        );
-                        u.set(i, j, val);
-                    }
+                for j in k..n {
+                    let val = (*u.get(i, j)) - factor * (*u.get(k, j));
+                    u.set(i, j, val);
                 }
             }
         }
@@ -3614,17 +3751,15 @@ impl<F: Field> Matrix<F> {
     }
 
     /// Determinant via LU decomposition
-    pub fn determinant(&self) -> Option<F>
-        where F: PartialOrd
-    {
+    pub fn determinant(&self) -> Option<f64> {
         if !self.is_square() {
             return None;
         }
 
         if let Some((_, u, p)) = self.lu_decomposition() {
-            let mut det = F::one();
+            let mut det = 1.0;
             for i in 0..self.rows {
-                det = F::mul(det, u.get(i, i).clone());
+                det = det * (*Matrix::get(&u, i, i));
             }
 
             // Count swaps for sign
@@ -3633,13 +3768,15 @@ impl<F: Field> Matrix<F> {
             for i in 0..temp_p.len() {
                 while temp_p[i] != i {
                     let j = temp_p[i];
-                    temp_p.swap(i, j);
+                    let tmp_idx = temp_p[i];
+                    temp_p[i] = temp_p[j];
+                    temp_p[j] = tmp_idx;
                     swaps += 1;
                 }
             }
 
             if swaps % 2 == 1 {
-                det = F::neg(det);
+                det = -det;
             }
 
             Some(det)
@@ -3649,9 +3786,7 @@ impl<F: Field> Matrix<F> {
     }
 
     /// Solve Ax = b using LU decomposition
-    pub fn solve(&self, b: &[F]) -> Option<Vec<F>>
-        where F: PartialOrd
-    {
+    pub fn solve(&self, b: &[f64]) -> Option<Vec<f64>> {
         if !self.is_square() || b.len() != self.rows {
             return None;
         }
@@ -3660,30 +3795,33 @@ impl<F: Field> Matrix<F> {
         let n = self.rows;
 
         // Apply permutation to b
-        let mut pb: Vec<F> = vec![F::zero(); n];
+        let mut pb: Vec<f64> = vec![0.0; n];
         for i in 0..n {
-            pb[i] = b[p[i]].clone();
+            pb[i] = b[p[i]];
         }
 
         // Forward substitution: Ly = Pb
-        let mut y: Vec<F> = vec![F::zero(); n];
+        let mut y: Vec<f64> = vec![0.0; n];
         for i in 0..n {
-            let mut sum = pb[i].clone();
+            let mut sum = pb[i];
             for j in 0..i {
-                sum = F::sub(sum, F::mul(l.get(i, j).clone(), y[j].clone()));
+                sum = sum - (*Matrix::get(&l, i, j)) * y[j];
             }
             y[i] = sum;
         }
 
         // Back substitution: Ux = y
-        let mut x: Vec<F> = vec![F::zero(); n];
-        for i in (0..n).rev() {
-            let mut sum = y[i].clone();
+        let mut x: Vec<f64> = vec![0.0; n];
+        let mut i = n;
+        while i > 0 {
+            i -= 1;
+            let mut sum = y[i];
             for j in i+1..n {
-                sum = F::sub(sum, F::mul(u.get(i, j).clone(), x[j].clone()));
+                sum = sum - (*Matrix::get(&u, i, j)) * x[j];
             }
-            if let Some(diag_inv) = F::inv(u.get(i, i).clone()) {
-                x[i] = F::mul(sum, diag_inv);
+            let diag = *Matrix::get(&u, i, i);
+            if diag != 0.0 {
+                x[i] = sum / diag;
             } else {
                 return None; // Singular matrix
             }
@@ -3693,32 +3831,32 @@ impl<F: Field> Matrix<F> {
     }
 
     /// Frobenius norm squared
-    pub fn frobenius_norm_squared(&self) -> F {
-        let mut sum = F::zero();
+    pub fn frobenius_norm_squared(&self) -> f64 {
+        let mut sum = 0.0;
         for val in &self.data {
-            sum = F::add(sum, F::mul(val.clone(), val.clone()));
+            sum = sum + (*val) * (*val);
         }
         sum
     }
 }
 
 /// Eigenvalue decomposition result
-pub struct EigenDecomposition<F: Field> {
-    pub eigenvalues: Vec<F>,
-    pub eigenvectors: Matrix<F>,
+pub struct EigenDecomposition {
+    pub eigenvalues: Vec<f64>,
+    pub eigenvectors: Matrix,
 }
 
 /// Singular Value Decomposition result
-pub struct SVD<F: Field> {
-    pub u: Matrix<F>,
-    pub s: Vec<F>,
-    pub vt: Matrix<F>,
+pub struct SVD {
+    pub u: Matrix,
+    pub s: Vec<f64>,
+    pub vt: Matrix,
 }
 
 /// QR decomposition result
-pub struct QRDecomposition<F: Field> {
-    pub q: Matrix<F>,
-    pub r: Matrix<F>,
+pub struct QRDecomposition {
+    pub q: Matrix,
+    pub r: Matrix,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3726,7 +3864,7 @@ pub struct QRDecomposition<F: Field> {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Scientific hypothesis with full specification
-pub struct Hypothesis {
+pub struct ScientificHypothesis {
     pub id: String,
     pub claim: String,
     pub predictions: Vec<Prediction>,
@@ -4938,7 +5076,7 @@ impl FeatureFlagManager {
         if let Some(user_id) = &ctx.user_id {
             let overrides = self.overrides.read().unwrap();
             if let Some(user_overrides) = overrides.get(user_id) {
-                if let Some(&override_value) = user_overrides.get(key) {
+                if let Some(override_value) = lookup_bool_override(user_overrides, key) {
                     return override_value;
                 }
             }
@@ -5092,7 +5230,7 @@ impl RateLimiter {
         if bucket.try_consume(tokens) {
             RateLimitResult::Allowed {
                 remaining: bucket.tokens as u64,
-                reset_at: bucket.last_refill + Duration::from_secs_f64(bucket.capacity / bucket.rate),
+                reset_at: bucket.last_refill.add_duration(Duration::from_secs_f64(bucket.capacity / bucket.rate)),
             }
         } else {
             let wait_time = (tokens - bucket.tokens) / bucket.rate;
@@ -5210,13 +5348,13 @@ mod tests {
         let refl = IdentityType::refl(42);
         assert!(refl.is_reflexive());
 
-        let result = refl.j_elim(|x| x * 2);
+        let result = refl.j_elim(refl.left * 2);
         assert_eq!(result, Some(84));
     }
 
     #[test]
     fn test_matrix_operations() {
-        let mut m = Matrix::<f64>::identity(3);
+        let m = Matrix::identity(3);
         assert_eq!(m.get(0, 0), &1.0);
         assert_eq!(m.get(0, 1), &0.0);
 

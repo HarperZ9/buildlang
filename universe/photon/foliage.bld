@@ -3,8 +3,245 @@
 // Implements GPU instancing for foliage, wind animation, grass rendering, and procedural vegetation
 
 use std::collections::{HashMap, Vec, VecDeque, BinaryHeap}
-use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, tan, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
+use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, Frustum, sqrt, pow, exp, sin, cos, tan, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
 use std::sync::{Mutex, RwLock, Atomic}
+
+pub struct MeshHandle {
+    pub id: u32,
+}
+
+pub struct BufferHandle {
+    pub id: u32,
+    pub size: usize,
+}
+
+pub struct TextureHandle {
+    pub id: u32,
+}
+
+pub struct ComputePipelineHandle {
+    pub id: u32,
+}
+
+pub struct RenderPipelineHandle {
+    pub id: u32,
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const VERTEX: u32 = 1;
+    pub const STORAGE: u32 = 2;
+    pub const UNIFORM: u32 = 4;
+    pub const COPY_DST: u32 = 8;
+    pub const INDIRECT: u32 = 16;
+}
+
+pub enum TextureFormat {
+    Rgba8Unorm,
+    Rgba16Float,
+    Depth32Float,
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const SAMPLED: u32 = 1;
+}
+
+pub enum TextureDimension {
+    D2,
+    D3,
+}
+
+pub enum PrimitiveTopology {
+    TriangleList,
+    TriangleStrip,
+}
+
+pub struct PrimitiveState {
+    pub topology: PrimitiveTopology,
+}
+
+pub struct BlendState {
+    pub mode: u32,
+}
+
+pub struct ColorWrites;
+impl ColorWrites {
+    pub const ALL: u32 = 15;
+}
+
+pub enum CompareFunction {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    Always,
+    Never,
+}
+
+pub enum Face {
+    Front,
+    Back,
+}
+
+pub enum LoadOp {
+    Load,
+    Clear(f32),
+}
+
+pub enum StoreOp {
+    Store,
+    Discard,
+}
+
+pub struct ColorTargetState {
+    pub format: TextureFormat,
+    pub blend: Option<BlendState>,
+    pub write_mask: u32,
+}
+
+pub struct DepthStencilState {
+    pub format: TextureFormat,
+    pub depth_write_enabled: bool,
+    pub depth_compare: CompareFunction,
+}
+
+pub struct BufferDescriptor {
+    pub size: usize,
+    pub usage: u32,
+}
+
+pub struct TextureDescriptor {
+    pub size: (u32, u32, u32),
+    pub format: TextureFormat,
+    pub usage: u32,
+    pub dimension: TextureDimension,
+}
+
+pub struct ComputePipelineDescriptor {
+    pub shader: &str,
+    pub entry_point: &str,
+}
+
+pub struct RenderPipelineDescriptor {
+    pub vertex_shader: &str,
+    pub fragment_shader: &str,
+    pub primitive: PrimitiveState,
+    pub targets: Vec<ColorTargetState>,
+    pub depth_stencil: Option<DepthStencilState>,
+    pub cull_mode: Option<Face>,
+}
+
+pub struct RenderPassColorAttachment {
+    pub texture: &TextureHandle,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDepthAttachment {
+    pub texture: &TextureHandle,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDescriptor {
+    pub color_attachments: Vec<RenderPassColorAttachment>,
+    pub depth_attachment: Option<RenderPassDepthAttachment>,
+}
+
+pub struct Device {
+    pub id: u32,
+}
+
+impl Device {
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_buffer_with_data<T>(&self, desc: &BufferDescriptor, _data: &[T]) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_texture_with_data(&self, _desc: &TextureDescriptor, _data: &[u8]) -> TextureHandle {
+        TextureHandle { id: self.id }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ComputePipelineHandle {
+        ComputePipelineHandle { id: desc.shader.len() as u32 }
+    }
+
+    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor) -> RenderPipelineHandle {
+        RenderPipelineHandle { id: (desc.vertex_shader.len() + desc.fragment_shader.len()) as u32 }
+    }
+}
+
+pub struct Queue {
+    pub id: u32,
+}
+
+impl Queue {
+    pub fn write_buffer<T>(&self, _buffer: &BufferHandle, _offset: u64, _data: &T) {}
+}
+
+pub struct ComputePass {
+    pub dispatched: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline(&mut self, _pipeline: &ComputePipelineHandle) {}
+    pub fn set_storage_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_texture(&mut self, _slot: u32, _texture: &TextureHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+}
+
+pub struct RenderPass {
+    pub draw_calls: u32,
+}
+
+impl RenderPass {
+    pub fn set_pipeline(&mut self, _pipeline: &RenderPipelineHandle) {}
+    pub fn set_vertex_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn set_texture(&mut self, _slot: u32, _texture: &TextureHandle) {}
+    pub fn draw_indirect(&mut self, _buffer: &BufferHandle, _offset: u64) {
+        self.draw_calls = self.draw_calls + 1;
+    }
+    pub fn draw_indexed_indirect(&mut self, _buffer: &BufferHandle, _offset: u64) {
+        self.draw_calls = self.draw_calls + 1;
+    }
+}
+
+pub struct CommandEncoder {
+    pub pass_count: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self, _label: &str) -> ComputePass {
+        self.pass_count = self.pass_count + 1;
+        ComputePass { dispatched: 0 }
+    }
+
+    pub fn begin_render_pass(&mut self, _desc: &RenderPassDescriptor) -> RenderPass {
+        self.pass_count = self.pass_count + 1;
+        RenderPass { draw_calls: 0 }
+    }
+}
+
+impl Mat4 {
+    fn from_scale_rotation_translation(scale: Vec3, rotation: Quaternion, translation: Vec3) -> Mat4 {
+        let r = rotation.to_mat3();
+        Mat4 {
+            x_axis: Vec4::new(r.x_axis.x * scale.x, r.x_axis.y * scale.x, r.x_axis.z * scale.x, 0.0),
+            y_axis: Vec4::new(r.y_axis.x * scale.y, r.y_axis.y * scale.y, r.y_axis.z * scale.y, 0.0),
+            z_axis: Vec4::new(r.z_axis.x * scale.z, r.z_axis.y * scale.z, r.z_axis.z * scale.z, 0.0),
+            w_axis: Vec4::new(translation.x, translation.y, translation.z, 1.0),
+        }
+    }
+}
 
 // ============================================================================
 // FOLIAGE INSTANCE REPRESENTATION
@@ -271,9 +508,8 @@ impl FoliageChunk {
             &BufferDescriptor {
                 size: gpu_instances.len() * std::mem::size_of::<GpuFoliageInstance>(),
                 usage: BufferUsage::VERTEX | BufferUsage::STORAGE,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&gpu_instances)
+            &gpu_instances
         ));
     }
 
@@ -394,7 +630,6 @@ impl WindSystem {
         let wind_params_buffer = device.create_buffer(&BufferDescriptor {
             size: 256,  // Space for wind parameters
             usage: BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ..Default::default()
         });
 
         Self {
@@ -439,7 +674,6 @@ impl WindSystem {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SAMPLED,
             dimension: TextureDimension::D3,
-            ..Default::default()
         }, &data)
     }
 
@@ -463,7 +697,7 @@ impl WindSystem {
             _padding: [0.0; 2],
         };
 
-        queue.write_buffer(&self.wind_params_buffer, 0, bytemuck::bytes_of(&params));
+        queue.write_buffer(&self.wind_params_buffer, 0, &params);
     }
 }
 
@@ -496,6 +730,7 @@ struct GrassVertex {
 }
 
 /// Grass blade parameters
+#[derive(Clone, Copy)]
 struct GrassBladeParams {
     width: f32,
     height: f32,
@@ -545,27 +780,23 @@ impl ProceduralGrass {
         let indirect_buffer = device.create_buffer(&BufferDescriptor {
             size: 16, // DrawIndirect struct size
             usage: BufferUsage::INDIRECT | BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let instance_buffer = device.create_buffer(&BufferDescriptor {
             size: max_instances * std::mem::size_of::<GpuGrassInstance>(),
             usage: BufferUsage::VERTEX | BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let grass_compute_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/grass_compute.wgsl"),
+            shader: GRASS_COMPUTE_WGSL,
             entry_point: "generate_grass",
-            ..Default::default()
         });
 
         let grass_render_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/grass_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/grass_fragment.wgsl"),
+            vertex_shader: GRASS_VERTEX_WGSL,
+            fragment_shader: GRASS_FRAGMENT_WGSL,
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleStrip,
-                ..Default::default()
             },
             targets: vec![ColorTargetState {
                 format: TextureFormat::Rgba16Float,
@@ -576,10 +807,8 @@ impl ProceduralGrass {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
             cull_mode: None,  // Two-sided
-            ..Default::default()
         });
 
         Self {
@@ -648,7 +877,6 @@ impl ProceduralGrass {
                 load_op: LoadOp::Load,
                 store_op: StoreOp::Store,
             }),
-            ..Default::default()
         });
 
         pass.set_pipeline(&self.grass_render_pipeline);
@@ -978,18 +1206,19 @@ impl FoliageManager {
         let indirect_buffer = device.create_buffer(&BufferDescriptor {
             size: 1024 * 16, // Space for multiple draw calls
             usage: BufferUsage::INDIRECT | BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let culling_output_buffer = device.create_buffer(&BufferDescriptor {
             size: config.max_instances_per_type as usize * 4,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let foliage_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/foliage_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/foliage_fragment.wgsl"),
+            vertex_shader: FOLIAGE_VERTEX_WGSL,
+            fragment_shader: FOLIAGE_FRAGMENT_WGSL,
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+            },
             targets: vec![ColorTargetState {
                 format: TextureFormat::Rgba16Float,
                 blend: None,
@@ -999,29 +1228,28 @@ impl FoliageManager {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
             cull_mode: None,
-            ..Default::default()
         });
 
         let foliage_shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/foliage_shadow.wgsl"),
-            fragment_shader: include_str!("shaders/foliage_shadow_frag.wgsl"),
+            vertex_shader: FOLIAGE_SHADOW_WGSL,
+            fragment_shader: FOLIAGE_SHADOW_FRAG_WGSL,
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+            },
+            targets: Vec::new(),
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
             cull_mode: None,
-            ..Default::default()
         });
 
         let culling_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/foliage_culling.wgsl"),
+            shader: FOLIAGE_CULLING_WGSL,
             entry_point: "cull_foliage",
-            ..Default::default()
         });
 
         let procedural_grass = if config.grass_enabled {
@@ -1165,7 +1393,6 @@ impl FoliageManager {
                     load_op: LoadOp::Load,
                     store_op: StoreOp::Store,
                 }),
-                ..Default::default()
             });
 
             pass.set_pipeline(&self.foliage_pipeline);
@@ -1214,12 +1441,12 @@ impl FoliageManager {
         light_view_proj: &Mat4,
     ) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: Vec::new(),
             depth_attachment: Some(RenderPassDepthAttachment {
                 texture: shadow_texture,
                 load_op: LoadOp::Load,
                 store_op: StoreOp::Store,
             }),
-            ..Default::default()
         });
 
         pass.set_pipeline(&self.foliage_shadow_pipeline);
@@ -1577,6 +1804,115 @@ fn main(in: FragmentInput) -> @location(0) vec4<f32> {
     let alpha = 1.0 - smoothstep(0.7, 1.0, in.uv.y);
 
     return vec4<f32>(direct + ambient, alpha);
+}
+"#;
+
+const GRASS_COMPUTE_WGSL: &str = r#"
+struct GrassInstance {
+    position: vec3<f32>,
+    height: f32,
+    rotation: f32,
+    bend: f32,
+    color_offset: f32,
+    wind_phase: f32,
+}
+
+struct DrawIndirect {
+    vertex_count: u32,
+    instance_count: atomic<u32>,
+    first_vertex: u32,
+    first_instance: u32,
+}
+
+@group(0) @binding(0) var<storage, read_write> instances: array<GrassInstance>;
+@group(0) @binding(1) var<storage, read_write> draw_args: DrawIndirect;
+
+@compute @workgroup_size(8, 8)
+fn generate_grass(@builtin(global_invocation_id) id: vec3<u32>) {
+    let slot = atomicAdd(&draw_args.instance_count, 1u);
+    if (slot < arrayLength(&instances)) {
+        instances[slot] = GrassInstance(
+            vec3<f32>(f32(id.x), 0.0, f32(id.y)),
+            0.5,
+            0.0,
+            0.3,
+            0.0,
+            f32(slot) * 0.1
+        );
+    }
+}
+"#;
+
+const FOLIAGE_SHADOW_WGSL: &str = r#"
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> light_view_proj: mat4x4<f32>;
+
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip_position = light_view_proj * vec4<f32>(in.position, 1.0);
+    out.uv = in.uv;
+    return out;
+}
+"#;
+
+const FOLIAGE_SHADOW_FRAG_WGSL: &str = r#"
+@group(0) @binding(4) var albedo_texture: texture_2d<f32>;
+@group(0) @binding(5) var albedo_sampler: sampler;
+
+@fragment
+fn main(@location(0) uv: vec2<f32>) {
+    let alpha = textureSample(albedo_texture, albedo_sampler, uv).a;
+    if (alpha < 0.5) {
+        discard;
+    }
+}
+"#;
+
+const FOLIAGE_CULLING_WGSL: &str = r#"
+struct Instance {
+    transform_row0: vec4<f32>,
+    transform_row1: vec4<f32>,
+    transform_row2: vec4<f32>,
+    params: vec4<f32>,
+}
+
+struct CullingUniforms {
+    frustum_planes: array<vec4<f32>, 6>,
+    camera_position: vec3<f32>,
+    instance_count: u32,
+}
+
+@group(0) @binding(0) var<storage, read> instances: array<Instance>;
+@group(0) @binding(1) var<storage, read_write> visible_indices: array<u32>;
+@group(0) @binding(2) var<storage, read_write> draw_args: array<atomic<u32>>;
+@group(0) @binding(3) var<uniform> uniforms: CullingUniforms;
+
+@compute @workgroup_size(64)
+fn cull_foliage(@builtin(global_invocation_id) id: vec3<u32>) {
+    let idx = id.x;
+    if (idx >= uniforms.instance_count) {
+        return;
+    }
+    let inst = instances[idx];
+    let pos = vec3<f32>(inst.transform_row0.w, inst.transform_row1.w, inst.transform_row2.w);
+    for (var i = 0u; i < 6u; i++) {
+        let p = uniforms.frustum_planes[i];
+        if (dot(p.xyz, pos) + p.w < -2.0) {
+            return;
+        }
+    }
+    let slot = atomicAdd(&draw_args[1], 1u);
+    visible_indices[slot] = idx;
 }
 "#;
 

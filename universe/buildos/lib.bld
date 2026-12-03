@@ -19,7 +19,126 @@
 module buildos
 
 use std::collections::{HashMap, Vec, VecDeque, BTreeMap}
-use std::sync::{Mutex, RwLock, Arc, AtomicU64, AtomicBool}
+use std::sync::{Mutex, RwLock, Arc}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ordering {
+    Relaxed,
+    Release,
+    Acquire,
+    AcqRel,
+    SeqCst,
+}
+
+#[derive(Debug)]
+pub struct AtomicBool {
+    pub value: bool,
+}
+
+impl AtomicBool {
+    pub const fn new(v: bool) -> Self {
+        AtomicBool { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> bool {
+        self.value
+    }
+
+    pub fn store(&self, val: bool, _order: Ordering) {
+        self.value = val;
+    }
+
+    pub fn compare_exchange(
+        &self,
+        current: bool,
+        new: bool,
+        _success: Ordering,
+        _failure: Ordering,
+    ) -> Result<bool, bool> {
+        if self.value == current {
+            self.value = new;
+            Ok(current)
+        } else {
+            Err(self.value)
+        }
+    }
+
+    pub fn compare_exchange_weak(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> {
+        self.compare_exchange(current, new, success, failure)
+    }
+}
+
+#[derive(Debug)]
+pub struct AtomicU64 {
+    pub value: u64,
+}
+
+impl AtomicU64 {
+    pub const fn new(v: u64) -> Self {
+        AtomicU64 { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> u64 {
+        self.value
+    }
+
+    pub fn store(&self, val: u64, _order: Ordering) {
+        self.value = val;
+    }
+
+    pub fn fetch_add(&self, val: u64, _order: Ordering) -> u64 {
+        let prev = self.value;
+        self.value = self.value + val;
+        prev
+    }
+
+    pub fn fetch_sub(&self, val: u64, _order: Ordering) -> u64 {
+        let prev = self.value;
+        self.value = self.value - val;
+        prev
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Duration {
+    pub secs: u64,
+    pub nanos: u32,
+}
+
+impl Duration {
+    pub const ZERO: Duration = Duration { secs: 0, nanos: 0 };
+
+    pub fn from_secs(secs: u64) -> Self {
+        Duration { secs, nanos: 0 }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResourceLimits {
+    pub max_memory_bytes: u64,
+    pub max_cpu_shares: u64,
+    pub max_pids: u64,
+    pub max_open_files: u64,
+}
+
+impl ResourceLimits {
+    pub fn default() -> Self {
+        ResourceLimits {
+            max_memory_bytes: u64::MAX,
+            max_cpu_shares: 1024,
+            max_pids: 4096,
+            max_open_files: 1024,
+        }
+    }
+}
+
+fn spin_loop_hint() {}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SYSTEM CONSTANTS
@@ -229,7 +348,11 @@ impl BuddyAllocator {
     pub fn new(total_pages: usize) -> Self {
         let bitmap_size = (total_pages + 63) / 64;
         BuddyAllocator {
-            free_lists: Default::default(),
+            free_lists: [
+                Vec::new(), Vec::new(), Vec::new(), Vec::new(),
+                Vec::new(), Vec::new(), Vec::new(), Vec::new(),
+                Vec::new(), Vec::new(), Vec::new(),
+            ],
             total_memory: total_pages * PAGE_SIZE,
             free_memory: 0,
             bitmap: vec![0; bitmap_size],
@@ -272,7 +395,7 @@ impl BuddyAllocator {
     }
 
     /// Allocate contiguous pages
-    pub fn allocate(&mut self, order: usize) -> KernelResult<PhysAddr> {
+    pub fn allocate(&mut self, order: usize) -> Result<PhysAddr, KernelError> {
         if order > 10 {
             return Err(KernelError::InvalidAddress);
         }
@@ -919,7 +1042,11 @@ impl PriorityPredictor {
 impl NeuralScheduler {
     pub fn new() -> Self {
         NeuralScheduler {
-            ready_queues: Default::default(),
+            ready_queues: [
+                VecDeque::new(), VecDeque::new(), VecDeque::new(),
+                VecDeque::new(), VecDeque::new(), VecDeque::new(),
+                VecDeque::new(),
+            ],
             processes: HashMap::new(),
             threads: HashMap::new(),
             running: HashMap::new(),
@@ -933,7 +1060,7 @@ impl NeuralScheduler {
     }
 
     /// Create a new process
-    pub fn spawn_process(&mut self, name: &str, parent: Option<Pid>) -> KernelResult<Pid> {
+    pub fn spawn_process(&mut self, name: &str, parent: Option<Pid>) -> Result<Pid, KernelError> {
         let pid = self.next_pid;
         self.next_pid += 1;
 
@@ -1081,7 +1208,11 @@ impl NeuralScheduler {
         self.current_tick += 1;
 
         // Decrement time slices for running threads
-        for (&cpu_id, &tid) in &self.running.clone() {
+        let mut running_entries: Vec<(u32, Tid)> = Vec::new();
+        for (&cpu_id, &tid) in &self.running {
+            running_entries.push((cpu_id, tid));
+        }
+        for (cpu_id, tid) in running_entries {
             if let Some(thread) = self.threads.get_mut(&tid) {
                 if thread.time_slice > 0 {
                     thread.time_slice -= 1;
@@ -1281,7 +1412,7 @@ impl SelfHealingEngine {
     }
 
     /// Create a checkpoint for a process
-    pub fn checkpoint(&mut self, process: &Process, threads: &[&Thread]) -> KernelResult<u64> {
+    pub fn checkpoint(&mut self, process: &Process, threads: &[&Thread]) -> Result<u64, KernelError> {
         let checkpoint_id = self.next_checkpoint_id;
         self.next_checkpoint_id += 1;
 
@@ -1315,7 +1446,7 @@ impl SelfHealingEngine {
     }
 
     /// Restore a process from checkpoint
-    pub fn restore(&mut self, checkpoint_id: u64) -> KernelResult<RestoreData> {
+    pub fn restore(&mut self, checkpoint_id: u64) -> Result<RestoreData, KernelError> {
         let checkpoint = self.checkpoints.get(&checkpoint_id)
             .ok_or(KernelError::RestoreFailed)?;
 
@@ -1354,7 +1485,8 @@ impl SelfHealingEngine {
         chain.reverse();
 
         let mut full_checkpoint = chain[0].clone();
-        for checkpoint in chain.iter().skip(1) {
+        for idx in 1..chain.len() {
+            let checkpoint = &chain[idx];
             // Apply dirty pages
             for &page_addr in &checkpoint.dirty_pages {
                 if let Some(data) = checkpoint.memory_pages.get(&page_addr) {
@@ -1513,17 +1645,17 @@ pub struct RestoreData {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// System call handler result
-pub type SyscallResult = KernelResult<u64>;
+pub type SyscallResult = Result<u64, KernelError>;
 
 /// System call dispatcher
 pub struct SyscallDispatcher {
-    handlers: HashMap<u64, fn(&mut Kernel, &[u64]) -> SyscallResult>,
+    handlers: Vec<(u64, fn(&mut Kernel, &[u64]) -> SyscallResult)>,
 }
 
 impl SyscallDispatcher {
     pub fn new() -> Self {
         let mut dispatcher = SyscallDispatcher {
-            handlers: HashMap::new(),
+            handlers: Vec::new(),
         };
 
         // Register handlers
@@ -1546,15 +1678,27 @@ impl SyscallDispatcher {
     }
 
     pub fn register(&mut self, num: u64, handler: fn(&mut Kernel, &[u64]) -> SyscallResult) {
-        self.handlers.insert(num, handler);
+        let mut i: usize = 0;
+        while i < self.handlers.len() {
+            if self.handlers[i].0 == num {
+                self.handlers[i].1 = handler;
+                return;
+            }
+            i += 1;
+        }
+        self.handlers.push((num, handler));
     }
 
     pub fn dispatch(&self, kernel: &mut Kernel, syscall_num: u64, args: &[u64]) -> SyscallResult {
-        if let Some(&handler) = self.handlers.get(&syscall_num) {
-            handler(kernel, args)
-        } else {
-            Err(KernelError::InvalidSyscall)
+        let mut i: usize = 0;
+        while i < self.handlers.len() {
+            if self.handlers[i].0 == syscall_num {
+                let handler = self.handlers[i].1;
+                return handler(kernel, args);
+            }
+            i += 1;
         }
+        Err(KernelError::InvalidSyscall)
     }
 
     // Standard syscall implementations
@@ -1864,7 +2008,7 @@ impl Kernel {
         }
     }
 
-    pub fn init(&mut self, memory_regions: &[MemoryRegion]) -> KernelResult<()> {
+    pub fn init(&mut self, memory_regions: &[MemoryRegion]) -> Result<(), KernelError> {
         // Initialize memory allocator
         self.memory.init(memory_regions);
 
@@ -1930,11 +2074,19 @@ impl Ipv4Addr {
     }
 
     pub fn from_u32(addr: u32) -> Self {
-        Ipv4Addr(addr.to_be_bytes())
+        Ipv4Addr([
+            (addr >> 24) as u8,
+            (addr >> 16) as u8,
+            (addr >> 8) as u8,
+            addr as u8,
+        ])
     }
 
     pub fn to_u32(&self) -> u32 {
-        u32::from_be_bytes(self.0)
+        ((self.0[0] as u32) << 24)
+            | ((self.0[1] as u32) << 16)
+            | ((self.0[2] as u32) << 8)
+            | (self.0[3] as u32)
     }
 
     pub fn is_loopback(&self) -> bool {
@@ -1942,12 +2094,9 @@ impl Ipv4Addr {
     }
 
     pub fn is_private(&self) -> bool {
-        match self.0 {
-            [10, ..] => true,
-            [172, b, ..] if b >= 16 && b <= 31 => true,
-            [192, 168, ..] => true,
-            _ => false,
-        }
+        let a = self.0[0];
+        let b = self.0[1];
+        a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
     }
 }
 
@@ -1961,10 +2110,10 @@ impl Ipv6Addr {
 
     pub fn new(segments: [u16; 8]) -> Self {
         let mut bytes = [0u8; 16];
-        for (i, &seg) in segments.iter().enumerate() {
-            let be = seg.to_be_bytes();
-            bytes[i * 2] = be[0];
-            bytes[i * 2 + 1] = be[1];
+        for i in 0..8 {
+            let seg = segments[i];
+            bytes[i * 2] = (seg >> 8) as u8;
+            bytes[i * 2 + 1] = seg as u8;
         }
         Ipv6Addr(bytes)
     }
@@ -2690,7 +2839,7 @@ impl IpcManager {
         });
 
         if let Some(i) = idx {
-            let msg = mq.messages.remove(i).unwrap();
+            let msg = mq.messages.remove(i);
             mq.current_size -= msg.data.len();
             Ok(msg)
         } else {
@@ -2781,8 +2930,8 @@ impl KMutex {
         if self.locked.compare_exchange(
             false,
             true,
-            std::sync::atomic::Ordering::Acquire,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Acquire,
+            Ordering::Relaxed,
         ).is_ok() {
             *self.owner.lock().unwrap() = Some(tid);
             true
@@ -2809,7 +2958,7 @@ impl KMutex {
             *owner = Some(next_tid);
             Some(next_tid)
         } else {
-            self.locked.store(false, std::sync::atomic::Ordering::Release);
+            self.locked.store(false, Ordering::Release);
             None
         }
     }
@@ -2836,8 +2985,8 @@ impl KRwLock {
     }
 
     pub fn read_lock(&self, tid: Tid) -> bool {
-        if !self.writer.load(std::sync::atomic::Ordering::Acquire) {
-            self.readers.fetch_add(1, std::sync::atomic::Ordering::Acquire);
+        if !self.writer.load(Ordering::Acquire) {
+            self.readers.fetch_add(1, Ordering::Acquire);
             true
         } else {
             self.read_waiters.lock().unwrap().push_back(tid);
@@ -2846,16 +2995,16 @@ impl KRwLock {
     }
 
     pub fn read_unlock(&self) {
-        self.readers.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        self.readers.fetch_sub(1, Ordering::Release);
     }
 
     pub fn write_lock(&self, tid: Tid) -> bool {
-        if self.readers.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        if self.readers.load(Ordering::Acquire) == 0 {
             if self.writer.compare_exchange(
                 false,
                 true,
-                std::sync::atomic::Ordering::Acquire,
-                std::sync::atomic::Ordering::Relaxed,
+                Ordering::Acquire,
+                Ordering::Relaxed,
             ).is_ok() {
                 *self.writer_tid.lock().unwrap() = Some(tid);
                 return true;
@@ -2867,7 +3016,7 @@ impl KRwLock {
 
     pub fn write_unlock(&self) -> Vec<Tid> {
         *self.writer_tid.lock().unwrap() = None;
-        self.writer.store(false, std::sync::atomic::Ordering::Release);
+        self.writer.store(false, Ordering::Release);
 
         // Wake all waiting readers or one writer
         let mut to_wake = Vec::new();
@@ -2928,11 +3077,11 @@ impl KBarrier {
     }
 
     pub fn wait(&self, tid: Tid) -> Option<Vec<Tid>> {
-        let n = self.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let n = self.waiting.fetch_add(1, Ordering::SeqCst) + 1;
 
         if n as u32 == self.count {
-            self.waiting.store(0, std::sync::atomic::Ordering::SeqCst);
-            self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.waiting.store(0, Ordering::SeqCst);
+            self.generation.fetch_add(1, Ordering::SeqCst);
             Some(self.waiters.lock().unwrap().drain(..).collect())
         } else {
             self.waiters.lock().unwrap().push(tid);
@@ -2957,23 +3106,23 @@ impl Spinlock {
         while self.locked.compare_exchange_weak(
             false,
             true,
-            std::sync::atomic::Ordering::Acquire,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Acquire,
+            Ordering::Relaxed,
         ).is_err() {
-            std::hint::spin_loop();
+            spin_loop_hint();
         }
     }
 
     pub fn unlock(&self) {
-        self.locked.store(false, std::sync::atomic::Ordering::Release);
+        self.locked.store(false, Ordering::Release);
     }
 
     pub fn try_lock(&self) -> bool {
         self.locked.compare_exchange(
             false,
             true,
-            std::sync::atomic::Ordering::Acquire,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Acquire,
+            Ordering::Relaxed,
         ).is_ok()
     }
 }
@@ -3774,14 +3923,14 @@ impl ModuleManager {
     pub fn unload(&mut self, name: &str) -> KernelResult<()> {
         let module = self.modules.get_mut(name).ok_or(KernelError::ProcessNotFound)?;
 
-        if module.ref_count.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        if module.ref_count.load(Ordering::SeqCst) > 0 {
             return Err(KernelError::ResourceBusy);
         }
 
         module.state = ModuleState::Unloading;
 
-        if let Some(exit) = module.exit_fn {
-            exit();
+        if let Some(exit_cb) = module.exit_fn {
+            exit_cb();
         }
 
         self.modules.remove(name);
@@ -3872,14 +4021,17 @@ impl NumaManager {
         let local_node = self.get_node_for_cpu(current_cpu)?;
         let local = self.nodes.get(&local_node)?;
 
-        local.distances.iter()
-            .filter(|(&node_id, _)| {
-                self.nodes.get(&node_id)
-                    .map(|n| n.free_memory >= size)
-                    .unwrap_or(false)
-            })
-            .min_by_key(|(_, &dist)| dist)
-            .map(|(&node_id, _)| node_id)
+        let mut best_node: Option<u32> = None;
+        let mut best_dist: u32 = u32::MAX;
+        for (&node_id, &dist) in &local.distances {
+            if let Some(n) = self.nodes.get(&node_id) {
+                if n.free_memory >= size && dist < best_dist {
+                    best_dist = dist;
+                    best_node = Some(node_id);
+                }
+            }
+        }
+        best_node
     }
 
     /// Get node for CPU
@@ -4194,9 +4346,9 @@ mod tests {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Container runtime for lightweight isolation
-pub struct ContainerRuntime {
+pub struct IsolatedContainerRuntime {
     /// Active containers
-    containers: HashMap<ContainerId, Container>,
+    containers: HashMap<ContainerId, IsolatedContainer>,
     /// Container images
     images: HashMap<ImageId, ContainerImage>,
     /// Network namespaces
@@ -4206,7 +4358,7 @@ pub struct ContainerRuntime {
     /// Container ID counter
     next_id: AtomicU64,
     /// Runtime configuration
-    config: ContainerConfig,
+    config: ContainerRuntimeConfig,
 }
 
 pub type ContainerId = u64;
@@ -4215,15 +4367,15 @@ pub type NetworkId = u64;
 pub type VolumeId = u64;
 
 /// Container instance
-pub struct Container {
+pub struct IsolatedContainer {
     pub id: ContainerId,
     pub name: String,
     pub image: ImageId,
-    pub state: ContainerState,
+    pub state: IsolatedContainerState,
     pub pid: Option<Pid>,
     pub namespaces: ContainerNamespaces,
     pub cgroups: ContainerCgroups,
-    pub mounts: Vec<MountPoint>,
+    pub mounts: Vec<ContainerMountPoint>,
     pub env: HashMap<String, String>,
     pub command: Vec<String>,
     pub created_at: u64,
@@ -4235,7 +4387,7 @@ pub struct Container {
 
 /// Container state
 #[derive(Debug, Clone, PartialEq)]
-pub enum ContainerState {
+pub enum IsolatedContainerState {
     Created,
     Starting,
     Running,
@@ -4299,7 +4451,7 @@ pub struct PidsCgroup {
 }
 
 /// Mount point in container
-pub struct MountPoint {
+pub struct ContainerMountPoint {
     pub source: String,
     pub target: String,
     pub fs_type: String,
@@ -4381,7 +4533,7 @@ pub enum VolumeDriver {
 }
 
 /// Container runtime configuration
-pub struct ContainerConfig {
+pub struct ContainerRuntimeConfig {
     pub root_dir: PathBuf,
     pub state_dir: PathBuf,
     pub default_runtime: String,
@@ -4412,12 +4564,12 @@ pub struct SecurityContext {
 
 /// Seccomp profile
 pub struct SeccompProfile {
-    pub default_action: SeccompAction,
-    pub syscalls: Vec<SeccompRule>,
+    pub default_action: SeccompProfileAction,
+    pub syscalls: Vec<SeccompProfileRule>,
 }
 
 #[derive(Debug, Clone)]
-pub enum SeccompAction {
+pub enum SeccompProfileAction {
     Allow,
     Errno(i32),
     Kill,
@@ -4425,20 +4577,20 @@ pub enum SeccompAction {
     Log,
 }
 
-pub struct SeccompRule {
+pub struct SeccompProfileRule {
     pub names: Vec<String>,
-    pub action: SeccompAction,
-    pub args: Vec<SeccompArg>,
+    pub action: SeccompProfileAction,
+    pub args: Vec<SeccompProfileArg>,
 }
 
-pub struct SeccompArg {
+pub struct SeccompProfileArg {
     pub index: u32,
     pub value: u64,
-    pub op: SeccompOp,
+    pub op: SeccompProfileOp,
 }
 
 #[derive(Debug, Clone)]
-pub enum SeccompOp {
+pub enum SeccompProfileOp {
     Equal,
     NotEqual,
     GreaterThan,
@@ -4454,8 +4606,8 @@ pub struct SelinuxOptions {
     pub level: String,
 }
 
-impl ContainerRuntime {
-    pub fn new(config: ContainerConfig) -> Self {
+impl IsolatedContainerRuntime {
+    pub fn new(config: ContainerRuntimeConfig) -> Self {
         Self {
             containers: HashMap::new(),
             images: HashMap::new(),
@@ -4476,11 +4628,11 @@ impl ContainerRuntime {
     ) -> Result<ContainerId, OsError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
 
-        let container = Container {
+        let container = IsolatedContainer {
             id,
             name: name.to_string(),
             image: image.to_string(),
-            state: ContainerState::Created,
+            state: IsolatedContainerState::Created,
             pid: None,
             namespaces: ContainerNamespaces::new(),
             cgroups: ContainerCgroups::new(),
@@ -4503,7 +4655,7 @@ impl ContainerRuntime {
         let container = self.containers.get_mut(&id)
             .ok_or(OsError::NotFound)?;
 
-        if container.state != ContainerState::Created && container.state != ContainerState::Stopped {
+        if container.state != IsolatedContainerState::Created && container.state != IsolatedContainerState::Stopped {
             return Err(OsError::InvalidState);
         }
 
@@ -4517,11 +4669,11 @@ impl ContainerRuntime {
         self.setup_mounts(container)?;
 
         // Fork and exec
-        container.state = ContainerState::Starting;
+        container.state = IsolatedContainerState::Starting;
         container.started_at = Some(self.current_time());
 
         // In a real implementation, this would fork a new process
-        container.state = ContainerState::Running;
+        container.state = IsolatedContainerState::Running;
         container.pid = Some(1000 + id as usize); // Mock PID
 
         Ok(())
@@ -4532,16 +4684,16 @@ impl ContainerRuntime {
         let container = self.containers.get_mut(&id)
             .ok_or(OsError::NotFound)?;
 
-        if container.state != ContainerState::Running {
+        if container.state != IsolatedContainerState::Running {
             return Err(OsError::InvalidState);
         }
 
-        container.state = ContainerState::Stopping;
+        container.state = IsolatedContainerState::Stopping;
 
         // Send SIGTERM, wait, then SIGKILL
         // In a real implementation, this would signal the process
 
-        container.state = ContainerState::Stopped;
+        container.state = IsolatedContainerState::Stopped;
         container.exit_code = Some(0);
 
         Ok(())
@@ -4553,7 +4705,7 @@ impl ContainerRuntime {
             .ok_or(OsError::NotFound)?;
 
         match container.state {
-            ContainerState::Running | ContainerState::Paused => {
+            IsolatedContainerState::Running | IsolatedContainerState::Paused => {
                 return Err(OsError::InvalidState);
             }
             _ => {}
@@ -4571,12 +4723,12 @@ impl ContainerRuntime {
         let container = self.containers.get_mut(&id)
             .ok_or(OsError::NotFound)?;
 
-        if container.state != ContainerState::Running {
+        if container.state != IsolatedContainerState::Running {
             return Err(OsError::InvalidState);
         }
 
         // Freeze cgroup
-        container.state = ContainerState::Paused;
+        container.state = IsolatedContainerState::Paused;
         Ok(())
     }
 
@@ -4585,12 +4737,12 @@ impl ContainerRuntime {
         let container = self.containers.get_mut(&id)
             .ok_or(OsError::NotFound)?;
 
-        if container.state != ContainerState::Paused {
+        if container.state != IsolatedContainerState::Paused {
             return Err(OsError::InvalidState);
         }
 
         // Thaw cgroup
-        container.state = ContainerState::Running;
+        container.state = IsolatedContainerState::Running;
         Ok(())
     }
 
@@ -4604,7 +4756,7 @@ impl ContainerRuntime {
         let container = self.containers.get(&id)
             .ok_or(OsError::NotFound)?;
 
-        if container.state != ContainerState::Running {
+        if container.state != IsolatedContainerState::Running {
             return Err(OsError::InvalidState);
         }
 
@@ -4634,21 +4786,21 @@ impl ContainerRuntime {
     }
 
     /// List containers
-    pub fn list_containers(&self) -> Vec<&Container> {
+    pub fn list_containers(&self) -> Vec<&IsolatedContainer> {
         self.containers.values().collect()
     }
 
-    fn setup_namespaces(&self, _container: &mut Container) -> Result<(), OsError> {
+    fn setup_namespaces(&self, _container: &mut IsolatedContainer) -> Result<(), OsError> {
         // Setup PID, NET, MNT, IPC, UTS, USER namespaces
         Ok(())
     }
 
-    fn setup_cgroups(&self, _container: &mut Container) -> Result<(), OsError> {
+    fn setup_cgroups(&self, _container: &mut IsolatedContainer) -> Result<(), OsError> {
         // Create and configure cgroups
         Ok(())
     }
 
-    fn setup_mounts(&self, _container: &mut Container) -> Result<(), OsError> {
+    fn setup_mounts(&self, _container: &mut IsolatedContainer) -> Result<(), OsError> {
         // Setup rootfs and bind mounts
         Ok(())
     }
@@ -4750,7 +4902,7 @@ impl Default for SecurityContext {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Power management subsystem
-pub struct PowerManager {
+pub struct SystemPowerManager {
     /// CPU power states
     cpu_states: Vec<CpuPowerState>,
     /// Device power states
@@ -4820,16 +4972,6 @@ pub struct PowerPolicy {
 }
 
 #[derive(Debug, Clone)]
-pub enum CpuGovernor {
-    Performance,
-    Powersave,
-    Ondemand,
-    Conservative,
-    Schedutil,
-    Userspace,
-}
-
-#[derive(Debug, Clone)]
 pub enum EnergyPreference {
     Performance,
     BalancePerformance,
@@ -4876,7 +5018,7 @@ pub struct PowerStats {
     pub time_active: Duration,
 }
 
-impl PowerManager {
+impl SystemPowerManager {
     pub fn new(cpu_count: u32) -> Self {
         let mut cpu_states = Vec::with_capacity(cpu_count as usize);
         for i in 0..cpu_count {
@@ -5113,9 +5255,9 @@ pub struct SecurityModule {
     /// Security policies
     policies: HashMap<String, SecurityPolicy>,
     /// Subject labels (processes)
-    subject_labels: HashMap<Pid, SecurityLabel>,
+    subject_labels: HashMap<Pid, MacSecurityLabel>,
     /// Object labels (files, sockets, etc.)
-    object_labels: HashMap<u64, SecurityLabel>,
+    object_labels: HashMap<u64, MacSecurityLabel>,
     /// Type enforcement rules
     type_rules: Vec<TypeEnforcementRule>,
     /// Role-based access control
@@ -5130,17 +5272,17 @@ pub struct SecurityModule {
 
 /// Security label
 #[derive(Clone, Debug)]
-pub struct SecurityLabel {
+pub struct MacSecurityLabel {
     pub user: String,
     pub role: String,
     pub label_type: String,
-    pub level: SecurityLevel,
+    pub level: MacSecurityLevel,
     pub categories: HashSet<String>,
 }
 
 /// Security level (MLS)
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SecurityLevel {
+pub struct MacSecurityLevel {
     pub sensitivity: u8,
     pub categories: Vec<u16>,
 }
@@ -5173,8 +5315,8 @@ pub struct RoleDefinition {
 pub struct UserDefinition {
     pub name: String,
     pub roles: Vec<String>,
-    pub default_level: SecurityLevel,
-    pub range: (SecurityLevel, SecurityLevel),
+    pub default_level: MacSecurityLevel,
+    pub range: (MacSecurityLevel, MacSecurityLevel),
 }
 
 /// Policy rule
@@ -5219,16 +5361,16 @@ pub struct RbacManager {
 /// Security audit event
 pub struct SecurityAuditEvent {
     pub timestamp: Instant,
-    pub event_type: AuditEventType,
-    pub subject: Option<SecurityLabel>,
-    pub object: Option<SecurityLabel>,
+    pub event_type: MacAuditEventType,
+    pub subject: Option<MacSecurityLabel>,
+    pub object: Option<MacSecurityLabel>,
     pub action: String,
-    pub result: AuditResult,
+    pub result: MacAuditResult,
     pub details: String,
 }
 
 #[derive(Debug, Clone)]
-pub enum AuditEventType {
+pub enum MacAuditEventType {
     AccessCheck,
     PolicyLoad,
     PolicyChange,
@@ -5238,7 +5380,7 @@ pub enum AuditEventType {
 }
 
 #[derive(Debug, Clone)]
-pub enum AuditResult {
+pub enum MacAuditResult {
     Granted,
     Denied,
     Error(String),
@@ -5271,8 +5413,8 @@ impl SecurityModule {
 
     /// Load a security policy
     pub fn load_policy(&mut self, policy: SecurityPolicy) -> Result<(), OsError> {
-        self.audit_event(AuditEventType::PolicyLoad, None, None,
-            "policy_load", AuditResult::Granted,
+        self.audit_event(MacAuditEventType::PolicyLoad, None, None,
+            "policy_load", MacAuditResult::Granted,
             format!("Loading policy: {}", policy.name));
 
         // Build type enforcement rules from policy
@@ -5320,9 +5462,9 @@ impl SecurityModule {
         let result = allowed && mls_allowed;
 
         if self.config.audit_denied && !result {
-            self.audit_access(subject_label, object_label, object_class, permission, AuditResult::Denied);
+            self.audit_access(subject_label, object_label, object_class, permission, MacAuditResult::Denied);
         } else if self.config.audit_granted && result {
-            self.audit_access(subject_label, object_label, object_class, permission, AuditResult::Granted);
+            self.audit_access(subject_label, object_label, object_class, permission, MacAuditResult::Granted);
         }
 
         if !result && self.enforcing.load(Ordering::SeqCst) {
@@ -5333,12 +5475,12 @@ impl SecurityModule {
     }
 
     /// Set subject label
-    pub fn set_subject_label(&mut self, pid: Pid, label: SecurityLabel) {
+    pub fn set_subject_label(&mut self, pid: Pid, label: MacSecurityLabel) {
         self.subject_labels.insert(pid, label);
     }
 
     /// Set object label
-    pub fn set_object_label(&mut self, object_id: u64, label: SecurityLabel) {
+    pub fn set_object_label(&mut self, object_id: u64, label: MacSecurityLabel) {
         self.object_labels.insert(object_id, label);
     }
 
@@ -5377,7 +5519,7 @@ impl SecurityModule {
         false
     }
 
-    fn check_mls(&self, subject: &SecurityLabel, object: &SecurityLabel, permission: &str) -> bool {
+    fn check_mls(&self, subject: &MacSecurityLabel, object: &MacSecurityLabel, permission: &str) -> bool {
         // Bell-LaPadula model:
         // - No read up (subject level >= object level for read)
         // - No write down (subject level <= object level for write)
@@ -5398,11 +5540,11 @@ impl SecurityModule {
 
     fn audit_access(
         &self,
-        subject: &SecurityLabel,
-        object: &SecurityLabel,
+        subject: &MacSecurityLabel,
+        object: &MacSecurityLabel,
         object_class: &str,
         permission: &str,
-        result: AuditResult,
+        result: MacAuditResult,
     ) {
         // In a real implementation, this would add to audit log
         let _ = (subject, object, object_class, permission, result);
@@ -5410,11 +5552,11 @@ impl SecurityModule {
 
     fn audit_event(
         &mut self,
-        event_type: AuditEventType,
-        subject: Option<SecurityLabel>,
-        object: Option<SecurityLabel>,
+        event_type: MacAuditEventType,
+        subject: Option<MacSecurityLabel>,
+        object: Option<MacSecurityLabel>,
         action: &str,
-        result: AuditResult,
+        result: MacAuditResult,
         details: String,
     ) {
         self.audit_log.push_back(SecurityAuditEvent {
@@ -5525,7 +5667,7 @@ mod extended_tests {
 
     #[test]
     fn test_container_runtime_creation() {
-        let config = ContainerConfig {
+        let config = ContainerRuntimeConfig {
             root_dir: PathBuf::from("/var/lib/containers"),
             state_dir: PathBuf::from("/run/containers"),
             default_runtime: "build".to_string(),
@@ -5535,13 +5677,13 @@ mod extended_tests {
             default_ulimits: HashMap::new(),
         };
 
-        let runtime = ContainerRuntime::new(config);
+        let runtime = IsolatedContainerRuntime::new(config);
         assert!(runtime.containers.is_empty());
     }
 
     #[test]
     fn test_container_lifecycle() {
-        let config = ContainerConfig {
+        let config = ContainerRuntimeConfig {
             root_dir: PathBuf::from("/var/lib/containers"),
             state_dir: PathBuf::from("/run/containers"),
             default_runtime: "build".to_string(),
@@ -5551,7 +5693,7 @@ mod extended_tests {
             default_ulimits: HashMap::new(),
         };
 
-        let mut runtime = ContainerRuntime::new(config);
+        let mut runtime = IsolatedContainerRuntime::new(config);
 
         // Create container
         let id = runtime.create_container(
@@ -5570,7 +5712,7 @@ mod extended_tests {
 
         // Check state
         let container = runtime.containers.get(&id).unwrap();
-        assert_eq!(container.state, ContainerState::Running);
+        assert_eq!(container.state, IsolatedContainerState::Running);
 
         // Stop container
         let result = runtime.stop_container(id, Duration::from_secs(10));
@@ -5592,7 +5734,7 @@ mod extended_tests {
 
     #[test]
     fn test_power_manager() {
-        let mut pm = PowerManager::new(4);
+        let mut pm = SystemPowerManager::new(4);
 
         assert_eq!(pm.cpu_states.len(), 4);
         assert_eq!(pm.active_policy, "balanced");
@@ -5619,7 +5761,7 @@ mod extended_tests {
 
     #[test]
     fn test_device_power_management() {
-        let mut pm = PowerManager::new(2);
+        let mut pm = SystemPowerManager::new(2);
 
         // Register device
         pm.register_device(1, "eth0");
@@ -5639,20 +5781,20 @@ mod extended_tests {
         let mut sec = SecurityModule::new(config);
 
         // Set subject label
-        sec.set_subject_label(1, SecurityLabel {
+        sec.set_subject_label(1, MacSecurityLabel {
             user: "system_u".to_string(),
             role: "system_r".to_string(),
             label_type: "init_t".to_string(),
-            level: SecurityLevel { sensitivity: 0, categories: vec![] },
+            level: MacSecurityLevel { sensitivity: 0, categories: vec![] },
             categories: HashSet::new(),
         });
 
         // Set object label
-        sec.set_object_label(100, SecurityLabel {
+        sec.set_object_label(100, MacSecurityLabel {
             user: "system_u".to_string(),
             role: "object_r".to_string(),
             label_type: "etc_t".to_string(),
-            level: SecurityLevel { sensitivity: 0, categories: vec![] },
+            level: MacSecurityLevel { sensitivity: 0, categories: vec![] },
             categories: HashSet::new(),
         });
 
@@ -5676,9 +5818,9 @@ mod extended_tests {
 
     #[test]
     fn test_security_level_ordering() {
-        let low = SecurityLevel { sensitivity: 0, categories: vec![] };
-        let mid = SecurityLevel { sensitivity: 5, categories: vec![] };
-        let high = SecurityLevel { sensitivity: 10, categories: vec![] };
+        let low = MacSecurityLevel { sensitivity: 0, categories: vec![] };
+        let mid = MacSecurityLevel { sensitivity: 5, categories: vec![] };
+        let high = MacSecurityLevel { sensitivity: 10, categories: vec![] };
 
         assert!(low < mid);
         assert!(mid < high);

@@ -4,10 +4,238 @@
 // Water and ocean simulation including FFT ocean waves,
 // underwater rendering, caustics, foam, and shoreline effects.
 
-module photon::water_ocean {
+module photon::water_ocean;
+
     use core::mem;
-    use math::{Vec2, Vec3, Vec4, Mat4, Complex, Frustum};
-    use gpu::{Buffer, Texture, Sampler, Pipeline, ComputePipeline, BindGroup, CommandEncoder};
+    use core::math::{Vec2, Vec3, Vec4, Mat4, Complex, Frustum};
+    use photon::gpu::{GpuBuffer, GpuTexture};
+
+    // =========================================================================
+    // Local Typed GPU Resource & Pipeline Descriptors
+    // =========================================================================
+
+    pub struct Buffer {
+        pub inner: GpuBuffer,
+    }
+
+    pub struct Texture {
+        pub inner: GpuTexture,
+        pub depth: u32,
+        pub dimension: gpu::TextureDimension,
+        pub format: gpu::TextureFormat,
+        pub usage: u32,
+    }
+
+    impl Texture {
+        pub fn empty() -> Self {
+            Self {
+                inner: GpuTexture::new(0, 0),
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: 0,
+            }
+        }
+    }
+
+    pub struct Sampler {
+        pub id: u32,
+    }
+
+    pub struct Pipeline {
+        pub shader_len: usize,
+    }
+
+    impl Pipeline {
+        pub fn empty() -> Self {
+            Self { shader_len: 0 }
+        }
+    }
+
+    pub struct ComputePipeline {
+        pub shader_len: usize,
+        pub entry_point: String,
+    }
+
+    impl ComputePipeline {
+        pub fn empty() -> Self {
+            Self { shader_len: 0, entry_point: String::new() }
+        }
+    }
+
+    pub struct BindGroup {
+        pub id: u32,
+    }
+
+    pub struct ComputePass {
+        pub dispatches: u32,
+    }
+
+    impl ComputePass {
+        pub fn set_pipeline(&mut self, _pipeline: &ComputePipeline) {}
+        pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+            self.dispatches = self.dispatches + x * y * z;
+        }
+    }
+
+    pub struct RenderPass {
+        pub draws: u32,
+    }
+
+    impl RenderPass {
+        pub fn set_pipeline(&mut self, _pipeline: &Pipeline) {}
+        pub fn draw(&mut self, _first_vertex: u32, _vertex_count: u32, _first_instance: u32, _instance_count: u32) {
+            self.draws = self.draws + 1;
+        }
+    }
+
+    pub struct CommandEncoder {
+        pub barriers: u32,
+    }
+
+    impl CommandEncoder {
+        pub fn begin_compute_pass(&mut self, _desc: &gpu::ComputePassDesc) -> ComputePass {
+            ComputePass { dispatches: 0 }
+        }
+        pub fn begin_render_pass(&mut self, _desc: &gpu::RenderPassDesc) -> RenderPass {
+            RenderPass { draws: 0 }
+        }
+        pub fn pipeline_barrier(&mut self) {
+            self.barriers = self.barriers + 1;
+        }
+    }
+
+    module gpu {
+        use photon::gpu::{GpuBuffer, GpuTexture};
+
+        pub struct BufferUsage;
+        impl BufferUsage {
+            pub const STORAGE: u32 = 1;
+            pub const UNIFORM: u32 = 2;
+            pub const COPY_DST: u32 = 4;
+            pub const COPY_SRC: u32 = 8;
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum TextureDimension {
+            D1,
+            D2,
+            D3,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum TextureFormat {
+            R8Unorm,
+            R16Float,
+            Rg16Float,
+            Rg32Float,
+            Rgba8Unorm,
+            Rgba8Snorm,
+            Rgba16Float,
+            Rgba32Float,
+        }
+
+        pub struct TextureUsage;
+        impl TextureUsage {
+            pub const RENDER_TARGET: u32 = 1;
+            pub const SAMPLED: u32 = 2;
+            pub const STORAGE: u32 = 4;
+            pub const COPY_DST: u32 = 8;
+        }
+
+        pub struct BufferDesc {
+            pub size: usize,
+            pub usage: u32,
+        }
+
+        pub struct TextureDesc {
+            pub width: u32,
+            pub height: u32,
+            pub depth: u32,
+            pub dimension: TextureDimension,
+            pub format: TextureFormat,
+            pub usage: u32,
+        }
+
+        pub struct ComputePipelineDesc {
+            pub shader: &str,
+            pub entry_point: &str,
+        }
+
+        pub struct RenderPipelineDesc {
+            pub vertex_shader: &str,
+            pub fragment_shader: Option<&str>,
+        }
+
+        pub struct ComputePassDesc {
+            pub label: &str,
+        }
+
+        impl ComputePassDesc {
+            pub fn default() -> Self {
+                Self { label: "" }
+            }
+        }
+
+        pub struct RenderPassDesc {
+            pub label: &str,
+        }
+
+        impl RenderPassDesc {
+            pub fn default() -> Self {
+                Self { label: "" }
+            }
+        }
+
+        pub struct Queue {
+            pub id: u32,
+        }
+
+        impl Queue {
+            pub fn write_texture<T>(&self, _texture: &Texture, _data: &[T]) {}
+        }
+
+        pub struct Device {
+            pub id: u32,
+        }
+
+        impl Device {
+            pub fn create_buffer(&self, desc: &BufferDesc) -> Buffer {
+                Buffer {
+                    inner: GpuBuffer::new(desc.size, photon::gpu::BufferUsage::Storage),
+                }
+            }
+            pub fn create_texture(&self, desc: &TextureDesc) -> Texture {
+                Texture {
+                    inner: GpuTexture::new(desc.width, desc.height),
+                    depth: desc.depth,
+                    dimension: desc.dimension,
+                    format: desc.format,
+                    usage: desc.usage,
+                }
+            }
+            pub fn create_compute_pipeline(&self, desc: &ComputePipelineDesc) -> ComputePipeline {
+                ComputePipeline {
+                    shader_len: desc.shader.len(),
+                    entry_point: desc.entry_point.to_string(),
+                }
+            }
+            pub fn create_render_pipeline(&self, desc: &RenderPipelineDesc) -> Pipeline {
+                Pipeline {
+                    shader_len: desc.vertex_shader.len(),
+                }
+            }
+            pub fn queue(&self) -> Queue {
+                Queue { id: self.id }
+            }
+        }
+    }
+
+    fn next_unit_f32(state: &mut u64) -> f32 {
+        *state = (*state).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let bits = ((*state >> 40) as u32) & 0xFFFFFF;
+        (bits as f32) / 16777216.0
+    }
 
     // =========================================================================
     // Ocean Spectrum Configuration
@@ -216,32 +444,32 @@ module photon::water_ocean {
 
             // Create pipelines
             let spectrum_init_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/ocean_spectrum_init.wgsl"),
+                shader: OCEAN_SPECTRUM_INIT_SHADER,
                 entry_point: "init_spectrum",
             });
 
             let time_evolve_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/ocean_time_evolve.wgsl"),
+                shader: OCEAN_TIME_EVOLVE_SHADER,
                 entry_point: "evolve_spectrum",
             });
 
             let fft_horizontal_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/ocean_fft.wgsl"),
+                shader: OCEAN_FFT_SHADER,
                 entry_point: "fft_horizontal",
             });
 
             let fft_vertical_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/ocean_fft.wgsl"),
+                shader: OCEAN_FFT_SHADER,
                 entry_point: "fft_vertical",
             });
 
             let combine_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/ocean_combine.wgsl"),
+                shader: OCEAN_COMBINE_WGSL,
                 entry_point: "combine_displacements",
             });
 
             let normal_foam_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/ocean_normal_foam.wgsl"),
+                shader: OCEAN_NORMAL_FOAM_WGSL,
                 entry_point: "compute_normals_foam",
             });
 
@@ -252,7 +480,6 @@ module photon::water_ocean {
             let params_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: 256,
                 usage: gpu::BufferUsage::UNIFORM | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             Self {
@@ -276,9 +503,10 @@ module photon::water_ocean {
                 device.create_texture(&gpu::TextureDesc {
                     width: resolution,
                     height: resolution,
+                    depth: 1,
+                    dimension: gpu::TextureDimension::D2,
                     format: gpu::TextureFormat::Rg32Float,
                     usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                    ..Default::default()
                 })
             };
 
@@ -286,9 +514,10 @@ module photon::water_ocean {
                 device.create_texture(&gpu::TextureDesc {
                     width: resolution,
                     height: resolution,
+                    depth: 1,
+                    dimension: gpu::TextureDimension::D2,
                     format: gpu::TextureFormat::Rgba16Float,
                     usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                    ..Default::default()
                 })
             };
 
@@ -303,16 +532,18 @@ module photon::water_ocean {
                 foam_map: device.create_texture(&gpu::TextureDesc {
                     width: resolution,
                     height: resolution,
+                    depth: 1,
+                    dimension: gpu::TextureDimension::D2,
                     format: gpu::TextureFormat::R16Float,
                     usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                    ..Default::default()
                 }),
                 jacobian_map: device.create_texture(&gpu::TextureDesc {
                     width: resolution,
                     height: resolution,
+                    depth: 1,
+                    dimension: gpu::TextureDimension::D2,
                     format: gpu::TextureFormat::R16Float,
                     usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                    ..Default::default()
                 }),
             }
         }
@@ -320,10 +551,11 @@ module photon::water_ocean {
         fn create_gaussian_noise_texture(device: &gpu::Device, resolution: u32) -> Texture {
             // Generate Box-Muller Gaussian random pairs
             let mut data = Vec::with_capacity((resolution * resolution * 4) as usize);
+            let mut rng_state: u64 = 0x9E3779B97F4A7C15;
 
             for _ in 0..(resolution * resolution) {
-                let u1 = rand::random::<f32>().max(0.0001);
-                let u2 = rand::random::<f32>();
+                let u1 = next_unit_f32(&mut rng_state).max(0.0001);
+                let u2 = next_unit_f32(&mut rng_state);
 
                 let r = (-2.0 * u1.ln()).sqrt();
                 let theta = 2.0 * std::f32::consts::PI * u2;
@@ -333,8 +565,8 @@ module photon::water_ocean {
                 data.push(r * theta.sin());
 
                 // Second pair
-                let u1 = rand::random::<f32>().max(0.0001);
-                let u2 = rand::random::<f32>();
+                let u1 = next_unit_f32(&mut rng_state).max(0.0001);
+                let u2 = next_unit_f32(&mut rng_state);
                 let r = (-2.0 * u1.ln()).sqrt();
                 let theta = 2.0 * std::f32::consts::PI * u2;
 
@@ -345,13 +577,14 @@ module photon::water_ocean {
             let texture = device.create_texture(&gpu::TextureDesc {
                 width: resolution,
                 height: resolution,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::Rgba32Float,
                 usage: gpu::TextureUsage::SAMPLED | gpu::TextureUsage::COPY_DST,
-                ..Default::default()
             });
 
             // Upload noise data
-            device.queue().write_texture(&texture, bytemuck::cast_slice(&data));
+            device.queue().write_texture(&texture, &data);
 
             texture
         }
@@ -623,9 +856,10 @@ module photon::water_ocean {
             let caustics_texture = device.create_texture(&gpu::TextureDesc {
                 width: resolution,
                 height: resolution,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::R16Float,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let caustics_volume = device.create_texture(&gpu::TextureDesc {
@@ -635,16 +869,15 @@ module photon::water_ocean {
                 dimension: gpu::TextureDimension::D3,
                 format: gpu::TextureFormat::R16Float,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let generation_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/caustics_generate.wgsl"),
+                shader: CAUSTICS_SHADER,
                 entry_point: "generate_caustics",
             });
 
             let projection_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/caustics_project.wgsl"),
+                shader: CAUSTICS_PROJECT_WGSL,
                 entry_point: "project_caustics",
             });
 
@@ -712,27 +945,28 @@ module photon::water_ocean {
             let distortion_texture = device.create_texture(&gpu::TextureDesc {
                 width,
                 height,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::Rg16Float,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let god_rays_texture = device.create_texture(&gpu::TextureDesc {
                 width: width / 2,
                 height: height / 2,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::R16Float,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let composite_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDesc {
-                vertex_shader: include_str!("shaders/fullscreen_quad.wgsl"),
-                fragment_shader: Some(include_str!("shaders/underwater_composite.wgsl")),
-                ..Default::default()
+                vertex_shader: FULLSCREEN_QUAD_WGSL,
+                fragment_shader: Some(UNDERWATER_COMPOSITE_WGSL),
             });
 
             let god_rays_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/underwater_god_rays.wgsl"),
+                shader: UNDERWATER_GOD_RAYS_WGSL,
                 entry_point: "compute_god_rays",
             });
 
@@ -796,17 +1030,19 @@ module photon::water_ocean {
             let wave_foam_texture = device.create_texture(&gpu::TextureDesc {
                 width: resolution,
                 height: resolution,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::Rgba8Unorm,
                 usage: gpu::TextureUsage::RENDER_TARGET | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let shore_distance_texture = device.create_texture(&gpu::TextureDesc {
                 width: resolution,
                 height: resolution,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::R16Float,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             Self {
@@ -862,17 +1098,19 @@ module photon::water_ocean {
             let flow_texture = device.create_texture(&gpu::TextureDesc {
                 width: resolution,
                 height: resolution,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::Rgba8Snorm,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED | gpu::TextureUsage::COPY_DST,
-                ..Default::default()
             });
 
             let foam_texture = device.create_texture(&gpu::TextureDesc {
                 width: resolution,
                 height: resolution,
+                depth: 1,
+                dimension: gpu::TextureDimension::D2,
                 format: gpu::TextureFormat::R8Unorm,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             Self {
@@ -907,6 +1145,88 @@ module photon::water_ocean {
     // =========================================================================
     // GPU Shaders
     // =========================================================================
+
+    pub const OCEAN_COMBINE_WGSL: &str = r#"
+@group(0) @binding(0) var ht_tex: texture_2d<f32>;
+@group(0) @binding(1) var dx_tex: texture_2d<f32>;
+@group(0) @binding(2) var dz_tex: texture_2d<f32>;
+@group(0) @binding(3) var disp_out: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(16, 16)
+fn combine_displacements(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = vec2<i32>(id.xy);
+    let sign_flip = select(-1.0, 1.0, ((id.x + id.y) & 1u) == 0u);
+    let h = textureLoad(ht_tex, c, 0).x * sign_flip;
+    let dx = textureLoad(dx_tex, c, 0).x * sign_flip;
+    let dz = textureLoad(dz_tex, c, 0).x * sign_flip;
+    textureStore(disp_out, c, vec4<f32>(dx, h, dz, 1.0));
+}
+"#;
+
+    pub const OCEAN_NORMAL_FOAM_WGSL: &str = r#"
+@group(0) @binding(0) var disp_tex: texture_2d<f32>;
+@group(0) @binding(1) var normal_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var foam_out: texture_storage_2d<r16float, write>;
+
+@compute @workgroup_size(16, 16)
+fn compute_normals_foam(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = vec2<i32>(id.xy);
+    let center = textureLoad(disp_tex, c, 0).xyz;
+    let right = textureLoad(disp_tex, c + vec2<i32>(1, 0), 0).xyz;
+    let down = textureLoad(disp_tex, c + vec2<i32>(0, 1), 0).xyz;
+    let n = normalize(cross(down - center, right - center));
+    textureStore(normal_out, c, vec4<f32>(n * 0.5 + 0.5, 1.0));
+    let crest = clamp(center.y * 0.25, 0.0, 1.0);
+    textureStore(foam_out, c, vec4<f32>(crest, 0.0, 0.0, 1.0));
+}
+"#;
+
+    pub const CAUSTICS_PROJECT_WGSL: &str = r#"
+@group(0) @binding(0) var caustics_tex: texture_2d<f32>;
+@group(0) @binding(1) var output_tex: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(16, 16)
+fn project_caustics(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = vec2<i32>(id.xy);
+    let v = textureLoad(caustics_tex, c, 0).r;
+    textureStore(output_tex, c, vec4<f32>(v, v, v, 1.0));
+}
+"#;
+
+    pub const FULLSCREEN_QUAD_WGSL: &str = r#"
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((idx & 1u) * 4u) - 1.0;
+    let y = f32((idx & 2u) * 2u) - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+"#;
+
+    pub const UNDERWATER_COMPOSITE_WGSL: &str = r#"
+@group(0) @binding(0) var scene_color: texture_2d<f32>;
+@group(0) @binding(1) var god_rays: texture_2d<f32>;
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = vec2<i32>(pos.xy);
+    let col = textureLoad(scene_color, c, 0).rgb;
+    let ray = textureLoad(god_rays, c / 2, 0).r;
+    return vec4<f32>(col + vec3<f32>(0.1, 0.3, 0.4) * ray, 1.0);
+}
+"#;
+
+    pub const UNDERWATER_GOD_RAYS_WGSL: &str = r#"
+@group(0) @binding(0) var depth_tex: texture_2d<f32>;
+@group(0) @binding(1) var god_rays_out: texture_storage_2d<r16float, write>;
+
+@compute @workgroup_size(8, 8)
+fn compute_god_rays(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = vec2<i32>(id.xy);
+    let d = textureLoad(depth_tex, c * 2, 0).r;
+    let shaft = exp(-d * 0.25);
+    textureStore(god_rays_out, c, vec4<f32>(shaft, 0.0, 0.0, 1.0));
+}
+"#;
 
     pub const OCEAN_SPECTRUM_INIT_SHADER: &str = r#"
 struct SpectrumParams {
@@ -1360,10 +1680,10 @@ fn generate_caustics(@builtin(global_invocation_id) id: vec3<u32>) {
     fn test_underwater_fog_extinction() {
         let renderer = UnderwaterRenderer {
             fog: UnderwaterFog::default(),
-            distortion_texture: unsafe { mem::zeroed() },
-            god_rays_texture: unsafe { mem::zeroed() },
-            composite_pipeline: unsafe { mem::zeroed() },
-            god_rays_pipeline: unsafe { mem::zeroed() },
+            distortion_texture: Texture::empty(),
+            god_rays_texture: Texture::empty(),
+            composite_pipeline: Pipeline::empty(),
+            god_rays_pipeline: ComputePipeline::empty(),
         };
 
         // At distance 0, no extinction
@@ -1379,8 +1699,8 @@ fn generate_caustics(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     fn test_shoreline_wave_position() {
         let shore = ShorelineWaves {
-            wave_foam_texture: unsafe { mem::zeroed() },
-            shore_distance_texture: unsafe { mem::zeroed() },
+            wave_foam_texture: Texture::empty(),
+            shore_distance_texture: Texture::empty(),
             wave_height: 0.5,
             wave_frequency: 0.5,
             foam_width: 2.0,
@@ -1396,7 +1716,7 @@ fn generate_caustics(@builtin(global_invocation_id) id: vec3<u32>) {
     fn test_fft_ocean_config() {
         let config = FftOceanConfig::default();
 
-        assert!(config.resolution.is_power_of_two());
+        assert!(config.resolution > 0 && (config.resolution & (config.resolution - 1)) == 0);
         assert!(config.num_cascades >= 1);
         assert!(config.choppiness > 0.0);
     }
@@ -1404,8 +1724,8 @@ fn generate_caustics(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     fn test_river_flow_uv_animation() {
         let flow_map = RiverFlowMap {
-            flow_texture: unsafe { mem::zeroed() },
-            foam_texture: unsafe { mem::zeroed() },
+            flow_texture: Texture::empty(),
+            foam_texture: Texture::empty(),
             resolution: 256,
             world_bounds: (Vec2::zero(), Vec2::new(100.0, 100.0)),
         };
@@ -1419,4 +1739,3 @@ fn generate_caustics(@builtin(global_invocation_id) id: vec3<u32>) {
         // UV should change over time
         assert_ne!(animated0, animated1);
     }
-}

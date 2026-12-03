@@ -526,7 +526,7 @@ pub mod convert {
     
     /// Convert linear RGB to XYZ
     pub fn linear_rgb_to_xyz(rgb: RGB, space: ColorSpace) -> XYZ {
-        let matrix = match space {
+        let matrix: Mat3 = match space {
             ColorSpace::SRGB | ColorSpace::LinearSRGB => SRGB_TO_XYZ,
             ColorSpace::DCI_P3 | ColorSpace::DCI_P3_D65 => P3_TO_XYZ,
             ColorSpace::Rec2020 => REC2020_TO_XYZ,
@@ -540,7 +540,7 @@ pub mod convert {
     
     /// Convert XYZ to linear RGB
     pub fn xyz_to_linear_rgb(xyz: XYZ, space: ColorSpace) -> RGB {
-        let matrix = match space {
+        let matrix: Mat3 = match space {
             ColorSpace::SRGB | ColorSpace::LinearSRGB => XYZ_TO_SRGB,
             ColorSpace::DCI_P3 | ColorSpace::DCI_P3_D65 => XYZ_TO_P3,
             ColorSpace::Rec2020 => XYZ_TO_REC2020,
@@ -1204,8 +1204,17 @@ impl TitanPipeline {
             exposure: 0.0,
             contrast: 1.0,
             saturation: 1.0,
-            lift_gamma_gain: LiftGammaGain::neutral(),
-            cdl: ColorDecisionList::neutral(),
+            lift_gamma_gain: grading::LiftGammaGain {
+                lift: RGB::new(0.0, 0.0, 0.0),
+                gamma: RGB::new(1.0, 1.0, 1.0),
+                gain: RGB::new(1.0, 1.0, 1.0),
+            },
+            cdl: grading::ColorDecisionList {
+                slope: RGB::new(1.0, 1.0, 1.0),
+                offset: RGB::new(0.0, 0.0, 0.0),
+                power: RGB::new(1.0, 1.0, 1.0),
+                saturation: 1.0,
+            },
         }
     }
     
@@ -1576,13 +1585,21 @@ pub mod chromatic_adaptation {
 
     /// Apply chromatic adaptation transform
     pub fn adapt(xyz: XYZ, source: Illuminant, dest: Illuminant, method: CATMethod) -> XYZ {
-        let (m, m_inv) = match method {
-            CATMethod::VonKries => (Mat3::identity(), Mat3::identity()),
-            CATMethod::Bradford => (BRADFORD_M, BRADFORD_M_INV),
-            CATMethod::CAT02 => (CAT02_M, CAT02_M_INV),
-            CATMethod::CAT16 => (CAT16_M, CAT16_M_INV),
-            CATMethod::Sharp => (BRADFORD_M, BRADFORD_M_INV), // Use Bradford with slight modification
-            CATMethod::CMCCAT2000 => (CAT02_M, CAT02_M_INV),
+        let m: Mat3 = match method {
+            CATMethod::VonKries => Mat3::identity(),
+            CATMethod::Bradford => BRADFORD_M,
+            CATMethod::CAT02 => CAT02_M,
+            CATMethod::CAT16 => CAT16_M,
+            CATMethod::Sharp => BRADFORD_M,
+            CATMethod::CMCCAT2000 => CAT02_M,
+        };
+        let m_inv: Mat3 = match method {
+            CATMethod::VonKries => Mat3::identity(),
+            CATMethod::Bradford => BRADFORD_M_INV,
+            CATMethod::CAT02 => CAT02_M_INV,
+            CATMethod::CAT16 => CAT16_M_INV,
+            CATMethod::Sharp => BRADFORD_M_INV,
+            CATMethod::CMCCAT2000 => CAT02_M_INV,
         };
 
         let src_white = source.xyz();
@@ -1616,12 +1633,19 @@ pub mod chromatic_adaptation {
 
     /// Create adaptation matrix for arbitrary white points
     pub fn adaptation_matrix(source: Illuminant, dest: Illuminant, method: CATMethod) -> Mat3 {
-        let (m, m_inv) = match method {
-            CATMethod::VonKries => (Mat3::identity(), Mat3::identity()),
-            CATMethod::Bradford => (BRADFORD_M, BRADFORD_M_INV),
-            CATMethod::CAT02 => (CAT02_M, CAT02_M_INV),
-            CATMethod::CAT16 => (CAT16_M, CAT16_M_INV),
-            _ => (BRADFORD_M, BRADFORD_M_INV),
+        let m: Mat3 = match method {
+            CATMethod::VonKries => Mat3::identity(),
+            CATMethod::Bradford => BRADFORD_M,
+            CATMethod::CAT02 => CAT02_M,
+            CATMethod::CAT16 => CAT16_M,
+            _ => BRADFORD_M,
+        };
+        let m_inv: Mat3 = match method {
+            CATMethod::VonKries => Mat3::identity(),
+            CATMethod::Bradford => BRADFORD_M_INV,
+            CATMethod::CAT02 => CAT02_M_INV,
+            CATMethod::CAT16 => CAT16_M_INV,
+            _ => BRADFORD_M_INV,
         };
 
         let src_white = source.xyz();
@@ -2284,7 +2308,7 @@ pub mod lut {
             if line.starts_with("LUT_3D_SIZE") {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 if parts.len() >= 2 {
-                    size = parts[1].parse().map_err(|_| "Invalid size")?;
+                    size = parts[1].parse::<usize>().map_err(|_| "Invalid size")?;
                 }
             } else if !line.starts_with("TITLE") && !line.starts_with("DOMAIN") {
                 // Parse RGB values
@@ -3341,8 +3365,8 @@ pub mod icc {
         let adapted_xyz = if (source.white_point.x - dest.white_point.x).abs() > 0.001 ||
                            (source.white_point.y - dest.white_point.y).abs() > 0.001 {
             // Bradford chromatic adaptation
-            let s = chromatic_adaptation::Illuminant::Custom(source.white_point);
-            let d = chromatic_adaptation::Illuminant::Custom(dest.white_point);
+            let s = chromatic_adaptation::Illuminant::Custom(source.white_point.x, source.white_point.y, source.white_point.z);
+            let d = chromatic_adaptation::Illuminant::Custom(dest.white_point.x, dest.white_point.y, dest.white_point.z);
             chromatic_adaptation::adapt(xyz, s, d, chromatic_adaptation::CATMethod::Bradford)
         } else {
             xyz
@@ -5315,12 +5339,22 @@ pub mod quantization {
         fn neuquant(&self, pixels: &[[u8; 3]]) -> Vec<[u8; 3]> { self.median_cut(pixels) }
 
         pub fn find_nearest(&self, palette: &[[u8; 3]], color: [u8; 3]) -> usize {
-            palette.iter().enumerate().min_by_key(|(_, p)| {
+            let mut best_idx: usize = 0;
+            let mut best_dist: i32 = 2147483647;
+            let mut i: usize = 0;
+            while i < palette.len() {
+                let p = palette[i];
                 let dr = color[0] as i32 - p[0] as i32;
                 let dg = color[1] as i32 - p[1] as i32;
                 let db = color[2] as i32 - p[2] as i32;
-                dr*dr + dg*dg + db*db
-            }).map(|(i, _)| i).unwrap_or(0)
+                let dist = dr * dr + dg * dg + db * db;
+                if dist < best_dist {
+                    best_dist = dist;
+                    best_idx = i;
+                }
+                i += 1;
+            }
+            best_idx
         }
     }
 
@@ -5453,16 +5487,20 @@ pub mod spectral_pd {
             sum
         }
 
-        /// Multiply two SPDs (e.g., illuminant × reflectance)
+        /// Multiply two SPDs (e.g., illuminant * reflectance)
         pub fn multiply(&self, other: &SpectralPD) -> SpectralPD {
             let start = self.start.max(other.start);
             let end = (self.start + self.values.len() as f64 * self.step)
                 .min(other.start + other.values.len() as f64 * other.step);
             let step = self.step.min(other.step);
 
-            SpectralPD::from_fn(start, end, step, |wl| {
-                self.sample(wl) * other.sample(wl)
-            })
+            let mut values: Vec<f64> = Vec::new();
+            let mut wl = start;
+            while wl <= end {
+                values.push(self.sample(wl) * other.sample(wl));
+                wl += step;
+            }
+            SpectralPD { start, step, values }
         }
 
         /// Normalize to peak value of 1.0
@@ -5476,7 +5514,7 @@ pub mod spectral_pd {
         }
     }
 
-    /// CIE 1931 Standard Observer (2°)
+    /// CIE 1931 Standard Observer (2 deg)
     pub struct CIE1931Observer {
         pub x_bar: SpectralPD,
         pub y_bar: SpectralPD,
@@ -5486,26 +5524,29 @@ pub mod spectral_pd {
     impl CIE1931Observer {
         pub fn new() -> Self {
             // Simplified CIE 1931 color matching functions (sampled)
-            let wavelengths: Vec<f64> = (0..81).map(|i| 380.0 + i as f64 * 5.0).collect();
-
-            // X-bar approximation using Gaussian mixture
-            let x_bar = SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                1.056 * gaussian(wl, 599.8, 37.9) +
-                0.362 * gaussian(wl, 442.0, 16.0) -
-                0.065 * gaussian(wl, 501.1, 20.4)
-            });
-
-            // Y-bar approximation
-            let y_bar = SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                0.821 * gaussian(wl, 568.8, 46.9) +
-                0.286 * gaussian(wl, 530.9, 16.3)
-            });
-
-            // Z-bar approximation
-            let z_bar = SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                1.217 * gaussian(wl, 437.0, 11.8) +
-                0.681 * gaussian(wl, 459.0, 26.0)
-            });
+            let mut x_vals: Vec<f64> = Vec::new();
+            let mut y_vals: Vec<f64> = Vec::new();
+            let mut z_vals: Vec<f64> = Vec::new();
+            let mut wl = 380.0;
+            while wl <= 780.0 {
+                x_vals.push(
+                    1.056 * gaussian(wl, 599.8, 37.9) +
+                    0.362 * gaussian(wl, 442.0, 16.0) -
+                    0.065 * gaussian(wl, 501.1, 20.4)
+                );
+                y_vals.push(
+                    0.821 * gaussian(wl, 568.8, 46.9) +
+                    0.286 * gaussian(wl, 530.9, 16.3)
+                );
+                z_vals.push(
+                    1.217 * gaussian(wl, 437.0, 11.8) +
+                    0.681 * gaussian(wl, 459.0, 26.0)
+                );
+                wl += 5.0;
+            }
+            let x_bar = SpectralPD { start: 380.0, step: 5.0, values: x_vals };
+            let y_bar = SpectralPD { start: 380.0, step: 5.0, values: y_vals };
+            let z_bar = SpectralPD { start: 380.0, step: 5.0, values: z_vals };
 
             CIE1931Observer { x_bar, y_bar, z_bar }
         }
@@ -5534,11 +5575,11 @@ pub mod spectral_pd {
             }
 
             let k = 100.0 / n;
-            XYZ::new(x * k, y * k, z * k)
+            XYZ::new((x * k) as f32, (y * k) as f32, (z * k) as f32)
         }
     }
 
-    /// CIE 1964 Supplementary Standard Observer (10°)
+    /// CIE 1964 Supplementary Standard Observer (10 deg)
     pub struct CIE1964Observer {
         pub x_bar_10: SpectralPD,
         pub y_bar_10: SpectralPD,
@@ -5547,19 +5588,23 @@ pub mod spectral_pd {
 
     impl CIE1964Observer {
         pub fn new() -> Self {
-            let x_bar_10 = SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                0.398 * gaussian(wl, 449.3, 19.4) +
-                1.132 * gaussian(wl, 598.4, 38.9) -
-                0.053 * gaussian(wl, 501.2, 21.4)
-            });
-
-            let y_bar_10 = SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                1.011 * gaussian(wl, 556.8, 42.3)
-            });
-
-            let z_bar_10 = SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                2.060 * gaussian(wl, 449.5, 22.2)
-            });
+            let mut x_vals: Vec<f64> = Vec::new();
+            let mut y_vals: Vec<f64> = Vec::new();
+            let mut z_vals: Vec<f64> = Vec::new();
+            let mut wl = 380.0;
+            while wl <= 780.0 {
+                x_vals.push(
+                    0.398 * gaussian(wl, 449.3, 19.4) +
+                    1.132 * gaussian(wl, 598.4, 38.9) -
+                    0.053 * gaussian(wl, 501.2, 21.4)
+                );
+                y_vals.push(1.011 * gaussian(wl, 556.8, 42.3));
+                z_vals.push(2.060 * gaussian(wl, 449.5, 22.2));
+                wl += 5.0;
+            }
+            let x_bar_10 = SpectralPD { start: 380.0, step: 5.0, values: x_vals };
+            let y_bar_10 = SpectralPD { start: 380.0, step: 5.0, values: y_vals };
+            let z_bar_10 = SpectralPD { start: 380.0, step: 5.0, values: z_vals };
 
             CIE1964Observer { x_bar_10, y_bar_10, z_bar_10 }
         }
@@ -5576,16 +5621,21 @@ pub mod spectral_pd {
 
         /// CIE Standard Illuminant A (incandescent, ~2856K)
         pub fn illuminant_a() -> SpectralPD {
-            SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                let c1 = 3.74183e-16;
-                let c2 = 1.4388e-2;
-                let t = 2856.0;
+            let mut values: Vec<f64> = Vec::new();
+            let c1 = 3.74183e-16;
+            let c2 = 1.4388e-2;
+            let t = 2856.0;
+            let mut wl = 380.0;
+            while wl <= 780.0 {
                 let wl_m = wl * 1e-9;
-
-                100.0 * (560e-9 / wl_m).powi(5) *
+                let v = 100.0 * (560e-9 / wl_m).powi(5) *
                     ((c2 / (560e-9 * t)).exp() - 1.0) /
-                    ((c2 / (wl_m * t)).exp() - 1.0)
-            })
+                    ((c2 / (wl_m * t)).exp() - 1.0);
+                values.push(v);
+                wl += 5.0;
+            }
+            let _ = c1;
+            SpectralPD { start: 380.0, step: 5.0, values }
         }
 
         /// CIE Standard Illuminant D50 (daylight, ~5003K)
@@ -5605,38 +5655,47 @@ pub mod spectral_pd {
 
         /// CIE Standard Illuminant E (equal energy)
         pub fn illuminant_e() -> SpectralPD {
-            SpectralPD::from_fn(380.0, 780.0, 5.0, |_| 100.0)
+            let mut values: Vec<f64> = Vec::new();
+            let mut wl = 380.0;
+            while wl <= 780.0 {
+                values.push(100.0);
+                wl += 5.0;
+            }
+            SpectralPD { start: 380.0, step: 5.0, values }
         }
 
         /// Fluorescent illuminant F2 (cool white)
         pub fn illuminant_f2() -> SpectralPD {
-            // Simplified approximation
-            SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
+            let mut values: Vec<f64> = Vec::new();
+            let mut wl: f64 = 380.0;
+            while wl <= 780.0 {
                 let base = 10.0 + 40.0 * gaussian(wl, 545.0, 30.0);
                 let spike1 = 80.0 * gaussian(wl, 436.0, 5.0);
                 let spike2 = 100.0 * gaussian(wl, 545.0, 8.0);
                 let spike3 = 30.0 * gaussian(wl, 611.0, 5.0);
-                base + spike1 + spike2 + spike3
-            })
+                values.push(base + spike1 + spike2 + spike3);
+                wl += 5.0;
+            }
+            SpectralPD { start: 380.0, step: 5.0, values }
         }
 
         /// LED illuminant (approximate)
         pub fn illuminant_led(cct: f64) -> SpectralPD {
-            SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-                // Blue pump + phosphor emission
+            let warm_factor = (6500.0 / cct).sqrt().clamp(0.5, 2.0);
+            let mut values: Vec<f64> = Vec::new();
+            let mut wl: f64 = 380.0;
+            while wl <= 780.0 {
                 let blue = 100.0 * gaussian(wl, 450.0, 15.0);
                 let phosphor_yellow = 80.0 * gaussian(wl, 560.0, 60.0);
                 let phosphor_red = 30.0 * gaussian(wl, 620.0, 40.0);
-
-                // Adjust based on CCT
-                let warm_factor = (6500.0 / cct).sqrt().clamp(0.5, 2.0);
-                blue / warm_factor + (phosphor_yellow + phosphor_red) * warm_factor
-            })
+                values.push(blue / warm_factor + (phosphor_yellow + phosphor_red) * warm_factor);
+                wl += 5.0;
+            }
+            SpectralPD { start: 380.0, step: 5.0, values }
         }
 
         /// Calculate daylight SpectralPD from correlated color temperature
         fn daylight_spd(cct: f64) -> SpectralPD {
-            // CIE daylight calculation
             let xd = if cct <= 7000.0 {
                 0.244063 + 0.09911e3 / cct + 2.9678e6 / cct.powi(2) - 4.6070e9 / cct.powi(3)
             } else {
@@ -5649,39 +5708,43 @@ pub mod spectral_pd {
             let m1 = (-1.3515 - 1.7703 * xd + 5.9114 * yd) / m;
             let m2 = (0.0300 - 31.4424 * xd + 30.0717 * yd) / m;
 
-            SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
+            let mut values: Vec<f64> = Vec::new();
+            let mut wl = 380.0;
+            while wl <= 780.0 {
                 let s0 = daylight_s0(wl);
                 let s1 = daylight_s1(wl);
                 let s2 = daylight_s2(wl);
-                s0 + m1 * s1 + m2 * s2
-            })
+                values.push(s0 + m1 * s1 + m2 * s2);
+                wl += 5.0;
+            }
+            SpectralPD { start: 380.0, step: 5.0, values }
         }
 
         fn daylight_s0(wl: f64) -> f64 {
-            // Simplified S0 component
             gaussian(wl, 560.0, 120.0) * 100.0
         }
 
         fn daylight_s1(wl: f64) -> f64 {
-            // Simplified S1 component
             gaussian(wl, 460.0, 60.0) * 30.0 - gaussian(wl, 620.0, 60.0) * 15.0
         }
 
         fn daylight_s2(wl: f64) -> f64 {
-            // Simplified S2 component
             gaussian(wl, 420.0, 40.0) * 10.0 - gaussian(wl, 560.0, 80.0) * 20.0
         }
     }
 
     /// Planckian (blackbody) radiator SpectralPD
     pub fn planckian_spd(temperature: f64) -> SpectralPD {
-        SpectralPD::from_fn(380.0, 780.0, 5.0, |wl| {
-            let c1 = 3.74183e-16;
-            let c2 = 1.4388e-2;
+        let mut values: Vec<f64> = Vec::new();
+        let c1 = 3.74183e-16;
+        let c2 = 1.4388e-2;
+        let mut wl = 380.0;
+        while wl <= 780.0 {
             let wl_m = wl * 1e-9;
-
-            c1 / (wl_m.powi(5) * ((c2 / (wl_m * temperature)).exp() - 1.0))
-        })
+            values.push(c1 / (wl_m.powi(5) * ((c2 / (wl_m * temperature)).exp() - 1.0)));
+            wl += 5.0;
+        }
+        SpectralPD { start: 380.0, step: 5.0, values }
     }
 }
 
@@ -5704,26 +5767,26 @@ pub mod metamerism {
     }
 
     /// Analyze metamerism between two SPDs
-    pub fn analyze_metamerism(spd1: &FullSPD, spd2: &FullSPD) -> MetamerismIndex {
-        let observer = CIE1931Observer::new();
+    pub fn analyze_metamerism(spd1: &spectral_pd::SpectralPD, spd2: &spectral_pd::SpectralPD) -> MetamerismIndex {
+        let observer = spectral_pd::CIE1931Observer::new();
 
         // Reference illuminant
-        let d65 = illuminants::illuminant_d65();
+        let d65 = spectral_pd::illuminants::illuminant_d65();
         let xyz1_d65 = observer.spd_to_xyz(spd1, &d65);
         let xyz2_d65 = observer.spd_to_xyz(spd2, &d65);
 
         // Under Illuminant A
-        let a = illuminants::illuminant_a();
+        let a = spectral_pd::illuminants::illuminant_a();
         let xyz1_a = observer.spd_to_xyz(spd1, &a);
         let xyz2_a = observer.spd_to_xyz(spd2, &a);
 
         // Under D50
-        let d50 = illuminants::illuminant_d50();
+        let d50 = spectral_pd::illuminants::illuminant_d50();
         let xyz1_d50 = observer.spd_to_xyz(spd1, &d50);
         let xyz2_d50 = observer.spd_to_xyz(spd2, &d50);
 
         // Under F2
-        let f2 = illuminants::illuminant_f2();
+        let f2 = spectral_pd::illuminants::illuminant_f2();
         let xyz1_f2 = observer.spd_to_xyz(spd1, &f2);
         let xyz2_f2 = observer.spd_to_xyz(spd2, &f2);
 
@@ -5817,13 +5880,15 @@ pub mod cvd {
 
     /// CVD severity level (0.0 = normal, 1.0 = complete)
     #[derive(Clone, Copy, Debug)]
-    pub struct CVDSeverity(pub f64);
+    pub struct CVDSeverity {
+        pub level: f64,
+    }
 
     impl CVDSeverity {
-        pub fn mild() -> Self { CVDSeverity(0.3) }
-        pub fn moderate() -> Self { CVDSeverity(0.6) }
-        pub fn severe() -> Self { CVDSeverity(0.85) }
-        pub fn complete() -> Self { CVDSeverity(1.0) }
+        pub fn mild() -> Self { CVDSeverity { level: 0.3 } }
+        pub fn moderate() -> Self { CVDSeverity { level: 0.6 } }
+        pub fn severe() -> Self { CVDSeverity { level: 0.85 } }
+        pub fn complete() -> Self { CVDSeverity { level: 1.0 } }
     }
 
     /// Simulate color vision deficiency
@@ -5832,7 +5897,7 @@ pub mod cvd {
         let lms = rgb_to_lms(color);
 
         // Apply CVD simulation matrix
-        let simulated = apply_cvd_matrix(lms, cvd_type, severity.0);
+        let simulated = apply_cvd_matrix(lms, cvd_type, severity.level);
 
         // Convert back to RGB
         lms_to_rgb(simulated)
@@ -6142,7 +6207,8 @@ pub mod cam {
             let p2 = aa / self.nbb + 0.305;
             let p3 = 21.0 / 20.0;
 
-            let (sin_h, cos_h) = h_rad.sin_cos();
+            let sin_h = h_rad.sin();
+            let cos_h = h_rad.cos();
 
             let num = p2 * (2.0 + p3) * (460.0 / 1403.0);
             let den = 1.0 / p1 + (2.0 + p3) * (220.0 / 1403.0) * cos_h +
@@ -6471,7 +6537,7 @@ pub mod hdr_metadata {
 // COLOR HARMONY
 
 /// Color harmony algorithms
-pub mod harmony {
+pub mod palette_harmony {
     use super::*;
 
     /// Harmony type
@@ -6484,11 +6550,13 @@ pub mod harmony {
         Tetradic,
         Square,
         Monochromatic,
+        AnalogousTriad,
+        DoubleSplit,
     }
 
     /// Generate harmonious colors from a base color
-    pub fn generate(base: RGB, harmony_type: HarmonyType, count: usize) -> Vec<RGB> {
-        let hsl = rgb_to_hsl(base);
+    pub fn generate_palette(base: RGB, harmony_type: HarmonyType, count: usize) -> Vec<RGB> {
+        let hsl = rgb_to_hsl_tuple(base);
 
         let hue_offsets: Vec<f32> = match harmony_type {
             HarmonyType::Complementary => vec![0.0, 180.0],
@@ -6498,7 +6566,7 @@ pub mod harmony {
             HarmonyType::Tetradic => vec![0.0, 60.0, 180.0, 240.0],
             HarmonyType::Square => vec![0.0, 90.0, 180.0, 270.0],
             HarmonyType::Monochromatic => {
-                (0..count).map(|i| 0.0).collect()
+                (0..count).map(|_i| 0.0).collect()
             }
             HarmonyType::AnalogousTriad => vec![-40.0, 0.0, 40.0],
             HarmonyType::DoubleSplit => vec![0.0, 150.0, 180.0, 210.0],
@@ -6518,7 +6586,7 @@ pub mod harmony {
                 (hsl.1, hsl.2)
             };
 
-            colors.push(hsl_to_rgb((new_hue, s, l)));
+            colors.push(hsl_tuple_to_rgb((new_hue, s, l)));
         }
 
         colors
@@ -6530,7 +6598,7 @@ pub mod harmony {
             return 1.0;
         }
 
-        let hsls: Vec<(f32, f32, f32)> = colors.iter().map(|c| rgb_to_hsl(*c)).collect();
+        let hsls: Vec<(f32, f32, f32)> = colors.iter().map(|c| rgb_to_hsl_tuple(*c)).collect();
 
         // Check for known harmonious relationships
         let mut score = 0.0;
@@ -6564,7 +6632,7 @@ pub mod harmony {
         (score / pairs as f64) * variance_penalty as f64
     }
 
-    fn rgb_to_hsl(rgb: RGB) -> (f32, f32, f32) {
+    fn rgb_to_hsl_tuple(rgb: RGB) -> (f32, f32, f32) {
         let r = rgb.r;
         let g = rgb.g;
         let b = rgb.b;
@@ -6591,7 +6659,7 @@ pub mod harmony {
         (h * 60.0, s, l)
     }
 
-    fn hsl_to_rgb(hsl: (f32, f32, f32)) -> RGB {
+    fn hsl_tuple_to_rgb(hsl: (f32, f32, f32)) -> RGB {
         let (h, s, l) = hsl;
 
         if s == 0.0 {
@@ -6636,7 +6704,7 @@ pub mod harmony {
         }
 
         pub fn generate(&self) -> ColorPalette {
-            let base_colors = generate(self.base_color, self.harmony, 5);
+            let base_colors = generate_palette(self.base_color, self.harmony, 5);
 
             let mut all_colors = Vec::new();
 

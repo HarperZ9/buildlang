@@ -1,0 +1,349 @@
+// =============================================================================
+// PRISM GPU Render Device, Resource Handles, and Pipeline Descriptors
+// =============================================================================
+
+use core::math::{Vec3, Vec4, Mat4};
+
+pub const FULLSCREEN_VS: &str = "
+struct VertexOutput {
+    position: vec4,
+    uv: vec2,
+}
+@vertex
+fn fullscreen_vs(vertex_id: u32) -> VertexOutput {
+    let x = ((vertex_id << 1) & 2) as f32 * 2.0 - 1.0;
+    let y = (vertex_id & 2) as f32 * 2.0 - 1.0;
+    VertexOutput { position: vec4(x, y, 0.0, 1.0), uv: vec2(x * 0.5 + 0.5, 0.5 - y * 0.5) }
+}
+";
+
+pub const STANDARD_VS: &str = "
+struct VertexOutput {
+    position: vec4,
+    uv: vec2,
+}
+@vertex
+fn standard_vs(pos: vec3, uv: vec2) -> VertexOutput {
+    VertexOutput { position: vec4(pos.x, pos.y, pos.z, 1.0), uv: uv }
+}
+";
+
+pub struct Extent3d {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+}
+
+impl Extent3d {
+    pub fn default() -> Self {
+        Self { width: 1, height: 1, depth: 1 }
+    }
+}
+
+pub enum TextureDimension {
+    D1,
+    D2,
+    D3,
+}
+
+pub enum TextureFormat {
+    R8Unorm,
+    R16Float,
+    R32Float,
+    Rg16Float,
+    Rgba8Unorm,
+    Rgba16Float,
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const SAMPLED: u32 = 1;
+    pub const STORAGE: u32 = 2;
+    pub const RENDER_TARGET: u32 = 4;
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const UNIFORM: u32 = 2;
+    pub const INDIRECT: u32 = 4;
+    pub const COPY_SRC: u32 = 8;
+    pub const COPY_DST: u32 = 16;
+}
+
+pub enum LoadOp {
+    Clear,
+    Load,
+}
+
+pub enum StoreOp {
+    Store,
+    Discard,
+}
+
+pub enum PrimitiveTopology {
+    TriangleList,
+    TriangleStrip,
+}
+
+pub struct PrimitiveState {
+    pub topology: PrimitiveTopology,
+    pub cull_mode: Option<u32>,
+}
+
+impl PrimitiveState {
+    pub fn default() -> Self {
+        Self {
+            topology: PrimitiveTopology::TriangleList,
+            cull_mode: None,
+        }
+    }
+}
+
+pub struct BlendState {
+    pub mode: u32,
+}
+
+impl BlendState {
+    pub const NONE: BlendState = BlendState { mode: 0 };
+    pub const ALPHA_BLEND: BlendState = BlendState { mode: 1 };
+    pub const ADDITIVE: BlendState = BlendState { mode: 2 };
+    pub fn default() -> Self {
+        Self { mode: 0 }
+    }
+}
+
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub mip_levels: u32,
+}
+
+impl Texture {
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn depth(&self) -> u32 { self.depth }
+    pub fn mip_level_count(&self) -> u32 { self.mip_levels }
+}
+
+pub struct Buffer {
+    pub size: u64,
+    pub usage: u32,
+}
+
+pub struct ComputePipeline {
+    pub source_len: usize,
+}
+
+pub struct RenderPipeline {
+    pub vertex_len: usize,
+    pub fragment_len: usize,
+}
+
+pub struct Handle<T> {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub mip_levels: u32,
+}
+
+impl<T> Handle<T> {
+    pub fn null() -> Self {
+        Self { id: 0, width: 1, height: 1, depth: 1, mip_levels: 1 }
+    }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn depth(&self) -> u32 { self.depth }
+    pub fn mip_level_count(&self) -> u32 { self.mip_levels }
+}
+
+pub struct TextureDescriptor {
+    pub size: Extent3d,
+    pub format: TextureFormat,
+    pub dimension: TextureDimension,
+    pub mip_level_count: u32,
+    pub usage: u32,
+}
+
+impl TextureDescriptor {
+    pub fn default() -> Self {
+        Self {
+            size: Extent3d::default(),
+            format: TextureFormat::Rgba16Float,
+            dimension: TextureDimension::D2,
+            mip_level_count: 1,
+            usage: 1,
+        }
+    }
+}
+
+pub struct BufferDescriptor {
+    pub size: u64,
+    pub usage: u32,
+}
+
+impl BufferDescriptor {
+    pub fn default() -> Self {
+        Self { size: 0, usage: 1 }
+    }
+}
+
+pub struct RenderPipelineDescriptor {
+    pub vertex: &str,
+    pub fragment: &str,
+    pub primitive: PrimitiveState,
+    pub blend: BlendState,
+}
+
+impl RenderPipelineDescriptor {
+    pub fn default() -> Self {
+        Self {
+            vertex: FULLSCREEN_VS,
+            fragment: "",
+            primitive: PrimitiveState::default(),
+            blend: BlendState::default(),
+        }
+    }
+}
+
+pub struct RenderPassColorAttachment {
+    pub view: &Texture,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDescriptor {
+    pub color_attachments: &[RenderPassColorAttachment],
+}
+
+impl RenderPassDescriptor {
+    pub fn default() -> Self {
+        Self { color_attachments: &[] }
+    }
+}
+
+pub struct BindGroup {
+    pub id: u64,
+}
+
+impl BindGroup {
+    pub fn new() -> Self { Self { id: 1 } }
+}
+
+pub struct Camera {
+    pub position: Vec3,
+    pub view_proj: Mat4,
+    pub inv_view_proj: Mat4,
+    pub near: f32,
+    pub far: f32,
+}
+
+pub struct CommandBuffer {
+    pub commands: u32,
+}
+
+pub struct GpuQueue {
+    pub submitted: u64,
+}
+
+impl GpuQueue {
+    pub fn submit(&self, _cmd: CommandBuffer) {}
+}
+
+pub struct ComputePass {
+    pub dispatches: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline<T>(&mut self, _pipeline: &T) {}
+    pub fn set_bind_group(&mut self, _slot: u32, _group: &BindGroup) {}
+    pub fn dispatch(&mut self, _x: u32, _y: u32, _z: u32) {
+        self.dispatches += 1;
+    }
+}
+
+pub struct RenderPass {
+    pub draw_calls: u32,
+}
+
+impl RenderPass {
+    pub fn set_pipeline<T>(&mut self, _pipeline: &T) {}
+    pub fn set_bind_group(&mut self, _slot: u32, _group: &BindGroup) {}
+    pub fn draw(&mut self, _vertices: core::ops::Range<u32>, _instances: core::ops::Range<u32>) {
+        self.draw_calls += 1;
+    }
+    pub fn draw_indexed(&mut self, _indices: u32, _instances: u32, _first_index: u32, _base_vertex: i32, _first_instance: u32) {
+        self.draw_calls += 1;
+    }
+    pub fn draw_indirect<T>(&mut self, _buffer: &T, _offset: u64) {
+        self.draw_calls += 1;
+    }
+}
+
+pub struct CommandEncoder {
+    pub passes: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self) -> ComputePass {
+        self.passes += 1;
+        ComputePass { dispatches: 0 }
+    }
+    pub fn begin_render_pass(&mut self, _desc: &RenderPassDescriptor) -> RenderPass {
+        self.passes += 1;
+        RenderPass { draw_calls: 0 }
+    }
+    pub fn clear_buffer<T>(&mut self, _buf: &T, _offset: u64, _size: u64) {}
+    pub fn copy_buffer_to_buffer<T>(&mut self, _src: &T, _src_off: u64, _dst: &T, _dst_off: u64, _size: u64) {}
+    pub fn finish(self) -> CommandBuffer {
+        CommandBuffer { commands: self.passes }
+    }
+}
+
+pub struct RenderDevice {
+    pub next_id: u64,
+}
+
+impl RenderDevice {
+    pub fn create_texture(&self, desc: &TextureDescriptor) -> Handle<Texture> {
+        Handle {
+            id: self.next_id + 1,
+            width: desc.size.width,
+            height: desc.size.height,
+            depth: desc.size.depth,
+            mip_levels: desc.mip_level_count,
+        }
+    }
+    pub fn create_texture_with_data(&self, desc: &TextureDescriptor, _data: &[u8]) -> Handle<Texture> {
+        self.create_texture(desc)
+    }
+    pub fn create_buffer(&self, _desc: &BufferDescriptor) -> Handle<Buffer> {
+        Handle { id: self.next_id + 1, width: 1, height: 1, depth: 1, mip_levels: 1 }
+    }
+    pub fn create_buffer_with_data(&self, _usage: u32, _data: &[u8]) -> Handle<Buffer> {
+        Handle { id: self.next_id + 1, width: 1, height: 1, depth: 1, mip_levels: 1 }
+    }
+    pub fn create_compute_pipeline(&self, _src: &str) -> Handle<ComputePipeline> {
+        Handle { id: self.next_id + 1, width: 1, height: 1, depth: 1, mip_levels: 1 }
+    }
+    pub fn create_render_pipeline(&self, _desc: &RenderPipelineDescriptor) -> Handle<RenderPipeline> {
+        Handle { id: self.next_id + 1, width: 1, height: 1, depth: 1, mip_levels: 1 }
+    }
+    pub fn create_command_encoder(&self) -> CommandEncoder {
+        CommandEncoder { passes: 0 }
+    }
+    pub fn queue(&self) -> GpuQueue {
+        GpuQueue { submitted: 0 }
+    }
+}
+
+pub mod rand {
+    pub fn random_f32() -> f32 { 0.5 }
+    pub fn random_u8() -> u8 { 128 }
+}
+
+pub mod bytemuck {
+    pub fn cast_slice<T>(_data: &[T]) -> &[u8] { &[] }
+}

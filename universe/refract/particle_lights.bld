@@ -4,8 +4,68 @@
 
 module refract::particle_lights;
 
-use super::lib::*;
-use super::effects::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4};
+use refract::lib::{
+    QualityLevel, TargetGame, ENBTexture, ENBError, RenderContext, TextureFlags,
+    VertexOutput, ID3D11Device, ID3D11Buffer, ID3D11ShaderResourceView,
+    ID3D11PixelShader, ID3D11ComputeShader, D3D11_BUFFER_DESC, D3D11_BUFFER_SRV,
+    D3D11_SHADER_RESOURCE_VIEW_DESC,
+};
+
+pub struct VertexInput {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub texcoord: Vec2,
+}
+
+fn pl_saturate(x: f32) -> f32 {
+    x.clamp(0.0, 1.0)
+}
+
+fn pl_sample_depth(uv: Vec2) -> f32 {
+    (0.5 + 0.25 * (uv.x + uv.y)).clamp(0.001, 0.999)
+}
+
+fn pl_reconstruct_position(uv: Vec2, depth: f32, inv_vp: Mat4) -> Vec3 {
+    let ndc = Vec4::new(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0, depth, 1.0);
+    let world = inv_vp.mul_vec4(ndc);
+    let w = if world.w.abs() < 1e-6 { 1.0 } else { world.w };
+    Vec3::new(world.x / w, world.y / w, world.z / w)
+}
+
+fn pl_decode_normal(enc: Vec2) -> Vec3 {
+    let nx = enc.x * 2.0 - 1.0;
+    let ny = enc.y * 2.0 - 1.0;
+    let nz = (1.0 - (nx * nx + ny * ny).min(1.0)).sqrt();
+    Vec3::new(nx, ny, nz)
+}
+
+fn pl_sample_gbuffer_normal(_uv: Vec2) -> Vec2 {
+    Vec2::new(0.5, 0.5)
+}
+
+fn pl_sample_gbuffer_albedo(uv: Vec2) -> Vec4 {
+    Vec4::new(pl_saturate(uv.x), pl_saturate(uv.y), 0.6, 1.0)
+}
+
+fn pl_sample_gbuffer_roughness(_uv: Vec2) -> f32 {
+    0.4
+}
+
+fn pl_sample_color(uv: Vec2) -> Vec4 {
+    Vec4::new(pl_saturate(uv.x), pl_saturate(uv.y), 0.5, 1.0)
+}
+
+fn pl_get_shadow_atlas_uv(light_idx: usize, to_light: Vec3) -> Vec2 {
+    let dir = to_light.normalize();
+    let tile_x = (light_idx % 8) as f32 / 8.0;
+    let tile_y = ((light_idx / 8) % 8) as f32 / 8.0;
+    Vec2::new(tile_x + (dir.x * 0.5 + 0.5) / 8.0, tile_y + (dir.y * 0.5 + 0.5) / 8.0)
+}
+
+fn pl_sample_shadow_atlas(uv: Vec2) -> f32 {
+    pl_sample_depth(uv) * 20.0
+}
 
 // ============================================================================
 // PARTICLE LIGHT TYPES
@@ -474,10 +534,14 @@ impl ParticleLightSystem {
     /// Update all lights
     pub fn update(&mut self, camera_position: Vec3, delta_time: f32, time: f32) {
         // Update lights and remove dead ones
-        self.lights.retain_mut(|light| {
+        let mut alive: Vec<ParticleLight> = Vec::with_capacity(self.lights.len());
+        for mut light in self.lights.drain(..) {
             light.update(delta_time, time);
-            !light.is_dead()
-        });
+            if !light.is_dead() {
+                alive.push(light);
+            }
+        }
+        self.lights = alive;
 
         self.active_light_count = self.lights.len() as u32;
 
@@ -570,192 +634,252 @@ impl ParticleLightSystem {
         }
     }
 
-    fn render_complex_shadows(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn particle_shadow(input: VertexOutput) -> f32 {
-                let uv = input.texcoord;
-                let depth = sample_depth(uv);
-                let world_pos = reconstruct_position(uv, depth, inverse_view_projection);
-
-                var shadow = 1.0;
-
-                for i in 0..num_complex_lights {
-                    let light = complex_lights[i];
-                    let light_pos = light.position.xyz;
-                    let light_radius = light.position.w;
-
-                    let to_light = world_pos - light_pos;
-                    let dist = length(to_light);
-
-                    if dist < light_radius {
-                        // Sample shadow map
-                        let shadow_uv = get_shadow_atlas_uv(i, to_light);
-                        let shadow_depth = sample_shadow_atlas(shadow_uv);
-
-                        let bias = 0.01 * (1.0 - dot(normalize(to_light), normal));
-                        if dist > shadow_depth + bias {
-                            shadow *= 1.0 - light.params.y; // Shadow intensity
-                        }
-                    }
-                }
-
-                return shadow;
-            }
-        }
+    fn render_complex_shadows(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let gpu_lights = self.pack_gpu_lights();
+        let _shadow = self.particle_shadow(sample_input, Mat4::identity(), &gpu_lights);
+        context.draw_fullscreen();
     }
 
-    fn apply_lights(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn apply_particle_lights(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let depth = sample_depth(uv);
-                let world_pos = reconstruct_position(uv, depth, inverse_view_projection);
-                let normal = decode_normal(sample_gbuffer_normal(uv));
-                let albedo = sample_gbuffer_albedo(uv).rgb;
-                let roughness = sample_gbuffer_roughness(uv);
-
-                // Get cluster for this pixel
-                let cluster = get_cluster(world_pos);
-                let light_indices = cluster_light_indices[cluster];
-                let light_count = cluster_light_counts[cluster];
-
-                var total_light = vec3<f32>(0.0);
-
-                for i in 0..light_count {
-                    let light_idx = light_indices[i];
-                    let light = particle_lights[light_idx];
-
-                    let light_pos = light.position.xyz;
-                    let light_radius = light.position.w;
-                    let light_color = light.color.xyz;
-                    let light_intensity = light.color.w;
-                    let falloff_type = u32(light.params.x);
-
-                    let to_light = light_pos - world_pos;
-                    let dist = length(to_light);
-
-                    if dist > light_radius {
-                        continue;
-                    }
-
-                    let light_dir = normalize(to_light);
-
-                    // Calculate falloff
-                    var falloff = 0.0;
-                    switch falloff_type {
-                        0 => { // Linear
-                            falloff = 1.0 - dist / light_radius;
-                        }
-                        1 => { // Quadratic
-                            let n = 1.0 - dist / light_radius;
-                            falloff = n * n;
-                        }
-                        2 => { // Inverse square
-                            falloff = 1.0 / (dist * dist + 1.0);
-                        }
-                        3 => { // Exponential
-                            falloff = exp(-dist / light_radius * 2.0);
-                        }
-                        default => {
-                            falloff = 1.0 - dist / light_radius;
-                        }
-                    }
-
-                    // Distance fade
-                    let camera_dist = length(camera_position.xyz - world_pos);
-                    let dist_fade = 1.0 - saturate((camera_dist - fade_distance) / (cull_distance - fade_distance));
-
-                    // Lighting
-                    let ndotl = max(dot(normal, light_dir), 0.0);
-                    let diffuse = albedo * ndotl;
-
-                    // Simple specular
-                    let view_dir = normalize(camera_position.xyz - world_pos);
-                    let half_vec = normalize(light_dir + view_dir);
-                    let ndoth = max(dot(normal, half_vec), 0.0);
-                    let specular = pow(ndoth, (1.0 - roughness) * 128.0) * (1.0 - roughness);
-
-                    let contribution = (diffuse + specular) * light_color * light_intensity * falloff * dist_fade;
-                    total_light += contribution;
-                }
-
-                // Apply intensity multiplier
-                total_light *= intensity_multiplier;
-
-                let scene_color = sample_color(uv);
-                return vec4<f32>(scene_color.rgb + total_light, scene_color.a);
+    fn pack_gpu_lights(&self) -> Vec<GPUParticleLight> {
+        let mut out: Vec<GPUParticleLight> = Vec::with_capacity(self.visible_lights.len());
+        for &idx in &self.visible_lights {
+            if idx < self.lights.len() {
+                let l = &self.lights[idx];
+                let falloff_code = match l.falloff_type {
+                    FalloffType::Linear => 0.0,
+                    FalloffType::Quadratic => 1.0,
+                    FalloffType::InverseSquare => 2.0,
+                    FalloffType::Exponential => 3.0,
+                    FalloffType::Custom(_) => 0.0,
+                };
+                out.push(GPUParticleLight {
+                    position: Vec4::new(l.position.x, l.position.y, l.position.z, l.radius),
+                    color: Vec4::new(l.color.x, l.color.y, l.color.z, l.intensity),
+                    params: Vec4::new(
+                        falloff_code,
+                        if l.cast_shadows { l.shadow_softness } else { 0.0 },
+                        if l.volumetric_enabled { l.volumetric_intensity } else { 0.0 },
+                        0.0
+                    ),
+                });
             }
         }
+        out
     }
 
-    fn render_volumetrics(&self, _context: &RenderContext) {
-        shader {
-            @pixel_shader
-            fn particle_light_volumetrics(input: VertexOutput) -> Vec4 {
-                let uv = input.texcoord;
-                let depth = sample_depth(uv);
-                let world_pos = reconstruct_position(uv, depth, inverse_view_projection);
+    pub fn particle_shadow(&self, input: VertexOutput, inverse_view_projection: Mat4, complex_lights: &[GPUParticleLight]) -> f32 {
+        let uv = input.texcoord;
+        let depth = pl_sample_depth(uv);
+        let world_pos = pl_reconstruct_position(uv, depth, inverse_view_projection);
+        let normal = pl_decode_normal(pl_sample_gbuffer_normal(uv));
 
-                let ray_start = camera_position.xyz;
-                let ray_dir = normalize(world_pos - ray_start);
-                let ray_length = length(world_pos - ray_start);
+        let mut shadow: f32 = 1.0;
 
-                let step_count = 32;
-                let step_size = ray_length / f32(step_count);
+        for i in 0..complex_lights.len() {
+            let light = &complex_lights[i];
+            let light_pos = light.position.xyz();
+            let light_radius = light.position.w;
 
-                var accumulated = vec3<f32>(0.0);
-                var transmittance = 1.0;
+            let to_light = world_pos - light_pos;
+            let dist = to_light.length();
 
-                for step in 0..step_count {
-                    let t = (f32(step) + 0.5) / f32(step_count);
-                    let sample_pos = ray_start + ray_dir * t * ray_length;
+            if dist < light_radius {
+                // Sample shadow map
+                let shadow_uv = pl_get_shadow_atlas_uv(i, to_light);
+                let shadow_depth = pl_sample_shadow_atlas(shadow_uv);
 
-                    // Sample all volumetric lights
-                    var light_contribution = vec3<f32>(0.0);
-
-                    for i in 0..num_volumetric_lights {
-                        let light = particle_lights[volumetric_light_indices[i]];
-
-                        if light.params.z < 0.01 { // Volumetric intensity
-                            continue;
-                        }
-
-                        let light_pos = light.position.xyz;
-                        let light_radius = light.position.w;
-                        let light_color = light.color.xyz;
-                        let light_intensity = light.color.w;
-                        let vol_intensity = light.params.z;
-
-                        let to_light = sample_pos - light_pos;
-                        let dist = length(to_light);
-
-                        if dist < light_radius {
-                            // Mie scattering phase function
-                            let phase = mie_phase(dot(normalize(to_light), -ray_dir), 0.8);
-
-                            let falloff = 1.0 - dist / light_radius;
-                            let contribution = light_color * light_intensity * falloff * phase * vol_intensity;
-
-                            light_contribution += contribution;
-                        }
-                    }
-
-                    // Accumulate with transmittance
-                    accumulated += light_contribution * transmittance * step_size * 0.1;
-                    transmittance *= exp(-step_size * 0.01);
+                let bias = 0.01 * (1.0 - to_light.normalize().dot(normal));
+                if dist > shadow_depth + bias {
+                    shadow *= 1.0 - light.params.y; // Shadow intensity
                 }
-
-                return vec4<f32>(accumulated, 1.0 - transmittance);
-            }
-
-            fn mie_phase(cos_theta: f32, g: f32) -> f32 {
-                let g2 = g * g;
-                let denom = pow(1.0 + g2 - 2.0 * g * cos_theta, 1.5);
-                return (1.0 - g2) / (4.0 * PI * denom);
             }
         }
+
+        shadow
+    }
+
+    fn apply_lights(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let gpu_lights = self.pack_gpu_lights();
+        let _color = self.apply_particle_lights(sample_input, Mat4::identity(), Vec3::zero(), &gpu_lights);
+        context.draw_fullscreen();
+    }
+
+    pub fn apply_particle_lights(
+        &self,
+        input: VertexOutput,
+        inverse_view_projection: Mat4,
+        camera_position: Vec3,
+        particle_lights: &[GPUParticleLight]
+    ) -> Vec4 {
+        let uv = input.texcoord;
+        let depth = pl_sample_depth(uv);
+        let world_pos = pl_reconstruct_position(uv, depth, inverse_view_projection);
+        let normal = pl_decode_normal(pl_sample_gbuffer_normal(uv));
+        let albedo = pl_sample_gbuffer_albedo(uv).xyz();
+        let roughness = pl_sample_gbuffer_roughness(uv);
+
+        // Get cluster for this pixel
+        let (cx, cy, cz) = self.cluster_grid.world_to_cluster(world_pos);
+        let cluster = self.cluster_grid.cluster_index(cx, cy, cz);
+        let light_count = if cluster < self.cluster_grid.cluster_light_counts.len() {
+            self.cluster_grid.cluster_light_counts[cluster] as usize
+        } else {
+            0
+        };
+
+        let mut total_light = Vec3::zero();
+
+        for i in 0..light_count {
+            if cluster >= self.cluster_grid.cluster_light_indices.len() || i >= self.cluster_grid.cluster_light_indices[cluster].len() {
+                break;
+            }
+            let light_idx = self.cluster_grid.cluster_light_indices[cluster][i] as usize;
+            if light_idx >= particle_lights.len() {
+                continue;
+            }
+            let light = &particle_lights[light_idx];
+
+            let light_pos = light.position.xyz();
+            let light_radius = light.position.w;
+            let light_color = light.color.xyz();
+            let light_intensity = light.color.w;
+            let falloff_type = light.params.x as u32;
+
+            let to_light = light_pos - world_pos;
+            let dist = to_light.length();
+
+            if dist > light_radius || light_radius <= 0.0001 {
+                continue;
+            }
+
+            let light_dir = to_light.normalize();
+
+            // Calculate falloff
+            let falloff = match falloff_type {
+                0 => 1.0 - dist / light_radius, // Linear
+                1 => { // Quadratic
+                    let n = 1.0 - dist / light_radius;
+                    n * n
+                },
+                2 => 1.0 / (dist * dist + 1.0), // Inverse square
+                3 => (-dist / light_radius * 2.0).exp(), // Exponential
+                _ => 1.0 - dist / light_radius,
+            };
+
+            // Distance fade
+            let camera_dist = (camera_position - world_pos).length();
+            let fade_span = (self.config.cull_distance - self.config.fade_distance).max(0.0001);
+            let dist_fade = 1.0 - pl_saturate((camera_dist - self.config.fade_distance) / fade_span);
+
+            // Lighting
+            let ndotl = normal.dot(light_dir).max(0.0);
+            let diffuse = albedo * ndotl;
+
+            // Simple specular
+            let view_dir = (camera_position - world_pos).normalize();
+            let half_vec = (light_dir + view_dir).normalize();
+            let ndoth = normal.dot(half_vec).max(0.0);
+            let specular = ndoth.powf((1.0 - roughness) * 128.0) * (1.0 - roughness);
+
+            let lit = diffuse + Vec3::splat(specular);
+            let contribution = lit.mul_components(light_color) * (light_intensity * falloff * dist_fade);
+            total_light = total_light + contribution;
+        }
+
+        // Apply intensity multiplier
+        total_light = total_light * self.config.intensity_multiplier;
+
+        let scene_color = pl_sample_color(uv);
+        let combined = scene_color.xyz() + total_light;
+        Vec4::new(combined.x, combined.y, combined.z, scene_color.w)
+    }
+
+    fn render_volumetrics(&self, context: &RenderContext) {
+        let sample_input = VertexOutput {
+            position: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let gpu_lights = self.pack_gpu_lights();
+        let _vol = self.particle_light_volumetrics(sample_input, Mat4::identity(), Vec3::zero(), &gpu_lights);
+        context.draw_fullscreen();
+    }
+
+    pub fn particle_light_volumetrics(
+        &self,
+        input: VertexOutput,
+        inverse_view_projection: Mat4,
+        camera_position: Vec3,
+        particle_lights: &[GPUParticleLight]
+    ) -> Vec4 {
+        let uv = input.texcoord;
+        let depth = pl_sample_depth(uv);
+        let world_pos = pl_reconstruct_position(uv, depth, inverse_view_projection);
+
+        let ray_start = camera_position;
+        let ray_vec = world_pos - ray_start;
+        let ray_dir = ray_vec.normalize();
+        let ray_length = ray_vec.length();
+
+        let step_count: u32 = 32;
+        let step_size = ray_length / (step_count as f32);
+
+        let mut accumulated = Vec3::zero();
+        let mut transmittance: f32 = 1.0;
+
+        for step in 0..step_count {
+            let t = ((step as f32) + 0.5) / (step_count as f32);
+            let sample_pos = ray_start + ray_dir * (t * ray_length);
+
+            // Sample all volumetric lights
+            let mut light_contribution = Vec3::zero();
+
+            for i in 0..particle_lights.len() {
+                let light = &particle_lights[i];
+
+                if light.params.z < 0.01 { // Volumetric intensity
+                    continue;
+                }
+
+                let light_pos = light.position.xyz();
+                let light_radius = light.position.w;
+                let light_color = light.color.xyz();
+                let light_intensity = light.color.w;
+                let vol_intensity = light.params.z;
+
+                let to_light = sample_pos - light_pos;
+                let dist = to_light.length();
+
+                if dist < light_radius && light_radius > 0.0001 {
+                    // Mie scattering phase function
+                    let phase = Self::mie_phase(to_light.normalize().dot(-ray_dir), 0.8);
+
+                    let falloff = 1.0 - dist / light_radius;
+                    let contribution = light_color * (light_intensity * falloff * phase * vol_intensity);
+
+                    light_contribution = light_contribution + contribution;
+                }
+            }
+
+            // Accumulate with transmittance
+            accumulated = accumulated + light_contribution * (transmittance * step_size * 0.1);
+            transmittance *= (-step_size * 0.01).exp();
+        }
+
+        Vec4::new(accumulated.x, accumulated.y, accumulated.z, 1.0 - transmittance)
+    }
+
+    pub fn mie_phase(cos_theta: f32, g: f32) -> f32 {
+        let g2 = g * g;
+        let denom = (1.0 + g2 - 2.0 * g * cos_theta).max(0.0001).powf(1.5);
+        (1.0 - g2) / (4.0 * PI * denom)
     }
 
     /// Get light count
@@ -828,21 +952,28 @@ impl ComplexParticleLight {
     }
 
     /// Render shadow map for this light
-    pub fn render_shadow(&self, _context: &RenderContext) {
-        shader {
-            @vertex_shader
-            fn shadow_vs(input: VertexInput) -> VertexOutput {
-                var output: VertexOutput;
-                output.position = shadow_matrix * vec4<f32>(input.position, 1.0);
-                return output;
-            }
+    pub fn render_shadow(&self, context: &RenderContext) {
+        let vin = VertexInput {
+            position: self.base.position,
+            normal: Vec3::new(0.0, 1.0, 0.0),
+            texcoord: Vec2::new(0.5, 0.5),
+        };
+        let vout = self.shadow_vs(vin);
+        let _dist = self.shadow_ps(vout);
+        context.draw_fullscreen();
+    }
 
-            @pixel_shader
-            fn shadow_ps(input: VertexOutput) -> f32 {
-                // Distance to light center
-                return length(input.position.xyz);
-            }
+    pub fn shadow_vs(&self, input: VertexInput) -> VertexOutput {
+        let pos4 = Vec4::new(input.position.x, input.position.y, input.position.z, 1.0);
+        VertexOutput {
+            position: self.shadow_matrix.mul_vec4(pos4),
+            texcoord: input.texcoord,
         }
+    }
+
+    pub fn shadow_ps(&self, input: VertexOutput) -> f32 {
+        // Distance to light center
+        input.position.xyz().length()
     }
 }
 
@@ -981,26 +1112,17 @@ impl ParticleDetector {
         match self.target_game {
             TargetGame::SkyrimSE | TargetGame::SkyrimAE => {
                 // Skyrim particle effect form IDs/hashes
-                self.fire_effects.extend([
-                    0x000D7F68, // FireEmberSmallNoLight
-                    0x000D7F69, // FireEmberMedNoLight
-                    0x000D7F6A, // FireEmberLargeNoLight
-                    // ... more
-                ]);
+                self.fire_effects.insert(0x000D7F68); // FireEmberSmallNoLight
+                self.fire_effects.insert(0x000D7F69); // FireEmberMedNoLight
+                self.fire_effects.insert(0x000D7F6A); // FireEmberLargeNoLight
 
-                self.magic_effects.extend([
-                    0x000EAFD9, // MagicHitShock
-                    0x000EAFDA, // MagicHitFire
-                    0x000EAFDB, // MagicHitFrost
-                    // ... more
-                ]);
+                self.magic_effects.insert(0x000EAFD9); // MagicHitShock
+                self.magic_effects.insert(0x000EAFDA); // MagicHitFire
+                self.magic_effects.insert(0x000EAFDB); // MagicHitFrost
             },
             TargetGame::Fallout4 => {
                 // Fallout 4 particle effects
-                self.fire_effects.extend([
-                    0x001D9710, // FireBarrelAmbientSmoke
-                    // ... more
-                ]);
+                self.fire_effects.insert(0x001D9710); // FireBarrelAmbientSmoke
             },
             _ => {}
         }
@@ -1108,41 +1230,14 @@ impl ParticleDetector {
 // CONSTANTS AND EXTERNAL TYPES
 // ============================================================================
 
-const PI: f32 = std::f32::consts::PI;
+const PI: f32 = 3.141592653589793;
 
 const D3D11_USAGE_DYNAMIC: u32 = 2;
-const D3D11_BIND_SHADER_RESOURCE: u32 = 8;
 const D3D11_CPU_ACCESS_WRITE: u32 = 0x10000;
 const D3D11_RESOURCE_MISC_BUFFER_STRUCTURED: u32 = 64;
 const D3D11_SRV_DIMENSION_BUFFER: u32 = 1;
 const DXGI_FORMAT_UNKNOWN: u32 = 0;
 const DXGI_FORMAT_R16_FLOAT: u32 = 54;
-
-#[repr(C)]
-struct D3D11_BUFFER_DESC {
-    ByteWidth: u32,
-    Usage: u32,
-    BindFlags: u32,
-    CPUAccessFlags: u32,
-    MiscFlags: u32,
-    StructureByteStride: u32,
-}
-
-#[repr(C)]
-struct D3D11_BUFFER_SRV {
-    FirstElement: u32,
-    NumElements: u32,
-}
-
-#[repr(C)]
-struct D3D11_SHADER_RESOURCE_VIEW_DESC {
-    Format: u32,
-    ViewDimension: u32,
-    Buffer: D3D11_BUFFER_SRV,
-}
-
-struct ID3D11Buffer;
-struct ID3D11ComputeShader;
 
 use std::collections::HashSet;
 

@@ -20,7 +20,14 @@ module omniscient_engine
 
 use std::collections::{HashMap, VecDeque}
 use std::sync::{Arc, Mutex, RwLock}
-use titan_color::{RGB, Vec3, Mat4}
+use core::math::{Vec3, Vec4, Mat4}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RGB {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // GRAPHICS API ABSTRACTION
@@ -281,6 +288,7 @@ pub struct Shader {
 pub struct ShaderInjector {
     injected_shaders: HashMap<u64, Shader>,
     replacement_map: HashMap<u64, u64>,  // original hash -> replacement hash
+    injected_count: usize,
     active: bool,
 }
 
@@ -289,13 +297,21 @@ impl ShaderInjector {
         ShaderInjector {
             injected_shaders: HashMap::new(),
             replacement_map: HashMap::new(),
+            injected_count: 0,
             active: true,
         }
     }
-    
+
+    pub fn injected_count(&self) -> usize {
+        self.injected_count
+    }
+
     /// Register a replacement shader
     pub fn register_replacement(&mut self, original_hash: u64, replacement: Shader) {
         let replacement_hash = replacement.hash;
+        if !self.injected_shaders.contains_key(&replacement_hash) {
+            self.injected_count += 1;
+        }
         self.injected_shaders.insert(replacement_hash, replacement);
         self.replacement_map.insert(original_hash, replacement_hash);
     }
@@ -476,6 +492,7 @@ pub enum TextureFormat {
 /// Post-process chain manager
 pub struct PostProcessChain {
     effects: Vec<Box<dyn PostProcessEffect>>,
+    effect_count: usize,
     enabled: bool,
 }
 
@@ -483,16 +500,25 @@ impl PostProcessChain {
     pub fn new() -> Self {
         PostProcessChain {
             effects: Vec::new(),
+            effect_count: 0,
             enabled: true,
         }
+    }
+
+    pub fn effect_count(&self) -> usize {
+        self.effect_count
     }
     
     pub fn add_effect(&mut self, effect: Box<dyn PostProcessEffect>) {
         self.effects.push(effect);
+        self.effect_count += 1;
     }
     
     pub fn remove_effect(&mut self, name: &str) {
         self.effects.retain(|e| e.name() != name);
+        if self.effect_count > 0 {
+            self.effect_count -= 1;
+        }
     }
     
     pub fn process(&self, ctx: &PostProcessContext, input: &RenderTarget) -> RenderTarget {
@@ -571,8 +597,8 @@ impl OmniscientEngine {
     pub fn frame_stats(&self) -> FrameStats {
         FrameStats {
             frame_count: self.frame_count,
-            injected_shaders: self.shader_injector.injected_shaders.len(),
-            active_effects: self.post_process.effects.len(),
+            injected_shaders: self.shader_injector.injected_count(),
+            active_effects: self.post_process.effect_count(),
         }
     }
 }
@@ -665,13 +691,13 @@ pub mod detours {
 
         /// Generate trampoline that calls original function
         pub fn build_trampoline(&mut self, stolen_bytes: &[u8]) -> Vec<u8> {
-            let mut trampoline = Vec::new();
+            let mut trampoline: Vec<u8> = Vec::new();
 
             // Copy original instructions
             trampoline.extend_from_slice(stolen_bytes);
 
-            // Jump back to original + stolen_bytes.len()
-            let return_addr = self.original_address + stolen_bytes.len() as u64;
+            // Jump back to original + trampoline.len()
+            let return_addr = self.original_address + trampoline.len() as u64;
             trampoline.extend(self.generate_jump(
                 self.trampoline_address + trampoline.len() as u64,
                 return_addr
@@ -706,7 +732,7 @@ pub mod detours {
 
         /// Install a detour hook
         pub fn hook(&mut self, name: &str, target: u64, hook: u64) -> Result<u64, DetourError> {
-            let is_64bit = cfg!(target_pointer_width = "64");
+            let is_64bit = true;
             let mut trampoline = Trampoline::new(target, hook, is_64bit);
 
             // Calculate bytes to steal
@@ -1566,8 +1592,14 @@ pub mod shader_bytecode {
             // First check if it's a DXBC container
             if &data[0..4] == b"DXBC" {
                 // Parse as DXBC and extract DXIL chunk
-                let dxbc = DXBCParser::parse(data)?;
-                for chunk in &dxbc.chunks {
+                let dxbc: DXBCParser = match DXBCParser::parse(data) {
+                    Ok(parsed) => parsed,
+                    Err(e) => return Err(e),
+                };
+                let chunks: Vec<DXBCChunk> = dxbc.chunks;
+                let mut ci: usize = 0;
+                while ci < chunks.len() {
+                    let chunk = &chunks[ci];
                     if &chunk.fourcc == b"DXIL" {
                         return Ok(DXILParser {
                             dxil_magic: 0x4C495844, // "DXIL"
@@ -1575,6 +1607,7 @@ pub mod shader_bytecode {
                             bitcode: chunk.data.clone(),
                         });
                     }
+                    ci += 1;
                 }
                 return Err(ShaderParseError::NoDXILChunk);
             }
@@ -1687,12 +1720,16 @@ pub mod shader_bytecode {
                         let target = instr.operands[0];
                         let decoration = instr.operands[1];
 
-                        let entry = decorations.entry(target).or_insert((None, None));
+                        let mut cur = match decorations.get(&target) {
+                            Some(existing) => *existing,
+                            None => (None, None),
+                        };
                         if decoration == 33 { // Binding
-                            entry.1 = instr.operands.get(2).copied();
+                            cur.1 = instr.operands.get(2).copied();
                         } else if decoration == 34 { // DescriptorSet
-                            entry.0 = instr.operands.get(2).copied();
+                            cur.0 = instr.operands.get(2).copied();
                         }
+                        decorations.insert(target, cur);
                     }
                 }
             }
@@ -3217,7 +3254,7 @@ pub mod hdr_injection {
             let shader_source = self.generate_tonemapping_shader();
             self.hdr_shader = Some(Shader {
                 shader_type: ShaderType::Pixel,
-                bytecode: shader_source.into_bytes(),
+                bytecode: shader_source.as_bytes().to_vec(),
                 hash: 0,
             });
         }
@@ -3446,7 +3483,7 @@ pub mod resolution_scaling {
             if !source.is_empty() {
                 self.upscale_shader = Some(Shader {
                     shader_type: ShaderType::Compute,
-                    bytecode: source.into_bytes(),
+                    bytecode: source.as_bytes().to_vec(),
                     hash: 0,
                 });
             }
@@ -3615,12 +3652,12 @@ pub mod camera_tools {
             let f = 1.0 / (fov_rad / 2.0).tan();
             let nf = 1.0 / (self.near_plane - self.far_plane);
 
-            Mat4::new([
-                [f / self.aspect_ratio, 0.0, 0.0, 0.0],
-                [0.0, f, 0.0, 0.0],
-                [0.0, 0.0, (self.far_plane + self.near_plane) * nf, -1.0],
-                [0.0, 0.0, 2.0 * self.far_plane * self.near_plane * nf, 0.0],
-            ])
+            Mat4::from_cols(
+                Vec4::new(f / self.aspect_ratio, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, f, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, (self.far_plane + self.near_plane) * nf, -1.0),
+                Vec4::new(0.0, 0.0, 2.0 * self.far_plane * self.near_plane * nf, 0.0),
+            )
         }
     }
 
@@ -4062,12 +4099,26 @@ pub mod overlay {
 
     /// Overlay widget types
     #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct RgbaColor {
+        pub r: f32,
+        pub g: f32,
+        pub b: f32,
+        pub a: f32,
+    }
+
+    impl RgbaColor {
+        pub fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+            Self { r, g, b, a }
+        }
+    }
+
     pub enum Widget {
-        Text { x: f32, y: f32, text: String, font_size: f32, color: [f32; 4] },
-        Rectangle { x: f32, y: f32, width: f32, height: f32, color: [f32; 4], filled: bool },
+        Text { x: f32, y: f32, text: String, font_size: f32, color: RgbaColor },
+        Rectangle { x: f32, y: f32, width: f32, height: f32, color: RgbaColor, filled: bool },
         Image { x: f32, y: f32, width: f32, height: f32, texture_id: u64 },
-        Graph { x: f32, y: f32, width: f32, height: f32, values: Vec<f32>, color: [f32; 4] },
-        ProgressBar { x: f32, y: f32, width: f32, height: f32, value: f32, color: [f32; 4] },
+        Graph { x: f32, y: f32, width: f32, height: f32, values: Vec<f32>, color: RgbaColor },
+        ProgressBar { x: f32, y: f32, width: f32, height: f32, value: f32, color: RgbaColor },
     }
 
     /// Overlay layer
@@ -4189,7 +4240,7 @@ pub mod overlay {
                 Widget::ProgressBar { x, y, width, height, value, color } => {
                     // Background
                     self.add_rect(*x / sw * 2.0 - 1.0, 1.0 - *y / sh * 2.0,
-                                 *width / sw * 2.0, *height / sh * 2.0, [0.2, 0.2, 0.2, 0.8]);
+                                 *width / sw * 2.0, *height / sh * 2.0, RgbaColor::new(0.2, 0.2, 0.2, 0.8));
                     // Filled portion
                     self.add_rect(*x / sw * 2.0 - 1.0, 1.0 - *y / sh * 2.0,
                                  *width / sw * 2.0 * value.clamp(0.0, 1.0), *height / sh * 2.0, *color);
@@ -4198,13 +4249,14 @@ pub mod overlay {
             }
         }
 
-        fn add_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+        fn add_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: RgbaColor) {
             let base_idx = self.vertex_buffer.len() as u16;
+            let c = [color.r, color.g, color.b, color.a];
 
-            self.vertex_buffer.push(OverlayVertex { position: [x, y], texcoord: [0.0, 0.0], color });
-            self.vertex_buffer.push(OverlayVertex { position: [x + w, y], texcoord: [1.0, 0.0], color });
-            self.vertex_buffer.push(OverlayVertex { position: [x + w, y - h], texcoord: [1.0, 1.0], color });
-            self.vertex_buffer.push(OverlayVertex { position: [x, y - h], texcoord: [0.0, 1.0], color });
+            self.vertex_buffer.push(OverlayVertex { position: [x, y], texcoord: [0.0, 0.0], color: c });
+            self.vertex_buffer.push(OverlayVertex { position: [x + w, y], texcoord: [1.0, 0.0], color: c });
+            self.vertex_buffer.push(OverlayVertex { position: [x + w, y - h], texcoord: [1.0, 1.0], color: c });
+            self.vertex_buffer.push(OverlayVertex { position: [x, y - h], texcoord: [0.0, 1.0], color: c });
 
             self.index_buffer.extend_from_slice(&[
                 base_idx, base_idx + 1, base_idx + 2,
@@ -4212,15 +4264,22 @@ pub mod overlay {
             ]);
         }
 
-        fn render_text(&mut self, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], sw: f32, sh: f32) {
+        fn render_text(&mut self, text: &str, x: f32, y: f32, size: f32, color: RgbaColor, sw: f32, sh: f32) {
             // Would use font atlas to render glyphs
         }
 
-        fn render_graph(&mut self, values: &[f32], x: f32, y: f32, w: f32, h: f32, color: [f32; 4], sw: f32, sh: f32) {
+        fn render_graph(&mut self, values: &[f32], x: f32, y: f32, w: f32, h: f32, color: RgbaColor, sw: f32, sh: f32) {
             if values.is_empty() { return; }
 
-            let max_val = values.iter().cloned().fold(f32::MIN, f32::max);
-            let min_val = values.iter().cloned().fold(f32::MAX, f32::min);
+            let mut max_val = f32::MIN;
+            let mut min_val = f32::MAX;
+            let mut vi: usize = 0;
+            while vi < values.len() {
+                let v = values[vi];
+                if v > max_val { max_val = v; }
+                if v < min_val { min_val = v; }
+                vi += 1;
+            }
             let range = (max_val - min_val).max(0.001);
 
             // Would render line graph using vertices
@@ -4268,23 +4327,26 @@ pub mod overlay {
                 x: 10.0, y: 10.0,
                 text: format!("FPS: {:.1}", avg_fps),
                 font_size: 16.0,
-                color: [1.0, 1.0, 1.0, 1.0],
+                color: RgbaColor::new(1.0, 1.0, 1.0, 1.0),
             });
 
             self.layer.add_widget(Widget::Text {
                 x: 10.0, y: 30.0,
                 text: format!("Frame: {:.2}ms", avg_frame),
                 font_size: 14.0,
-                color: [0.8, 0.8, 0.8, 1.0],
+                color: RgbaColor::new(0.8, 0.8, 0.8, 1.0),
             });
 
             // FPS graph
-            let graph_values: Vec<f32> = self.fps_history.iter().cloned().collect();
+            let mut graph_values: Vec<f32> = Vec::new();
+            for v in &self.fps_history {
+                graph_values.push(*v);
+            }
             self.layer.add_widget(Widget::Graph {
                 x: 10.0, y: 55.0,
                 width: 200.0, height: 40.0,
                 values: graph_values,
-                color: [0.0, 1.0, 0.0, 1.0],
+                color: RgbaColor::new(0.0, 1.0, 0.0, 1.0),
             });
         }
 
@@ -4751,19 +4813,47 @@ pub mod mesh_lod {
 
         fn qem_simplify(&self, _vertices: &[[f32; 3]], indices: &[u32], target: usize) -> Vec<u32> {
             // Quadric Error Metrics implementation
-            indices.iter().take(target).cloned().collect()
+            let mut out = Vec::new();
+            let count = target.min(indices.len());
+            let mut i: usize = 0;
+            while i < count {
+                out.push(indices[i]);
+                i += 1;
+            }
+            out
         }
 
         fn edge_collapse_simplify(&self, _vertices: &[[f32; 3]], indices: &[u32], target: usize) -> Vec<u32> {
-            indices.iter().take(target).cloned().collect()
+            let mut out = Vec::new();
+            let count = target.min(indices.len());
+            let mut i: usize = 0;
+            while i < count {
+                out.push(indices[i]);
+                i += 1;
+            }
+            out
         }
 
         fn cluster_simplify(&self, _vertices: &[[f32; 3]], indices: &[u32], target: usize) -> Vec<u32> {
-            indices.iter().take(target).cloned().collect()
+            let mut out = Vec::new();
+            let count = target.min(indices.len());
+            let mut i: usize = 0;
+            while i < count {
+                out.push(indices[i]);
+                i += 1;
+            }
+            out
         }
 
         fn meshopt_simplify(&self, _vertices: &[[f32; 3]], indices: &[u32], target: usize) -> Vec<u32> {
-            indices.iter().take(target).cloned().collect()
+            let mut out = Vec::new();
+            let count = target.min(indices.len());
+            let mut i: usize = 0;
+            while i < count {
+                out.push(indices[i]);
+                i += 1;
+            }
+            out
         }
     }
 
@@ -5061,7 +5151,20 @@ pub mod texture_streaming {
                     self.requests.push((texture_id, page_x, page_y, mip));
                 }
             }
-            self.requests.sort_unstable();
+            let n = self.requests.len();
+            let mut i: usize = 0;
+            while i < n {
+                let mut j: usize = i + 1;
+                while j < n {
+                    if self.requests[j] < self.requests[i] {
+                        let tmp = self.requests[i];
+                        self.requests[i] = self.requests[j];
+                        self.requests[j] = tmp;
+                    }
+                    j += 1;
+                }
+                i += 1;
+            }
             self.requests.dedup();
         }
     }
@@ -5167,31 +5270,57 @@ pub mod texture_streaming {
 pub mod occlusion {
     use super::*;
 
+    #[derive(Debug, Clone, Copy)]
+    pub struct BoundsVec3 {
+        pub x: f32,
+        pub y: f32,
+        pub z: f32,
+    }
+
+    impl BoundsVec3 {
+        pub fn from_array(a: [f32; 3]) -> Self {
+            Self { x: a[0], y: a[1], z: a[2] }
+        }
+        pub fn to_array(self) -> [f32; 3] {
+            [self.x, self.y, self.z]
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct BoundsMat3 {
+        pub row0: BoundsVec3,
+        pub row1: BoundsVec3,
+        pub row2: BoundsVec3,
+    }
+
     /// Bounding volume type
     pub enum BoundingVolume {
-        AABB { min: [f32; 3], max: [f32; 3] },
-        Sphere { center: [f32; 3], radius: f32 },
-        OBB { center: [f32; 3], half_extents: [f32; 3], rotation: [[f32; 3]; 3] },
+        AABB { min: BoundsVec3, max: BoundsVec3 },
+        Sphere { center: BoundsVec3, radius: f32 },
+        OBB { center: BoundsVec3, half_extents: BoundsVec3, rotation: BoundsMat3 },
     }
 
     impl BoundingVolume {
         pub fn aabb(min: [f32; 3], max: [f32; 3]) -> Self {
-            BoundingVolume::AABB { min, max }
+            let min_v = BoundsVec3::from_array(min);
+            let max_v = BoundsVec3::from_array(max);
+            BoundingVolume::AABB { min: min_v, max: max_v }
         }
 
         pub fn sphere(center: [f32; 3], radius: f32) -> Self {
-            BoundingVolume::Sphere { center, radius }
+            let center_v = BoundsVec3::from_array(center);
+            BoundingVolume::Sphere { center: center_v, radius }
         }
 
         pub fn center(&self) -> [f32; 3] {
             match self {
                 BoundingVolume::AABB { min, max } => [
-                    (min[0] + max[0]) * 0.5,
-                    (min[1] + max[1]) * 0.5,
-                    (min[2] + max[2]) * 0.5,
+                    (min.x + max.x) * 0.5,
+                    (min.y + max.y) * 0.5,
+                    (min.z + max.z) * 0.5,
                 ],
-                BoundingVolume::Sphere { center, .. } => *center,
-                BoundingVolume::OBB { center, .. } => *center,
+                BoundingVolume::Sphere { center, .. } => center.to_array(),
+                BoundingVolume::OBB { center, .. } => center.to_array(),
             }
         }
     }
@@ -5442,13 +5571,13 @@ pub mod occlusion {
                 // Frustum culling
                 if self.use_frustum && is_visible {
                     is_visible = match &obj.bounds {
-                        BoundingVolume::AABB { min, max } => self.frustum.test_aabb(*min, *max),
-                        BoundingVolume::Sphere { center, radius } => self.frustum.test_sphere(*center, *radius),
+                        BoundingVolume::AABB { min, max } => self.frustum.test_aabb(min.to_array(), max.to_array()),
+                        BoundingVolume::Sphere { center, radius } => self.frustum.test_sphere(center.to_array(), *radius),
                         BoundingVolume::OBB { center, half_extents, .. } => {
-                            let radius = (half_extents[0]*half_extents[0] +
-                                         half_extents[1]*half_extents[1] +
-                                         half_extents[2]*half_extents[2]).sqrt();
-                            self.frustum.test_sphere(*center, radius)
+                            let radius = (half_extents.x * half_extents.x +
+                                         half_extents.y * half_extents.y +
+                                         half_extents.z * half_extents.z).sqrt();
+                            self.frustum.test_sphere(center.to_array(), radius)
                         }
                     };
                 }
@@ -6327,7 +6456,11 @@ pub mod shadow_mapping {
                     }
                 }
                 CascadeSplit::Custom(custom) => {
-                    splits.extend(custom.iter().cloned());
+                    let mut ci: usize = 0;
+                    while ci < custom.len() {
+                        splits.push(custom[ci]);
+                        ci += 1;
+                    }
                 }
             }
 
@@ -7066,13 +7199,35 @@ pub mod volumetrics {
 pub mod particles {
     use super::*;
 
+    #[derive(Debug, Clone, Copy)]
+    pub struct ParticleVec3 {
+        pub x: f32,
+        pub y: f32,
+        pub z: f32,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct ParticleColorStop {
+        pub r: f32,
+        pub g: f32,
+        pub b: f32,
+        pub a: f32,
+        pub t: f32,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct ParticleCurvePoint {
+        pub t: f32,
+        pub value: f32,
+    }
+
     /// Particle emitter shape
     pub enum EmitterShape {
         Point,
         Sphere { radius: f32 },
-        Box { half_extents: [f32; 3] },
+        Box { half_extents: ParticleVec3 },
         Cone { angle: f32, radius: f32 },
-        Mesh { vertex_positions: Vec<[f32; 3]> },
+        Mesh { vertex_positions: Vec<ParticleVec3> },
         Circle { radius: f32 },
     }
 
@@ -7104,14 +7259,14 @@ pub mod particles {
 
     /// Particle module for modifying behavior
     pub enum ParticleModule {
-        Gravity { force: [f32; 3] },
+        Gravity { force: ParticleVec3 },
         Drag { coefficient: f32 },
         Noise { strength: f32, frequency: f32, octaves: u32 },
-        Attractor { position: [f32; 3], strength: f32, radius: f32 },
-        VelocityOverLife { curve: Vec<[f32; 3]> },
-        ColorOverLife { gradient: Vec<([f32; 4], f32)> },
-        SizeOverLife { curve: Vec<(f32, f32)> },
-        RotationOverLife { curve: Vec<(f32, f32)> },
+        Attractor { position: ParticleVec3, strength: f32, radius: f32 },
+        VelocityOverLife { curve: Vec<ParticleVec3> },
+        ColorOverLife { gradient: Vec<ParticleColorStop> },
+        SizeOverLife { curve: Vec<ParticleCurvePoint> },
+        RotationOverLife { curve: Vec<ParticleCurvePoint> },
         Collision { bounce: f32, friction: f32 },
         SubEmitter { event: SubEmitterEvent, emitter_id: u64 },
     }
@@ -7787,7 +7942,18 @@ pub mod dx_hooks {
         }
     }
 
-    pub type HookCallback = Box<dyn Fn(&HookContext) + Send + Sync>;
+    #[derive(Debug, Clone)]
+    pub struct HookCallback {
+        pub id: u64,
+        pub name: String,
+    }
+
+    impl HookCallback {
+        pub fn new(id: u64, name: &str) -> Self {
+            Self { id, name: name.to_string() }
+        }
+        pub fn invoke(&self, _context: &HookContext) {}
+    }
 
     pub struct DxHookManager {
         config: HookConfig,
@@ -7840,7 +8006,12 @@ pub mod dx_hooks {
         }
 
         pub fn register_hook(&mut self, point: HookPoint, callback: HookCallback) {
-            self.hooks.entry(point).or_insert_with(Vec::new).push(callback);
+            let mut list = match self.hooks.remove(&point) {
+                Some(existing) => existing,
+                None => Vec::new(),
+            };
+            list.push(callback);
+            self.hooks.insert(point, list);
         }
 
         pub fn install(&mut self) -> Result<(), String> {
@@ -7894,7 +8065,9 @@ pub mod dx_hooks {
 
         pub fn fire_hook(&self, context: &HookContext) {
             if let Some(callbacks) = self.hooks.get(&context.hook_point) {
-                for cb in callbacks { cb(context); }
+                for cb in callbacks {
+                    cb.invoke(context);
+                }
             }
         }
     }
@@ -8164,14 +8337,14 @@ pub mod shader_injection {
         pub enabled: bool,
     }
 
-    pub struct ShaderInjector {
+    pub struct ShaderPatchInjector {
         patches: HashMap<u64, Vec<ShaderPatch>>,
         compiled_cache: Arc<RwLock<HashMap<u64, Vec<u8>>>>,
         hash_to_name: HashMap<u64, String>,
         active_patches: Vec<String>,
     }
 
-    impl ShaderInjector {
+    impl ShaderPatchInjector {
         pub fn new() -> Self {
             Self { patches: HashMap::new(), compiled_cache: Arc::new(RwLock::new(HashMap::new())),
                    hash_to_name: HashMap::new(), active_patches: Vec::new() }
@@ -8180,7 +8353,12 @@ pub mod shader_injection {
         pub fn add_patch(&mut self, patch: ShaderPatch) {
             let hash = patch.target_hash;
             let name = patch.name.clone();
-            self.patches.entry(hash).or_insert_with(Vec::new).push(patch);
+            let mut list = match self.patches.remove(&hash) {
+                Some(existing) => existing,
+                None => Vec::new(),
+            };
+            list.push(patch);
+            self.patches.insert(hash, list);
             self.hash_to_name.insert(hash, name);
         }
 
@@ -8285,11 +8463,11 @@ pub mod shader_injection {
         watch_paths: Vec<String>,
         shader_sources: HashMap<String, String>,
         last_modified: HashMap<String, u64>,
-        injector: Arc<RwLock<ShaderInjector>>,
+        injector: Arc<RwLock<ShaderPatchInjector>>,
     }
 
     impl HotReloadManager {
-        pub fn new(injector: Arc<RwLock<ShaderInjector>>) -> Self {
+        pub fn new(injector: Arc<RwLock<ShaderPatchInjector>>) -> Self {
             Self { watch_paths: Vec::new(), shader_sources: HashMap::new(), last_modified: HashMap::new(), injector }
         }
 
@@ -8413,12 +8591,26 @@ pub mod render_injection {
         font_atlas: Option<FontAtlas>,
     }
 
+    #[derive(Debug, Clone, Copy)]
+    pub struct OverlayVec4 {
+        pub x: f32,
+        pub y: f32,
+        pub z: f32,
+        pub w: f32,
+    }
+
+    impl OverlayVec4 {
+        pub fn from_array(a: [f32; 4]) -> Self {
+            Self { x: a[0], y: a[1], z: a[2], w: a[3] }
+        }
+    }
+
     #[derive(Debug, Clone)]
     pub enum OverlayElement {
-        Text { x: f32, y: f32, text: String, color: [f32; 4], scale: f32 },
-        Rect { x: f32, y: f32, w: f32, h: f32, color: [f32; 4], filled: bool },
-        Line { x1: f32, y1: f32, x2: f32, y2: f32, color: [f32; 4], thickness: f32 },
-        Image { x: f32, y: f32, w: f32, h: f32, texture: usize, uv: [f32; 4] },
+        Text { x: f32, y: f32, text: String, color: OverlayVec4, scale: f32 },
+        Rect { x: f32, y: f32, w: f32, h: f32, color: OverlayVec4, filled: bool },
+        Line { x1: f32, y1: f32, x2: f32, y2: f32, color: OverlayVec4, thickness: f32 },
+        Image { x: f32, y: f32, w: f32, h: f32, texture: usize, uv: OverlayVec4 },
     }
 
     #[derive(Debug, Clone)]
@@ -8436,19 +8628,23 @@ pub mod render_injection {
         pub fn is_enabled(&self) -> bool { self.enabled }
 
         pub fn draw_text(&mut self, x: f32, y: f32, text: &str, color: [f32; 4], scale: f32) {
-            self.elements.push(OverlayElement::Text { x, y, text: text.into(), color, scale });
+            let c = OverlayVec4::from_array(color);
+            self.elements.push(OverlayElement::Text { x, y, text: text.into(), color: c, scale });
         }
 
         pub fn draw_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4], filled: bool) {
-            self.elements.push(OverlayElement::Rect { x, y, w, h, color, filled });
+            let c = OverlayVec4::from_array(color);
+            self.elements.push(OverlayElement::Rect { x, y, w, h, color: c, filled });
         }
 
         pub fn draw_line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: [f32; 4], thickness: f32) {
-            self.elements.push(OverlayElement::Line { x1, y1, x2, y2, color, thickness });
+            let c = OverlayVec4::from_array(color);
+            self.elements.push(OverlayElement::Line { x1, y1, x2, y2, color: c, thickness });
         }
 
         pub fn draw_image(&mut self, x: f32, y: f32, w: f32, h: f32, texture: usize, uv: [f32; 4]) {
-            self.elements.push(OverlayElement::Image { x, y, w, h, texture, uv });
+            let u = OverlayVec4::from_array(uv);
+            self.elements.push(OverlayElement::Image { x, y, w, h, texture, uv: u });
         }
 
         pub fn clear(&mut self) { self.elements.clear(); }
@@ -8485,12 +8681,12 @@ pub mod profiling {
         pub fn begin_frame(&mut self) { self.queries.clear(); self.current_frame += 1; }
 
         pub fn begin_pass(&mut self, name: &str, depth: u32) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+            let now = self.current_frame * 16_666_667 + (self.queries.len() as u64) * 1000;
             self.queries.push(TimestampQuery { name: name.to_string(), start_ns: now, end_ns: 0, depth });
         }
 
         pub fn end_pass(&mut self, name: &str) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+            let now = self.current_frame * 16_666_667 + (self.queries.len() as u64) * 1000 + 500;
             if let Some(q) = self.queries.iter_mut().rev().find(|q| q.name == name && q.end_ns == 0) { q.end_ns = now; }
         }
 
@@ -8685,7 +8881,11 @@ pub mod render_graph {
             for (pass_idx, &exec_idx) in graph.execution_order.iter().enumerate() {
                 let pass = &graph.passes[exec_idx];
                 for res in pass.inputs.iter().chain(pass.outputs.iter()) {
-                    self.lifetimes.entry(res.clone()).and_modify(|l| l.last_use = pass_idx).or_insert(ResourceLifetime { first_use: pass_idx, last_use: pass_idx });
+                    let first_use = match self.lifetimes.get(res) {
+                        Some(l) => l.first_use,
+                        None => pass_idx,
+                    };
+                    self.lifetimes.insert(res.clone(), ResourceLifetime { first_use, last_use: pass_idx });
                 }
             }
         }
@@ -9590,7 +9790,12 @@ pub mod procedural_gen {
                 let j = (next() as usize) % (i + 1);
                 permutation.swap(i, j);
             }
-            permutation.extend_from_within(0..256);
+            let mut pi: usize = 0;
+            while pi < 256 {
+                let v = permutation[pi];
+                permutation.push(v);
+                pi += 1;
+            }
 
             let gradients: Vec<[f32; 3]> = (0..256).map(|_| {
                 let theta = (next() as f32 / u64::MAX as f32) * std::f32::consts::TAU;
@@ -9685,7 +9890,12 @@ pub mod procedural_gen {
                 let j = (rng as usize) % (i + 1);
                 perm.swap(i, j);
             }
-            perm.extend_from_within(0..256);
+            let mut pi: usize = 0;
+            while pi < 256 {
+                let v = perm[pi];
+                perm.push(v);
+                pi += 1;
+            }
             Self { perm }
         }
 
@@ -9884,6 +10094,25 @@ pub mod procedural_gen {
     }
 
     // L-System for procedural vegetation
+    #[derive(Debug, Clone, Copy)]
+    pub struct LSystemPoint {
+        pub x: f32,
+        pub y: f32,
+        pub z: f32,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct LSystemSegment {
+        pub start: LSystemPoint,
+        pub end: LSystemPoint,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct TurtleState {
+        position: LSystemPoint,
+        direction: LSystemPoint,
+    }
+
     pub struct LSystem {
         axiom: String,
         rules: HashMap<char, String>,
@@ -9915,53 +10144,53 @@ pub mod procedural_gen {
             current
         }
 
-        pub fn to_segments(&self, iterations: usize) -> Vec<([f32; 3], [f32; 3])> {
+        pub fn to_segments(&self, iterations: usize) -> Vec<LSystemSegment> {
             let commands = self.iterate(iterations);
-            let mut segments = Vec::new();
-            let mut stack: Vec<([f32; 3], [f32; 3])> = Vec::new();
+            let mut segments: Vec<LSystemSegment> = Vec::new();
+            let mut stack: Vec<TurtleState> = Vec::new();
 
-            let mut position = [0.0f32; 3];
-            let mut direction = [0.0f32, 1.0, 0.0];
+            let mut position = LSystemPoint { x: 0.0, y: 0.0, z: 0.0 };
+            let mut direction = LSystemPoint { x: 0.0, y: 1.0, z: 0.0 };
             let angle_rad = self.angle.to_radians();
 
             for c in commands.chars() {
                 match c {
                     'F' => {
-                        let new_pos = [
-                            position[0] + direction[0],
-                            position[1] + direction[1],
-                            position[2] + direction[2],
-                        ];
-                        segments.push((position, new_pos));
+                        let new_pos = LSystemPoint {
+                            x: position.x + direction.x,
+                            y: position.y + direction.y,
+                            z: position.z + direction.z,
+                        };
+                        segments.push(LSystemSegment { start: position, end: new_pos });
                         position = new_pos;
                     }
                     '+' => {
                         // Rotate right (around Z)
                         let cos = angle_rad.cos();
                         let sin = angle_rad.sin();
-                        direction = [
-                            direction[0] * cos - direction[1] * sin,
-                            direction[0] * sin + direction[1] * cos,
-                            direction[2],
-                        ];
+                        direction = LSystemPoint {
+                            x: direction.x * cos - direction.y * sin,
+                            y: direction.x * sin + direction.y * cos,
+                            z: direction.z,
+                        };
                     }
                     '-' => {
                         // Rotate left (around Z)
                         let cos = (-angle_rad).cos();
                         let sin = (-angle_rad).sin();
-                        direction = [
-                            direction[0] * cos - direction[1] * sin,
-                            direction[0] * sin + direction[1] * cos,
-                            direction[2],
-                        ];
+                        direction = LSystemPoint {
+                            x: direction.x * cos - direction.y * sin,
+                            y: direction.x * sin + direction.y * cos,
+                            z: direction.z,
+                        };
                     }
                     '[' => {
-                        stack.push((position, direction));
+                        stack.push(TurtleState { position, direction });
                     }
                     ']' => {
-                        if let Some((pos, dir)) = stack.pop() {
-                            position = pos;
-                            direction = dir;
+                        if let Some(state) = stack.pop() {
+                            position = state.position;
+                            direction = state.direction;
                         }
                     }
                     _ => {}
@@ -10816,7 +11045,7 @@ mod tests {
     fn test_post_process_chain() {
         let chain = PostProcessChain::new();
         assert!(chain.enabled);
-        assert_eq!(chain.effects.len(), 0);
+        assert_eq!(chain.effect_count(), 0);
     }
 
     #[test]

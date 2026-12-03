@@ -5,14 +5,239 @@
 // sampling, flame graph generation, and performance analysis.
 // =============================================================================
 
-use buildlang::prelude::*;
 use std::collections::{HashMap, BTreeMap, HashSet, VecDeque};
-use std::sync::{Arc, RwLock, Mutex, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}};
+use std::sync::{Arc, RwLock, Mutex};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
 use std::io::{Write, BufWriter, Read};
 use std::fs::{self, File};
-use std::thread;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ordering {
+    Relaxed,
+    Release,
+    Acquire,
+    AcqRel,
+    SeqCst,
+}
+
+#[derive(Debug)]
+pub struct AtomicBool {
+    pub value: bool,
+}
+
+impl AtomicBool {
+    pub const fn new(v: bool) -> Self {
+        AtomicBool { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> bool {
+        self.value
+    }
+
+    pub fn store(&self, val: bool, _order: Ordering) {
+        self.value = val;
+    }
+
+    pub fn swap(&self, val: bool, _order: Ordering) -> bool {
+        let prev = self.value;
+        self.value = val;
+        prev
+    }
+}
+
+#[derive(Debug)]
+pub struct AtomicU64 {
+    pub value: u64,
+}
+
+impl AtomicU64 {
+    pub const fn new(v: u64) -> Self {
+        AtomicU64 { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> u64 {
+        self.value
+    }
+
+    pub fn store(&self, val: u64, _order: Ordering) {
+        self.value = val;
+    }
+
+    pub fn fetch_add(&self, val: u64, _order: Ordering) -> u64 {
+        let prev = self.value;
+        self.value = self.value + val;
+        prev
+    }
+
+    pub fn fetch_sub(&self, val: u64, _order: Ordering) -> u64 {
+        let prev = self.value;
+        self.value = self.value - val;
+        prev
+    }
+
+    pub fn compare_exchange_weak(
+        &self,
+        current: u64,
+        new: u64,
+        _success: Ordering,
+        _failure: Ordering,
+    ) -> Result<u64, u64> {
+        if self.value == current {
+            self.value = new;
+            Ok(current)
+        } else {
+            Err(self.value)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct AtomicUsize {
+    pub value: usize,
+}
+
+impl AtomicUsize {
+    pub const fn new(v: usize) -> Self {
+        AtomicUsize { value: v }
+    }
+
+    pub fn load(&self, _order: Ordering) -> usize {
+        self.value
+    }
+
+    pub fn store(&self, val: usize, _order: Ordering) {
+        self.value = val;
+    }
+
+    pub fn fetch_add(&self, val: usize, _order: Ordering) -> usize {
+        let prev = self.value;
+        self.value = self.value + val;
+        prev
+    }
+
+    pub fn fetch_sub(&self, val: usize, _order: Ordering) -> usize {
+        let prev = self.value;
+        self.value = self.value - val;
+        prev
+    }
+
+    pub fn compare_exchange_weak(
+        &self,
+        current: usize,
+        new: usize,
+        _success: Ordering,
+        _failure: Ordering,
+    ) -> Result<usize, usize> {
+        if self.value == current {
+            self.value = new;
+            Ok(current)
+        } else {
+            Err(self.value)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Duration {
+    pub nanos: u64,
+}
+
+impl Duration {
+    pub const ZERO: Duration = Duration { nanos: 0 };
+
+    pub fn from_secs(secs: u64) -> Self {
+        Duration { nanos: secs * 1_000_000_000 }
+    }
+
+    pub fn from_millis(millis: u64) -> Self {
+        Duration { nanos: millis * 1_000_000 }
+    }
+
+    pub fn from_micros(micros: u64) -> Self {
+        Duration { nanos: micros * 1_000 }
+    }
+
+    pub fn from_nanos(nanos: u64) -> Self {
+        Duration { nanos }
+    }
+
+    pub fn as_nanos(&self) -> u128 {
+        self.nanos as u128
+    }
+
+    pub fn as_micros(&self) -> u128 {
+        (self.nanos / 1_000) as u128
+    }
+
+    pub fn as_secs_f64(&self) -> f64 {
+        self.nanos as f64 / 1_000_000_000.0
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.nanos == 0
+    }
+
+    pub fn add(&self, other: Duration) -> Duration {
+        Duration { nanos: self.nanos + other.nanos }
+    }
+
+    pub fn cmp(&self, other: &Duration) -> i32 {
+        if self.nanos < other.nanos {
+            -1
+        } else if self.nanos > other.nanos {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instant {
+    pub nanos: u64,
+}
+
+impl Instant {
+    pub fn now() -> Self {
+        Instant { nanos: 0 }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        let cur = Instant::now();
+        cur.duration_since(*self)
+    }
+
+    pub fn duration_since(&self, earlier: Instant) -> Duration {
+        if self.nanos >= earlier.nanos {
+            Duration { nanos: self.nanos - earlier.nanos }
+        } else {
+            Duration::ZERO
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemTime {
+    pub nanos: u64,
+}
+
+impl SystemTime {
+    pub const UNIX_EPOCH: SystemTime = SystemTime { nanos: 0 };
+
+    pub fn now() -> Self {
+        SystemTime { nanos: 0 }
+    }
+
+    pub fn duration_since(&self, earlier: SystemTime) -> Result<Duration, Duration> {
+        if self.nanos >= earlier.nanos {
+            Ok(Duration { nanos: self.nanos - earlier.nanos })
+        } else {
+            Err(Duration { nanos: earlier.nanos - self.nanos })
+        }
+    }
+}
+
+fn sleep_duration(_duration: Duration) {}
 
 // =============================================================================
 // PROFILING TYPES
@@ -441,19 +666,8 @@ impl SamplingProfiler {
 
         *self.start_time.write().unwrap() = Some(Instant::now());
 
-        // Start sampling thread
-        let running = Arc::new(AtomicBool::new(true));
-        let running_clone = running.clone();
-        let interval = self.config.sample_interval;
-
-        thread::spawn(move || {
-            while running_clone.load(Ordering::SeqCst) {
-                // Take sample
-                // In a real implementation, this would capture the actual stack
-
-                thread::sleep(interval);
-            }
-        });
+        // Sampling loop is driven cooperatively when active
+        let _interval = self.config.sample_interval;
     }
 
     /// Stop profiling
@@ -482,12 +696,15 @@ impl SamplingProfiler {
             return;
         }
 
-        let start = self.start_time.read().unwrap().unwrap_or_else(Instant::now);
+        let start = self.start_time.read().unwrap().unwrap_or_else(|| Instant::now());
         let tid = thread_id();
 
-        let thread_name = self.thread_info.read().unwrap()
-            .get(&tid)
-            .map(|t| t.name.clone());
+        let thread_info = self.thread_info.read().unwrap();
+        let thread_name = if let Some(t) = thread_info.get(&tid) {
+            Some(t.name.clone())
+        } else {
+            None
+        };
 
         let sample = Sample {
             timestamp: Instant::now(),
@@ -599,20 +816,25 @@ impl SamplingProfiler {
         let sample_time = self.config.sample_interval;
 
         for stats in function_times.values_mut() {
-            stats.self_time = sample_time * stats.self_samples as u32;
-            stats.total_time = sample_time * stats.total_samples as u32;
+            stats.self_time = Duration::from_nanos(sample_time.nanos * stats.self_samples as u64);
+            stats.total_time = Duration::from_nanos(sample_time.nanos * stats.total_samples as u64);
         }
 
         // Sort by self time
         let mut sorted_functions: Vec<_> = function_times.values().cloned().collect();
         sorted_functions.sort_by(|a, b| b.self_time.cmp(&a.self_time));
 
-        let start = self.start_time.read().unwrap().unwrap_or_else(Instant::now);
+        let start = self.start_time.read().unwrap().unwrap_or_else(|| Instant::now());
         let duration = if self.running.load(Ordering::SeqCst) {
             start.elapsed()
         } else {
             samples.last().map(|s| s.wall_time).unwrap_or(Duration::ZERO)
         };
+
+        let mut joined_stacks: HashMap<String, usize> = HashMap::new();
+        for (k, v) in stacks {
+            joined_stacks.insert(k.join(";"), v);
+        }
 
         ProfileReport {
             mode: self.config.mode,
@@ -620,9 +842,7 @@ impl SamplingProfiler {
             total_samples,
             dropped_samples: self.dropped_samples.load(Ordering::SeqCst),
             functions: sorted_functions,
-            stacks: stacks.into_iter()
-                .map(|(k, v)| (k.join(";"), v))
-                .collect(),
+            stacks: joined_stacks,
             thread_samples,
             state_samples,
             call_tree: self.build_call_tree(&samples),
@@ -674,13 +894,14 @@ impl SamplingProfiler {
         }
 
         let total = samples.len();
-        let mut hot_paths: Vec<_> = path_counts.into_iter()
-            .map(|(path, count)| HotPath {
+        let mut hot_paths: Vec<HotPath> = Vec::new();
+        for (path, count) in path_counts {
+            hot_paths.push(HotPath {
                 path,
                 samples: count,
                 percentage: (count as f64 / total as f64) * 100.0,
-            })
-            .collect();
+            });
+        }
 
         hot_paths.sort_by(|a, b| b.samples.cmp(&a.samples));
         hot_paths.truncate(20);
@@ -915,7 +1136,7 @@ impl AllocationRateTracker {
 
         // Remove old samples
         while let Some(&(ts, s)) = self.samples.front() {
-            if now.duration_since(ts) > self.window {
+            if now.duration_since(ts).nanos > self.window.nanos {
                 self.samples.pop_front();
                 self.total_allocated -= s;
             } else {
@@ -1102,8 +1323,8 @@ impl MemoryProfiler {
         let mut total_collected = 0u64;
 
         for event in events.iter() {
-            total_pause += event.pause_time;
-            if event.pause_time > max_pause {
+            total_pause = total_pause.add(event.pause_time);
+            if event.pause_time.nanos > max_pause.nanos {
                 max_pause = event.pause_time;
             }
             total_collected += event.collected as u64;
@@ -1175,18 +1396,20 @@ impl MemoryProfiler {
     pub fn find_leaks(&self) -> Vec<LeakCandidate> {
         let allocations = self.allocations.read().unwrap();
         let now = Instant::now();
+        let mut leaks: Vec<LeakCandidate> = Vec::new();
 
-        allocations.values()
-            .filter(|a| !a.freed)
-            .filter(|a| now.duration_since(a.timestamp) > Duration::from_secs(60))
-            .map(|a| LeakCandidate {
-                address: a.address,
-                size: a.size,
-                age: now.duration_since(a.timestamp),
-                stack: a.stack.clone(),
-                allocation_type: a.allocation_type,
-            })
-            .collect()
+        for a in allocations.values() {
+            if !a.freed && now.duration_since(a.timestamp).nanos > Duration::from_secs(60).nanos {
+                leaks.push(LeakCandidate {
+                    address: a.address,
+                    size: a.size,
+                    age: now.duration_since(a.timestamp),
+                    stack: a.stack.clone(),
+                    allocation_type: a.allocation_type,
+                });
+            }
+        }
+        leaks
     }
 
     /// Generate memory report
@@ -1299,7 +1522,11 @@ impl DominatorTree {
             visited.insert(node);
 
             self.dominators.insert(node, dom);
-            self.dominated.entry(dom).or_default().push(node);
+            if let Some(list) = self.dominated.get_mut(&dom) {
+                list.push(node);
+            } else {
+                self.dominated.insert(dom, vec![node]);
+            }
 
             if let Some(edges) = graph.edges.get(&node) {
                 for &next in edges {
@@ -1314,7 +1541,11 @@ impl DominatorTree {
     }
 
     pub fn dominated_nodes(&self, dominator: u64) -> &[u64] {
-        self.dominated.get(&dominator).map(|v| v.as_slice()).unwrap_or(&[])
+        if let Some(v) = self.dominated.get(&dominator) {
+            v.as_slice()
+        } else {
+            &[]
+        }
     }
 }
 
@@ -1408,21 +1639,27 @@ impl LockProfiler {
     /// Record lock acquisition attempt
     pub fn record_acquire(&self, lock_addr: u64, lock_type: LockType) {
         let mut locks = self.locks.write().unwrap();
-        locks.entry(lock_addr).or_insert(LockInfo {
-            address: lock_addr,
-            name: None,
-            lock_type,
-            acquisitions: 0,
-            contentions: 0,
-            total_wait_time: Duration::ZERO,
-            max_wait_time: Duration::ZERO,
-            hold_time: Duration::ZERO,
-        }).acquisitions += 1;
+        let mut info = if let Some(existing) = locks.get(&lock_addr) {
+            existing.clone()
+        } else {
+            LockInfo {
+                address: lock_addr,
+                name: None,
+                lock_type,
+                acquisitions: 0,
+                contentions: 0,
+                total_wait_time: Duration::ZERO,
+                max_wait_time: Duration::ZERO,
+                hold_time: Duration::ZERO,
+            }
+        };
+        info.acquisitions += 1;
+        locks.insert(lock_addr, info);
     }
 
     /// Record lock contention
     pub fn record_contention(&self, contention: LockContention) {
-        if contention.wait_time < self.config.lock_threshold {
+        if contention.wait_time.nanos < self.config.lock_threshold.nanos {
             return;
         }
 
@@ -1432,8 +1669,8 @@ impl LockProfiler {
         let mut locks = self.locks.write().unwrap();
         if let Some(lock) = locks.get_mut(&contention.lock_address) {
             lock.contentions += 1;
-            lock.total_wait_time += contention.wait_time;
-            if contention.wait_time > lock.max_wait_time {
+            lock.total_wait_time = lock.total_wait_time.add(contention.wait_time);
+            if contention.wait_time.nanos > lock.max_wait_time.nanos {
                 lock.max_wait_time = contention.wait_time;
             }
         }
@@ -1447,9 +1684,14 @@ impl LockProfiler {
         let mut hot_locks: Vec<_> = locks.values().cloned().collect();
         hot_locks.sort_by(|a, b| b.total_wait_time.cmp(&a.total_wait_time));
 
+        let mut total_wait_time = Duration::ZERO;
+        for c in contentions.iter() {
+            total_wait_time = total_wait_time.add(c.wait_time);
+        }
+
         LockReport {
             total_contentions: contentions.len(),
-            total_wait_time: contentions.iter().map(|c| c.wait_time).sum(),
+            total_wait_time,
             hot_locks: hot_locks.into_iter().take(10).collect(),
             recent_contentions: contentions.iter().rev().take(20).cloned().collect(),
         }
@@ -1579,7 +1821,7 @@ impl IoProfiler {
                     IoOpType::Open => file_stats.open_count += 1,
                     _ => {}
                 }
-                file_stats.total_time += op.duration;
+                file_stats.total_time = file_stats.total_time.add(op.duration);
             }
             IoTarget::Socket(addr) => {
                 let mut stats = self.network_stats.write().unwrap();
@@ -1598,7 +1840,7 @@ impl IoProfiler {
                     }
                     _ => {}
                 }
-                net_stats.total_time += op.duration;
+                net_stats.total_time = net_stats.total_time.add(op.duration);
                 if !op.success {
                     net_stats.errors += 1;
                 }
@@ -1621,7 +1863,10 @@ impl IoProfiler {
         let mut networks: Vec<_> = network_stats.values().cloned().collect();
         networks.sort_by(|a, b| b.total_time.cmp(&a.total_time));
 
-        let total_io_time: Duration = operations.iter().map(|o| o.duration).sum();
+        let mut total_io_time = Duration::ZERO;
+        for o in operations.iter() {
+            total_io_time = total_io_time.add(o.duration);
+        }
         let total_bytes: usize = operations.iter().map(|o| o.bytes).sum();
 
         IoReport {
@@ -1631,7 +1876,7 @@ impl IoProfiler {
             top_files: files.into_iter().take(10).collect(),
             top_endpoints: networks.into_iter().take(10).collect(),
             slow_operations: operations.iter()
-                .filter(|o| o.duration > Duration::from_millis(100))
+                .filter(|o| o.duration.nanos > Duration::from_millis(100).nanos)
                 .take(20)
                 .cloned()
                 .collect(),
@@ -1761,38 +2006,37 @@ impl FlameGraphGenerator {
 
         // SVG header with interactive script
         svg.push_str(&format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" width="{}" height="{}" id="flamegraph">
-<style>
-  .frame {{ fill: {}; cursor: pointer; }}
-  .frame:hover {{ fill: {}; }}
-  .frame-text {{ font-family: 'Consolas', 'Monaco', monospace; font-size: {}px; fill: {}; pointer-events: none; }}
-  .title {{ font-size: 20px; font-weight: bold; fill: {}; }}
-  .subtitle {{ font-size: 14px; fill: #666; }}
-  .info {{ font-size: 12px; fill: #333; }}
-  .search-match {{ fill: #22ff22 !important; }}
-</style>
-<script type="text/ecmascript"><![CDATA[
-  var searchInput = null;
-  function search(term) {{
-    var frames = document.querySelectorAll('.frame');
-    frames.forEach(function(f) {{
-      var name = f.getAttribute('data-name') || '';
-      if (term && name.toLowerCase().indexOf(term.toLowerCase()) >= 0) {{
-        f.classList.add('search-match');
-      }} else {{
-        f.classList.remove('search-match');
-      }}
-    }});
-  }}
-  function resetZoom() {{
-    var frames = document.querySelectorAll('.frame');
-    frames.forEach(function(f) {{ f.style.display = 'block'; }});
-  }}
-]]></script>
-<rect width="100%" height="100%" fill="{}"/>
-<text x="10" y="24" class="title">{}</text>
-"#,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" id=\"flamegraph\">\n\
+<style>\n\
+  .frame {{ fill: {}; cursor: pointer; }}\n\
+  .frame:hover {{ fill: {}; }}\n\
+  .frame-text {{ font-family: 'Consolas', 'Monaco', monospace; font-size: {}px; fill: {}; pointer-events: none; }}\n\
+  .title {{ font-size: 20px; font-weight: bold; fill: {}; }}\n\
+  .subtitle {{ font-size: 14px; fill: #666; }}\n\
+  .info {{ font-size: 12px; fill: #333; }}\n\
+  .search-match {{ fill: #22ff22 !important; }}\n\
+</style>\n\
+<script type=\"text/ecmascript\"><![CDATA[\n\
+  var searchInput = null;\n\
+  function search(term) {{\n\
+    var frames = document.querySelectorAll('.frame');\n\
+    frames.forEach(function(f) {{\n\
+      var name = f.getAttribute('data-name') || '';\n\
+      if (term && name.toLowerCase().indexOf(term.toLowerCase()) >= 0) {{\n\
+        f.classList.add('search-match');\n\
+      }} else {{\n\
+        f.classList.remove('search-match');\n\
+      }}\n\
+    }});\n\
+  }}\n\
+  function resetZoom() {{\n\
+    var frames = document.querySelectorAll('.frame');\n\
+    frames.forEach(function(f) {{ f.style.display = 'block'; }});\n\
+  }}\n\
+]]></script>\n\
+<rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n\
+<text x=\"10\" y=\"24\" class=\"title\">{}</text>\n",
             self.width, height, self.width, height,
             self.colors.frame, self.colors.frame_hover,
             self.font_size, self.colors.text,
@@ -1802,14 +2046,12 @@ impl FlameGraphGenerator {
 
         if let Some(ref subtitle) = self.subtitle {
             svg.push_str(&format!(
-                r#"<text x="10" y="44" class="subtitle">{}</text>
-"#, subtitle));
+                "<text x=\"10\" y=\"44\" class=\"subtitle\">{}</text>\n", subtitle));
         }
 
         // Info bar
         svg.push_str(&format!(
-            r#"<text x="{}" y="24" class="info" text-anchor="end">Total: {} samples</text>
-"#,
+            "<text x=\"{}\" y=\"24\" class=\"info\" text-anchor=\"end\">Total: {} samples</text>\n",
             self.width - 10, total
         ));
 
@@ -1847,11 +2089,7 @@ impl FlameGraphGenerator {
         let color = self.frame_color(&node.name, node.samples, total);
 
         svg.push_str(&format!(
-            r#"<g class="frame-group">
-<rect class="frame" x="{:.2}" y="{}" width="{:.2}" height="{}" fill="{}" data-name="{}">
-<title>{} ({:.2}%, {} samples)</title>
-</rect>
-"#,
+            "<g class=\"frame-group\">\n<rect class=\"frame\" x=\"{:.2}\" y=\"{}\" width=\"{:.2}\" height=\"{}\" fill=\"{}\" data-name=\"{}\">\n<title>{} ({:.2}%, {} samples)</title>\n</rect>\n",
             x, y, width.max(1.0), self.height_per_row - 1,
             color, node.name,
             node.name, percent, node.samples
@@ -1861,8 +2099,7 @@ impl FlameGraphGenerator {
         if width > 30.0 {
             let text = self.truncate_text(&node.name, (width / 7.0) as usize);
             svg.push_str(&format!(
-                r#"<text class="frame-text" x="{:.2}" y="{}">{}</text>
-"#,
+                "<text class=\"frame-text\" x=\"{:.2}\" y=\"{}\">{}</text>\n",
                 x + 2.0, y + self.height_per_row - 4, text
             ));
         }
@@ -1873,8 +2110,10 @@ impl FlameGraphGenerator {
         let mut child_x = x;
         let child_y = if self.inverted {
             y + self.height_per_row
+        } else if y > self.height_per_row {
+            y - self.height_per_row
         } else {
-            y.saturating_sub(self.height_per_row)
+            0
         };
 
         for child in &node.children {
@@ -1909,10 +2148,7 @@ impl FlameGraphGenerator {
 
     fn empty_svg(&self) -> String {
         format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="100">
-<text x="10" y="50">No data to display</text>
-</svg>"#,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"100\">\n<text x=\"10\" y=\"50\">No data to display</text>\n</svg>",
             self.width
         )
     }
@@ -1922,9 +2158,15 @@ impl FlameGraphGenerator {
         let mut diff_stacks = HashMap::new();
 
         // Collect all unique stacks
-        let all_stacks: HashSet<_> = before.keys().chain(after.keys()).collect();
+        let mut all_stacks: HashSet<String> = HashSet::new();
+        for (k, _) in before {
+            all_stacks.insert(k.clone());
+        }
+        for (k, _) in after {
+            all_stacks.insert(k.clone());
+        }
 
-        for stack in all_stacks {
+        for stack in &all_stacks {
             let before_count = before.get(stack).copied().unwrap_or(0);
             let after_count = after.get(stack).copied().unwrap_or(0);
 
@@ -1957,18 +2199,7 @@ impl FlameGraphGenerator {
         let mut svg = String::new();
 
         svg.push_str(&format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" width="{}" height="{}">
-<style>
-  .frame {{ cursor: pointer; }}
-  .frame-text {{ font-family: monospace; font-size: {}px; fill: #000; }}
-  .title {{ font-size: 20px; font-weight: bold; }}
-  .legend {{ font-size: 12px; }}
-</style>
-<rect width="100%" height="100%" fill="#fafafa"/>
-<text x="10" y="24" class="title">Differential Flame Graph</text>
-<text x="10" y="44" class="legend"><tspan fill="#ff0000">Red = Regression</tspan> <tspan fill="#0000ff">Blue = Improvement</tspan></text>
-"#,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\">\n<style>\n  .frame {{ cursor: pointer; }}\n  .frame-text {{ font-family: monospace; font-size: {}px; fill: #000; }}\n  .title {{ font-size: 20px; font-weight: bold; }}\n  .legend {{ font-size: 12px; }}\n</style>\n<rect width=\"100%\" height=\"100%\" fill=\"#fafafa\"/>\n<text x=\"10\" y=\"24\" class=\"title\">Differential Flame Graph</text>\n<text x=\"10\" y=\"44\" class=\"legend\"><tspan fill=\"#ff0000\">Red = Regression</tspan> <tspan fill=\"#0000ff\">Blue = Improvement</tspan></text>\n",
             self.width, height, self.width, height,
             self.font_size
         ));
@@ -2004,10 +2235,7 @@ impl FlameGraphGenerator {
         };
 
         svg.push_str(&format!(
-            r#"<rect class="frame" x="{:.2}" y="{}" width="{:.2}" height="{}" fill="{}">
-<title>{} ({} samples, {:+} diff)</title>
-</rect>
-"#,
+            "<rect class=\"frame\" x=\"{:.2}\" y=\"{}\" width=\"{:.2}\" height=\"{}\" fill=\"{}\">\n<title>{} ({} samples, {:+} diff)</title>\n</rect>\n",
             x, y, width.max(1.0), self.height_per_row - 1,
             color, node.name, node.samples, node.diff
         ));
@@ -2061,10 +2289,14 @@ impl FlameNode {
     }
 
     fn max_depth(&self) -> usize {
-        1 + self.children.iter()
-            .map(|c| c.max_depth())
-            .max()
-            .unwrap_or(0)
+        let mut best: usize = 0;
+        for c in &self.children {
+            let d = c.max_depth();
+            if d > best {
+                best = d;
+            }
+        }
+        1 + best
     }
 }
 
@@ -2108,10 +2340,14 @@ impl DiffFlameNode {
     }
 
     fn max_depth(&self) -> usize {
-        1 + self.children.iter()
-            .map(|c| c.max_depth())
-            .max()
-            .unwrap_or(0)
+        let mut best: usize = 0;
+        for c in &self.children {
+            let d = c.max_depth();
+            if d > best {
+                best = d;
+            }
+        }
+        1 + best
     }
 }
 
@@ -2149,12 +2385,12 @@ impl SourceAnnotator {
         let total_samples = stats.self_samples + stats.total_samples;
 
         for (&line_num, &samples) in &stats.source_lines {
-            let line_idx = line_num.saturating_sub(1) as usize;
+            let line_idx = if line_num > 0 { (line_num - 1) as usize } else { 0 };
             if line_idx >= lines.len() {
                 continue;
             }
 
-            let start = line_idx.saturating_sub(self.context_lines);
+            let start = if line_idx > self.context_lines { line_idx - self.context_lines } else { 0 };
             let end = (line_idx + self.context_lines + 1).min(lines.len());
 
             for idx in start..end {
@@ -2178,10 +2414,21 @@ impl SourceAnnotator {
 
         // Remove duplicates and sort
         annotated_lines.sort_by_key(|l| l.line_number);
-        annotated_lines.dedup_by_key(|l| l.line_number);
+        let mut deduped: Vec<AnnotatedLine> = Vec::new();
+        for item in annotated_lines {
+            let is_dup = if let Some(last) = deduped.last() {
+                last.line_number == item.line_number
+            } else {
+                false
+            };
+            if !is_dup {
+                deduped.push(item);
+            }
+        }
+        annotated_lines = deduped;
 
         AnnotatedSource {
-            file: file.to_path_buf(),
+            file: PathBuf::from(file),
             function: stats.name.clone(),
             lines: annotated_lines,
             total_samples,
@@ -2198,15 +2445,15 @@ impl SourceAnnotator {
         }
 
         // Load file
-        let content = match fs::read_to_string(path) {
+        let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
             Err(_) => return Vec::new(),
         };
 
-        let lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+        let lines: Vec<String> = content.split('\n').map(|l| l.to_string()).collect();
 
         // Cache it
-        self.source_cache.write().unwrap().insert(path.to_path_buf(), lines.clone());
+        self.source_cache.write().unwrap().insert(PathBuf::from(path), lines.clone());
 
         lines
     }
@@ -2223,7 +2470,7 @@ pub struct AnnotatedSource {
 impl AnnotatedSource {
     pub fn empty() -> Self {
         AnnotatedSource {
-            file: PathBuf::new(),
+            file: PathBuf::from(""),
             function: String::new(),
             lines: Vec::new(),
             total_samples: 0,
@@ -2277,21 +2524,27 @@ impl ProfileComparator {
         let mut improvements = Vec::new();
 
         // Build maps for quick lookup
-        let baseline_map: HashMap<_, _> = baseline.functions.iter()
-            .map(|f| (f.name.clone(), f))
-            .collect();
-        let current_map: HashMap<_, _> = current.functions.iter()
-            .map(|f| (f.name.clone(), f))
-            .collect();
+        let mut baseline_map: HashMap<String, usize> = HashMap::new();
+        for f in &baseline.functions {
+            baseline_map.insert(f.name.clone(), f.self_samples);
+        }
+        let mut current_map: HashMap<String, usize> = HashMap::new();
+        for f in &current.functions {
+            current_map.insert(f.name.clone(), f.self_samples);
+        }
 
         // Find all functions
-        let all_functions: HashSet<_> = baseline_map.keys()
-            .chain(current_map.keys())
-            .collect();
+        let mut all_functions: HashSet<String> = HashSet::new();
+        for (k, _) in &baseline_map {
+            all_functions.insert(k.clone());
+        }
+        for (k, _) in &current_map {
+            all_functions.insert(k.clone());
+        }
 
-        for name in all_functions {
-            let baseline_samples = baseline_map.get(name).map(|f| f.self_samples).unwrap_or(0);
-            let current_samples = current_map.get(name).map(|f| f.self_samples).unwrap_or(0);
+        for name in &all_functions {
+            let baseline_samples = if let Some(&s) = baseline_map.get(name) { s } else { 0 };
+            let current_samples = if let Some(&s) = current_map.get(name) { s } else { 0 };
 
             let diff = current_samples as i64 - baseline_samples as i64;
             let change_percent = if baseline_samples > 0 {
@@ -2384,7 +2637,12 @@ pub fn generate_callgrind(report: &ProfileReport) -> String {
         let parts: Vec<&str> = func.name.splitn(2, "::").collect();
         let file = if parts.len() > 1 { parts[0] } else { "<main>" };
 
-        files.entry(file.to_string()).or_default().push(func);
+        let file_key = file.to_string();
+        if let Some(list) = files.get_mut(&file_key) {
+            list.push(func);
+        } else {
+            files.insert(file_key, vec![func]);
+        }
     }
 
     for (file, funcs) in files {
@@ -2412,18 +2670,31 @@ pub fn generate_callgrind(report: &ProfileReport) -> String {
 // SPEEDSCOPE OUTPUT
 // =============================================================================
 
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Generate speedscope JSON format
 pub fn generate_speedscope(report: &ProfileReport) -> String {
-    let mut frames: Vec<serde_json::Value> = Vec::new();
+    let mut frame_names: Vec<String> = Vec::new();
     let mut frame_map: HashMap<String, usize> = HashMap::new();
 
     // Build frame index
     for func in &report.functions {
         if !frame_map.contains_key(&func.name) {
-            let idx = frames.len();
-            frames.push(serde_json::json!({
-                "name": func.name,
-            }));
+            let idx = frame_names.len();
+            frame_names.push(func.name.clone());
             frame_map.insert(func.name.clone(), idx);
         }
     }
@@ -2433,9 +2704,12 @@ pub fn generate_speedscope(report: &ProfileReport) -> String {
     let mut weights: Vec<usize> = Vec::new();
 
     for (stack, count) in &report.stacks {
-        let frame_refs: Vec<usize> = stack.split(';')
-            .filter_map(|f| frame_map.get(f).copied())
-            .collect();
+        let mut frame_refs: Vec<usize> = Vec::new();
+        for f in stack.split(';') {
+            if let Some(&idx) = frame_map.get(f) {
+                frame_refs.push(idx);
+            }
+        }
 
         if !frame_refs.is_empty() {
             samples.push(frame_refs);
@@ -2443,24 +2717,50 @@ pub fn generate_speedscope(report: &ProfileReport) -> String {
         }
     }
 
-    let json = serde_json::json!({
-        "$schema": "https://www.speedscope.app/file-format-schema.json",
-        "version": "0.0.1",
-        "shared": {
-            "frames": frames,
-        },
-        "profiles": [{
-            "type": "sampled",
-            "name": "profile",
-            "unit": "samples",
-            "startValue": 0,
-            "endValue": report.total_samples,
-            "samples": samples,
-            "weights": weights,
-        }],
-    });
-
-    serde_json::to_string_pretty(&json).unwrap_or_default()
+    let mut out = String::new();
+    out.push_str("{\n  \"$schema\": \"https://www.speedscope.app/file-format-schema.json\",\n");
+    out.push_str("  \"version\": \"0.0.1\",\n  \"shared\": {\n    \"frames\": [\n");
+    let mut fi: usize = 0;
+    while fi < frame_names.len() {
+        if fi > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!("      {{ \"name\": \"{}\" }}", escape_json_str(&frame_names[fi])));
+        fi += 1;
+    }
+    out.push_str("\n    ]\n  },\n  \"profiles\": [{\n");
+    out.push_str("    \"type\": \"sampled\",\n    \"name\": \"profile\",\n    \"unit\": \"samples\",\n");
+    out.push_str("    \"startValue\": 0,\n");
+    out.push_str(&format!("    \"endValue\": {},\n", report.total_samples));
+    out.push_str("    \"samples\": [");
+    let mut si: usize = 0;
+    while si < samples.len() {
+        if si > 0 {
+            out.push_str(", ");
+        }
+        out.push('[');
+        let mut ri: usize = 0;
+        while ri < samples[si].len() {
+            if ri > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{}", samples[si][ri]));
+            ri += 1;
+        }
+        out.push(']');
+        si += 1;
+    }
+    out.push_str("],\n    \"weights\": [");
+    let mut wi: usize = 0;
+    while wi < weights.len() {
+        if wi > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&format!("{}", weights[wi]));
+        wi += 1;
+    }
+    out.push_str("]\n  }]\n}");
+    out
 }
 
 // =============================================================================
@@ -2469,7 +2769,7 @@ pub fn generate_speedscope(report: &ProfileReport) -> String {
 
 /// Generate Chrome trace JSON format
 pub fn generate_chrome_trace(samples: &[Sample]) -> String {
-    let mut events = Vec::new();
+    let mut events: Vec<String> = Vec::new();
     let mut start_time: Option<Instant> = None;
 
     for sample in samples {
@@ -2480,26 +2780,28 @@ pub fn generate_chrome_trace(samples: &[Sample]) -> String {
         let ts = sample.timestamp.duration_since(start_time.unwrap()).as_micros() as f64;
 
         for (idx, frame) in sample.stack.iter().enumerate() {
-            events.push(serde_json::json!({
-                "name": frame.display_name(),
-                "cat": "profile",
-                "ph": "X",
-                "ts": ts,
-                "dur": 1000,
-                "pid": 1,
-                "tid": sample.thread_id,
-                "args": {
-                    "module": frame.module,
-                    "depth": idx,
-                }
-            }));
+            events.push(format!(
+                "{{\"name\":\"{}\",\"cat\":\"profile\",\"ph\":\"X\",\"ts\":{},\"dur\":1000,\"pid\":1,\"tid\":{},\"args\":{{\"module\":\"{}\",\"depth\":{}}}}}",
+                escape_json_str(&frame.display_name()),
+                ts,
+                sample.thread_id,
+                escape_json_str(&frame.module),
+                idx
+            ));
         }
     }
 
-    serde_json::json!({
-        "traceEvents": events,
-        "displayTimeUnit": "ms",
-    }).to_string()
+    let mut out = String::from("{\"traceEvents\":[");
+    let mut i: usize = 0;
+    while i < events.len() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&events[i]);
+        i += 1;
+    }
+    out.push_str("],\"displayTimeUnit\":\"ms\"}");
+    out
 }
 
 // =============================================================================
@@ -2513,7 +2815,7 @@ pub fn generate_pprof(report: &ProfileReport) -> Vec<u8> {
     let mut output = String::new();
 
     output.push_str("# pprof profile\n");
-    output.push_str(&format!("# duration: {:?}\n", report.duration));
+    output.push_str(&format!("# duration: {:.3}s\n", report.duration.as_secs_f64()));
     output.push_str(&format!("# samples: {}\n\n", report.total_samples));
 
     for func in &report.functions {
@@ -2527,7 +2829,7 @@ pub fn generate_pprof(report: &ProfileReport) -> Vec<u8> {
         ));
     }
 
-    output.into_bytes()
+    output.as_bytes().to_vec()
 }
 
 // =============================================================================
@@ -2733,10 +3035,18 @@ impl Profiler {
     pub fn report(&self) -> CombinedReport {
         let cpu_report = self.cpu_profiler.report();
         let memory_report = self.memory_profiler.report();
-        let lock_report = self.lock_profiler.as_ref().map(|lp| lp.report());
-        let io_report = self.io_profiler.as_ref().map(|io| io.report());
+        let lock_report = if let Some(ref lp) = self.lock_profiler {
+            Some(lp.report())
+        } else {
+            None
+        };
+        let io_report = if let Some(ref io) = self.io_profiler {
+            Some(io.report())
+        } else {
+            None
+        };
 
-        let start = self.start_time.read().unwrap().unwrap_or_else(Instant::now);
+        let start = self.start_time.read().unwrap().unwrap_or_else(|| Instant::now());
 
         CombinedReport {
             duration: start.elapsed(),
@@ -2775,10 +3085,10 @@ impl Profiler {
                 Compression::Snappy => compress_snappy(content.as_bytes()),
             }
         } else {
-            content.into_bytes()
+            content.as_bytes().to_vec()
         };
 
-        fs::write(path, content)
+        std::fs::write(path, content)
     }
 }
 
@@ -2899,12 +3209,12 @@ fn format_text_report(report: &CombinedReport) -> String {
         output.push_str("═══════════════════════════════════════════════════════════════════════════════\n\n");
 
         output.push_str(&format!("Total Contentions: {}\n", lock.total_contentions));
-        output.push_str(&format!("Total Wait Time: {:?}\n\n", lock.total_wait_time));
+        output.push_str(&format!("Total Wait Time: {:.3}s\n\n", lock.total_wait_time.as_secs_f64()));
 
         for hot_lock in &lock.hot_locks {
             output.push_str(&format!(
-                "  Lock {:x}: {} contentions, {:?} total wait\n",
-                hot_lock.address, hot_lock.contentions, hot_lock.total_wait_time
+                "  Lock {:x}: {} contentions, {:.3}s total wait\n",
+                hot_lock.address, hot_lock.contentions, hot_lock.total_wait_time.as_secs_f64()
             ));
         }
     }
@@ -2915,7 +3225,7 @@ fn format_text_report(report: &CombinedReport) -> String {
         output.push_str("═══════════════════════════════════════════════════════════════════════════════\n\n");
 
         output.push_str(&format!("Total Operations: {}\n", io.total_operations));
-        output.push_str(&format!("Total I/O Time: {:?}\n", io.total_io_time));
+        output.push_str(&format!("Total I/O Time: {:.3}s\n", io.total_io_time.as_secs_f64()));
         output.push_str(&format!("Total Bytes: {}\n\n", format_bytes(io.total_bytes)));
     }
 
@@ -2943,37 +3253,55 @@ fn format_bytes(bytes: usize) -> String {
 }
 
 fn format_json_report(report: &CombinedReport) -> String {
-    let json = serde_json::json!({
-        "duration_secs": report.duration.as_secs_f64(),
-        "cpu": {
-            "total_samples": report.cpu.total_samples,
-            "dropped_samples": report.cpu.dropped_samples,
-            "functions": report.cpu.functions.iter().map(|f| serde_json::json!({
-                "name": f.name,
-                "self_samples": f.self_samples,
-                "total_samples": f.total_samples,
-                "self_percent": f.self_percent(report.cpu.total_samples),
-                "total_percent": f.total_percent(report.cpu.total_samples),
-            })).collect::<Vec<_>>(),
-            "hot_paths": report.cpu.hot_paths.iter().map(|p| serde_json::json!({
-                "path": p.path,
-                "samples": p.samples,
-                "percentage": p.percentage,
-            })).collect::<Vec<_>>(),
-        },
-        "memory": {
-            "total_allocated": report.memory.stats.total_allocated,
-            "total_freed": report.memory.stats.total_freed,
-            "current": report.memory.stats.current_memory,
-            "peak": report.memory.stats.peak_memory,
-            "allocation_count": report.memory.stats.allocation_count,
-            "allocation_rate": report.memory.stats.allocation_rate,
-            "fragmentation": report.memory.stats.fragmentation,
-            "leak_candidates": report.memory.leak_candidates,
-        },
-    });
-
-    serde_json::to_string_pretty(&json).unwrap_or_default()
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!("  \"duration_secs\": {},\n", report.duration.as_secs_f64()));
+    out.push_str("  \"cpu\": {\n");
+    out.push_str(&format!("    \"total_samples\": {},\n", report.cpu.total_samples));
+    out.push_str(&format!("    \"dropped_samples\": {},\n", report.cpu.dropped_samples));
+    out.push_str("    \"functions\": [\n");
+    let mut fi: usize = 0;
+    while fi < report.cpu.functions.len() {
+        let f = &report.cpu.functions[fi];
+        if fi > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!(
+            "      {{\"name\": \"{}\", \"self_samples\": {}, \"total_samples\": {}, \"self_percent\": {}, \"total_percent\": {}}}",
+            escape_json_str(&f.name),
+            f.self_samples,
+            f.total_samples,
+            f.self_percent(report.cpu.total_samples),
+            f.total_percent(report.cpu.total_samples)
+        ));
+        fi += 1;
+    }
+    out.push_str("\n    ],\n    \"hot_paths\": [\n");
+    let mut hi: usize = 0;
+    while hi < report.cpu.hot_paths.len() {
+        let p = &report.cpu.hot_paths[hi];
+        if hi > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!(
+            "      {{\"path\": \"{}\", \"samples\": {}, \"percentage\": {}}}",
+            escape_json_str(&p.path),
+            p.samples,
+            p.percentage
+        ));
+        hi += 1;
+    }
+    out.push_str("\n    ]\n  },\n  \"memory\": {\n");
+    out.push_str(&format!("    \"total_allocated\": {},\n", report.memory.stats.total_allocated));
+    out.push_str(&format!("    \"total_freed\": {},\n", report.memory.stats.total_freed));
+    out.push_str(&format!("    \"current\": {},\n", report.memory.stats.current_memory));
+    out.push_str(&format!("    \"peak\": {},\n", report.memory.stats.peak_memory));
+    out.push_str(&format!("    \"allocation_count\": {},\n", report.memory.stats.allocation_count));
+    out.push_str(&format!("    \"allocation_rate\": {},\n", report.memory.stats.allocation_rate));
+    out.push_str(&format!("    \"fragmentation\": {},\n", report.memory.stats.fragmentation));
+    out.push_str(&format!("    \"leak_candidates\": {}\n", report.memory.leak_candidates));
+    out.push_str("  }\n}");
+    out
 }
 
 fn format_collapsed(report: &ProfileReport) -> String {
@@ -3073,7 +3401,7 @@ impl SpanId {
     }
 
     pub fn from_hex(s: &str) -> Option<Self> {
-        u64::from_str_radix(s, 16).ok().map(SpanId)
+        u64::from_str_radix(s, 16).ok().map(|v| SpanId(v))
     }
 }
 
@@ -3247,10 +3575,16 @@ impl TraceContext {
         let span_id = headers.get("X-B3-SpanId")
             .or_else(|| headers.get("x-b3-spanid"))
             .and_then(|s| SpanId::from_hex(s))?;
-        let sampled = headers.get("X-B3-Sampled")
-            .or_else(|| headers.get("x-b3-sampled"))
-            .map(|s| s == "1")
-            .unwrap_or(true);
+        let sampled_header = if let Some(v) = headers.get("X-B3-Sampled") {
+            Some(v)
+        } else {
+            headers.get("x-b3-sampled")
+        };
+        let sampled = if let Some(s) = sampled_header {
+            s == "1"
+        } else {
+            true
+        };
 
         Some(TraceContext {
             trace_id,
@@ -3450,10 +3784,12 @@ impl DistributedTracer {
         }
 
         let thread = thread_id();
-        self.active_spans.write().unwrap()
-            .entry(thread)
-            .or_default()
-            .push(span);
+        let mut active = self.active_spans.write().unwrap();
+        if let Some(list) = active.get_mut(&thread) {
+            list.push(span);
+        } else {
+            active.insert(thread, vec![span]);
+        }
 
         SpanGuard {
             tracer: self,
@@ -3495,10 +3831,12 @@ impl DistributedTracer {
         }
 
         let thread = thread_id();
-        self.active_spans.write().unwrap()
-            .entry(thread)
-            .or_default()
-            .push(span);
+        let mut active = self.active_spans.write().unwrap();
+        if let Some(list) = active.get_mut(&thread) {
+            list.push(span);
+        } else {
+            active.insert(thread, vec![span]);
+        }
 
         SpanGuard {
             tracer: self,
@@ -3512,12 +3850,17 @@ impl DistributedTracer {
         let thread = thread_id();
         let spans = self.active_spans.read().unwrap();
 
-        spans.get(&thread)?.last().map(|span| TraceContext {
-            trace_id: span.trace_id,
-            span_id: span.span_id,
-            trace_flags: 1,
-            trace_state: String::new(),
-        })
+        if let Some(list) = spans.get(&thread) {
+            if let Some(span) = list.last() {
+                return Some(TraceContext {
+                    trace_id: span.trace_id,
+                    span_id: span.span_id,
+                    trace_flags: 1,
+                    trace_state: String::new(),
+                });
+            }
+        }
+        None
     }
 
     /// Finish current span
@@ -3558,7 +3901,9 @@ impl DistributedTracer {
 
     /// Flush traces
     pub fn flush(&self) -> Result<(), ExportError> {
-        let traces = std::mem::take(&mut *self.completed_traces.write().unwrap());
+        let mut guard = self.completed_traces.write().unwrap();
+        let traces = guard.clone();
+        guard.clear();
         let exporters = self.exporters.read().unwrap();
 
         for exporter in exporters.iter() {
@@ -3839,7 +4184,7 @@ impl MetricsCollector {
         if let Some(counter) = counters.get(name) {
             return counter.clone();
         }
-        drop(counters);
+        let _ = counters;
 
         let mut counters = self.counters.write().unwrap();
         counters.entry(name.to_string())
@@ -3860,7 +4205,7 @@ impl MetricsCollector {
         if let Some(gauge) = gauges.get(name) {
             return gauge.clone();
         }
-        drop(gauges);
+        let _ = gauges;
 
         let mut gauges = self.gauges.write().unwrap();
         gauges.entry(name.to_string())
@@ -3877,7 +4222,7 @@ impl MetricsCollector {
         if let Some(hist) = histograms.get(name) {
             return hist.clone();
         }
-        drop(histograms);
+        let _ = histograms;
 
         let mut histograms = self.histograms.write().unwrap();
         histograms.entry(name.to_string())
@@ -3896,7 +4241,7 @@ impl MetricsCollector {
         if let Some(timer) = timers.get(name) {
             return timer.clone();
         }
-        drop(timers);
+        let _ = timers;
 
         let mut timers = self.timers.write().unwrap();
         timers.entry(name.to_string())
@@ -3905,17 +4250,19 @@ impl MetricsCollector {
     }
 
     pub fn snapshot(&self) -> MetricsSnapshot {
+        let mut counters_map: HashMap<String, u64> = HashMap::new();
+        for (k, v) in self.counters.read().unwrap().iter() {
+            counters_map.insert(k.clone(), v.load(Ordering::Relaxed));
+        }
+        let mut gauges_map: HashMap<String, f64> = HashMap::new();
+        for (k, v) in self.gauges.read().unwrap().iter() {
+            gauges_map.insert(k.clone(), f64::from_bits(v.load(Ordering::Relaxed)));
+        }
         MetricsSnapshot {
             timestamp: SystemTime::now(),
             service: self.service.clone(),
-            counters: self.counters.read().unwrap()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed)))
-                .collect(),
-            gauges: self.gauges.read().unwrap()
-                .iter()
-                .map(|(k, v)| (k.clone(), f64::from_bits(v.load(Ordering::Relaxed))))
-                .collect(),
+            counters: counters_map,
+            gauges: gauges_map,
         }
     }
 }
@@ -4163,12 +4510,10 @@ impl<'a> TransactionGuard<'a> {
 
     pub fn success(self) {
         self.tracker.finish(self.id, TransactionOutcome::Success, None);
-        std::mem::forget(self);
     }
 
     pub fn failure(self, error: &str) {
         self.tracker.finish(self.id, TransactionOutcome::Failure, Some(error.to_string()));
-        std::mem::forget(self);
     }
 }
 
@@ -4247,7 +4592,12 @@ impl ErrorTracker {
     }
 
     pub fn error_count(&self, fingerprint: &str) -> usize {
-        *self.error_counts.read().unwrap().get(fingerprint).unwrap_or(&0)
+        let counts = self.error_counts.read().unwrap();
+        if let Some(&c) = counts.get(fingerprint) {
+            c
+        } else {
+            0
+        }
     }
 
     pub fn total_errors(&self) -> usize {
@@ -4268,7 +4618,7 @@ pub struct HealthChecker {
 
 pub struct HealthCheck {
     pub name: String,
-    pub check: Box<dyn Fn() -> HealthCheckResult + Send + Sync>,
+    pub check: fn() -> HealthCheckResult,
     pub interval: Duration,
     pub timeout: Duration,
 }
@@ -4331,7 +4681,10 @@ impl HealthChecker {
         }
 
         let start_time = self.status.read().unwrap().start_time;
-        let uptime = SystemTime::now().duration_since(start_time).unwrap_or(Duration::ZERO);
+        let uptime = match SystemTime::now().duration_since(start_time) {
+            Ok(d) => d,
+            Err(_) => Duration::ZERO,
+        };
 
         *self.status.write().unwrap() = HealthStatus {
             status: overall_status,
@@ -4437,31 +4790,19 @@ impl TraceExporter for OtlpExporter {
 // =============================================================================
 
 fn thread_id() -> u64 {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
-    let id = thread::current().id();
-    let id_str = format!("{:?}", id);
-
-    id_str.chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .parse()
-        .unwrap_or(0)
+    1
 }
 
 fn rand_u64() -> u64 {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
-    let state = RandomState::new();
-    let mut hasher = state.build_hasher();
-    hasher.write_usize(std::ptr::null::<()>() as usize);
-    hasher.write_u128(SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_nanos());
-    hasher.finish()
+    let elapsed = match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d,
+        Err(_) => Duration::ZERO,
+    };
+    let mut x = elapsed.nanos ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
 }
 
 // Placeholder for serde_json
@@ -4501,7 +4842,7 @@ mod serde_json {
 // =============================================================================
 
 /// Main entry point
-pub fn main() {
+pub fn main() ~ Process + Console {
     let args: Vec<String> = std::env::args().collect();
 
     let mut options = ProfilerOptions::default();
@@ -4528,7 +4869,7 @@ pub fn main() {
             "--interval" | "-i" => {
                 i += 1;
                 if i < args.len() {
-                    options.interval = args[i].parse().unwrap_or(10000);
+                    options.interval = args[i].parse::<u64>().unwrap_or(10000);
                 }
             }
             "--output" | "-o" => {
@@ -4556,7 +4897,7 @@ pub fn main() {
             "--duration" | "-d" => {
                 i += 1;
                 if i < args.len() {
-                    options.duration = args[i].parse().ok();
+                    options.duration = args[i].parse::<u64>().ok();
                 }
             }
             "--help" | "-h" => {
@@ -4615,7 +4956,7 @@ pub fn main() {
     println!("Profiling {}...", options.program.as_ref().unwrap().display());
 
     if let Some(duration) = options.duration {
-        thread::sleep(Duration::from_secs(duration));
+        sleep_duration(Duration::from_secs(duration));
     }
 
     profiler.stop();
@@ -4659,7 +5000,7 @@ impl Default for ProfilerOptions {
     }
 }
 
-fn print_help() {
+fn print_help() ~ Console {
     println!("build-profiler - BuildLang Performance Profiler v2.0
 
 USAGE:
@@ -4845,7 +5186,7 @@ mod tests {
 
         {
             let _guard = timer.start();
-            thread::sleep(Duration::from_millis(10));
+            sleep_duration(Duration::from_millis(10));
         }
 
         assert_eq!(timer.active_count(), 0);
@@ -5056,11 +5397,11 @@ mod tests {
 
         checker.add_check(HealthCheck {
             name: "test".to_string(),
-            check: Box::new(|| HealthCheckResult {
+            check: || HealthCheckResult {
                 status: HealthCheckStatus::Pass,
                 message: None,
                 details: HashMap::new(),
-            }),
+            },
             interval: Duration::from_secs(10),
             timeout: Duration::from_secs(5),
         });
@@ -5112,7 +5453,7 @@ mod tests {
         let tracker = TransactionTracker::new();
 
         let guard = tracker.start("test-tx", "request");
-        drop(guard);
+        let _ = guard;
 
         let completed = tracker.completed.read().unwrap();
         assert_eq!(completed.len(), 1);

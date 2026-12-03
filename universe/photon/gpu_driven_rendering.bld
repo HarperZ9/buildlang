@@ -6,10 +6,434 @@
 // GPU-side scene management for maximum throughput and minimal CPU overhead.
 // ============================================================================
 
-use core::types::*;
+use core::collections::HashMap;
+use core::math::{Vec2, Vec3, Vec4, Mat4};
 use photon::gpu::{GpuBuffer};
-use photon::gpu_culling::*;
-use photon::material::*;
+use photon::gpu_culling::{AABB, BoundingSphere, GpuCullingSystem, CullGpuDevice};
+
+// ============================================================================
+// LOCAL MATH, GPU PIPELINE, AND HANDLE SUPPORT TYPES
+// ============================================================================
+
+impl Mat4 {
+    pub fn col(&self, i: usize) -> Vec4 {
+        if i == 0 {
+            self.x_axis
+        } else if i == 1 {
+            self.y_axis
+        } else if i == 2 {
+            self.z_axis
+        } else {
+            self.w_axis
+        }
+    }
+
+    pub fn scale(x: f32, y: f32, z: f32) -> Mat4 {
+        Mat4::from_scale(Vec3::new(x, y, z))
+    }
+
+    pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+        let f = (target - eye).normalize();
+        let s = f.cross(up).normalize();
+        let u = s.cross(f);
+        Mat4 {
+            x_axis: Vec4::new(s.x, u.x, -f.x, 0.0),
+            y_axis: Vec4::new(s.y, u.y, -f.y, 0.0),
+            z_axis: Vec4::new(s.z, u.z, -f.z, 0.0),
+            w_axis: Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+        }
+    }
+
+    pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+        let rl = right - left;
+        let tb = top - bottom;
+        let fn_ = far - near;
+        let inv_rl = if rl != 0.0 { 1.0 / rl } else { 1.0 };
+        let inv_tb = if tb != 0.0 { 1.0 / tb } else { 1.0 };
+        let inv_fn = if fn_ != 0.0 { 1.0 / fn_ } else { 1.0 };
+        Mat4 {
+            x_axis: Vec4::new(2.0 * inv_rl, 0.0, 0.0, 0.0),
+            y_axis: Vec4::new(0.0, 2.0 * inv_tb, 0.0, 0.0),
+            z_axis: Vec4::new(0.0, 0.0, -inv_fn, 0.0),
+            w_axis: Vec4::new(-(right + left) * inv_rl, -(top + bottom) * inv_tb, -near * inv_fn, 1.0),
+        }
+    }
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const COPY_DST: u32 = 2;
+    pub const INDIRECT: u32 = 4;
+    pub const COPY_SRC: u32 = 8;
+    pub const UNIFORM: u32 = 16;
+}
+
+pub struct BufferDescriptor<'a> {
+    pub size: u64,
+    pub usage: u32,
+    pub label: Option<&'a str>,
+}
+
+#[derive(Clone)]
+pub struct TextureView {
+    pub id: u32,
+}
+
+impl TextureView {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+}
+
+pub struct Sampler {
+    pub id: u32,
+}
+
+pub struct BindGroup {
+    pub id: u32,
+}
+
+impl BindGroup {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+}
+
+pub struct ShaderModule {
+    pub source_len: usize,
+}
+
+pub enum ShaderSource {
+    Wgsl(String),
+}
+
+pub struct ShaderModuleDescriptor<'a> {
+    pub label: Option<&'a str>,
+    pub source: ShaderSource,
+}
+
+pub struct ComputePipeline {
+    pub entry_point: String,
+}
+
+pub struct ComputePipelineDescriptor<'a> {
+    pub label: Option<&'a str>,
+    pub layout: Option<u32>,
+    pub module: &'a ShaderModule,
+    pub entry_point: &'a str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TextureFormat {
+    Rg32Uint,
+    Depth32Float,
+}
+
+pub struct ColorWrites;
+impl ColorWrites {
+    pub const ALL: u32 = 0xF;
+}
+
+pub struct ColorTargetState {
+    pub format: TextureFormat,
+    pub blend: Option<u32>,
+    pub write_mask: u32,
+}
+
+pub struct VertexState<'a> {
+    pub module: &'a ShaderModule,
+    pub entry_point: &'a str,
+    pub buffers: &'a [u32],
+}
+
+pub struct FragmentState<'a> {
+    pub module: &'a ShaderModule,
+    pub entry_point: &'a str,
+    pub targets: &'a [ColorTargetState],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PrimitiveTopology {
+    TriangleList,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FrontFace {
+    Ccw,
+    Cw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Front,
+    Back,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CompareFunction {
+    Less,
+    LessEqual,
+    Greater,
+    Always,
+}
+
+pub struct PrimitiveState {
+    pub topology: PrimitiveTopology,
+    pub front_face: FrontFace,
+    pub cull_mode: Option<Face>,
+}
+
+pub struct StencilState {
+    pub read_mask: u32,
+}
+
+impl StencilState {
+    pub fn default() -> Self {
+        Self { read_mask: 0 }
+    }
+}
+
+pub struct DepthBiasState {
+    pub constant: i32,
+}
+
+impl DepthBiasState {
+    pub fn default() -> Self {
+        Self { constant: 0 }
+    }
+}
+
+pub struct DepthStencilState {
+    pub format: TextureFormat,
+    pub depth_write_enabled: bool,
+    pub depth_compare: CompareFunction,
+    pub stencil: StencilState,
+    pub bias: DepthBiasState,
+}
+
+pub struct MultisampleState {
+    pub count: u32,
+}
+
+impl MultisampleState {
+    pub fn default() -> Self {
+        Self { count: 1 }
+    }
+}
+
+pub struct RenderPipelineDescriptor<'a> {
+    pub label: Option<&'a str>,
+    pub layout: Option<u32>,
+    pub vertex: VertexState<'a>,
+    pub fragment: Option<FragmentState<'a>>,
+    pub primitive: PrimitiveState,
+    pub depth_stencil: Option<DepthStencilState>,
+    pub multisample: MultisampleState,
+    pub multiview: Option<u32>,
+}
+
+pub struct RenderPipeline {
+    pub id: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const TRANSPARENT: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+}
+
+#[derive(Clone, Copy)]
+pub enum LoadOp {
+    Clear(Color),
+    Load,
+}
+
+#[derive(Clone, Copy)]
+pub struct Operations {
+    pub load: LoadOp,
+    pub store: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum DepthLoadOp {
+    Clear(f32),
+    Load,
+}
+
+#[derive(Clone, Copy)]
+pub struct DepthOperations {
+    pub load: DepthLoadOp,
+    pub store: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum StencilLoadOp {
+    Clear(u32),
+    Load,
+}
+
+#[derive(Clone, Copy)]
+pub struct StencilOperations {
+    pub load: StencilLoadOp,
+    pub store: bool,
+}
+
+pub struct RenderPassColorAttachment<'a> {
+    pub view: &'a TextureView,
+    pub resolve_target: Option<&'a TextureView>,
+    pub ops: Operations,
+}
+
+pub struct RenderPassDepthStencilAttachment<'a> {
+    pub view: &'a TextureView,
+    pub depth_ops: Option<DepthOperations>,
+    pub stencil_ops: Option<StencilOperations>,
+}
+
+pub struct ComputePassDescriptor<'a> {
+    pub label: Option<&'a str>,
+}
+
+pub struct RenderPassDescriptor<'a> {
+    pub label: Option<&'a str>,
+    pub color_attachments: &'a [RenderPassColorAttachment<'a>],
+    pub depth_stencil_attachment: Option<RenderPassDepthStencilAttachment<'a>>,
+}
+
+pub struct ComputePass {
+    pub dispatches: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline(&mut self, _pipeline: &ComputePipeline) {}
+    pub fn set_bind_group(&mut self, _slot: u32, _group: &BindGroup, _offsets: &[u32]) {}
+    pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatches = self.dispatches + x * y * z;
+    }
+}
+
+pub struct RenderPass {
+    pub draws: u32,
+}
+
+impl RenderPass {
+    pub fn set_pipeline(&mut self, _pipeline: &RenderPipeline) {}
+    pub fn set_bind_group(&mut self, _slot: u32, _group: &BindGroup, _offsets: &[u32]) {}
+    pub fn multi_draw_indexed_indirect_count(
+        &mut self,
+        _indirect_buffer: &GpuBuffer,
+        _indirect_offset: u64,
+        _count_buffer: &GpuBuffer,
+        _count_offset: u64,
+        _max_count: u32,
+    ) {
+        self.draws = self.draws + 1;
+    }
+}
+
+pub struct CommandEncoder {
+    pub passes: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self, _desc: &ComputePassDescriptor) -> ComputePass {
+        self.passes = self.passes + 1;
+        ComputePass { dispatches: 0 }
+    }
+
+    pub fn begin_render_pass(&mut self, _desc: &RenderPassDescriptor) -> RenderPass {
+        self.passes = self.passes + 1;
+        RenderPass { draws: 0 }
+    }
+}
+
+pub struct GpuQueue {
+    pub id: u32,
+}
+
+impl GpuQueue {
+    pub fn write_buffer<T>(&self, _buffer: &GpuBuffer, _offset: u64, _data: &[T]) {}
+}
+
+pub struct GpuDevice {
+    pub id: u32,
+}
+
+impl GpuDevice {
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> GpuBuffer {
+        GpuBuffer::new(desc.size as usize, photon::gpu::BufferUsage::Storage)
+    }
+
+    pub fn create_shader_module(&self, desc: &ShaderModuleDescriptor) -> ShaderModule {
+        let len = match &desc.source {
+            ShaderSource::Wgsl(src) => src.len(),
+        };
+        ShaderModule { source_len: len }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ComputePipeline {
+        ComputePipeline { entry_point: desc.entry_point.to_string() }
+    }
+
+    pub fn create_render_pipeline(&self, _desc: &RenderPipelineDescriptor) -> RenderPipeline {
+        RenderPipeline { id: self.id }
+    }
+}
+
+pub struct Handle<T> {
+    pub raw_id: u64,
+    pub _marker: Vec<T>,
+}
+
+impl<T> Handle<T> {
+    pub fn invalid() -> Self {
+        Self { raw_id: 0xFFFF_FFFF_FFFF_FFFF, _marker: Vec::new() }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.raw_id
+    }
+}
+
+pub struct BitSet {
+    pub bits: Vec<bool>,
+}
+
+impl BitSet {
+    pub fn new() -> Self {
+        Self { bits: Vec::new() }
+    }
+
+    pub fn set(&mut self, index: usize) {
+        while self.bits.len() <= index {
+            self.bits.push(false);
+        }
+        self.bits[index] = true;
+    }
+
+    pub fn get(&self, index: usize) -> bool {
+        if index < self.bits.len() {
+            self.bits[index]
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.bits.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.bits.len()
+    }
+}
 
 // ============================================================================
 // MESHLET STRUCTURES
@@ -35,13 +459,13 @@ struct Meshlet {
     /// Number of triangles in this meshlet
     triangle_count: u8,
     /// Bounding sphere center (local space)
-    bounds_center: vec3,
+    bounds_center: Vec3,
     /// Bounding sphere radius
     bounds_radius: f32,
     /// Cone apex for backface culling (local space)
-    cone_apex: vec3,
+    cone_apex: Vec3,
     /// Cone axis (normalized)
-    cone_axis: vec3,
+    cone_axis: Vec3,
     /// Cone cutoff (cos of half-angle, negative for degenerate)
     cone_cutoff: f32,
     /// LOD level this meshlet belongs to
@@ -58,10 +482,10 @@ impl Meshlet {
             vertex_count: 0,
             triangle_offset: 0,
             triangle_count: 0,
-            bounds_center: vec3::zero(),
+            bounds_center: Vec3::zero(),
             bounds_radius: 0.0,
-            cone_apex: vec3::zero(),
-            cone_axis: vec3::new(0.0, 0.0, 1.0),
+            cone_apex: Vec3::zero(),
+            cone_axis: Vec3::new(0.0, 0.0, 1.0),
             cone_cutoff: 1.0,
             lod_level: 0,
             lod_error: 0.0,
@@ -69,10 +493,10 @@ impl Meshlet {
     }
 
     /// Check if meshlet is visible from camera position using cone culling
-    fn is_cone_visible(&self, camera_pos: vec3, transform: mat4) -> bool {
+    fn is_cone_visible(&self, camera_pos: Vec3, transform: Mat4) -> bool {
         // Transform cone to world space
-        let world_apex = (transform * vec4::new(self.cone_apex.x, self.cone_apex.y, self.cone_apex.z, 1.0)).xyz();
-        let world_axis = (transform * vec4::new(self.cone_axis.x, self.cone_axis.y, self.cone_axis.z, 0.0)).xyz().normalize();
+        let world_apex = (transform * Vec4::new(self.cone_apex.x, self.cone_apex.y, self.cone_apex.z, 1.0)).xyz();
+        let world_axis = (transform * Vec4::new(self.cone_axis.x, self.cone_axis.y, self.cone_axis.z, 0.0)).xyz().normalize();
 
         // View direction from apex to camera
         let view_dir = (camera_pos - world_apex).normalize();
@@ -87,8 +511,8 @@ impl Meshlet {
     }
 
     /// Get world-space bounding sphere
-    fn get_world_bounds(&self, transform: mat4) -> BoundingSphere {
-        let world_center = (transform * vec4::new(
+    fn get_world_bounds(&self, transform: Mat4) -> BoundingSphere {
+        let world_center = (transform * Vec4::new(
             self.bounds_center.x,
             self.bounds_center.y,
             self.bounds_center.z,
@@ -96,7 +520,7 @@ impl Meshlet {
         )).xyz();
 
         // Scale radius by maximum scale factor
-        let scale = vec3::new(
+        let scale = Vec3::new(
             transform.col(0).xyz().length(),
             transform.col(1).xyz().length(),
             transform.col(2).xyz().length(),
@@ -127,17 +551,18 @@ struct MeshletMesh {
 
 /// Packed mesh vertex for GPU
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct MeshVertex {
-    position: vec3,
+    position: Vec3,
     normal: u32,      // Packed 10:10:10:2
     tangent: u32,     // Packed 10:10:10:2
-    uv0: vec2,
-    uv1: vec2,
+    uv0: Vec2,
+    uv1: Vec2,
 }
 
 impl MeshVertex {
     /// Pack normal vector into 10:10:10:2 format
-    fn pack_normal(n: vec3) -> u32 {
+    fn pack_normal(n: Vec3) -> u32 {
         let x = ((n.x * 0.5 + 0.5) * 1023.0) as u32;
         let y = ((n.y * 0.5 + 0.5) * 1023.0) as u32;
         let z = ((n.z * 0.5 + 0.5) * 1023.0) as u32;
@@ -145,11 +570,11 @@ impl MeshVertex {
     }
 
     /// Unpack normal from 10:10:10:2 format
-    fn unpack_normal(packed: u32) -> vec3 {
+    fn unpack_normal(packed: u32) -> Vec3 {
         let x = (packed & 0x3FF) as f32 / 1023.0 * 2.0 - 1.0;
         let y = ((packed >> 10) & 0x3FF) as f32 / 1023.0 * 2.0 - 1.0;
         let z = ((packed >> 20) & 0x3FF) as f32 / 1023.0 * 2.0 - 1.0;
-        vec3::new(x, y, z).normalize()
+        Vec3::new(x, y, z).normalize()
     }
 }
 
@@ -363,7 +788,13 @@ impl MeshletBuilder {
             // Add all three edges (sorted to ensure consistent keys)
             for (a, b) in [(v0, v1), (v1, v2), (v2, v0)] {
                 let edge = if a < b { (a, b) } else { (b, a) };
-                edge_triangles.entry(edge).or_default().push(tri as u32);
+                if let Some(tris) = edge_triangles.get_mut(&edge) {
+                    tris.push(tri as u32);
+                } else {
+                    let mut tris: Vec<u32> = Vec::new();
+                    tris.push(tri as u32);
+                    edge_triangles.insert(edge, tris);
+                }
             }
         }
 
@@ -388,11 +819,11 @@ impl MeshletBuilder {
     /// Compute bounding sphere for meshlet vertices
     fn compute_meshlet_bounds(&self, vertex_indices: &[u32], vertices: &[MeshVertex]) -> BoundingSphere {
         if vertex_indices.is_empty() {
-            return BoundingSphere::new(vec3::zero(), 0.0);
+            return BoundingSphere::new(Vec3::zero(), 0.0);
         }
 
         // Compute centroid
-        let mut center = vec3::zero();
+        let mut center = Vec3::zero();
         for &vi in vertex_indices {
             center = center + vertices[vi as usize].position;
         }
@@ -409,14 +840,14 @@ impl MeshletBuilder {
     }
 
     /// Compute normal cone for backface culling
-    fn compute_cone(&self, triangles: &[u32], indices: &[u32], vertices: &[MeshVertex]) -> (vec3, vec3, f32) {
+    fn compute_cone(&self, triangles: &[u32], indices: &[u32], vertices: &[MeshVertex]) -> (Vec3, Vec3, f32) {
         if triangles.is_empty() {
-            return (vec3::zero(), vec3::new(0.0, 0.0, 1.0), -1.0);
+            return (Vec3::zero(), Vec3::new(0.0, 0.0, 1.0), -1.0);
         }
 
         // Compute average normal
-        let mut avg_normal = vec3::zero();
-        let mut normals: Vec<vec3> = Vec::new();
+        let mut avg_normal = Vec3::zero();
+        let mut normals: Vec<Vec3> = Vec::new();
 
         for &tri in triangles {
             let i0 = indices[tri as usize * 3] as usize;
@@ -438,7 +869,7 @@ impl MeshletBuilder {
         }
 
         if normals.is_empty() {
-            return (vec3::zero(), vec3::new(0.0, 0.0, 1.0), -1.0);
+            return (Vec3::zero(), Vec3::new(0.0, 0.0, 1.0), -1.0);
         }
 
         let axis = avg_normal.normalize();
@@ -450,7 +881,7 @@ impl MeshletBuilder {
         }
 
         // Compute apex (furthest point along -axis direction)
-        let mut apex = vec3::zero();
+        let mut apex = Vec3::zero();
         let mut max_proj = f32::NEG_INFINITY;
 
         for &tri in triangles {
@@ -569,7 +1000,7 @@ impl MeshletBuilder {
     }
 
     /// Compute quadric from plane equation
-    fn plane_quadric(&self, n: vec3, d: f32) -> [f32; 10] {
+    fn plane_quadric(&self, n: Vec3, d: f32) -> [f32; 10] {
         [
             n.x * n.x, n.x * n.y, n.x * n.z, n.x * d,
             n.y * n.y, n.y * n.z, n.y * d,
@@ -588,7 +1019,7 @@ impl MeshletBuilder {
     }
 
     /// Evaluate quadric error at position
-    fn evaluate_quadric(&self, q: &[f32; 10], p: vec3) -> f32 {
+    fn evaluate_quadric(&self, q: &[f32; 10], p: Vec3) -> f32 {
         let x = p.x;
         let y = p.y;
         let z = p.z;
@@ -610,19 +1041,19 @@ impl MeshletBuilder {
     /// Compute mesh bounding box
     fn compute_bounds(&self, vertices: &[MeshVertex]) -> AABB {
         if vertices.is_empty() {
-            return AABB::new(vec3::zero(), vec3::zero());
+            return AABB::new(Vec3::zero(), Vec3::zero());
         }
 
         let mut min = vertices[0].position;
         let mut max = vertices[0].position;
 
         for v in vertices {
-            min = vec3::new(
+            min = Vec3::new(
                 min.x.min(v.position.x),
                 min.y.min(v.position.y),
                 min.z.min(v.position.z),
             );
-            max = vec3::new(
+            max = Vec3::new(
                 max.x.max(v.position.x),
                 max.y.max(v.position.y),
                 max.z.max(v.position.z),
@@ -648,6 +1079,7 @@ const MAX_MATERIALS: u32 = 4096;
 
 /// GPU instance data for indirect rendering
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct GpuInstance {
     /// Model matrix (row-major)
     model_matrix: [f32; 12],
@@ -675,7 +1107,7 @@ impl GpuInstance {
     /// Instance flag: dynamic object
     const FLAG_DYNAMIC: u32 = 1 << 4;
 
-    fn from_transform(transform: mat4, mesh_id: u32, material_id: u32) -> Self {
+    fn from_transform(transform: Mat4, mesh_id: u32, material_id: u32) -> Self {
         let model = Self::pack_matrix(transform);
         GpuInstance {
             model_matrix: model,
@@ -687,17 +1119,18 @@ impl GpuInstance {
         }
     }
 
-    fn pack_matrix(m: mat4) -> [f32; 12] {
+    fn pack_matrix(m: Mat4) -> [f32; 12] {
         [
-            m.m[0][0], m.m[0][1], m.m[0][2], m.m[0][3],
-            m.m[1][0], m.m[1][1], m.m[1][2], m.m[1][3],
-            m.m[2][0], m.m[2][1], m.m[2][2], m.m[2][3],
+            m.x_axis.x, m.x_axis.y, m.x_axis.z, m.x_axis.w,
+            m.y_axis.x, m.y_axis.y, m.y_axis.z, m.y_axis.w,
+            m.z_axis.x, m.z_axis.y, m.z_axis.z, m.z_axis.w,
         ]
     }
 }
 
 /// GPU mesh descriptor
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct GpuMeshDescriptor {
     /// Vertex buffer offset
     vertex_buffer_offset: u32,
@@ -712,7 +1145,7 @@ struct GpuMeshDescriptor {
     /// Meshlet count
     meshlet_count: u32,
     /// Bounding sphere center
-    bounds_center: vec3,
+    bounds_center: Vec3,
     /// Bounding sphere radius
     bounds_radius: f32,
     /// LOD count
@@ -723,11 +1156,12 @@ struct GpuMeshDescriptor {
 
 /// GPU material data
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct GpuMaterial {
     /// Base color
-    base_color: vec4,
+    base_color: Vec4,
     /// Emissive color
-    emissive: vec4,
+    emissive: Vec4,
     /// Metallic factor
     metallic: f32,
     /// Roughness factor
@@ -763,8 +1197,8 @@ impl GpuMaterial {
 
     fn default_pbr() -> Self {
         GpuMaterial {
-            base_color: vec4::new(1.0, 1.0, 1.0, 1.0),
-            emissive: vec4::zero(),
+            base_color: Vec4::new(1.0, 1.0, 1.0, 1.0),
+            emissive: Vec4::zero(),
             metallic: 0.0,
             roughness: 0.5,
             normal_scale: 1.0,
@@ -966,14 +1400,12 @@ impl GpuSceneBuffers {
         let mesh_id = self.mesh_count;
 
         // Upload vertices
-        let vertex_data = bytemuck::cast_slice(&mesh.vertices);
-        queue.write_buffer(&self.vertex_buffer, self.vertex_offset as u64, vertex_data);
+        queue.write_buffer(&self.vertex_buffer, self.vertex_offset as u64, &mesh.vertices);
         let vertex_offset = self.vertex_offset;
-        self.vertex_offset += vertex_data.len() as u32;
+        self.vertex_offset += (mesh.vertices.len() * std::mem::size_of::<MeshVertex>()) as u32;
 
         // Upload meshlets
-        let meshlet_data = bytemuck::cast_slice(&mesh.meshlets);
-        queue.write_buffer(&self.meshlet_buffer, self.meshlet_offset as u64 * std::mem::size_of::<Meshlet>() as u64, meshlet_data);
+        queue.write_buffer(&self.meshlet_buffer, self.meshlet_offset as u64 * std::mem::size_of::<Meshlet>() as u64, &mesh.meshlets);
         let meshlet_offset = self.meshlet_offset;
         self.meshlet_offset += mesh.meshlets.len() as u32;
 
@@ -994,7 +1426,7 @@ impl GpuSceneBuffers {
         queue.write_buffer(
             &self.mesh_buffer,
             mesh_id as u64 * std::mem::size_of::<GpuMeshDescriptor>() as u64,
-            bytemuck::bytes_of(&descriptor)
+            &[descriptor]
         );
 
         self.mesh_count += 1;
@@ -1008,7 +1440,7 @@ impl GpuSceneBuffers {
         queue.write_buffer(
             &self.material_buffer,
             material_id as u64 * std::mem::size_of::<GpuMaterial>() as u64,
-            bytemuck::bytes_of(material)
+            &[*material]
         );
 
         self.material_count += 1;
@@ -1022,7 +1454,7 @@ impl GpuSceneBuffers {
         queue.write_buffer(
             &self.instance_buffer,
             instance_id as u64 * std::mem::size_of::<GpuInstance>() as u64,
-            bytemuck::bytes_of(instance)
+            &[*instance]
         );
 
         self.instance_count += 1;
@@ -1130,7 +1562,8 @@ struct GpuDrivenRenderer {
 impl GpuDrivenRenderer {
     fn new(device: &GpuDevice, config: GpuDrivenConfig) -> Self {
         let scene = GpuSceneBuffers::new(device);
-        let culling = GpuCullingSystem::new(device, &GpuCullingConfig::default());
+        let cull_device = CullGpuDevice { id: device.id };
+        let culling = GpuCullingSystem::new(&cull_device, 1920, 1080, MAX_INSTANCES_PER_DRAW);
 
         let frame_uniforms = device.create_buffer(&BufferDescriptor {
             size: 256,
@@ -1187,7 +1620,7 @@ impl GpuDrivenRenderer {
             frame_index: view.frame_index,
         };
 
-        queue.write_buffer(&self.frame_uniforms, 0, bytemuck::bytes_of(&uniforms));
+        queue.write_buffer(&self.frame_uniforms, 0, &[uniforms]);
 
         // Clear draw batches
         self.draw_batches.clear();
@@ -1266,8 +1699,8 @@ impl GpuDrivenRenderer {
             }],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: depth_target,
-                depth_ops: Some(Operations {
-                    load: LoadOp::Clear(1.0),
+                depth_ops: Some(DepthOperations {
+                    load: DepthLoadOp::Clear(1.0),
                     store: true,
                 }),
                 stencil_ops: None,
@@ -1308,7 +1741,7 @@ impl GpuDrivenRenderer {
     fn create_cull_instances_pipeline(device: &GpuDevice) -> ComputePipeline {
         let shader = device.create_shader_module(&ShaderModuleDescriptor {
             label: Some("Instance Culling Shader"),
-            source: ShaderSource::Wgsl(INSTANCE_CULL_SHADER.into()),
+            source: ShaderSource::Wgsl(INSTANCE_CULL_SHADER.to_string()),
         });
 
         device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -1322,7 +1755,7 @@ impl GpuDrivenRenderer {
     fn create_cull_meshlets_pipeline(device: &GpuDevice) -> ComputePipeline {
         let shader = device.create_shader_module(&ShaderModuleDescriptor {
             label: Some("Meshlet Culling Shader"),
-            source: ShaderSource::Wgsl(MESHLET_CULL_SHADER.into()),
+            source: ShaderSource::Wgsl(MESHLET_CULL_SHADER.to_string()),
         });
 
         device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -1336,7 +1769,7 @@ impl GpuDrivenRenderer {
     fn create_generate_draws_pipeline(device: &GpuDevice) -> ComputePipeline {
         let shader = device.create_shader_module(&ShaderModuleDescriptor {
             label: Some("Generate Draws Shader"),
-            source: ShaderSource::Wgsl(GENERATE_DRAWS_SHADER.into()),
+            source: ShaderSource::Wgsl(MESHLET_GENERATE_DRAWS_SHADER.to_string()),
         });
 
         device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -1350,7 +1783,7 @@ impl GpuDrivenRenderer {
     fn create_lod_selection_pipeline(device: &GpuDevice) -> ComputePipeline {
         let shader = device.create_shader_module(&ShaderModuleDescriptor {
             label: Some("LOD Selection Shader"),
-            source: ShaderSource::Wgsl(LOD_SELECTION_SHADER.into()),
+            source: ShaderSource::Wgsl(LOD_SELECTION_SHADER.to_string()),
         });
 
         device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -1364,7 +1797,7 @@ impl GpuDrivenRenderer {
     fn create_visibility_pipeline(device: &GpuDevice) -> RenderPipeline {
         let shader = device.create_shader_module(&ShaderModuleDescriptor {
             label: Some("Visibility Buffer Shader"),
-            source: ShaderSource::Wgsl(VISIBILITY_BUFFER_SHADER.into()),
+            source: ShaderSource::Wgsl(VISIBILITY_BUFFER_SHADER.to_string()),
         });
 
         device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -1388,7 +1821,6 @@ impl GpuDrivenRenderer {
                 topology: PrimitiveTopology::TriangleList,
                 front_face: FrontFace::Ccw,
                 cull_mode: Some(Face::Back),
-                ..Default::default()
             },
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
@@ -1405,7 +1837,7 @@ impl GpuDrivenRenderer {
     fn create_material_resolve_pipeline(device: &GpuDevice) -> ComputePipeline {
         let shader = device.create_shader_module(&ShaderModuleDescriptor {
             label: Some("Material Resolve Shader"),
-            source: ShaderSource::Wgsl(MATERIAL_RESOLVE_SHADER.into()),
+            source: ShaderSource::Wgsl(MATERIAL_RESOLVE_SHADER.to_string()),
         });
 
         device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -1432,14 +1864,15 @@ impl GpuDrivenRenderer {
 
 /// Frame uniform data
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct FrameUniforms {
-    view_matrix: mat4,
-    projection_matrix: mat4,
-    view_projection: mat4,
-    inv_view_projection: mat4,
-    camera_position: vec3,
-    camera_forward: vec3,
-    screen_size: vec2,
+    view_matrix: Mat4,
+    projection_matrix: Mat4,
+    view_projection: Mat4,
+    inv_view_projection: Mat4,
+    camera_position: Vec3,
+    camera_forward: Vec3,
+    screen_size: Vec2,
     near_plane: f32,
     far_plane: f32,
     time: f32,
@@ -1448,11 +1881,11 @@ struct FrameUniforms {
 
 /// Camera view data
 struct CameraView {
-    view_matrix: mat4,
-    projection_matrix: mat4,
-    position: vec3,
-    forward: vec3,
-    screen_size: vec2,
+    view_matrix: Mat4,
+    projection_matrix: Mat4,
+    position: Vec3,
+    forward: Vec3,
+    screen_size: Vec2,
     near: f32,
     far: f32,
     time: f32,
@@ -1481,10 +1914,16 @@ struct BindlessTextureManager {
 
 impl BindlessTextureManager {
     fn new(device: &GpuDevice, max_textures: u32) -> Self {
+        let mut free_texture_slots = Vec::with_capacity(max_textures as usize);
+        let mut i = max_textures;
+        while i > 0 {
+            i -= 1;
+            free_texture_slots.push(i);
+        }
         BindlessTextureManager {
             texture_heap: Vec::with_capacity(max_textures as usize),
             sampler_heap: Vec::new(),
-            free_texture_slots: (0..max_textures).rev().collect(),
+            free_texture_slots,
             free_sampler_slots: Vec::new(),
             max_textures,
             bind_group: None,
@@ -1495,8 +1934,8 @@ impl BindlessTextureManager {
     fn allocate_texture(&mut self, view: TextureView) -> Option<u32> {
         let slot = self.free_texture_slots.pop()?;
 
-        if slot as usize >= self.texture_heap.len() {
-            self.texture_heap.resize_with(slot as usize + 1, || TextureView::default());
+        while self.texture_heap.len() <= slot as usize {
+            self.texture_heap.push(TextureView::default());
         }
 
         self.texture_heap[slot as usize] = view;
@@ -1892,7 +2331,7 @@ fn cull_meshlets(@builtin(global_invocation_id) global_id: vec3<u32>) {
 "#;
 
 /// Draw command generation shader
-const GENERATE_DRAWS_SHADER: &str = r#"
+const MESHLET_GENERATE_DRAWS_SHADER: &str = r#"
 struct DrawIndexedIndirectCommand {
     index_count: u32,
     instance_count: u32,
@@ -2452,7 +2891,7 @@ struct SceneSubmission {
     /// Dirty instance flags
     dirty_instances: BitSet,
     /// Instance transforms needing update
-    transform_updates: Vec<(u32, mat4)>,
+    transform_updates: Vec<(u32, Mat4)>,
 }
 
 /// Render object for scene submission
@@ -2464,9 +2903,9 @@ struct RenderObject {
     /// Material asset handle
     material: Handle<GpuMaterial>,
     /// World transform
-    transform: mat4,
+    transform: Mat4,
     /// Previous frame transform
-    prev_transform: mat4,
+    prev_transform: Mat4,
     /// Render flags
     flags: u32,
     /// Custom shader data
@@ -2493,7 +2932,7 @@ impl SceneSubmission {
     }
 
     /// Update object transform
-    fn update_transform(&mut self, index: usize, transform: mat4) {
+    fn update_transform(&mut self, index: usize, transform: Mat4) {
         if index < self.render_objects.len() {
             self.render_objects[index].prev_transform = self.render_objects[index].transform;
             self.render_objects[index].transform = transform;
@@ -2508,8 +2947,11 @@ impl SceneSubmission {
     /// Flush dirty instances to GPU
     fn flush(&mut self, renderer: &mut GpuDrivenRenderer, queue: &GpuQueue) {
         // Upload new instances
-        for (index, dirty) in self.dirty_instances.iter().enumerate() {
+        let mut index = 0;
+        while index < self.dirty_instances.len() {
+            let dirty = self.dirty_instances.get(index);
             if !dirty || index >= self.render_objects.len() {
+                index += 1;
                 continue;
             }
 
@@ -2526,13 +2968,14 @@ impl SceneSubmission {
                 queue.write_buffer(
                     &renderer.scene.instance_buffer,
                     gpu_id as u64 * std::mem::size_of::<GpuInstance>() as u64,
-                    bytemuck::bytes_of(&instance)
+                    &[instance]
                 );
             } else {
                 // Upload new instance
                 let gpu_id = renderer.scene.add_instance(queue, &instance);
                 obj.gpu_instance_id = Some(gpu_id);
             }
+            index += 1;
         }
 
         self.dirty_instances.clear();
@@ -2551,9 +2994,9 @@ struct RenderView {
     /// View type
     view_type: RenderViewType,
     /// View matrix
-    view_matrix: mat4,
+    view_matrix: Mat4,
     /// Projection matrix
-    projection_matrix: mat4,
+    projection_matrix: Mat4,
     /// Viewport
     viewport: Rect,
     /// Render target
@@ -2616,9 +3059,15 @@ impl MultiViewRenderer {
     }
 
     /// Setup shadow cascade views
-    fn setup_shadow_cascades(&mut self, camera: &CameraView, light_dir: vec3, cascade_count: u32) {
+    fn setup_shadow_cascades(&mut self, camera: &CameraView, light_dir: Vec3, cascade_count: u32) {
         // Clear existing shadow views
-        self.views.retain(|v| !matches!(v.view_type, RenderViewType::ShadowCascade { .. }));
+        let mut kept: Vec<RenderView> = Vec::new();
+        for v in self.views {
+            if !matches!(v.view_type, RenderViewType::ShadowCascade { .. }) {
+                kept.push(v);
+            }
+        }
+        self.views = kept;
 
         // Compute cascade splits
         let lambda = 0.95; // Logarithmic/linear blend factor
@@ -2661,23 +3110,23 @@ impl MultiViewRenderer {
         }
     }
 
-    fn compute_frustum_corners(&self, camera: &CameraView, near: f32, far: f32) -> [vec3; 8] {
+    fn compute_frustum_corners(&self, camera: &CameraView, near: f32, far: f32) -> [Vec3; 8] {
         let inv_vp = (camera.projection_matrix * camera.view_matrix).inverse();
 
         let ndc_corners = [
-            vec3::new(-1.0, -1.0, 0.0), // near bottom-left
-            vec3::new( 1.0, -1.0, 0.0), // near bottom-right
-            vec3::new(-1.0,  1.0, 0.0), // near top-left
-            vec3::new( 1.0,  1.0, 0.0), // near top-right
-            vec3::new(-1.0, -1.0, 1.0), // far bottom-left
-            vec3::new( 1.0, -1.0, 1.0), // far bottom-right
-            vec3::new(-1.0,  1.0, 1.0), // far top-left
-            vec3::new( 1.0,  1.0, 1.0), // far top-right
+            Vec3::new(-1.0, -1.0, 0.0), // near bottom-left
+            Vec3::new( 1.0, -1.0, 0.0), // near bottom-right
+            Vec3::new(-1.0,  1.0, 0.0), // near top-left
+            Vec3::new( 1.0,  1.0, 0.0), // near top-right
+            Vec3::new(-1.0, -1.0, 1.0), // far bottom-left
+            Vec3::new( 1.0, -1.0, 1.0), // far bottom-right
+            Vec3::new(-1.0,  1.0, 1.0), // far top-left
+            Vec3::new( 1.0,  1.0, 1.0), // far top-right
         ];
 
-        let mut world_corners = [vec3::zero(); 8];
+        let mut world_corners = [Vec3::zero(); 8];
         for (i, ndc) in ndc_corners.iter().enumerate() {
-            let clip = vec4::new(ndc.x, ndc.y, ndc.z, 1.0);
+            let clip = Vec4::new(ndc.x, ndc.y, ndc.z, 1.0);
             let world = inv_vp * clip;
             world_corners[i] = world.xyz() / world.w;
         }
@@ -2685,9 +3134,9 @@ impl MultiViewRenderer {
         world_corners
     }
 
-    fn compute_cascade_matrices(&self, corners: &[vec3; 8], light_dir: vec3) -> (mat4, mat4, Rect) {
+    fn compute_cascade_matrices(&self, corners: &[Vec3; 8], light_dir: Vec3) -> (Mat4, Mat4, Rect) {
         // Compute center of frustum
-        let mut center = vec3::zero();
+        let mut center = Vec3::zero();
         for c in corners {
             center = center + *c;
         }
@@ -2695,25 +3144,25 @@ impl MultiViewRenderer {
 
         // Light view matrix
         let light_up = if light_dir.y.abs() > 0.99 {
-            vec3::new(1.0, 0.0, 0.0)
+            Vec3::new(1.0, 0.0, 0.0)
         } else {
-            vec3::new(0.0, 1.0, 0.0)
+            Vec3::new(0.0, 1.0, 0.0)
         };
 
-        let view = mat4::look_at(center - light_dir * 100.0, center, light_up);
+        let view = Mat4::look_at(center - light_dir * 100.0, center, light_up);
 
         // Transform corners to light space and compute bounds
-        let mut min = vec3::new(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
 
         for c in corners {
-            let light_space = (view * vec4::new(c.x, c.y, c.z, 1.0)).xyz();
-            min = vec3::new(
+            let light_space = (view * Vec4::new(c.x, c.y, c.z, 1.0)).xyz();
+            min = Vec3::new(
                 min.x.min(light_space.x),
                 min.y.min(light_space.y),
                 min.z.min(light_space.z),
             );
-            max = vec3::new(
+            max = Vec3::new(
                 max.x.max(light_space.x),
                 max.y.max(light_space.y),
                 max.z.max(light_space.z),
@@ -2722,11 +3171,11 @@ impl MultiViewRenderer {
 
         // Add some padding
         let padding = 10.0;
-        min = min - vec3::new(padding, padding, padding);
-        max = max + vec3::new(padding, padding, padding);
+        min = min - Vec3::new(padding, padding, padding);
+        max = max + Vec3::new(padding, padding, padding);
 
         // Orthographic projection
-        let proj = mat4::orthographic(min.x, max.x, min.y, max.y, min.z, max.z);
+        let proj = Mat4::orthographic(min.x, max.x, min.y, max.y, min.z, max.z);
 
         let viewport = Rect {
             x: 0.0,
@@ -2823,43 +3272,43 @@ mod tests {
     #[test]
     fn test_meshlet_cone_visibility() {
         let mut meshlet = Meshlet::new();
-        meshlet.cone_apex = vec3::new(0.0, 0.0, 0.0);
-        meshlet.cone_axis = vec3::new(0.0, 0.0, 1.0);
+        meshlet.cone_apex = Vec3::new(0.0, 0.0, 0.0);
+        meshlet.cone_axis = Vec3::new(0.0, 0.0, 1.0);
         meshlet.cone_cutoff = 0.5; // ~60 degree half-angle
 
-        let transform = mat4::identity();
+        let transform = Mat4::identity();
 
         // Camera in front - should be visible
-        let camera_front = vec3::new(0.0, 0.0, 5.0);
+        let camera_front = Vec3::new(0.0, 0.0, 5.0);
         assert!(meshlet.is_cone_visible(camera_front, transform));
 
         // Camera behind - should not be visible
-        let camera_behind = vec3::new(0.0, 0.0, -5.0);
+        let camera_behind = Vec3::new(0.0, 0.0, -5.0);
         assert!(!meshlet.is_cone_visible(camera_behind, transform));
     }
 
     #[test]
     fn test_meshlet_world_bounds() {
         let mut meshlet = Meshlet::new();
-        meshlet.bounds_center = vec3::new(1.0, 2.0, 3.0);
+        meshlet.bounds_center = Vec3::new(1.0, 2.0, 3.0);
         meshlet.bounds_radius = 1.0;
 
         // Identity transform
-        let bounds = meshlet.get_world_bounds(mat4::identity());
+        let bounds = meshlet.get_world_bounds(Mat4::identity());
         assert_eq!(bounds.center.x, 1.0);
         assert_eq!(bounds.center.y, 2.0);
         assert_eq!(bounds.center.z, 3.0);
         assert_eq!(bounds.radius, 1.0);
 
         // Scale transform
-        let scale = mat4::scale(2.0, 2.0, 2.0);
+        let scale = Mat4::scale(2.0, 2.0, 2.0);
         let scaled_bounds = meshlet.get_world_bounds(scale);
         assert!((scaled_bounds.radius - 2.0).abs() < 0.001);
     }
 
     #[test]
     fn test_vertex_normal_packing() {
-        let normal = vec3::new(0.577, 0.577, 0.577).normalize();
+        let normal = Vec3::new(0.577, 0.577, 0.577).normalize();
         let packed = MeshVertex::pack_normal(normal);
         let unpacked = MeshVertex::unpack_normal(packed);
 
@@ -2880,7 +3329,7 @@ mod tests {
     #[test]
     fn test_gpu_instance_flags() {
         let mut instance = GpuInstance::from_transform(
-            mat4::identity(),
+            Mat4::identity(),
             0,
             0,
         );
@@ -2926,8 +3375,8 @@ mod tests {
         let view = RenderView {
             id: 0,
             view_type: RenderViewType::ShadowCascade { cascade_index: 2 },
-            view_matrix: mat4::identity(),
-            projection_matrix: mat4::identity(),
+            view_matrix: Mat4::identity(),
+            projection_matrix: Mat4::identity(),
             viewport: Rect { x: 0.0, y: 0.0, width: 1024.0, height: 1024.0 },
             target: RenderTarget {
                 color: None,
@@ -2952,8 +3401,8 @@ mod tests {
             id: 1,
             mesh: Handle::invalid(),
             material: Handle::invalid(),
-            transform: mat4::identity(),
-            prev_transform: mat4::identity(),
+            transform: Mat4::identity(),
+            prev_transform: Mat4::identity(),
             flags: GpuInstance::FLAG_VISIBLE,
             custom_data: [0.0; 4],
             gpu_instance_id: None,
@@ -2968,12 +3417,12 @@ mod tests {
     fn test_quadric_operations() {
         let builder = MeshletBuilder::new(MeshletConfig::default());
 
-        let n = vec3::new(0.0, 1.0, 0.0);
+        let n = Vec3::new(0.0, 1.0, 0.0);
         let d = -5.0;
         let q = builder.plane_quadric(n, d);
 
         // Point on plane should have zero error
-        let p = vec3::new(0.0, 5.0, 0.0);
+        let p = Vec3::new(0.0, 5.0, 0.0);
         let error = builder.evaluate_quadric(&q, p);
         assert!(error.abs() < 0.001);
     }

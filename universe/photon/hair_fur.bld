@@ -3,8 +3,281 @@
 // Implements strand-based hair rendering, fur shells, Marschner scattering, and real-time strand simulation
 
 use std::collections::{HashMap, Vec, VecDeque}
-use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, tan, acos, atan2, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
+use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, Quaternion, sqrt, pow, exp, sin, cos, tan, asin, acos, atan2, PI, floor, ceil, clamp, lerp, min, max, abs, dot, cross, normalize, length}
 use std::sync::{Mutex, RwLock, Atomic}
+
+pub struct BufferHandle {
+    pub id: u32,
+    pub size: usize,
+}
+
+pub struct TextureHandle {
+    pub id: u32,
+}
+
+pub struct MeshHandle {
+    pub id: u32,
+    pub vbuf: BufferHandle,
+    pub ibuf: BufferHandle,
+    pub indices: u32,
+}
+
+impl MeshHandle {
+    pub fn vertex_buffer(&self) -> &BufferHandle {
+        &self.vbuf
+    }
+
+    pub fn index_buffer(&self) -> &BufferHandle {
+        &self.ibuf
+    }
+
+    pub fn index_count(&self) -> u32 {
+        self.indices
+    }
+}
+
+pub struct ComputePipelineHandle {
+    pub id: u32,
+}
+
+pub struct RenderPipelineHandle {
+    pub id: u32,
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const VERTEX: u32 = 1;
+    pub const INDEX: u32 = 2;
+    pub const STORAGE: u32 = 4;
+    pub const UNIFORM: u32 = 8;
+    pub const COPY_DST: u32 = 16;
+}
+
+pub enum TextureFormat {
+    R8Unorm,
+    Rgba8Unorm,
+    Rg16Float,
+    R32Float,
+    Rgba16Float,
+    Depth32Float,
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const RENDER_TARGET: u32 = 1;
+    pub const SAMPLED: u32 = 2;
+}
+
+pub enum TextureDimension {
+    D2,
+    D2Array,
+    D3,
+}
+
+pub enum PrimitiveTopology {
+    TriangleList,
+    LineList,
+}
+
+pub struct PrimitiveState {
+    pub topology: PrimitiveTopology,
+}
+
+pub struct BlendState {
+    pub mode: u32,
+}
+
+impl BlendState {
+    pub const ALPHA_BLENDING: BlendState = BlendState { mode: 1 };
+}
+
+pub struct ColorWrites;
+impl ColorWrites {
+    pub const ALL: u32 = 15;
+}
+
+pub enum CompareFunction {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    Always,
+    Never,
+}
+
+pub enum Face {
+    Front,
+    Back,
+}
+
+pub enum IndexFormat {
+    Uint16,
+    Uint32,
+}
+
+pub enum LoadOp {
+    Load,
+    Clear(f32),
+    ClearColor(Vec4),
+}
+
+pub enum StoreOp {
+    Store,
+    Discard,
+}
+
+pub struct MultisampleState {
+    pub count: u32,
+    pub alpha_to_coverage_enabled: bool,
+}
+
+pub struct ColorTargetState {
+    pub format: TextureFormat,
+    pub blend: Option<BlendState>,
+    pub write_mask: u32,
+}
+
+pub struct DepthStencilState {
+    pub format: TextureFormat,
+    pub depth_write_enabled: bool,
+    pub depth_compare: CompareFunction,
+}
+
+pub struct BufferDescriptor {
+    pub size: usize,
+    pub usage: u32,
+}
+
+pub struct TextureDescriptor {
+    pub size: (u32, u32, u32),
+    pub format: TextureFormat,
+    pub usage: u32,
+    pub dimension: TextureDimension,
+}
+
+pub struct ComputePipelineDescriptor {
+    pub shader: &str,
+    pub entry_point: &str,
+}
+
+pub struct RenderPipelineDescriptor {
+    pub vertex_shader: &str,
+    pub fragment_shader: &str,
+    pub primitive: PrimitiveState,
+    pub targets: Vec<ColorTargetState>,
+    pub depth_stencil: Option<DepthStencilState>,
+    pub multisample: MultisampleState,
+    pub cull_mode: Option<Face>,
+}
+
+pub struct RenderPassColorAttachment {
+    pub texture: &TextureHandle,
+    pub layer: u32,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDepthAttachment {
+    pub texture: &TextureHandle,
+    pub load_op: LoadOp,
+    pub store_op: StoreOp,
+}
+
+pub struct RenderPassDescriptor {
+    pub color_attachments: Vec<RenderPassColorAttachment>,
+    pub depth_attachment: Option<RenderPassDepthAttachment>,
+}
+
+pub struct ShadowUniforms {
+    pub light_view_proj: Mat4,
+}
+
+pub struct DeepOpacityUniforms {
+    pub light_view_proj: Mat4,
+    pub layer_depth: f32,
+    pub layer_index: u32,
+}
+
+pub struct SimUniforms {
+    pub dt: f32,
+    pub gravity: Vec3,
+    pub damping: f32,
+}
+
+pub struct Device {
+    pub id: u32,
+}
+
+impl Device {
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_buffer_with_data<T>(&self, desc: &BufferDescriptor, _data: &[T]) -> BufferHandle {
+        BufferHandle { id: self.id, size: desc.size }
+    }
+
+    pub fn create_texture(&self, _desc: &TextureDescriptor) -> TextureHandle {
+        TextureHandle { id: self.id }
+    }
+
+    pub fn create_texture_with_data(&self, _desc: &TextureDescriptor, _data: &[u8]) -> TextureHandle {
+        TextureHandle { id: self.id }
+    }
+
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ComputePipelineHandle {
+        ComputePipelineHandle { id: desc.shader.len() as u32 }
+    }
+
+    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor) -> RenderPipelineHandle {
+        RenderPipelineHandle { id: (desc.vertex_shader.len() + desc.fragment_shader.len()) as u32 }
+    }
+}
+
+pub struct ComputePass {
+    pub dispatched: u32,
+}
+
+impl ComputePass {
+    pub fn set_pipeline(&mut self, _pipeline: &ComputePipelineHandle) {}
+    pub fn set_storage_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+}
+
+pub struct RenderPass {
+    pub draw_calls: u32,
+}
+
+impl RenderPass {
+    pub fn set_pipeline(&mut self, _pipeline: &RenderPipelineHandle) {}
+    pub fn set_uniform<T>(&mut self, _slot: u32, _data: &T) {}
+    pub fn set_texture(&mut self, _slot: u32, _texture: &TextureHandle) {}
+    pub fn set_vertex_buffer(&mut self, _slot: u32, _buffer: &BufferHandle) {}
+    pub fn set_index_buffer(&mut self, _buffer: &BufferHandle, _format: IndexFormat) {}
+    pub fn draw_indexed(&mut self, _indices: u32, _instances: u32, _first_index: u32, _base_vertex: i32, _first_instance: u32) {
+        self.draw_calls = self.draw_calls + 1;
+    }
+}
+
+pub struct CommandEncoder {
+    pub pass_count: u32,
+}
+
+impl CommandEncoder {
+    pub fn begin_compute_pass(&mut self, _label: &str) -> ComputePass {
+        self.pass_count = self.pass_count + 1;
+        ComputePass { dispatched: 0 }
+    }
+
+    pub fn begin_render_pass(&mut self, _desc: &RenderPassDescriptor) -> RenderPass {
+        self.pass_count = self.pass_count + 1;
+        RenderPass { draw_calls: 0 }
+    }
+}
 
 // ============================================================================
 // HAIR STRAND REPRESENTATION
@@ -235,18 +508,16 @@ impl HairGroup {
             &BufferDescriptor {
                 size: vertices.len() * std::mem::size_of::<GpuHairVertex>(),
                 usage: BufferUsage::VERTEX | BufferUsage::STORAGE,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&vertices)
+            &vertices
         ));
 
         self.index_buffer = Some(device.create_buffer_with_data(
             &BufferDescriptor {
                 size: indices.len() * std::mem::size_of::<u32>(),
                 usage: BufferUsage::INDEX,
-                ..Default::default()
             },
-            bytemuck::cast_slice(&indices)
+            &indices
         ));
 
         self.strand_count = self.strands.len() as u32;
@@ -581,7 +852,6 @@ impl DeepOpacityMap {
             format: TextureFormat::R32Float,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED,
             dimension: TextureDimension::D2Array,
-            ..Default::default()
         });
 
         Self {
@@ -625,27 +895,29 @@ struct HairRenderer {
 impl HairRenderer {
     fn new(device: &Device, config: HairRenderConfig) -> Self ~ FileSystem {
         let depth_prepass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/hair_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/hair_depth.wgsl"),
+            vertex_shader: HAIR_VERTEX_WGSL,
+            fragment_shader: HAIR_DEPTH_WGSL,
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::LineList,
-                ..Default::default()
             },
+            targets: Vec::new(),
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
-            ..Default::default()
+            multisample: MultisampleState {
+                count: 1,
+                alpha_to_coverage_enabled: false,
+            },
+            cull_mode: None,
         });
 
         let main_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/hair_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/hair_marschner.wgsl"),
+            vertex_shader: HAIR_VERTEX_WGSL,
+            fragment_shader: HAIR_MARSCHNER_WGSL,
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::LineList,
-                ..Default::default()
             },
             targets: vec![
                 ColorTargetState {
@@ -658,36 +930,46 @@ impl HairRenderer {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: false,
                 depth_compare: CompareFunction::LessEqual,
-                ..Default::default()
             }),
             multisample: MultisampleState {
                 count: config.msaa_samples,
                 alpha_to_coverage_enabled: config.use_alpha_to_coverage,
-                ..Default::default()
             },
-            ..Default::default()
+            cull_mode: None,
         });
 
         let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/hair_shadow.wgsl"),
+            vertex_shader: HAIR_SHADOW_WGSL,
             fragment_shader: "",
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::LineList,
-                ..Default::default()
             },
+            targets: Vec::new(),
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
                 depth_compare: CompareFunction::Less,
-                ..Default::default()
             }),
-            ..Default::default()
+            multisample: MultisampleState {
+                count: 1,
+                alpha_to_coverage_enabled: false,
+            },
+            cull_mode: None,
         });
 
         let deep_opacity_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/hair_shadow.wgsl"),
-            fragment_shader: include_str!("shaders/hair_deep_opacity.wgsl"),
-            ..Default::default()
+            vertex_shader: HAIR_SHADOW_WGSL,
+            fragment_shader: HAIR_DEEP_OPACITY_WGSL,
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::LineList,
+            },
+            targets: Vec::new(),
+            depth_stencil: None,
+            multisample: MultisampleState {
+                count: 1,
+                alpha_to_coverage_enabled: false,
+            },
+            cull_mode: None,
         });
 
         let deep_opacity_map = if config.use_deep_opacity_maps {
@@ -700,14 +982,14 @@ impl HairRenderer {
             size: (2048, 2048, 1),
             format: TextureFormat::Depth32Float,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
         });
 
         let velocity_buffer = device.create_texture(&TextureDescriptor {
             size: (1920, 1080, 1),
             format: TextureFormat::Rg16Float,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
         });
 
         Self {
@@ -736,12 +1018,12 @@ impl HairRenderer {
         // Regular shadow map
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: Vec::new(),
                 depth_attachment: Some(RenderPassDepthAttachment {
                     texture: &self.shadow_map,
                     load_op: LoadOp::Clear(1.0),
                     store_op: StoreOp::Store,
                 }),
-                ..Default::default()
             });
 
             pass.set_pipeline(&self.shadow_pipeline);
@@ -767,10 +1049,10 @@ impl HairRenderer {
                     color_attachments: vec![RenderPassColorAttachment {
                         texture: &dom.texture,
                         layer: layer,
-                        load_op: if layer == 0 { LoadOp::Clear(Vec4::ZERO) } else { LoadOp::Load },
+                        load_op: if layer == 0 { LoadOp::ClearColor(Vec4::ZERO) } else { LoadOp::Load },
                         store_op: StoreOp::Store,
                     }],
-                    ..Default::default()
+                    depth_attachment: None,
                 });
 
                 pass.set_pipeline(&self.deep_opacity_pipeline);
@@ -798,12 +1080,12 @@ impl HairRenderer {
         uniforms: &HairUniforms,
     ) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: Vec::new(),
             depth_attachment: Some(RenderPassDepthAttachment {
                 texture: depth_texture,
                 load_op: LoadOp::Load,
                 store_op: StoreOp::Store,
             }),
-            ..Default::default()
         });
 
         pass.set_pipeline(&self.depth_prepass_pipeline);
@@ -829,6 +1111,7 @@ impl HairRenderer {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             color_attachments: vec![RenderPassColorAttachment {
                 texture: color_texture,
+                layer: 0,
                 load_op: LoadOp::Load,
                 store_op: StoreOp::Store,
             }],
@@ -837,7 +1120,6 @@ impl HairRenderer {
                 load_op: LoadOp::Load,
                 store_op: StoreOp::Store,
             }),
-            ..Default::default()
         });
 
         pass.set_pipeline(&self.main_pipeline);
@@ -914,6 +1196,7 @@ impl FurMaterial {
 }
 
 /// GPU uniforms for fur shell rendering
+#[derive(Clone, Copy)]
 struct FurShellUniforms {
     view_proj: Mat4,
     model: Mat4,
@@ -950,8 +1233,11 @@ struct FurShellRenderer {
 impl FurShellRenderer {
     fn new(device: &Device, shell_count: u32) -> Self ~ FileSystem {
         let shell_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/fur_shell_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/fur_shell_fragment.wgsl"),
+            vertex_shader: FUR_SHELL_VERTEX_WGSL,
+            fragment_shader: FUR_SHELL_FRAGMENT_WGSL,
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+            },
             targets: vec![ColorTargetState {
                 format: TextureFormat::Rgba16Float,
                 blend: Some(BlendState::ALPHA_BLENDING),
@@ -961,21 +1247,31 @@ impl FurShellRenderer {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: false,
                 depth_compare: CompareFunction::LessEqual,
-                ..Default::default()
             }),
+            multisample: MultisampleState {
+                count: 1,
+                alpha_to_coverage_enabled: false,
+            },
             cull_mode: None, // Render both sides
-            ..Default::default()
         });
 
         let fin_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            vertex_shader: include_str!("shaders/fur_fin_vertex.wgsl"),
-            fragment_shader: include_str!("shaders/fur_fin_fragment.wgsl"),
+            vertex_shader: FUR_FIN_VERTEX_WGSL,
+            fragment_shader: FUR_FIN_FRAGMENT_WGSL,
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+            },
             targets: vec![ColorTargetState {
                 format: TextureFormat::Rgba16Float,
                 blend: Some(BlendState::ALPHA_BLENDING),
                 write_mask: ColorWrites::ALL,
             }],
-            ..Default::default()
+            depth_stencil: None,
+            multisample: MultisampleState {
+                count: 1,
+                alpha_to_coverage_enabled: false,
+            },
+            cull_mode: None,
         });
 
         let noise_texture = Self::generate_noise_texture(device, 256);
@@ -1012,7 +1308,7 @@ impl FurShellRenderer {
             size: (size, size, 1),
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
         }, &data)
     }
 
@@ -1047,7 +1343,7 @@ impl FurShellRenderer {
             size: (size, size, 1),
             format: TextureFormat::R8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
         }, &data)
     }
 
@@ -1079,7 +1375,7 @@ impl FurShellRenderer {
             size: (size, size, 1),
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..Default::default()
+            dimension: TextureDimension::D2,
         }, &data)
     }
 
@@ -1104,6 +1400,7 @@ impl FurShellRenderer {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: vec![RenderPassColorAttachment {
                     texture: color_texture,
+                    layer: 0,
                     load_op: LoadOp::Load,
                     store_op: StoreOp::Store,
                 }],
@@ -1112,7 +1409,6 @@ impl FurShellRenderer {
                     load_op: LoadOp::Load,
                     store_op: StoreOp::Store,
                 }),
-                ..Default::default()
             });
 
             pass.set_pipeline(&self.shell_pipeline);
@@ -1386,43 +1682,36 @@ impl GpuHairSimulation {
         let position_buffer = device.create_buffer(&BufferDescriptor {
             size: (total_particles as usize) * 16, // Vec4
             usage: BufferUsage::STORAGE | BufferUsage::VERTEX,
-            ..Default::default()
         });
 
         let velocity_buffer = device.create_buffer(&BufferDescriptor {
             size: (total_particles as usize) * 16,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let constraint_buffer = device.create_buffer(&BufferDescriptor {
             size: (total_particles as usize) * 32, // Constraint data
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let strand_info_buffer = device.create_buffer(&BufferDescriptor {
             size: (strands.len()) * 16,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let integrate_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/hair_sim_integrate.wgsl"),
+            shader: HAIR_SIM_INTEGRATE_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         let constraint_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/hair_sim_constraints.wgsl"),
+            shader: HAIR_SIM_CONSTRAINTS_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         let collision_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
-            shader: include_str!("shaders/hair_sim_collision.wgsl"),
+            shader: HAIR_SIM_COLLISION_WGSL,
             entry_point: "main",
-            ..Default::default()
         });
 
         Self {
@@ -1871,6 +2160,122 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Update position (store previous in velocity.w for constraint solving)
     let prev_pos = positions[idx].xyz;
     positions[idx] = vec4<f32>(prev_pos + velocities[idx].xyz * uniforms.dt, mass);
+}
+"#;
+
+const HAIR_DEPTH_WGSL: &str = r#"
+@fragment
+fn main() {}
+"#;
+
+const HAIR_SHADOW_WGSL: &str = r#"
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+}
+
+@group(0) @binding(0) var<uniform> light_view_proj: mat4x4<f32>;
+
+@vertex
+fn main(in: VertexInput) -> @builtin(position) vec4<f32> {
+    return light_view_proj * vec4<f32>(in.position, 1.0);
+}
+"#;
+
+const HAIR_DEEP_OPACITY_WGSL: &str = r#"
+struct DeepOpacityUniforms {
+    light_view_proj: mat4x4<f32>,
+    layer_depth: f32,
+    layer_index: u32,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: DeepOpacityUniforms;
+
+@fragment
+fn main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) f32 {
+    if (frag_coord.z > uniforms.layer_depth) {
+        return 0.1;
+    }
+    return 0.0;
+}
+"#;
+
+const FUR_FIN_VERTEX_WGSL: &str = r#"
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+}
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> view_proj: mat4x4<f32>;
+
+@vertex
+fn main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip_position = view_proj * vec4<f32>(in.position, 1.0);
+    out.uv = in.uv;
+    return out;
+}
+"#;
+
+const FUR_FIN_FRAGMENT_WGSL: &str = r#"
+@fragment
+fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    let alpha = clamp(1.0 - uv.y, 0.0, 1.0);
+    return vec4<f32>(0.25, 0.2, 0.15, alpha);
+}
+"#;
+
+const HAIR_SIM_CONSTRAINTS_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read_write> positions: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> constraints: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> strand_info: array<vec4<u32>>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let strand_idx = id.x;
+    if (strand_idx >= arrayLength(&strand_info)) {
+        return;
+    }
+    let info = strand_info[strand_idx];
+    let start = info.x;
+    let count = info.y;
+    for (var i = 1u; i < count; i++) {
+        let a = positions[start + i - 1u];
+        let b = positions[start + i];
+        let delta = b.xyz - a.xyz;
+        let dist = length(delta);
+        let rest = constraints[start + i].x;
+        if (dist > 0.0001) {
+            positions[start + i] = vec4<f32>(a.xyz + normalize(delta) * rest, b.w);
+        }
+    }
+}
+"#;
+
+const HAIR_SIM_COLLISION_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read_write> positions: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> velocities: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let idx = id.x;
+    if (idx >= arrayLength(&positions)) {
+        return;
+    }
+    var pos = positions[idx];
+    if (pos.w <= 0.0) {
+        return;
+    }
+    if (pos.y < 0.0) {
+        pos.y = 0.0;
+        positions[idx] = pos;
+        velocities[idx].y = 0.0;
+    }
 }
 "#;
 

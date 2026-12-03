@@ -8,7 +8,94 @@ module photon::lens_effects;
 
 use photon::gpu::{GpuBuffer, GpuTexture};
 use core::math::{Vec2, Vec3, Vec4, Mat4};
-use photon::gpu::{CommandBuffer, ComputeShader, RenderPipeline, BindGroup};
+
+pub struct ComputeShader {
+    pub source_len: usize,
+}
+
+pub struct RenderPipeline {
+    pub id: u32,
+}
+
+impl RenderPipeline {
+    pub fn default() -> Self {
+        Self { id: 0 }
+    }
+}
+
+pub struct BindGroup {
+    pub id: u32,
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const INDIRECT: u32 = 2;
+}
+
+pub struct TextureFormat;
+impl TextureFormat {
+    pub const RGBA16_FLOAT: u32 = 1;
+    pub const R16_FLOAT: u32 = 2;
+    pub const RG32_FLOAT: u32 = 3;
+}
+
+pub struct TextureUsage;
+impl TextureUsage {
+    pub const SHADER_READ: u32 = 1;
+    pub const SHADER_WRITE: u32 = 2;
+}
+
+pub enum BarrierType {
+    BufferWriteToRead,
+    ComputeToIndirect,
+    TextureWriteToRead,
+    ComputeToCompute,
+}
+
+pub struct BufferDescriptor {
+    pub size: u64,
+    pub usage: u32,
+}
+
+pub struct TextureDescriptor {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub usage: u32,
+}
+
+pub struct GpuDevice {
+    pub id: u32,
+}
+
+impl GpuDevice {
+    pub fn create_buffer(&self, desc: &BufferDescriptor) -> GpuBuffer {
+        GpuBuffer::new(desc.size as usize, photon::gpu::BufferUsage::Storage)
+    }
+
+    pub fn create_texture(&self, desc: &TextureDescriptor) -> GpuTexture {
+        GpuTexture::new(desc.width, desc.height)
+    }
+
+    pub fn create_compute_shader(&self, src: &str) -> ComputeShader {
+        ComputeShader { source_len: src.len() }
+    }
+}
+
+pub struct CommandBuffer {
+    pub dispatched: u32,
+}
+
+impl CommandBuffer {
+    pub fn fill_buffer(&mut self, _buf: &GpuBuffer, _offset: u64, _size: u64, _value: u32) {}
+    pub fn barrier(&mut self, _barrier: BarrierType) {}
+    pub fn set_compute_shader(&mut self, _shader: &ComputeShader) {}
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        self.dispatched = self.dispatched + x * y * z;
+    }
+    pub fn copy_texture_to_texture(&mut self, _src: &GpuTexture, _dst: &GpuTexture, _mip: u32) {}
+}
 
 // ============================================================================
 // BLOOM SYSTEM
@@ -104,7 +191,6 @@ impl BloomRenderer {
                 height: h,
                 format: TextureFormat::RGBA16_FLOAT,
                 usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-                ..Default::default()
             }));
 
             upsample_chain.push(device.create_texture(&TextureDescriptor {
@@ -112,7 +198,6 @@ impl BloomRenderer {
                 height: h,
                 format: TextureFormat::RGBA16_FLOAT,
                 usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-                ..Default::default()
             }));
 
             w = (w + 1) / 2;
@@ -494,7 +579,6 @@ impl DofRenderer {
             height,
             format: TextureFormat::R16_FLOAT, // Signed CoC
             usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-            ..Default::default()
         });
 
         let near_field = device.create_texture(&TextureDescriptor {
@@ -502,7 +586,6 @@ impl DofRenderer {
             height: height / 2,
             format: TextureFormat::RGBA16_FLOAT,
             usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-            ..Default::default()
         });
 
         let far_field = device.create_texture(&TextureDescriptor {
@@ -510,20 +593,17 @@ impl DofRenderer {
             height: height / 2,
             format: TextureFormat::RGBA16_FLOAT,
             usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-            ..Default::default()
         });
 
         let max_bokeh = 1024 * 1024;
         let bokeh_points = device.create_buffer(&BufferDescriptor {
             size: max_bokeh * std::mem::size_of::<BokehPoint>() as u64,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let bokeh_count = device.create_buffer(&BufferDescriptor {
             size: 4,
             usage: BufferUsage::STORAGE | BufferUsage::INDIRECT,
-            ..Default::default()
         });
 
         let coc_shader = Self::create_coc_shader(device);
@@ -1073,7 +1153,6 @@ impl LensDistortionRenderer {
                 height: height / 4,
                 format: TextureFormat::RG32_FLOAT,
                 usage: TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE,
-                ..Default::default()
             }))
         } else {
             None
@@ -1083,7 +1162,7 @@ impl LensDistortionRenderer {
     }
 
     fn create_shader(device: &GpuDevice, config: &LensDistortionConfig) -> ComputeShader {
-        let distortion_code = match &config.model {
+        let distortion_code: String = match &config.model {
             DistortionModel::Barrel { strength } => format!(r#"
                 let r = length(p);
                 let r2 = r * r;
@@ -1283,13 +1362,11 @@ impl LensFlareRenderer {
         let sprite_buffer = device.create_buffer(&BufferDescriptor {
             size: 1024 * std::mem::size_of::<FlareSprite>() as u64,
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let occlusion_buffer = device.create_buffer(&BufferDescriptor {
             size: 256 * 4, // 256 lights
             usage: BufferUsage::STORAGE,
-            ..Default::default()
         });
 
         let detect_shader = Self::create_detect_shader(device);

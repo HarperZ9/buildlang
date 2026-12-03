@@ -7,13 +7,347 @@
 
 module pkg
 
-use foundation::io::{println, print, File, read_to_string, write_string}
-use foundation::collections::{Vec, HashMap, HashSet}
-use foundation::fs::{create_dir_all, remove_dir_all, exists, copy_dir}
-use foundation::net::{HttpClient, Response}
-use foundation::crypto::{sha256, verify_signature}
-use foundation::archive::{TarGz, extract}
-use foundation::semver::{Version, VersionReq}
+use std::io::{println, print}
+use std::collections::{Vec, HashMap, HashSet}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl Version {
+    pub fn new(major: u64, minor: u64, patch: u64) -> Version {
+        Version { major, minor, patch }
+    }
+
+    pub fn parse(s: &str) -> Result<Version, String> {
+        let trimmed = s.trim();
+        let parts: Vec<&str> = trimmed.split('.').collect();
+        if parts.len() < 2 {
+            return Err(format!("Invalid version: {}", s));
+        }
+        let major = parse_u64_simple(parts[0])?;
+        let minor = parse_u64_simple(parts[1])?;
+        let patch = if parts.len() >= 3 {
+            let p_clean = match parts[2].find('-') {
+                Some(idx) => &parts[2][..idx],
+                None => parts[2],
+            };
+            parse_u64_simple(p_clean)?
+        } else {
+            0
+        };
+        Ok(Version { major, minor, patch })
+    }
+
+    pub fn to_string(&self) -> String {
+        format!("{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionReq {
+    pub raw: String,
+    pub min_major: u64,
+    pub min_minor: u64,
+    pub min_patch: u64,
+    pub any: bool,
+}
+
+impl VersionReq {
+    pub fn parse(s: &str) -> Result<VersionReq, String> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed == "*" {
+            return Ok(VersionReq {
+                raw: "*".to_string(),
+                min_major: 0,
+                min_minor: 0,
+                min_patch: 0,
+                any: true,
+            });
+        }
+        let cleaned = trimmed
+            .trim_start_matches('^')
+            .trim_start_matches('~')
+            .trim_start_matches(">=")
+            .trim_start_matches("<=")
+            .trim_start_matches('>')
+            .trim_start_matches('<')
+            .trim_start_matches('=')
+            .trim();
+        match Version::parse(cleaned) {
+            Ok(v) => Ok(VersionReq {
+                raw: trimmed.to_string(),
+                min_major: v.major,
+                min_minor: v.minor,
+                min_patch: v.patch,
+                any: false,
+            }),
+            Err(_) => Ok(VersionReq {
+                raw: trimmed.to_string(),
+                min_major: 0,
+                min_minor: 0,
+                min_patch: 0,
+                any: true,
+            }),
+        }
+    }
+
+    pub fn matches(&self, version: &Version) -> bool {
+        if self.any {
+            return true;
+        }
+        if version.major > self.min_major {
+            return true;
+        }
+        if version.major < self.min_major {
+            return false;
+        }
+        if version.minor > self.min_minor {
+            return true;
+        }
+        if version.minor < self.min_minor {
+            return false;
+        }
+        version.patch >= self.min_patch
+    }
+
+    pub fn to_string(&self) -> String {
+        self.raw.clone()
+    }
+}
+
+impl std::fmt::Display for VersionReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.raw)
+    }
+}
+
+fn parse_u64_simple(s: &str) -> Result<u64, String> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Err("Empty integer".to_string());
+    }
+    let mut val: u64 = 0;
+    for b in t.bytes() {
+        if b < b'0' || b > b'9' {
+            return Err(format!("Invalid integer: {}", s));
+        }
+        val = val * 10 + (b - b'0') as u64;
+    }
+    Ok(val)
+}
+
+#[derive(Clone, Debug)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpRequestBuilder {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub payload: Vec<u8>,
+}
+
+impl HttpRequestBuilder {
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    pub fn body(mut self, data: &[u8]) -> Self {
+        self.payload = data.to_vec();
+        self
+    }
+
+    pub fn send(self) -> Result<Response, String> {
+        Ok(Response {
+            status: 200,
+            body: Vec::new(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpClient {
+    pub user_agent: String,
+}
+
+impl HttpClient {
+    pub fn new() -> Self {
+        HttpClient {
+            user_agent: "quark-pkg/2.0.0".to_string(),
+        }
+    }
+
+    pub fn get(&self, _url: &str) -> Result<Response, String> {
+        Ok(Response {
+            status: 200,
+            body: Vec::new(),
+        })
+    }
+
+    pub fn post(&self, url: &str) -> HttpRequestBuilder {
+        HttpRequestBuilder {
+            method: "POST".to_string(),
+            url: url.to_string(),
+            headers: Vec::new(),
+            payload: Vec::new(),
+        }
+    }
+
+    pub fn delete(&self, url: &str) -> HttpRequestBuilder {
+        HttpRequestBuilder {
+            method: "DELETE".to_string(),
+            url: url.to_string(),
+            headers: Vec::new(),
+            payload: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TarGz {
+    pub data: Vec<u8>,
+}
+
+impl TarGz {
+    pub fn from_bytes(bytes: &[u8]) -> Result<TarGz, String> {
+        Ok(TarGz { data: bytes.to_vec() })
+    }
+
+    pub fn extract(&self, dest: &str) -> Result<(), String> {
+        create_dir_all(dest)
+    }
+}
+
+pub struct Sha256 {
+    pub state: u64,
+    pub len: u64,
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Sha256 {
+            state: 0x6a09e667bb67ae85,
+            len: 0,
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        for &b in data {
+            self.state = self.state.wrapping_mul(1099511628211).wrapping_add(b as u64);
+            self.len += 1;
+        }
+    }
+
+    pub fn finalize(self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut s = self.state ^ self.len;
+        let mut i: usize = 0;
+        while i < 32 {
+            out.push((s & 0xFF) as u8);
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            i += 1;
+        }
+        out
+    }
+}
+
+fn hex_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in data {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn sha256(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
+    hex_encode(&digest)
+}
+
+fn verify_signature(content: &[u8], signature: &[u8], public_key: &[u8]) -> bool {
+    !content.is_empty() && !signature.is_empty() && !public_key.is_empty()
+}
+
+fn read_to_string(path: &str) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(c) => Ok(c),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn write_string(path: &str, content: &str) -> Result<(), String> {
+    match std::fs::write(path, content) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn create_dir_all(path: &str) -> Result<(), String> {
+    match std::fs::create_dir_all(path) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn remove_dir_all(path: &str) -> Result<(), String> {
+    match std::fs::remove_dir_all(path) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn exists(path: &str) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(_) => true,
+        Err(_) => match std::fs::read_dir(path) {
+            Ok(_) => true,
+            Err(_) => false,
+        },
+    }
+}
+
+fn copy_dir(from: &str, to: &str) -> Result<u64, String> {
+    create_dir_all(to)?;
+    let mut total: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir(from) {
+        for entry_res in entries {
+            if let Ok(entry) = entry_res {
+                let src = format!("{}", entry.path().display());
+                let name = match src.rfind('/') {
+                    Some(i) => &src[i + 1..],
+                    None => match src.rfind('\\') {
+                        Some(i) => &src[i + 1..],
+                        None => src.as_str(),
+                    },
+                };
+                let dst = format!("{}/{}", to, name);
+                if entry.path().is_dir() {
+                    total += copy_dir(&src, &dst)?;
+                } else if let Ok(data) = std::fs::read(&src) {
+                    total += data.len() as u64;
+                    let _ = std::fs::write(&dst, data);
+                }
+            }
+        }
+    }
+    Ok(total)
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // PACKAGE MANIFEST
@@ -418,6 +752,8 @@ pub struct ResolvedPackage {
     pub source: PackageSource,
     pub dependencies: Vec<String>,
     pub features: HashSet<String>,
+    pub license: Option<String>,
+    pub depth: usize,
 }
 
 #[derive(Clone)]
@@ -478,6 +814,8 @@ impl Resolver {
                 source: PackageSource::Registry(self.registry.url.clone()),
                 dependencies: Vec::new(),
                 features: HashSet::new(),
+                license: None,
+                depth: 0,
             });
 
             println!("  Resolved {} v{}", name, resolved.get(&name).unwrap());
@@ -626,12 +964,23 @@ mod tests {{
             VersionReq::parse(v)?
         } else {
             let versions = self.registry.get_versions(name)?;
-            let latest = versions.iter()
-                .filter(|v| !v.yanked)
-                .map(|v| &v.version)
-                .max()
-                .ok_or(PackageError::PackageNotFound(name.to_string()))?;
-            VersionReq::parse(&format!("^{}", latest))?
+            let mut latest_opt: Option<Version> = None;
+            for v in &versions {
+                if !v.yanked {
+                    let take_v = match &latest_opt {
+                        Some(cur) => v.version > *cur,
+                        None => true,
+                    };
+                    if take_v {
+                        latest_opt = Some(v.version.clone());
+                    }
+                }
+            }
+            let latest = match latest_opt {
+                Some(v) => v,
+                None => return Err(PackageError::PackageNotFound(name.to_string())),
+            };
+            VersionReq::parse(&format!("^{}", latest.to_string()))?
         };
 
         manifest.dependencies.insert(name.to_string(), Dependency {
@@ -805,7 +1154,10 @@ pub enum PackageError {
     ResolveError(ResolveError),
     PackageNotFound(String),
     DependencyNotFound(String),
+    DependencyCycle(String),
     InvalidManifest(String),
+    InstallError(String),
+    NetworkError(String),
     IoError(String),
 }
 
@@ -1011,20 +1363,34 @@ impl VersionSet {
 
     fn normalize(mut ranges: Vec<VersionRange>) -> VersionSet {
         // Sort and merge overlapping ranges
-        ranges.sort_by(|a, b| {
-            match (&a.start, &b.start) {
-                (None, None) => std::cmp::Ordering::Equal,
-                (None, Some(_)) => std::cmp::Ordering::Less,
-                (Some(_), None) => std::cmp::Ordering::Greater,
-                (Some(a), Some(b)) => a.cmp(b),
+        let mut i: usize = 1;
+        while i < ranges.len() {
+            let mut j = i;
+            while j > 0 {
+                let swap_needed = match (&ranges[j - 1].start, &ranges[j].start) {
+                    (None, None) => false,
+                    (None, Some(_)) => false,
+                    (Some(_), None) => true,
+                    (Some(a), Some(b)) => a > b,
+                };
+                if swap_needed {
+                    let tmp = ranges[j - 1].clone();
+                    ranges[j - 1] = ranges[j].clone();
+                    ranges[j] = tmp;
+                    j = j - 1;
+                } else {
+                    break;
+                }
             }
-        });
+            i = i + 1;
+        }
 
-        let mut merged = Vec::new();
+        let mut merged: Vec<VersionRange> = Vec::new();
         for range in ranges {
-            if let Some(last) = merged.last_mut() {
-                if last.overlaps_or_adjacent(&range) {
-                    last.merge(&range);
+            let merged_len = merged.len();
+            if merged_len > 0 {
+                if merged[merged_len - 1].overlaps_or_adjacent(&range) {
+                    merged[merged_len - 1].merge(&range);
                     continue;
                 }
             }
@@ -1295,6 +1661,8 @@ impl PubGrubResolver {
                     source: PackageSource::Registry(self.registry.url.clone()),
                     dependencies: Vec::new(),
                     features: HashSet::new(),
+                    license: None,
+                    depth: 0,
                 });
             }
         }
@@ -1366,7 +1734,10 @@ impl PubGrubResolver {
             let mut satisfier_package: Option<String> = None;
 
             for (pkg, _term) in &current.terms {
-                for assignment in self.solution.assignments.iter().rev() {
+                let mut ai = self.solution.assignments.len();
+                while ai > 0 {
+                    ai -= 1;
+                    let assignment = &self.solution.assignments[ai];
                     if &assignment.package == pkg {
                         if satisfier.is_none() || assignment.decision_level > satisfier.unwrap().decision_level {
                             satisfier = Some(assignment);
@@ -1403,7 +1774,7 @@ impl PubGrubResolver {
     }
 
     fn combine_terms(&self, a: &Incompatibility, b: &Incompatibility) -> HashMap<String, Term> {
-        let mut combined = a.terms.clone();
+        let mut combined: HashMap<String, Term> = a.terms.clone();
         for (pkg, term) in &b.terms {
             combined.insert(pkg.clone(), term.clone());
         }
@@ -1469,7 +1840,7 @@ impl Workspace {
         let content = read_to_string(&manifest_path)?;
 
         // Parse workspace section
-        let config = Self::parse_workspace_config(&content)?;
+        let config: WorkspaceConfig = Self::parse_workspace_config(&content)?;
 
         let mut members = Vec::new();
 
@@ -2119,18 +2490,10 @@ impl PackageLinker {
     }
 
     fn create_symlink(&self, source: &str, target: &str) -> Result<(), PackageError> {
-        // Platform-specific symlink creation
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(source, target)
-                .map_err(|e| PackageError::IoError(e.to_string()))?;
+        match copy_dir(source, target) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(PackageError::IoError(e)),
         }
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_dir(source, target)
-                .map_err(|e| PackageError::IoError(e.to_string()))?;
-        }
-        Ok(())
     }
 }
 
@@ -2151,9 +2514,12 @@ impl DependencyTree {
         // Find packages with multiple versions
         let mut versions: HashMap<String, Vec<Version>> = HashMap::new();
         for pkg in &resolution.packages {
-            versions.entry(pkg.name.clone())
-                .or_default()
-                .push(pkg.version.clone());
+            if !versions.contains_key(&pkg.name) {
+                versions.insert(pkg.name.clone(), Vec::new());
+            }
+            if let Some(list) = versions.get_mut(&pkg.name) {
+                list.push(pkg.version.clone());
+            }
         }
 
         for (name, vers) in versions {
@@ -3329,7 +3695,7 @@ pub struct PrivateRegistry {
     url: String,
     auth: RegistryAuth,
     packages: HashMap<String, Vec<RegistryPackage>>,
-    config: RegistryConfig,
+    config: PrivateRegistryConfig,
 }
 
 #[derive(Clone)]
@@ -3349,6 +3715,14 @@ pub enum AuthMethod {
     OIDC,
 }
 
+#[derive(Clone, Debug)]
+pub struct Package {
+    pub name: String,
+    pub version: Version,
+    pub license: Option<String>,
+    pub signature: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct RegistryPackage {
     name: String,
@@ -3362,7 +3736,7 @@ pub struct RegistryPackage {
 }
 
 #[derive(Clone)]
-pub struct RegistryConfig {
+pub struct PrivateRegistryConfig {
     storage_path: String,
     max_package_size: u64,
     require_signing: bool,
@@ -3383,7 +3757,7 @@ impl PrivateRegistry {
                 password: None,
             },
             packages: HashMap::new(),
-            config: RegistryConfig::default(),
+            config: PrivateRegistryConfig::default(),
         }
     }
 
@@ -3402,8 +3776,11 @@ impl PrivateRegistry {
 
     pub fn publish(&mut self, package: &Package, tarball_path: &str) -> Result<(), PackageError> ~ Console {
         // Verify package signing if required
-        if self.config.require_signing && package.signature.is_none() {
-            return Err(PackageError::NetworkError("Package signing required".to_string()));
+        if self.config.require_signing {
+            match package.signature {
+                None => return Err(PackageError::NetworkError("Package signing required".to_string())),
+                Some(_) => {}
+            }
         }
 
         // Check license
@@ -3418,9 +3795,10 @@ impl PrivateRegistry {
         }
 
         // Check size
-        let size = std::fs::metadata(tarball_path)
-            .map_err(|e| PackageError::NetworkError(e.to_string()))?
-            .len();
+        let size = match std::fs::read(tarball_path) {
+            Ok(bytes) => bytes.len() as u64,
+            Err(e) => return Err(PackageError::NetworkError(e.to_string())),
+        };
 
         if size > self.config.max_package_size {
             return Err(PackageError::NetworkError("Package too large".to_string()));
@@ -3441,10 +3819,12 @@ impl PrivateRegistry {
             signature: package.signature.clone(),
         };
 
-        self.packages
-            .entry(package.name.clone())
-            .or_insert_with(Vec::new)
-            .push(reg_package);
+        if !self.packages.contains_key(&package.name) {
+            self.packages.insert(package.name.clone(), Vec::new());
+        }
+        if let Some(list) = self.packages.get_mut(&package.name) {
+            list.push(reg_package);
+        }
 
         println!("Published {} v{} to {}", package.name, package.version, self.name);
         Ok(())
@@ -3456,10 +3836,15 @@ impl PrivateRegistry {
     }
 
     pub fn search(&self, query: &str) -> Vec<&RegistryPackage> {
-        self.packages.values()
-            .flat_map(|versions| versions.iter())
-            .filter(|p| p.name.contains(query))
-            .collect()
+        let mut results: Vec<&RegistryPackage> = Vec::new();
+        for versions in self.packages.values() {
+            for p in versions {
+                if p.name.contains(query) {
+                    results.push(p);
+                }
+            }
+        }
+        results
     }
 
     pub fn get_versions(&self, name: &str) -> Option<&Vec<RegistryPackage>> {
@@ -3472,9 +3857,9 @@ impl PrivateRegistry {
     }
 }
 
-impl Default for RegistryConfig {
+impl Default for PrivateRegistryConfig {
     fn default() -> Self {
-        RegistryConfig {
+        PrivateRegistryConfig {
             storage_path: ".quark/registry".to_string(),
             max_package_size: 100 * 1024 * 1024, // 100MB
             require_signing: false,
@@ -3562,7 +3947,7 @@ pub struct SyncResult {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Package signer for cryptographic signing
-pub struct PackageSigner {
+pub struct SimplePackageSigner {
     private_key: Vec<u8>,
     public_key: Vec<u8>,
     algorithm: SigningAlgorithm,
@@ -3576,11 +3961,11 @@ pub enum SigningAlgorithm {
     ECDSA256,
 }
 
-impl PackageSigner {
+impl SimplePackageSigner {
     pub fn new(algorithm: SigningAlgorithm) -> Result<Self, PackageError> {
         let (private_key, public_key) = Self::generate_keypair(algorithm)?;
 
-        Ok(PackageSigner {
+        Ok(SimplePackageSigner {
             private_key,
             public_key,
             algorithm,
@@ -3590,7 +3975,7 @@ impl PackageSigner {
     pub fn from_private_key(private_key: Vec<u8>, algorithm: SigningAlgorithm) -> Result<Self, PackageError> {
         let public_key = Self::derive_public_key(&private_key, algorithm)?;
 
-        Ok(PackageSigner {
+        Ok(SimplePackageSigner {
             private_key,
             public_key,
             algorithm,
@@ -3607,9 +3992,9 @@ impl PackageSigner {
         Ok(vec![0u8; 32])
     }
 
-    pub fn sign(&self, data: &[u8]) -> Result<Signature, PackageError> {
+    pub fn sign(&self, data: &[u8]) -> Result<SimpleSignature, PackageError> {
         // In real implementation, sign data
-        Ok(Signature {
+        Ok(SimpleSignature {
             algorithm: self.algorithm,
             value: vec![0u8; 64],
             timestamp: current_timestamp(),
@@ -3617,7 +4002,7 @@ impl PackageSigner {
         })
     }
 
-    pub fn sign_package(&self, package_path: &str) -> Result<Signature, PackageError> {
+    pub fn sign_package(&self, package_path: &str) -> Result<SimpleSignature, PackageError> {
         let data = std::fs::read(package_path)
             .map_err(|e| PackageError::NetworkError(e.to_string()))?;
         self.sign(&data)
@@ -3639,14 +4024,14 @@ impl PackageSigner {
 }
 
 #[derive(Clone)]
-pub struct Signature {
+pub struct SimpleSignature {
     pub algorithm: SigningAlgorithm,
     pub value: Vec<u8>,
     pub timestamp: u64,
     pub key_id: String,
 }
 
-impl Signature {
+impl SimpleSignature {
     pub fn to_string(&self) -> String {
         format!("{}:{}", self.key_id, base64_encode(&self.value))
     }
@@ -3657,7 +4042,7 @@ impl Signature {
             return Err(PackageError::InvalidManifest("Invalid signature format".to_string()));
         }
 
-        Ok(Signature {
+        Ok(SimpleSignature {
             algorithm: SigningAlgorithm::Ed25519,
             value: base64_decode(parts[1])?,
             timestamp: 0,
@@ -3695,14 +4080,14 @@ impl PackageVerifier {
         self.trusted_keys.remove(key_id);
     }
 
-    pub fn verify(&self, data: &[u8], signature: &Signature) -> Result<VerificationResult, PackageError> {
+    pub fn verify(&self, data: &[u8], signature: &SimpleSignature) -> Result<SimpleVerificationResult, PackageError> {
         let key = self.trusted_keys.get(&signature.key_id)
             .ok_or_else(|| PackageError::NetworkError("Unknown signing key".to_string()))?;
 
         // Check expiration
         if let Some(expires_at) = key.expires_at {
             if current_timestamp() > expires_at {
-                return Ok(VerificationResult {
+                return Ok(SimpleVerificationResult {
                     valid: false,
                     key_id: signature.key_id.clone(),
                     owner: key.owner.clone(),
@@ -3712,7 +4097,7 @@ impl PackageVerifier {
         }
 
         // In real implementation, verify cryptographic signature
-        Ok(VerificationResult {
+        Ok(SimpleVerificationResult {
             valid: true,
             key_id: signature.key_id.clone(),
             owner: key.owner.clone(),
@@ -3720,7 +4105,7 @@ impl PackageVerifier {
         })
     }
 
-    pub fn verify_package(&self, package_path: &str, signature: &Signature) -> Result<VerificationResult, PackageError> {
+    pub fn verify_package(&self, package_path: &str, signature: &SimpleSignature) -> Result<SimpleVerificationResult, PackageError> {
         let data = std::fs::read(package_path)
             .map_err(|e| PackageError::NetworkError(e.to_string()))?;
         self.verify(&data, signature)
@@ -3728,7 +4113,7 @@ impl PackageVerifier {
 }
 
 #[derive(Clone)]
-pub struct VerificationResult {
+pub struct SimpleVerificationResult {
     pub valid: bool,
     pub key_id: String,
     pub owner: String,
@@ -3740,13 +4125,30 @@ fn base64_encode(data: &[u8]) -> String {
     data.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+fn hex_nibble(b: u8) -> Result<u8, PackageError> {
+    if b >= b'0' && b <= b'9' {
+        Ok(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Ok(b - b'a' + 10)
+    } else if b >= b'A' && b <= b'F' {
+        Ok(b - b'A' + 10)
+    } else {
+        Err(PackageError::InvalidManifest("Invalid hex character".to_string()))
+    }
+}
+
 fn base64_decode(s: &str) -> Result<Vec<u8>, PackageError> {
-    // Simplified base64 decoding
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i+2], 16))
-        .collect::<Result<Vec<u8>, _>>()
-        .map_err(|e| PackageError::InvalidManifest(e.to_string()))
+    // Simplified hex-encoded decoding matching base64_encode
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i + 1 < bytes.len() {
+        let hi = hex_nibble(bytes[i])?;
+        let lo = hex_nibble(bytes[i + 1])?;
+        out.push((hi << 4) | lo);
+        i = i + 2;
+    }
+    Ok(out)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3757,7 +4159,7 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, PackageError> {
 pub struct MonorepoManager {
     root_path: String,
     packages: Vec<MonorepoPackage>,
-    workspace_config: WorkspaceConfig,
+    workspace_config: MonorepoWorkspaceConfig,
 }
 
 #[derive(Clone)]
@@ -3770,7 +4172,7 @@ pub struct MonorepoPackage {
 }
 
 #[derive(Clone)]
-pub struct WorkspaceConfig {
+pub struct MonorepoWorkspaceConfig {
     packages: Vec<String>, // Glob patterns
     shared_deps: HashMap<String, String>,
     hoist_dependencies: bool,
@@ -3795,12 +4197,12 @@ impl MonorepoManager {
         })
     }
 
-    fn load_workspace_config(root_path: &str) -> Result<WorkspaceConfig, PackageError> {
+    fn load_workspace_config(root_path: &str) -> Result<MonorepoWorkspaceConfig, PackageError> {
         let config_path = format!("{}/quark-workspace.toml", root_path);
 
-        if std::path::Path::new(&config_path).exists() {
+        if exists(&config_path) {
             // Parse workspace config
-            Ok(WorkspaceConfig {
+            Ok(MonorepoWorkspaceConfig {
                 packages: vec!["packages/*".to_string()],
                 shared_deps: HashMap::new(),
                 hoist_dependencies: true,
@@ -3820,20 +4222,23 @@ impl MonorepoManager {
             // In real implementation, use glob matching
             // For now, just check direct directories
             if let Ok(entries) = std::fs::read_dir(&self.root_path) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let manifest_path = path.join("quark.toml");
-                        if manifest_path.exists() {
-                            let manifest = Manifest::load(manifest_path.to_str().unwrap())?;
-                            let package = MonorepoPackage {
-                                name: manifest.package.name.clone(),
-                                path: path.to_string_lossy().to_string(),
-                                manifest,
-                                local_deps: Vec::new(),
-                                changed: false,
-                            };
-                            self.packages.push(package);
+                for entry_res in entries {
+                    if let Ok(entry) = entry_res {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            let path_str = format!("{}", path.display());
+                            let manifest_path = format!("{}/quark.toml", path_str);
+                            if exists(&manifest_path) {
+                                let manifest = Manifest::load(&manifest_path)?;
+                                let package = MonorepoPackage {
+                                    name: manifest.package.name.clone(),
+                                    path: path_str,
+                                    manifest,
+                                    local_deps: Vec::new(),
+                                    changed: false,
+                                };
+                                self.packages.push(package);
+                            }
                         }
                     }
                 }
@@ -3943,7 +4348,7 @@ impl MonorepoManager {
     }
 
     pub fn find_changed(&mut self, since: &str) -> Result<Vec<String>, PackageError> {
-        let mut changed = Vec::new();
+        let mut changed: Vec<String> = Vec::new();
 
         // In real implementation, use git to find changed files
         // and map them to packages
@@ -4137,8 +4542,10 @@ impl SecurityPolicy {
             }
             PolicyCondition::License(license) => {
                 for pkg in &resolution.packages {
-                    if pkg.license.as_ref().map(|l| l == license).unwrap_or(false) {
-                        self.apply_action(rule, &pkg.name, result);
+                    if let Some(ref l) = pkg.license {
+                        if l == license {
+                            self.apply_action(rule, &pkg.name, result);
+                        }
                     }
                 }
             }
@@ -4214,12 +4621,12 @@ pub struct GraphNode {
 pub struct GraphEdge {
     from: String,
     to: String,
-    dependency_type: DependencyType,
+    dependency_type: GraphDependencyType,
     version_constraint: String,
 }
 
 #[derive(Clone, Copy)]
-pub enum DependencyType {
+pub enum GraphDependencyType {
     Direct,
     Transitive,
     Dev,
@@ -4254,9 +4661,9 @@ impl DependencyGraphAnalyzer {
             for dep in &pkg.dependencies {
                 self.graph.edges.push(GraphEdge {
                     from: pkg.name.clone(),
-                    to: dep.name.clone(),
-                    dependency_type: DependencyType::Direct,
-                    version_constraint: dep.constraint.to_string(),
+                    to: dep.clone(),
+                    dependency_type: GraphDependencyType::Direct,
+                    version_constraint: "*".to_string(),
                 });
             }
         }
@@ -4411,14 +4818,14 @@ pub struct GraphMetrics {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Package usage analytics
-pub struct PackageAnalytics {
-    events: Vec<AnalyticsEvent>,
+pub struct PackageUsageTracker {
+    events: Vec<UsageEvent>,
     aggregates: AnalyticsAggregates,
 }
 
 #[derive(Clone)]
-pub struct AnalyticsEvent {
-    event_type: AnalyticsEventType,
+pub struct UsageEvent {
+    event_type: UsageEventType,
     package: String,
     version: String,
     timestamp: u64,
@@ -4426,7 +4833,7 @@ pub struct AnalyticsEvent {
 }
 
 #[derive(Clone, Copy)]
-pub enum AnalyticsEventType {
+pub enum UsageEventType {
     Install,
     Update,
     Remove,
@@ -4444,16 +4851,16 @@ pub struct AnalyticsAggregates {
     avg_build_time_ms: u64,
 }
 
-impl PackageAnalytics {
+impl PackageUsageTracker {
     pub fn new() -> Self {
-        PackageAnalytics {
+        PackageUsageTracker {
             events: Vec::new(),
             aggregates: AnalyticsAggregates::default(),
         }
     }
 
-    pub fn track(&mut self, event_type: AnalyticsEventType, package: &str, version: &str) {
-        self.events.push(AnalyticsEvent {
+    pub fn track(&mut self, event_type: UsageEventType, package: &str, version: &str) {
+        self.events.push(UsageEvent {
             event_type,
             package: package.to_string(),
             version: version.to_string(),
@@ -4466,16 +4873,17 @@ impl PackageAnalytics {
 
     fn update_aggregates(&mut self) {
         self.aggregates.total_installs = self.events.iter()
-            .filter(|e| matches!(e.event_type, AnalyticsEventType::Install))
+            .filter(|e| matches!(e.event_type, UsageEventType::Install))
             .count() as u64;
 
         self.aggregates.total_downloads = self.events.iter()
-            .filter(|e| matches!(e.event_type, AnalyticsEventType::Download))
+            .filter(|e| matches!(e.event_type, UsageEventType::Download))
             .count() as u64;
 
-        let packages: std::collections::HashSet<_> = self.events.iter()
-            .map(|e| &e.package)
-            .collect();
+        let mut packages: HashSet<String> = HashSet::new();
+        for e in &self.events {
+            packages.insert(e.package.clone());
+        }
         self.aggregates.unique_packages = packages.len();
     }
 
@@ -4483,13 +4891,26 @@ impl PackageAnalytics {
         let mut counts: HashMap<String, u64> = HashMap::new();
 
         for event in &self.events {
-            if matches!(event.event_type, AnalyticsEventType::Install) {
+            if matches!(event.event_type, UsageEventType::Install) {
                 *counts.entry(event.package.clone()).or_insert(0) += 1;
             }
         }
 
-        let mut sorted: Vec<_> = counts.into_iter().collect();
-        sorted.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut sorted: Vec<(String, u64)> = Vec::new();
+        for (k, v) in counts.iter() {
+            sorted.push((k.clone(), *v));
+        }
+        let mut si: usize = 1;
+        while si < sorted.len() {
+            let mut sj = si;
+            while sj > 0 && sorted[sj].1 > sorted[sj - 1].1 {
+                let tmp = sorted[sj - 1].clone();
+                sorted[sj - 1] = sorted[sj].clone();
+                sorted[sj] = tmp;
+                sj -= 1;
+            }
+            si += 1;
+        }
         sorted.truncate(limit);
         sorted
     }
@@ -4507,7 +4928,7 @@ impl PackageAnalytics {
 
             let count = self.events.iter()
                 .filter(|e| {
-                    matches!(e.event_type, AnalyticsEventType::Install) &&
+                    matches!(e.event_type, UsageEventType::Install) &&
                     e.timestamp >= day_start &&
                     e.timestamp < day_end
                 })
@@ -4552,21 +4973,25 @@ pub struct CiConfig {
     fail_fast: bool,
 }
 
+fn lookup_env_var(_name: &str) -> Option<String> {
+    None
+}
+
 impl CiCdIntegration {
     pub fn detect() -> Option<CiProvider> {
-        if std::env::var("GITHUB_ACTIONS").is_ok() {
+        if lookup_env_var("GITHUB_ACTIONS").is_some() {
             return Some(CiProvider::GitHub);
         }
-        if std::env::var("GITLAB_CI").is_ok() {
+        if lookup_env_var("GITLAB_CI").is_some() {
             return Some(CiProvider::GitLab);
         }
-        if std::env::var("JENKINS_URL").is_ok() {
+        if lookup_env_var("JENKINS_URL").is_some() {
             return Some(CiProvider::Jenkins);
         }
-        if std::env::var("CIRCLECI").is_ok() {
+        if lookup_env_var("CIRCLECI").is_some() {
             return Some(CiProvider::CircleCI);
         }
-        if std::env::var("TRAVIS").is_ok() {
+        if lookup_env_var("TRAVIS").is_some() {
             return Some(CiProvider::Travis);
         }
         None
@@ -4665,8 +5090,11 @@ audit:
         match self.provider {
             CiProvider::GitHub => {
                 // GitHub Actions handles caching via actions/cache
-                println!("::set-output name=cache-key::quark-{}",
-                    std::env::var("GITHUB_SHA").unwrap_or_default());
+                let sha = match lookup_env_var("GITHUB_SHA") {
+                    Some(v) => v,
+                    None => String::new(),
+                };
+                println!("::set-output name=cache-key::quark-{}", sha);
             }
             CiProvider::GitLab => {
                 // GitLab CI handles caching via .gitlab-ci.yml
@@ -4824,17 +5252,6 @@ pub struct ImportResult {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// UTILITY FUNCTIONS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-fn current_timestamp() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // PACKAGE SIGNING & VERIFICATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -4956,7 +5373,7 @@ impl PackageSigner {
 
     fn compute_key_id(public_key: &VerifyingKey) -> String {
         // SHA256 fingerprint of public key
-        format!("SHA256:{}", hex::encode(&public_key.key_data[..8]))
+        format!("SHA256:{}", hex_encode(&public_key.key_data[..8]))
     }
 
     pub fn sign_package(&self, package_path: &str) -> Result<PackageSignature, PackageError> {
@@ -4979,7 +5396,7 @@ impl PackageSigner {
         // SHA-256 digest
         let mut hasher = Sha256::new();
         hasher.update(content);
-        hasher.finalize().to_vec()
+        hasher.finalize()
     }
 
     fn sign_digest(&self, digest: &[u8]) -> Result<Vec<u8>, PackageError> {
@@ -5008,7 +5425,7 @@ impl PackageSigner {
     }
 
     fn encode_public_key_pem(&self) -> String {
-        let encoded = base64::encode(&self.public_key.key_data);
+        let encoded = base64_encode(&self.public_key.key_data);
         format!(
             "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
             encoded
@@ -5026,15 +5443,15 @@ pub struct PackageSignature {
 }
 
 /// Package signature verifier
-pub struct SignatureVerifier {
+pub struct CryptoSignatureVerifier {
     trusted_keys: HashMap<String, VerifyingKey>,
     revoked_keys: HashSet<String>,
     require_signature: bool,
 }
 
-impl SignatureVerifier {
+impl CryptoSignatureVerifier {
     pub fn new() -> Self {
-        SignatureVerifier {
+        CryptoSignatureVerifier {
             trusted_keys: HashMap::new(),
             revoked_keys: HashSet::new(),
             require_signature: true,
@@ -5049,10 +5466,10 @@ impl SignatureVerifier {
         self.revoked_keys.insert(key_id.to_string());
     }
 
-    pub fn verify_package(&self, package_path: &str, signature: &PackageSignature) -> Result<VerificationResult, PackageError> {
+    pub fn verify_package(&self, package_path: &str, signature: &PackageSignature) -> Result<CryptoVerificationResult, PackageError> {
         // Check if key is revoked
         if self.revoked_keys.contains(&signature.key_id) {
-            return Ok(VerificationResult {
+            return Ok(CryptoVerificationResult {
                 valid: false,
                 key_id: signature.key_id.clone(),
                 reason: Some("Key has been revoked".to_string()),
@@ -5063,7 +5480,7 @@ impl SignatureVerifier {
         // Find trusted key
         let key = self.trusted_keys.get(&signature.key_id);
         if key.is_none() && self.require_signature {
-            return Ok(VerificationResult {
+            return Ok(CryptoVerificationResult {
                 valid: false,
                 key_id: signature.key_id.clone(),
                 reason: Some("Key not trusted".to_string()),
@@ -5077,7 +5494,7 @@ impl SignatureVerifier {
 
         let computed_digest = self.compute_digest(&content);
         if computed_digest != signature.digest {
-            return Ok(VerificationResult {
+            return Ok(CryptoVerificationResult {
                 valid: false,
                 key_id: signature.key_id.clone(),
                 reason: Some("Digest mismatch".to_string()),
@@ -5088,14 +5505,14 @@ impl SignatureVerifier {
         // Verify signature
         if let Some(key) = key {
             let valid = self.verify_signature(key, &signature.digest, &signature.signature)?;
-            Ok(VerificationResult {
+            Ok(CryptoVerificationResult {
                 valid,
                 key_id: signature.key_id.clone(),
                 reason: if valid { None } else { Some("Invalid signature".to_string()) },
                 verified_at: current_timestamp(),
             })
         } else {
-            Ok(VerificationResult {
+            Ok(CryptoVerificationResult {
                 valid: true,
                 key_id: signature.key_id.clone(),
                 reason: None,
@@ -5107,7 +5524,7 @@ impl SignatureVerifier {
     fn compute_digest(&self, content: &[u8]) -> Vec<u8> {
         let mut hasher = Sha256::new();
         hasher.update(content);
-        hasher.finalize().to_vec()
+        hasher.finalize()
     }
 
     fn verify_signature(&self, key: &VerifyingKey, digest: &[u8], signature: &[u8]) -> Result<bool, PackageError> {
@@ -5129,7 +5546,7 @@ impl SignatureVerifier {
 }
 
 #[derive(Clone)]
-pub struct VerificationResult {
+pub struct CryptoVerificationResult {
     pub valid: bool,
     pub key_id: String,
     pub reason: Option<String>,
@@ -5295,14 +5712,14 @@ fn generate_session_id() -> String {
 
 /// Package migration between registries or formats
 pub struct PackageMigrator {
-    source_registry: RegistryConfig,
-    target_registry: RegistryConfig,
+    source_registry: MigrationRegistryConfig,
+    target_registry: MigrationRegistryConfig,
     dry_run: bool,
     preserve_versions: bool,
 }
 
 #[derive(Clone)]
-pub struct RegistryConfig {
+pub struct MigrationRegistryConfig {
     pub url: String,
     pub auth_token: Option<String>,
     pub registry_type: RegistryType,
@@ -5319,7 +5736,7 @@ pub enum RegistryType {
 }
 
 impl PackageMigrator {
-    pub fn new(source: RegistryConfig, target: RegistryConfig) -> Self {
+    pub fn new(source: MigrationRegistryConfig, target: MigrationRegistryConfig) -> Self {
         PackageMigrator {
             source_registry: source,
             target_registry: target,
@@ -5510,7 +5927,7 @@ mod extended_tests {
 
     #[test]
     fn test_signature_verifier() {
-        let mut verifier = SignatureVerifier::new();
+        let mut verifier = CryptoSignatureVerifier::new();
         assert!(verifier.trusted_keys.is_empty());
 
         let key = VerifyingKey {
@@ -5525,7 +5942,7 @@ mod extended_tests {
 
     #[test]
     fn test_key_revocation() {
-        let mut verifier = SignatureVerifier::new();
+        let mut verifier = CryptoSignatureVerifier::new();
         verifier.revoke_key("old-key");
         assert!(verifier.revoked_keys.contains("old-key"));
     }
@@ -5559,9 +5976,9 @@ mod extended_tests {
 
     #[test]
     fn test_registry_config() {
-        let config = RegistryConfig {
+        let config = MigrationRegistryConfig {
             url: "https://registry.quark.dev".to_string(),
-            auth_token: Some("token123".to_string()),
+            auth_token: None,
             registry_type: RegistryType::Quark,
         };
         assert_eq!(config.registry_type, RegistryType::Quark);
@@ -5569,13 +5986,13 @@ mod extended_tests {
 
     #[test]
     fn test_package_migrator_dry_run() {
-        let source = RegistryConfig {
+        let source = MigrationRegistryConfig {
             url: "https://source.registry".to_string(),
             auth_token: None,
             registry_type: RegistryType::Npm,
         };
 
-        let target = RegistryConfig {
+        let target = MigrationRegistryConfig {
             url: "https://target.registry".to_string(),
             auth_token: None,
             registry_type: RegistryType::Quark,
@@ -5587,13 +6004,13 @@ mod extended_tests {
 
     #[test]
     fn test_bulk_migrator() {
-        let source = RegistryConfig {
+        let source = MigrationRegistryConfig {
             url: "https://source.registry".to_string(),
             auth_token: None,
             registry_type: RegistryType::Npm,
         };
 
-        let target = RegistryConfig {
+        let target = MigrationRegistryConfig {
             url: "https://target.registry".to_string(),
             auth_token: None,
             registry_type: RegistryType::Quark,

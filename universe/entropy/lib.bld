@@ -21,7 +21,90 @@ module ml_trading
 
 use std::collections::{HashMap, VecDeque}
 use std::math::{sqrt, exp, log, tanh, abs, min, max, pow}
-use axiom_core::{Tensor, DualNumber}
+
+pub struct SimpleRng {
+    state: u64,
+}
+
+impl SimpleRng {
+    pub fn new(seed: u64) -> Self {
+        Self { state: if seed == 0 { 1 } else { seed } }
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state
+    }
+    pub fn next_f64(&mut self) -> f64 {
+        (self.next_u64() as f64) / (u64::MAX as f64)
+    }
+    pub fn next_usize(&mut self, max_val: usize) -> usize {
+        if max_val == 0 { 0 } else { (self.next_u64() as usize) % max_val }
+    }
+    pub fn next_gaussian(&mut self) -> f64 {
+        let u1 = self.next_f64().max(1e-10);
+        let u2 = self.next_f64();
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    }
+}
+
+pub struct RLSimpleRng {
+    state: u64,
+}
+
+impl RLSimpleRng {
+    pub fn new(seed: u64) -> Self {
+        Self { state: if seed == 0 { 1 } else { seed } }
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state
+    }
+    pub fn next_f64(&mut self) -> f64 {
+        (self.next_u64() as f64) / (u64::MAX as f64)
+    }
+    pub fn next_usize(&mut self, max_val: usize) -> usize {
+        if max_val == 0 { 0 } else { (self.next_u64() as usize) % max_val }
+    }
+    pub fn next_gaussian(&mut self) -> f64 {
+        let u1 = self.next_f64().max(1e-10);
+        let u2 = self.next_f64();
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+    }
+}
+
+fn random_xavier_init(rows: usize, cols: usize) -> Vec<Vec<f64>> {
+    let mut rng = SimpleRng::new((rows * 31 + cols * 17 + 42) as u64);
+    let denom = if rows + cols > 0 { (rows + cols) as f64 } else { 1.0 };
+    let scale = sqrt(2.0 / denom);
+    let mut out = vec![vec![0.0; cols]; rows];
+    for i in 0..rows {
+        for j in 0..cols {
+            out[i][j] = rng.next_gaussian() * scale;
+        }
+    }
+    out
+}
+
+fn matrix_matmul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let rows = a.len();
+    let cols = if b.is_empty() { 0 } else { b[0].len() };
+    let inner = if a.is_empty() { 0 } else { a[0].len().min(b.len()) };
+    let mut out = vec![vec![0.0; cols]; rows];
+    for i in 0..rows {
+        for j in 0..cols {
+            let mut sum = 0.0;
+            for k in 0..inner {
+                sum += a[i][k] * b[k][j];
+            }
+            out[i][j] = sum;
+        }
+    }
+    out
+}
+
+fn get_f64_or(v: &[f64], idx: usize, default: f64) -> f64 {
+    if idx < v.len() { v[idx] } else { default }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // FEATURE ENGINEERING
@@ -472,7 +555,7 @@ impl MultiHeadAttention {
             let mut weights = vec![0.0; seq_len];
             for j in 0..seq_len {
                 let dot: f64 = q[i].iter().zip(k[j].iter())
-                    .map(|(qi, kj)| qi * kj)
+                    .map(|(qi, kj)| -> f64 { qi * kj })
                     .sum();
                 weights[j] = dot * scale;
             }
@@ -498,7 +581,7 @@ impl MultiHeadAttention {
         input.iter().map(|x| {
             (0..self.d_model).map(|i| {
                 x.iter().zip(weight[i].iter())
-                    .map(|(xi, wi)| xi * wi)
+                    .map(|(xi, wi)| -> f64 { xi * wi })
                     .sum()
             }).collect()
         }).collect()
@@ -543,7 +626,7 @@ impl TransformerEncoder {
             // First layer with ReLU
             let hidden: Vec<f64> = (0..self.ff_hidden).map(|i| {
                 let sum: f64 = xi.iter().zip(self.w1[i].iter())
-                    .map(|(x, w)| x * w)
+                    .map(|(x, w)| -> f64 { x * w })
                     .sum::<f64>() + self.b1[i];
                 sum.max(0.0) // ReLU
             }).collect();
@@ -551,7 +634,7 @@ impl TransformerEncoder {
             // Second layer
             (0..xi.len()).map(|i| {
                 hidden.iter().zip(self.w2[i].iter())
-                    .map(|(h, w)| h * w)
+                    .map(|(h, w)| -> f64 { h * w })
                     .sum::<f64>() + self.b2[i]
             }).collect()
         }).collect();
@@ -647,7 +730,7 @@ impl PPOAgent {
         // Simple MLP policy
         let hidden: Vec<f64> = self.policy_net.iter().map(|weights| {
             let sum: f64 = state.iter().zip(weights.iter())
-                .map(|(s, w)| s * w)
+                .map(|(s, w)| -> f64 { s * w })
                 .sum();
             tanh(sum)
         }).collect();
@@ -655,7 +738,7 @@ impl PPOAgent {
         // Softmax output
         let logits: Vec<f64> = (0..self.action_size).map(|i| {
             hidden.iter().enumerate()
-                .map(|(j, &h)| h * (if i == j % self.action_size { 1.0 } else { 0.0 }))
+                .map(|(j, &h)| -> f64 { h * (if i == j % self.action_size { 1.0 } else { 0.0 }) })
                 .sum()
         }).collect();
         
@@ -669,7 +752,7 @@ impl PPOAgent {
     pub fn value(&self, state: &[f64]) -> f64 {
         let hidden: Vec<f64> = self.value_net.iter().map(|weights| {
             let sum: f64 = state.iter().zip(weights.iter())
-                .map(|(s, w)| s * w)
+                .map(|(s, w)| -> f64 { s * w })
                 .sum();
             tanh(sum)
         }).collect();
@@ -722,7 +805,7 @@ impl EnsembleModel {
     pub fn predict(&self, features: &[f64]) -> f64 {
         self.models.iter()
             .zip(self.weights.iter())
-            .map(|(m, w)| m.predict(features) * w)
+            .map(|(m, w)| -> f64 { m.predict(features) * w })
             .sum()
     }
     
@@ -1401,12 +1484,12 @@ impl HMMRegimeDetector {
         }
     }
 
-    fn update_transition_matrix(&mut self, gamma: &[Vec<f64>], xi: &[Vec<Vec<Vec<f64>>>]) {
+    fn update_transition_matrix(&mut self, gamma: &[Vec<f64>], xi: &[Vec<Vec<f64>>]) {
         for i in 0..self.n_states {
-            let gamma_sum: f64 = gamma[..gamma.len()-1].iter().map(|g| g[i]).sum();
+            let gamma_sum: f64 = gamma[..gamma.len()-1].iter().map(|g| -> f64 { g[i] }).sum();
             if gamma_sum > 0.0 {
                 for j in 0..self.n_states {
-                    let xi_sum: f64 = xi.iter().map(|x| x[i][j]).sum();
+                    let xi_sum: f64 = xi.iter().map(|x| -> f64 { x[i][j] }).sum();
                     self.transition_matrix[i][j] = xi_sum / gamma_sum;
                 }
             }
@@ -1415,19 +1498,19 @@ impl HMMRegimeDetector {
 
     fn update_emission_params(&mut self, returns: &[f64], gamma: &[Vec<f64>]) {
         for j in 0..self.n_states {
-            let gamma_sum: f64 = gamma.iter().map(|g| g[j]).sum();
+            let gamma_sum: f64 = gamma.iter().map(|g| -> f64 { g[j] }).sum();
             if gamma_sum > 0.0 {
                 // Update mean
                 let weighted_sum: f64 = returns.iter()
                     .zip(gamma.iter())
-                    .map(|(r, g)| r * g[j])
+                    .map(|(r, g)| -> f64 { r * g[j] })
                     .sum();
                 self.emission_means[j] = weighted_sum / gamma_sum;
 
                 // Update std
                 let weighted_sq: f64 = returns.iter()
                     .zip(gamma.iter())
-                    .map(|(r, g)| (r - self.emission_means[j]).powi(2) * g[j])
+                    .map(|(r, g)| -> f64 { (r - self.emission_means[j]).powi(2) * g[j] })
                     .sum();
                 self.emission_stds[j] = sqrt(weighted_sq / gamma_sum).max(0.001);
             }
@@ -1577,29 +1660,15 @@ impl GradientBoosting {
             values.dedup();
 
             for &threshold in &values {
-                let (left_targets, right_targets): (Vec<f64>, Vec<f64>) = features.iter()
-                    .zip(targets.iter())
-                    .partition(|(x, _)| x[f] <= threshold)
-                    .0.iter().map(|(_, t)| **t).collect::<Vec<_>>()
-                    .into_iter()
-                    .zip(
-                        features.iter()
-                            .zip(targets.iter())
-                            .filter(|(x, _)| x[f] > threshold)
-                            .map(|(_, t)| *t)
-                    )
-                    .unzip();
-
-                let left_t: Vec<f64> = features.iter()
-                    .zip(targets.iter())
-                    .filter(|(x, _)| x[f] <= threshold)
-                    .map(|(_, t)| *t)
-                    .collect();
-                let right_t: Vec<f64> = features.iter()
-                    .zip(targets.iter())
-                    .filter(|(x, _)| x[f] > threshold)
-                    .map(|(_, t)| *t)
-                    .collect();
+                let mut left_t: Vec<f64> = Vec::new();
+                let mut right_t: Vec<f64> = Vec::new();
+                for k in 0..features.len() {
+                    if features[k][f] <= threshold {
+                        left_t.push(targets[k]);
+                    } else {
+                        right_t.push(targets[k]);
+                    }
+                }
 
                 if left_t.is_empty() || right_t.is_empty() { continue; }
 
@@ -1624,17 +1693,19 @@ impl GradientBoosting {
         }
 
         // Split data
-        let (left_features, left_targets): (Vec<Vec<f64>>, Vec<f64>) = features.iter()
-            .zip(targets.iter())
-            .filter(|(x, _)| x[best_feature] <= best_threshold)
-            .map(|(x, t)| (x.clone(), *t))
-            .unzip();
-
-        let (right_features, right_targets): (Vec<Vec<f64>>, Vec<f64>) = features.iter()
-            .zip(targets.iter())
-            .filter(|(x, _)| x[best_feature] > best_threshold)
-            .map(|(x, t)| (x.clone(), *t))
-            .unzip();
+        let mut left_features: Vec<Vec<f64>> = Vec::new();
+        let mut left_targets: Vec<f64> = Vec::new();
+        let mut right_features: Vec<Vec<f64>> = Vec::new();
+        let mut right_targets: Vec<f64> = Vec::new();
+        for k in 0..features.len() {
+            if features[k][best_feature] <= best_threshold {
+                left_features.push(features[k].clone());
+                left_targets.push(targets[k]);
+            } else {
+                right_features.push(features[k].clone());
+                right_targets.push(targets[k]);
+            }
+        }
 
         TreeNode {
             feature_index: best_feature,
@@ -1664,7 +1735,11 @@ impl GradientBoosting {
     }
 
     fn tree_predict(&self, node: &TreeNode, features: &[f64]) -> f64 {
-        if node.left.is_none() && node.right.is_none() {
+        let is_leaf = match (&node.left, &node.right) {
+            (None, None) => true,
+            _ => false,
+        };
+        if is_leaf {
             return node.value;
         }
 
@@ -1714,10 +1789,10 @@ module transformer {
                 num_heads,
                 head_dim,
                 embed_dim,
-                w_query: random::xavier_init(embed_dim as usize, embed_dim as usize),
-                w_key: random::xavier_init(embed_dim as usize, embed_dim as usize),
-                w_value: random::xavier_init(embed_dim as usize, embed_dim as usize),
-                w_out: random::xavier_init(embed_dim as usize, embed_dim as usize),
+                w_query: random_xavier_init(embed_dim as usize, embed_dim as usize),
+                w_key: random_xavier_init(embed_dim as usize, embed_dim as usize),
+                w_value: random_xavier_init(embed_dim as usize, embed_dim as usize),
+                w_out: random_xavier_init(embed_dim as usize, embed_dim as usize),
             }
         }
 
@@ -1768,12 +1843,12 @@ module transformer {
         }
 
         pub fn forward(&self, x: &[Vec<f64>]) -> Vec<Vec<f64>> {
-            let q = matrix::matmul(x, &self.w_query);
-            let k = matrix::matmul(x, &self.w_key);
-            let v = matrix::matmul(x, &self.w_value);
+            let q = matrix_matmul(x, &self.w_query);
+            let k = matrix_matmul(x, &self.w_key);
+            let v = matrix_matmul(x, &self.w_value);
 
             let attn_output = self.attention(&q, &k, &v, None);
-            matrix::matmul(&attn_output, &self.w_out)
+            matrix_matmul(&attn_output, &self.w_out)
         }
     }
 
@@ -1795,8 +1870,8 @@ module transformer {
                 attention: TransformerAttention::new(embed_dim, num_heads),
                 ff_hidden,
                 embed_dim,
-                w_ff1: random::xavier_init(embed_dim as usize, ff_hidden as usize),
-                w_ff2: random::xavier_init(ff_hidden as usize, embed_dim as usize),
+                w_ff1: random_xavier_init(embed_dim as usize, ff_hidden as usize),
+                w_ff2: random_xavier_init(ff_hidden as usize, embed_dim as usize),
                 layer_norm1: LayerNorm::new(embed_dim as usize),
                 layer_norm2: LayerNorm::new(embed_dim as usize),
                 dropout: 0.1,
@@ -1811,11 +1886,11 @@ module transformer {
                 .collect();
             residual1 = self.layer_norm1.forward(&residual1);
 
-            let ff1 = matrix::matmul(&residual1, &self.w_ff1);
+            let ff1 = matrix_matmul(&residual1, &self.w_ff1);
             let ff1_relu: Vec<Vec<f64>> = ff1.iter()
                 .map(|row| row.iter().map(|&v| v.max(0.0)).collect())
                 .collect();
-            let ff2 = matrix::matmul(&ff1_relu, &self.w_ff2);
+            let ff2 = matrix_matmul(&ff1_relu, &self.w_ff2);
 
             let residual2: Vec<Vec<f64>> = residual1.iter()
                 .zip(&ff2)
@@ -1877,17 +1952,17 @@ module transformer {
 
             Self {
                 encoder_layers: layers,
-                static_encoder: random::xavier_init(input_dim as usize, embed_dim as usize),
-                temporal_encoder: random::xavier_init(input_dim as usize, embed_dim as usize),
+                static_encoder: random_xavier_init(input_dim as usize, embed_dim as usize),
+                temporal_encoder: random_xavier_init(input_dim as usize, embed_dim as usize),
                 gated_residual: GatedResidualNetwork::new(embed_dim as usize),
-                output_layer: random::xavier_init(embed_dim as usize, num_quantiles as usize),
+                output_layer: random_xavier_init(embed_dim as usize, num_quantiles as usize),
                 embed_dim,
                 num_quantiles,
             }
         }
 
         pub fn forward(&self, temporal: &[Vec<f64>]) -> Vec<Vec<f64>> {
-            let encoded = matrix::matmul(temporal, &self.temporal_encoder);
+            let encoded = matrix_matmul(temporal, &self.temporal_encoder);
             let mut x = encoded;
 
             for layer in &self.encoder_layers {
@@ -1895,7 +1970,7 @@ module transformer {
             }
 
             let gated = self.gated_residual.forward(&x);
-            matrix::matmul(&gated, &self.output_layer)
+            matrix_matmul(&gated, &self.output_layer)
         }
     }
 
@@ -1910,21 +1985,21 @@ module transformer {
     impl GatedResidualNetwork {
         pub fn new(dim: usize) -> Self {
             Self {
-                w1: random::xavier_init(dim, dim),
-                w2: random::xavier_init(dim, dim),
-                w_gate: random::xavier_init(dim, dim),
+                w1: random_xavier_init(dim, dim),
+                w2: random_xavier_init(dim, dim),
+                w_gate: random_xavier_init(dim, dim),
                 dim,
             }
         }
 
         pub fn forward(&self, x: &[Vec<f64>]) -> Vec<Vec<f64>> {
-            let h1 = matrix::matmul(x, &self.w1);
+            let h1 = matrix_matmul(x, &self.w1);
             let h1_elu: Vec<Vec<f64>> = h1.iter()
                 .map(|row| row.iter().map(|&v| if v > 0.0 { v } else { v.exp() - 1.0 }).collect())
                 .collect();
-            let h2 = matrix::matmul(&h1_elu, &self.w2);
+            let h2 = matrix_matmul(&h1_elu, &self.w2);
 
-            let gate = matrix::matmul(x, &self.w_gate);
+            let gate = matrix_matmul(x, &self.w_gate);
             let gate_sigmoid: Vec<Vec<f64>> = gate.iter()
                 .map(|row| row.iter().map(|&v| 1.0 / (1.0 + (-v).exp())).collect())
                 .collect();
@@ -2332,7 +2407,7 @@ module strategies {
 
             for factor in &self.factors {
                 if let Some(&score) = factor.scores.get(symbol) {
-                    let weight = self.factor_weights.get(&factor.name).copied().unwrap_or(1.0);
+                    let weight = if let Some(&w) = self.factor_weights.get(&factor.name) { w } else { 1.0 };
                     total += score * weight;
                     weight_sum += weight;
                 }
@@ -2741,7 +2816,7 @@ pub mod online_learning {
 
         pub fn predict(&self, features: &[f64]) -> f64 {
             features.iter().zip(&self.weights)
-                .map(|(x, w)| x * w)
+                .map(|(x, w)| -> f64 { x * w })
                 .sum()
         }
 
@@ -2796,7 +2871,7 @@ pub mod online_learning {
             }
 
             features.iter().zip(&self.weights)
-                .map(|(x, w)| x * w)
+                .map(|(x, w)| -> f64 { x * w })
                 .sum()
         }
 
@@ -2839,7 +2914,7 @@ pub mod online_learning {
 
         pub fn predict(&self, features: &[f64]) -> f64 {
             features.iter().zip(&self.weights)
-                .map(|(x, w)| x * w)
+                .map(|(x, w)| -> f64 { x * w })
                 .sum()
         }
 
@@ -2904,13 +2979,13 @@ pub mod online_learning {
 
         pub fn predict(&self, features: &[f64]) -> f64 {
             features.iter().zip(&self.mean)
-                .map(|(x, w)| x * w)
+                .map(|(x, w)| -> f64 { x * w })
                 .sum()
         }
 
         pub fn confidence(&self, features: &[f64]) -> f64 {
             features.iter().zip(&self.variance)
-                .map(|(x, v)| x * x * v)
+                .map(|(x, v)| -> f64 { x * x * v })
                 .sum::<f64>()
                 .sqrt()
         }
@@ -2920,7 +2995,7 @@ pub mod online_learning {
             if margin >= 1.0 { return; }
 
             let conf: f64 = features.iter().zip(&self.variance)
-                .map(|(x, v)| x * x * v)
+                .map(|(x, v)| -> f64 { x * x * v })
                 .sum();
 
             let beta = 1.0 / (conf + self.r);
@@ -2951,14 +3026,14 @@ pub mod online_learning {
 
         pub fn predict(&self, features: &[f64]) -> f64 {
             features.iter().zip(&self.mean)
-                .map(|(x, w)| x * w)
+                .map(|(x, w)| -> f64 { x * w })
                 .sum()
         }
 
         pub fn update(&mut self, features: &[f64], label: f64) {
             let m = self.predict(features);
             let v: f64 = features.iter().zip(&self.covariance_diag)
-                .map(|(x, c)| x * x * c)
+                .map(|(x, c)| -> f64 { x * x * c })
                 .sum();
 
             if v < 1e-10 { return; }
@@ -3019,7 +3094,7 @@ pub mod gbdt {
         pub fn predict(&self, features: &[f64]) -> f64 {
             if self.is_leaf { return self.value; }
 
-            if features.get(self.feature_idx).copied().unwrap_or(0.0) <= self.threshold {
+            if get_f64_or(features, self.feature_idx, 0.0) <= self.threshold {
                 self.left.as_ref().map(|n| n.predict(features)).unwrap_or(self.value)
             } else {
                 self.right.as_ref().map(|n| n.predict(features)).unwrap_or(self.value)
@@ -3134,25 +3209,25 @@ pub mod gbdt {
             for feat in 0..n_features {
                 if rand_f64() > self.colsample_bytree { continue; }
 
-                let mut values: Vec<f64> = x.iter()
-                    .filter_map(|xi| xi.get(feat).copied())
-                    .collect();
+                let mut values: Vec<f64> = Vec::new();
+                for xi in x {
+                    if feat < xi.len() {
+                        values.push(xi[feat]);
+                    }
+                }
                 values.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 values.dedup();
 
                 for thresh in values.windows(2).map(|w| (w[0] + w[1]) / 2.0) {
-                    let (left_y, right_y): (Vec<f64>, Vec<f64>) = x.iter().zip(y)
-                        .partition::<Vec<_>, _>(|(xi, _)| xi.get(feat).copied().unwrap_or(0.0) <= thresh)
-                        .into();
-
-                    let left_y: Vec<f64> = x.iter().zip(y)
-                        .filter(|(xi, _)| xi.get(feat).copied().unwrap_or(0.0) <= thresh)
-                        .map(|(_, yi)| *yi)
-                        .collect();
-                    let right_y: Vec<f64> = x.iter().zip(y)
-                        .filter(|(xi, _)| xi.get(feat).copied().unwrap_or(0.0) > thresh)
-                        .map(|(_, yi)| *yi)
-                        .collect();
+                    let mut left_y: Vec<f64> = Vec::new();
+                    let mut right_y: Vec<f64> = Vec::new();
+                    for k in 0..x.len() {
+                        if get_f64_or(x[k], feat, 0.0) <= thresh {
+                            left_y.push(y[k]);
+                        } else {
+                            right_y.push(y[k]);
+                        }
+                    }
 
                     if left_y.len() < self.min_samples_split || right_y.len() < self.min_samples_split {
                         continue;
@@ -3182,7 +3257,7 @@ pub mod gbdt {
             let mut right_y = Vec::new();
 
             for (xi, &yi) in x.iter().zip(y) {
-                if xi.get(feat).copied().unwrap_or(0.0) <= thresh {
+                if get_f64_or(xi, feat, 0.0) <= thresh {
                     left_x.push(*xi);
                     left_y.push(yi);
                 } else {
@@ -3273,8 +3348,15 @@ pub mod gbdt {
             }
 
             // Split data
-            let (left_idx, right_idx): (Vec<usize>, Vec<usize>) = (0..n)
-                .partition(|&i| x[i].get(best_feat).copied().unwrap_or(0.0) <= best_thresh);
+            let mut left_idx: Vec<usize> = Vec::new();
+            let mut right_idx: Vec<usize> = Vec::new();
+            for i in 0..n {
+                if get_f64_or(&x[i], best_feat, 0.0) <= best_thresh {
+                    left_idx.push(i);
+                } else {
+                    right_idx.push(i);
+                }
+            }
 
             if left_idx.is_empty() || right_idx.is_empty() {
                 return GBDTNode::leaf(leaf_value);
@@ -3313,7 +3395,7 @@ pub mod gbdt {
             for feat in 0..n_features {
                 // Sort by feature value
                 let mut indexed: Vec<(usize, f64)> = x.iter().enumerate()
-                    .map(|(i, xi)| (i, xi.get(feat).copied().unwrap_or(0.0)))
+                    .map(|(i, xi)| (i, get_f64_or(xi, feat, 0.0)))
                     .collect();
                 indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
 
@@ -3416,15 +3498,18 @@ pub mod neural_components {
                 let mut var = vec![0.0; self.num_features];
 
                 for sample in batch {
-                    for (i, &val) in sample.iter().enumerate().take(self.num_features) {
-                        mean[i] += val;
+                    let lim = self.num_features.min(sample.len());
+                    for i in 0..lim {
+                        mean[i] += sample[i];
                     }
                 }
                 for m in &mut mean { *m /= batch_size as f64; }
 
                 for sample in batch {
-                    for (i, &val) in sample.iter().enumerate().take(self.num_features) {
-                        var[i] += (val - mean[i]).powi(2);
+                    let lim = self.num_features.min(sample.len());
+                    for i in 0..lim {
+                        let diff = sample[i] - mean[i];
+                        var[i] += diff * diff;
                     }
                 }
                 for v in &mut var { *v /= batch_size as f64; }
@@ -3704,9 +3789,12 @@ pub mod interpretability {
                           predict_fn: F, n_grid: usize) -> Self
         where F: Fn(&[f64]) -> f64 {
             // Get feature range
-            let feature_values: Vec<f64> = x.iter()
-                .filter_map(|xi| xi.get(feature_idx).copied())
-                .collect();
+            let mut feature_values: Vec<f64> = Vec::new();
+            for xi in x {
+                if feature_idx < xi.len() {
+                    feature_values.push(xi[feature_idx]);
+                }
+            }
 
             let min_val = feature_values.iter().cloned().fold(f64::INFINITY, f64::min);
             let max_val = feature_values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -3752,9 +3840,12 @@ pub mod interpretability {
     impl AccumulatedLocalEffects {
         pub fn compute<F>(x: &[Vec<f64>], feature_idx: usize, predict_fn: F, n_bins: usize) -> Self
         where F: Fn(&[f64]) -> f64 {
-            let feature_values: Vec<f64> = x.iter()
-                .filter_map(|xi| xi.get(feature_idx).copied())
-                .collect();
+            let mut feature_values: Vec<f64> = Vec::new();
+            for xi in x {
+                if feature_idx < xi.len() {
+                    feature_values.push(xi[feature_idx]);
+                }
+            }
 
             let mut sorted_vals = feature_values.clone();
             sorted_vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -3776,7 +3867,7 @@ pub mod interpretability {
 
                 let in_bin: Vec<&Vec<f64>> = x.iter()
                     .filter(|xi| {
-                        xi.get(feature_idx).map(|&v| v >= lower && v < upper).unwrap_or(false)
+                        feature_idx < xi.len() && xi[feature_idx] >= lower && xi[feature_idx] < upper
                     })
                     .collect();
 
@@ -3853,7 +3944,10 @@ pub mod features {
             self.feature_scores = match self.method {
                 SelectionMethod::VarianceThreshold(threshold) => {
                     (0..n_features).map(|j| {
-                        let col: Vec<f64> = x.iter().filter_map(|r| r.get(j).copied()).collect();
+                        let mut col: Vec<f64> = Vec::new();
+                        for r in x {
+                            if j < r.len() { col.push(r[j]); }
+                        }
                         let mean = col.iter().sum::<f64>() / col.len() as f64;
                         let var = col.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / col.len() as f64;
                         if var >= threshold { var } else { 0.0 }
@@ -3881,7 +3975,10 @@ pub mod features {
             if n == 0.0 { return 0.0; }
 
             let n_bins = (n.sqrt() as usize).max(2).min(20);
-            let col: Vec<f64> = x.iter().filter_map(|r| r.get(j).copied()).collect();
+            let mut col: Vec<f64> = Vec::new();
+            for r in x {
+                if j < r.len() { col.push(r[j]); }
+            }
             let x_min = col.iter().fold(f64::MAX, |a, &b| a.min(b));
             let x_max = col.iter().fold(f64::MIN, |a, &b| a.max(b));
             let y_min = y.iter().fold(f64::MAX, |a, &b| a.min(b));
@@ -3919,7 +4016,8 @@ pub mod features {
             let mut group_b: Vec<f64> = Vec::new();
 
             for (row, &yi) in x.iter().zip(y.iter()) {
-                if let Some(&v) = row.get(j) {
+                if j < row.len() {
+                    let v = row[j];
                     if yi < threshold { group_a.push(v); } else { group_b.push(v); }
                 }
             }
@@ -3941,9 +4039,17 @@ pub mod features {
         }
 
         pub fn transform(&self, x: &[Vec<f64>]) -> Vec<Vec<f64>> {
-            x.iter().map(|row| {
-                self.selected_indices.iter().filter_map(|&i| row.get(i).copied()).collect()
-            }).collect()
+            let mut out: Vec<Vec<f64>> = Vec::new();
+            for row in x {
+                let mut selected: Vec<f64> = Vec::new();
+                for &idx in &self.selected_indices {
+                    if idx < row.len() {
+                        selected.push(row[idx]);
+                    }
+                }
+                out.push(selected);
+            }
+            out
         }
 
         pub fn get_selected_indices(&self) -> &[usize] { &self.selected_indices }
@@ -4003,8 +4109,13 @@ pub mod features {
                     features[i].insert(format!("vol_ratio_{}", w), volumes[i] / avg_vol.max(1.0));
 
                     // VWAP approximation
-                    let vwap: f64 = window.iter().zip(vol_window.iter())
-                        .map(|(&p, &v)| p * v).sum::<f64>() / vol_window.iter().sum::<f64>().max(1.0);
+                    let mut pv_sum = 0.0;
+                    let mut vol_sum = 0.0;
+                    for k in 0..window.len() {
+                        pv_sum += window[k] * vol_window[k];
+                        vol_sum += vol_window[k];
+                    }
+                    let vwap: f64 = pv_sum / vol_sum.max(1.0);
                     features[i].insert(format!("vwap_{}", w), vwap);
 
                     // High/Low range
@@ -4018,8 +4129,8 @@ pub mod features {
             // MACD (using 12 and 26 windows if available)
             if self.window_sizes.contains(&12) && self.window_sizes.contains(&26) {
                 for i in 26..n {
-                    let ema12 = features[i].get("ema_12").copied().unwrap_or(0.0);
-                    let ema26 = features[i].get("ema_26").copied().unwrap_or(0.0);
+                    let ema12 = if let Some(&v) = features[i].get("ema_12") { v } else { 0.0 };
+                    let ema26 = if let Some(&v) = features[i].get("ema_26") { v } else { 0.0 };
                     features[i].insert("macd".to_string(), ema12 - ema26);
                 }
             }
@@ -4062,22 +4173,35 @@ pub mod features {
             let n_features = x.first().map(|r| r.len()).unwrap_or(0);
             let n = x.len() as f64;
 
-            self.means = (0..n_features).map(|j| {
-                x.iter().filter_map(|r| r.get(j)).sum::<f64>() / n
-            }).collect();
-
-            self.stds = (0..n_features).map(|j| {
-                let mean = self.means[j];
-                (x.iter().filter_map(|r| r.get(j)).map(|&v| (v - mean).powi(2)).sum::<f64>() / n).sqrt()
-            }).collect();
-
-            self.mins = (0..n_features).map(|j| {
-                x.iter().filter_map(|r| r.get(j)).fold(f64::MAX, |a, &b| a.min(b))
-            }).collect();
-
-            self.maxs = (0..n_features).map(|j| {
-                x.iter().filter_map(|r| r.get(j)).fold(f64::MIN, |a, &b| a.max(b))
-            }).collect();
+            self.means = Vec::new();
+            self.stds = Vec::new();
+            self.mins = Vec::new();
+            self.maxs = Vec::new();
+            for j in 0..n_features {
+                let mut sum = 0.0;
+                let mut min_v = f64::MAX;
+                let mut max_v = f64::MIN;
+                for row in x {
+                    if j < row.len() {
+                        let v = row[j];
+                        sum += v;
+                        if v < min_v { min_v = v; }
+                        if v > max_v { max_v = v; }
+                    }
+                }
+                let mean = sum / n;
+                let mut sq_sum = 0.0;
+                for row in x {
+                    if j < row.len() {
+                        let d = row[j] - mean;
+                        sq_sum += d * d;
+                    }
+                }
+                self.means.push(mean);
+                self.stds.push((sq_sum / n).sqrt());
+                self.mins.push(min_v);
+                self.maxs.push(max_v);
+            }
         }
 
         pub fn transform(&self, x: &[Vec<f64>]) -> Vec<Vec<f64>> {
@@ -4085,22 +4209,22 @@ pub mod features {
                 row.iter().enumerate().map(|(j, &v)| {
                     match self.method {
                         ScalerMethod::Standard => {
-                            let std = self.stds.get(j).copied().unwrap_or(1.0);
-                            if std > 0.0 { (v - self.means.get(j).copied().unwrap_or(0.0)) / std } else { 0.0 }
+                            let std = get_f64_or(&self.stds, j, 1.0);
+                            if std > 0.0 { (v - get_f64_or(&self.means, j, 0.0)) / std } else { 0.0 }
                         },
                         ScalerMethod::MinMax => {
-                            let min = self.mins.get(j).copied().unwrap_or(0.0);
-                            let max = self.maxs.get(j).copied().unwrap_or(1.0);
+                            let min = get_f64_or(&self.mins, j, 0.0);
+                            let max = get_f64_or(&self.maxs, j, 1.0);
                             if max > min { (v - min) / (max - min) } else { 0.5 }
                         },
                         ScalerMethod::Robust => {
-                            let median = self.means.get(j).copied().unwrap_or(0.0);
-                            let iqr = self.stds.get(j).copied().unwrap_or(1.0);
+                            let median = get_f64_or(&self.means, j, 0.0);
+                            let iqr = get_f64_or(&self.stds, j, 1.0);
                             if iqr > 0.0 { (v - median) / iqr } else { 0.0 }
                         },
                         ScalerMethod::MaxAbs => {
-                            let max_abs = self.maxs.get(j).copied().unwrap_or(1.0).abs()
-                                .max(self.mins.get(j).copied().unwrap_or(0.0).abs());
+                            let max_abs = get_f64_or(&self.maxs, j, 1.0).abs()
+                                .max(get_f64_or(&self.mins, j, 0.0).abs());
                             if max_abs > 0.0 { v / max_abs } else { 0.0 }
                         },
                     }
@@ -4290,13 +4414,19 @@ pub mod ensemble {
 
             self.feature_importances[best_feature] += best_gain;
 
-            let (left_x, left_y): (Vec<Vec<f64>>, Vec<f64>) = x.iter().zip(y.iter())
-                .filter(|(row, _)| row.get(best_feature).copied().unwrap_or(0.0) <= best_threshold)
-                .map(|(row, &yi)| (row.clone(), yi)).unzip();
-
-            let (right_x, right_y): (Vec<Vec<f64>>, Vec<f64>) = x.iter().zip(y.iter())
-                .filter(|(row, _)| row.get(best_feature).copied().unwrap_or(0.0) > best_threshold)
-                .map(|(row, &yi)| (row.clone(), yi)).unzip();
+            let mut left_x: Vec<Vec<f64>> = Vec::new();
+            let mut left_y: Vec<f64> = Vec::new();
+            let mut right_x: Vec<Vec<f64>> = Vec::new();
+            let mut right_y: Vec<f64> = Vec::new();
+            for k in 0..x.len() {
+                if get_f64_or(&x[k], best_feature, 0.0) <= best_threshold {
+                    left_x.push(x[k].clone());
+                    left_y.push(y[k]);
+                } else {
+                    right_x.push(x[k].clone());
+                    right_y.push(y[k]);
+                }
+            }
 
             Some(Box::new(DTNode {
                 feature_idx: best_feature,
@@ -4310,8 +4440,12 @@ pub mod ensemble {
         pub fn predict_one(&self, x: &[f64]) -> f64 {
             let mut node = &self.root;
             while let Some(n) = node {
-                if n.left.is_none() && n.right.is_none() { return n.value; }
-                let val = x.get(n.feature_idx).copied().unwrap_or(0.0);
+                let is_leaf = match (&n.left, &n.right) {
+                    (None, None) => true,
+                    _ => false,
+                };
+                if is_leaf { return n.value; }
+                let val = get_f64_or(x, n.feature_idx, 0.0);
                 node = if val <= n.threshold { &n.left } else { &n.right };
             }
             0.0
@@ -4389,12 +4523,12 @@ pub mod ensemble {
 
     /// Stacking ensemble
     pub struct StackingEnsemble {
-        base_models: Vec<Box<dyn Predictor>>,
-        meta_model: Option<Box<dyn Predictor>>,
+        base_models: Vec<Box<dyn BatchPredictor>>,
+        meta_model: Option<Box<dyn BatchPredictor>>,
         use_original_features: bool,
     }
 
-    pub trait Predictor: Send + Sync {
+    pub trait BatchPredictor: Send + Sync {
         fn fit(&mut self, x: &[Vec<f64>], y: &[f64]);
         fn predict(&self, x: &[Vec<f64>]) -> Vec<f64>;
     }
@@ -4404,8 +4538,8 @@ pub mod ensemble {
             Self { base_models: Vec::new(), meta_model: None, use_original_features: use_original }
         }
 
-        pub fn add_base_model(&mut self, model: Box<dyn Predictor>) { self.base_models.push(model); }
-        pub fn set_meta_model(&mut self, model: Box<dyn Predictor>) { self.meta_model = Some(model); }
+        pub fn add_base_model(&mut self, model: Box<dyn BatchPredictor>) { self.base_models.push(model); }
+        pub fn set_meta_model(&mut self, model: Box<dyn BatchPredictor>) { self.meta_model = Some(model); }
 
         pub fn fit(&mut self, x: &[Vec<f64>], y: &[f64]) {
             // Train base models
@@ -4425,7 +4559,11 @@ pub mod ensemble {
 
             x.iter().enumerate().map(|(i, row)| {
                 let mut features: Vec<f64> = base_preds.iter().map(|preds| preds[i]).collect();
-                if self.use_original_features { features.extend(row.iter().cloned()); }
+                if self.use_original_features {
+                    for j in 0..row.len() {
+                        features.push(row[j]);
+                    }
+                }
                 features
             }).collect()
         }
@@ -4437,9 +4575,10 @@ pub mod ensemble {
             } else {
                 // Simple average if no meta-model
                 let base_preds: Vec<Vec<f64>> = self.base_models.iter().map(|m| m.predict(x)).collect();
-                (0..x.len()).map(|i| {
-                    base_preds.iter().map(|preds| preds[i]).sum::<f64>() / base_preds.len() as f64
-                }).collect()
+                let avg: Vec<f64> = (0..x.len()).map(|i| {
+                    base_preds.iter().map(|preds| -> f64 { preds[i] }).sum::<f64>() / base_preds.len() as f64
+                }).collect();
+                avg
             }
         }
     }
@@ -4495,7 +4634,7 @@ pub mod neural {
         pub fn forward(&mut self, input: &[f64]) -> Vec<f64> {
             self.input_cache = input.to_vec();
             self.pre_activation = self.weights.iter().zip(self.biases.iter())
-                .map(|(w, b)| w.iter().zip(input.iter()).map(|(wi, xi)| wi * xi).sum::<f64>() + b)
+                .map(|(w, b)| w.iter().zip(input.iter()).map(|(wi, xi)| -> f64 { wi * xi }).sum::<f64>() + b)
                 .collect();
             self.apply_activation(&self.pre_activation)
         }
@@ -4542,9 +4681,14 @@ pub mod neural {
                 }
             }
 
-            let input_grad: Vec<f64> = (0..self.input_cache.len()).map(|j| {
-                self.weights.iter().zip(delta.iter()).map(|(w, d)| w[j] * d).sum()
-            }).collect();
+            let mut input_grad: Vec<f64> = Vec::new();
+            for j in 0..self.input_cache.len() {
+                let mut g = 0.0;
+                for k in 0..self.weights.len() {
+                    g += self.weights[k][j] * delta[k];
+                }
+                input_grad.push(g);
+            }
 
             for i in 0..self.weights.len() {
                 self.biases[i] -= learning_rate * self.bias_gradients[i];
@@ -4801,7 +4945,7 @@ pub mod neural {
 
             let gate = |w: &[Vec<f64>], b: &[f64]| -> Vec<f64> {
                 w.iter().zip(b.iter()).map(|(wi, bi)| {
-                    let z: f64 = wi.iter().zip(combined.iter()).map(|(a, b)| a * b).sum::<f64>() + bi;
+                    let z: f64 = wi.iter().zip(combined.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() + bi;
                     1.0 / (1.0 + (-z).exp())
                 }).collect()
             };
@@ -4811,12 +4955,14 @@ pub mod neural {
             let o = gate(&self.wo, &self.bo);
 
             let c_tilde: Vec<f64> = self.wc.iter().zip(self.bc.iter()).map(|(wi, bi)| {
-                let z: f64 = wi.iter().zip(combined.iter()).map(|(a, b)| a * b).sum::<f64>() + bi;
+                let z: f64 = wi.iter().zip(combined.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() + bi;
                 z.tanh()
             }).collect();
 
-            let c: Vec<f64> = f.iter().zip(c_prev.iter()).zip(i.iter().zip(c_tilde.iter()))
-                .map(|((fi, ci), (ii, cti))| fi * ci + ii * cti).collect();
+            let mut c: Vec<f64> = Vec::with_capacity(f.len());
+            for k in 0..f.len() {
+                c.push(f[k] * c_prev[k] + i[k] * c_tilde[k]);
+            }
 
             let h: Vec<f64> = o.iter().zip(c.iter()).map(|(oi, ci)| oi * ci.tanh()).collect();
             (h, c)
@@ -4849,7 +4995,7 @@ pub mod neural {
 
             let gate = |w: &[Vec<f64>], b: &[f64]| -> Vec<f64> {
                 w.iter().zip(b.iter()).map(|(wi, bi)| {
-                    let z: f64 = wi.iter().zip(combined.iter()).map(|(a, b)| a * b).sum::<f64>() + bi;
+                    let z: f64 = wi.iter().zip(combined.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() + bi;
                     1.0 / (1.0 + (-z).exp())
                 }).collect()
             };
@@ -4857,14 +5003,19 @@ pub mod neural {
             let z = gate(&self.wz, &self.bz);
             let r = gate(&self.wr, &self.br);
 
-            let combined_reset: Vec<f64> = x.iter().chain(r.iter().zip(h_prev.iter()).map(|(ri, hi)| ri * hi)).cloned().collect();
+            let mut combined_reset: Vec<f64> = Vec::with_capacity(x.len() + r.len());
+            for j in 0..x.len() { combined_reset.push(x[j]); }
+            for j in 0..r.len() { combined_reset.push(r[j] * h_prev[j]); }
             let h_tilde: Vec<f64> = self.wh.iter().zip(self.bh.iter()).map(|(wi, bi)| {
-                let sum: f64 = wi.iter().zip(combined_reset.iter()).map(|(a, b)| a * b).sum::<f64>() + bi;
+                let sum: f64 = wi.iter().zip(combined_reset.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() + bi;
                 sum.tanh()
             }).collect();
 
-            z.iter().zip(h_prev.iter().zip(h_tilde.iter()))
-                .map(|(zi, (hi, hti))| (1.0 - zi) * hi + zi * hti).collect()
+            let mut h_out: Vec<f64> = Vec::with_capacity(z.len());
+            for j in 0..z.len() {
+                h_out.push((1.0 - z[j]) * h_prev[j] + z[j] * h_tilde[j]);
+            }
+            h_out
         }
     }
 
@@ -4884,7 +5035,7 @@ pub mod neural {
         pub fn forward(&self, query: &[Vec<f64>], key: &[Vec<f64>], value: &[Vec<f64>]) -> Vec<Vec<f64>> {
             let project = |input: &[Vec<f64>], w: &[Vec<f64>]| -> Vec<Vec<f64>> {
                 input.iter().map(|x| {
-                    w.iter().map(|wi| wi.iter().zip(x.iter()).map(|(a, b)| a * b).sum()).collect()
+                    w.iter().map(|wi| wi.iter().zip(x.iter()).map(|(a, b)| -> f64 { a * b }).sum()).collect()
                 }).collect()
             };
 
@@ -4896,7 +5047,7 @@ pub mod neural {
 
             q.iter().map(|qi| {
                 let scores: Vec<f64> = k.iter().map(|ki| {
-                    qi.iter().zip(ki.iter()).map(|(a, b)| a * b).sum::<f64>() / scale
+                    qi.iter().zip(ki.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() / scale
                 }).collect();
 
                 let max_score = scores.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -4905,24 +5056,9 @@ pub mod neural {
                 let weights: Vec<f64> = exp_scores.iter().map(|e| e / sum).collect();
 
                 (0..self.d_model).map(|d| {
-                    weights.iter().zip(v.iter()).map(|(w, vi)| w * vi[d]).sum()
+                    weights.iter().zip(v.iter()).map(|(w, vi)| -> f64 { w * vi[d] }).sum()
                 }).collect()
             }).collect()
-        }
-    }
-
-    struct SimpleRng { state: u64 }
-    impl SimpleRng {
-        fn new(seed: u64) -> Self { Self { state: seed } }
-        fn next_u64(&mut self) -> u64 {
-            self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            self.state
-        }
-        fn next_f64(&mut self) -> f64 { (self.next_u64() as f64) / (u64::MAX as f64) }
-        fn next_gaussian(&mut self) -> f64 {
-            let u1 = self.next_f64().max(1e-10);
-            let u2 = self.next_f64();
-            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
         }
     }
 }
@@ -5054,7 +5190,7 @@ pub mod reinforcement {
 
         fn forward(&self, input: &[f64]) -> Vec<f64> {
             self.weights.iter().zip(self.biases.iter())
-                .map(|(w, b)| w.iter().zip(input.iter()).map(|(wi, xi)| wi * xi).sum::<f64>() + b)
+                .map(|(w, b)| w.iter().zip(input.iter()).map(|(wi, xi)| -> f64 { wi * xi }).sum::<f64>() + b)
                 .map(|x| x.max(0.0))
                 .collect()
         }
@@ -5146,7 +5282,7 @@ pub mod reinforcement {
 
         fn softmax(&self, state: &[f64]) -> Vec<f64> {
             let logits: Vec<f64> = self.weights.iter().zip(self.biases.iter())
-                .map(|(w, b)| w.iter().zip(state.iter()).map(|(wi, si)| wi * si).sum::<f64>() + b)
+                .map(|(w, b)| w.iter().zip(state.iter()).map(|(wi, si)| -> f64 { wi * si }).sum::<f64>() + b)
                 .collect();
             let max_logit = logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             let exp_logits: Vec<f64> = logits.iter().map(|l| (l - max_logit).exp()).collect();
@@ -5224,12 +5360,12 @@ pub mod reinforcement {
         }
 
         fn get_value(&self, state: &[f64]) -> f64 {
-            self.critic_weights[0].iter().zip(state.iter()).map(|(w, s)| w * s).sum::<f64>() + self.critic_bias
+            self.critic_weights[0].iter().zip(state.iter()).map(|(w, s)| -> f64 { w * s }).sum::<f64>() + self.critic_bias
         }
 
         fn get_policy(&self, state: &[f64]) -> Vec<f64> {
             let logits: Vec<f64> = self.actor_weights.iter().zip(self.actor_biases.iter())
-                .map(|(w, b)| w.iter().zip(state.iter()).map(|(wi, si)| wi * si).sum::<f64>() + b)
+                .map(|(w, b)| w.iter().zip(state.iter()).map(|(wi, si)| -> f64 { wi * si }).sum::<f64>() + b)
                 .collect();
             let max_logit = logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             let exp_logits: Vec<f64> = logits.iter().map(|l| (l - max_logit).exp()).collect();
@@ -5309,7 +5445,7 @@ pub mod reinforcement {
 
         fn get_probs(&self, state: &[f64]) -> Vec<f64> {
             let logits: Vec<f64> = self.actor.weights.iter().zip(self.actor.biases.iter())
-                .map(|(w, b)| w.iter().zip(state.iter()).map(|(wi, si)| wi * si).sum::<f64>() + b)
+                .map(|(w, b)| w.iter().zip(state.iter()).map(|(wi, si)| -> f64 { wi * si }).sum::<f64>() + b)
                 .collect();
             let max_logit = logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             let exp_logits: Vec<f64> = logits.iter().map(|l| (l - max_logit).exp()).collect();
@@ -5318,23 +5454,7 @@ pub mod reinforcement {
         }
 
         pub fn get_value(&self, state: &[f64]) -> f64 {
-            self.critic.weights.iter().zip(state.iter()).map(|(w, s)| w * s).sum::<f64>() + self.critic.bias
-        }
-    }
-
-    struct RLRLSimpleRng { state: u64 }
-    impl RLRLSimpleRng {
-        fn new(seed: u64) -> Self { Self { state: seed.wrapping_add(1) } }
-        fn next_u64(&mut self) -> u64 {
-            self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            self.state
-        }
-        fn next_f64(&mut self) -> f64 { (self.next_u64() as f64) / (u64::MAX as f64) }
-        fn next_usize(&mut self, max: usize) -> usize { (self.next_u64() as usize) % max }
-        fn next_gaussian(&mut self) -> f64 {
-            let u1 = self.next_f64().max(1e-10);
-            let u2 = self.next_f64();
-            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+            self.critic.weights.iter().zip(state.iter()).map(|(w, s)| -> f64 { w * s }).sum::<f64>() + self.critic.bias
         }
     }
 }
@@ -5361,11 +5481,11 @@ pub mod bayesian {
         pub fn evaluate(&self, x1: &[f64], x2: &[f64]) -> f64 {
             match self {
                 Kernel::RBF { length_scale, variance } => {
-                    let sq_dist: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| (a - b).powi(2)).sum();
+                    let sq_dist: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum();
                     variance * (-sq_dist / (2.0 * length_scale.powi(2))).exp()
                 }
                 Kernel::Matern { nu, length_scale, variance } => {
-                    let dist: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+                    let dist: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum::<f64>().sqrt();
                     let r = (2.0 * nu).sqrt() * dist / length_scale;
                     if r < 1e-10 { *variance }
                     else if (*nu - 0.5).abs() < 0.01 { variance * (-r).exp() }
@@ -5373,15 +5493,15 @@ pub mod bayesian {
                     else { variance * (1.0 + r + r.powi(2) / 3.0) * (-r).exp() }
                 }
                 Kernel::Linear { variance, offset } => {
-                    let dot: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| a * b).sum();
+                    let dot: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| -> f64 { a * b }).sum();
                     variance * (dot + offset)
                 }
                 Kernel::Polynomial { degree, offset, variance } => {
-                    let dot: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| a * b).sum();
+                    let dot: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| -> f64 { a * b }).sum();
                     variance * (dot + offset).powi(*degree as i32)
                 }
                 Kernel::Periodic { period, length_scale, variance } => {
-                    let dist: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+                    let dist: f64 = x1.iter().zip(x2.iter()).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum::<f64>().sqrt();
                     let sin_term = (std::f64::consts::PI * dist / period).sin();
                     variance * (-2.0 * sin_term.powi(2) / length_scale.powi(2)).exp()
                 }
@@ -5434,14 +5554,14 @@ pub mod bayesian {
             }
 
             let means: Vec<f64> = k_star.iter()
-                .map(|row| row.iter().zip(self.alpha.iter()).map(|(k, a)| k * a).sum())
+                .map(|row| row.iter().zip(self.alpha.iter()).map(|(k, a)| -> f64 { k * a }).sum())
                 .collect();
 
             let mut variances = Vec::with_capacity(n_test);
             for i in 0..n_test {
                 let k_ss = self.kernel.evaluate(&x_test[i], &x_test[i]);
                 let v = self.mat_vec_mul(&self.k_inv, &k_star[i]);
-                let var = k_ss - k_star[i].iter().zip(v.iter()).map(|(a, b)| a * b).sum::<f64>();
+                let var = k_ss - k_star[i].iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>();
                 variances.push(var.max(0.0));
             }
 
@@ -5473,7 +5593,7 @@ pub mod bayesian {
         }
 
         fn mat_vec_mul(&self, m: &[Vec<f64>], v: &[f64]) -> Vec<f64> {
-            m.iter().map(|row| row.iter().zip(v.iter()).map(|(a, b)| a * b).sum()).collect()
+            m.iter().map(|row| row.iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum()).collect()
         }
     }
 
@@ -5588,15 +5708,24 @@ pub mod bayesian {
         }
 
         pub fn kl_divergence(&self) -> f64 {
-            -0.5 * self.mean.iter().zip(self.log_var.iter())
-                .map(|(&m, &lv)| 1.0 + lv - m.powi(2) - lv.exp())
-                .sum::<f64>()
+            let mut s = 0.0;
+            for i in 0..self.mean.len() {
+                let m = self.mean[i];
+                let lv = self.log_var[i];
+                s += 1.0 + lv - m * m - lv.exp();
+            }
+            -0.5 * s
         }
 
-        pub fn elbo<F>(&self, log_likelihood: F, n_samples: usize) -> f64
-        where F: Fn(&[f64]) -> f64 {
-            let samples = self.sample(n_samples);
-            let expected_ll: f64 = samples.iter().map(|s| log_likelihood(s)).sum::<f64>() / n_samples as f64;
+        pub fn elbo(&self, log_likelihoods: &[f64]) -> f64 {
+            if log_likelihoods.is_empty() {
+                return -self.kl_divergence();
+            }
+            let mut sum = 0.0;
+            for ll in log_likelihoods {
+                sum += *ll;
+            }
+            let expected_ll: f64 = sum / (log_likelihoods.len() as f64);
             expected_ll - self.kl_divergence()
         }
     }
@@ -5621,6 +5750,9 @@ pub mod bayesian {
             self.state
         }
         fn next_f64(&mut self) -> f64 { (self.next_u64() as f64) / (u64::MAX as f64) }
+        fn next_usize(&mut self, max: usize) -> usize {
+            if max == 0 { 0 } else { (self.next_u64() as usize) % max }
+        }
         fn next_gaussian(&mut self) -> f64 {
             let u1 = self.next_f64().max(1e-10);
             let u2 = self.next_f64();
@@ -5783,7 +5915,8 @@ pub mod timeseries {
                 }
             }
 
-            for (t, &y) in series.iter().enumerate().skip(1) {
+            for t in 1..series.len() {
+                let y = series[t];
                 let season_idx = t % self.seasonal_period;
                 let old_level = self.level;
 
@@ -5872,7 +6005,7 @@ pub mod timeseries {
         pub fn set_state(&mut self, state: Vec<f64>) { self.state = state; }
 
         fn mat_vec_mul(&self, m: &[Vec<f64>], v: &[f64]) -> Vec<f64> {
-            m.iter().map(|row| row.iter().zip(v.iter()).map(|(a, b)| a * b).sum()).collect()
+            m.iter().map(|row| row.iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum()).collect()
         }
 
         fn mat_mul(&self, a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
@@ -6023,8 +6156,15 @@ pub mod anomaly {
 
             let split_value = min_val + rng.next_f64() * (max_val - min_val);
 
-            let (left_data, right_data): (Vec<Vec<f64>>, Vec<Vec<f64>>) =
-                data.iter().cloned().partition(|x| x[feature] < split_value);
+            let mut left_data: Vec<Vec<f64>> = Vec::new();
+            let mut right_data: Vec<Vec<f64>> = Vec::new();
+            for row in data {
+                if row[feature] < split_value {
+                    left_data.push(row.clone());
+                } else {
+                    right_data.push(row.clone());
+                }
+            }
 
             Self {
                 split_feature: Some(feature), split_value,
@@ -6077,7 +6217,7 @@ pub mod anomaly {
         }
 
         pub fn anomaly_score(&self, x: &[f64]) -> f64 {
-            let avg_path = self.trees.iter().map(|t| t.path_length(x, 0.0)).sum::<f64>() / self.trees.len() as f64;
+            let avg_path = self.trees.iter().map(|t| -> f64 { t.path_length(x, 0.0) }).sum::<f64>() / self.trees.len() as f64;
             2.0_f64.powf(-avg_path / c_factor(self.sample_size))
         }
 
@@ -6113,7 +6253,7 @@ pub mod anomaly {
 
             self.lrd = (0..n).map(|i| {
                 let sum: f64 = self.distances[i].iter()
-                    .map(|&(j, d)| reachability_distance(d, &self.distances[j]))
+                    .map(|&(j, d)| -> f64 { reachability_distance(d, &self.distances[j]) })
                     .sum();
                 if sum > 0.0 { self.k as f64 / sum } else { 1.0 }
             }).collect();
@@ -6122,7 +6262,7 @@ pub mod anomaly {
         pub fn lof_score(&self, idx: usize) -> f64 {
             if idx >= self.data.len() { return 1.0; }
             let sum: f64 = self.distances[idx].iter()
-                .map(|&(j, _)| self.lrd[j] / self.lrd[idx])
+                .map(|&(j, _)| -> f64 { self.lrd[j] / self.lrd[idx] })
                 .sum();
             sum / self.k as f64
         }
@@ -6137,7 +6277,7 @@ pub mod anomaly {
     }
 
     fn euclidean_distance(a: &[f64], b: &[f64]) -> f64 {
-        a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt()
+        a.iter().zip(b.iter()).map(|(x, y)| -> f64 { (x - y).powi(2) }).sum::<f64>().sqrt()
     }
 
     fn reachability_distance(dist: f64, neighbors: &[(usize, f64)]) -> f64 {
@@ -6183,7 +6323,7 @@ pub mod anomaly {
             let mut x = input.to_vec();
             for (weights, biases) in self.encoder_weights.iter().zip(self.encoder_biases.iter()) {
                 x = weights.iter().zip(biases.iter())
-                    .map(|(w, b)| (w.iter().zip(x.iter()).map(|(a, b)| a * b).sum::<f64>() + b).max(0.0))
+                    .map(|(w, b)| (w.iter().zip(x.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() + b).max(0.0))
                     .collect();
             }
             x
@@ -6193,7 +6333,7 @@ pub mod anomaly {
             let mut x = encoded.to_vec();
             for (weights, biases) in self.decoder_weights.iter().zip(self.decoder_biases.iter()) {
                 x = weights.iter().zip(biases.iter())
-                    .map(|(w, b)| (w.iter().zip(x.iter()).map(|(a, b)| a * b).sum::<f64>() + b).max(0.0))
+                    .map(|(w, b)| (w.iter().zip(x.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() + b).max(0.0))
                     .collect();
             }
             x
@@ -6205,7 +6345,7 @@ pub mod anomaly {
 
         pub fn reconstruction_error(&self, input: &[f64]) -> f64 {
             let reconstructed = self.reconstruct(input);
-            input.iter().zip(reconstructed.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / input.len() as f64
+            input.iter().zip(reconstructed.iter()).map(|(a, b)| -> f64 { (a - b).powi(2) }).sum::<f64>() / input.len() as f64
         }
 
         pub fn train(&mut self, data: &[Vec<f64>], epochs: usize) {
@@ -6302,7 +6442,7 @@ pub mod dimensionality {
             let n = data.len();
             let d = data[0].len();
 
-            self.mean = (0..d).map(|j| data.iter().map(|row| row[j]).sum::<f64>() / n as f64).collect();
+            self.mean = (0..d).map(|j| data.iter().map(|row| -> f64 { row[j] }).sum::<f64>() / n as f64).collect();
 
             let centered: Vec<Vec<f64>> = data.iter()
                 .map(|row| row.iter().zip(self.mean.iter()).map(|(x, m)| x - m).collect())
@@ -6311,7 +6451,7 @@ pub mod dimensionality {
             let mut cov = vec![vec![0.0; d]; d];
             for i in 0..d {
                 for j in 0..=i {
-                    let c: f64 = centered.iter().map(|row| row[i] * row[j]).sum::<f64>() / (n - 1) as f64;
+                    let c: f64 = centered.iter().map(|row| -> f64 { row[i] * row[j] }).sum::<f64>() / (n - 1) as f64;
                     cov[i][j] = c;
                     cov[j][i] = c;
                 }
@@ -6333,7 +6473,7 @@ pub mod dimensionality {
 
                 for _ in 0..100 {
                     let new_v: Vec<f64> = deflated.iter()
-                        .map(|row| row.iter().zip(v.iter()).map(|(a, b)| a * b).sum())
+                        .map(|row| row.iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum())
                         .collect();
                     let norm: f64 = new_v.iter().map(|x| x * x).sum::<f64>().sqrt();
                     if norm < 1e-10 { break; }
@@ -6342,7 +6482,7 @@ pub mod dimensionality {
 
                 let eigenvalue: f64 = deflated.iter()
                     .zip(v.iter())
-                    .map(|(row, &vi)| vi * row.iter().zip(v.iter()).map(|(a, b)| a * b).sum::<f64>())
+                    .map(|(row, &vi)| -> f64 { vi * row.iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() })
                     .sum();
 
                 eigenvalues.push(eigenvalue);
@@ -6362,7 +6502,7 @@ pub mod dimensionality {
             data.iter().map(|row| {
                 let centered: Vec<f64> = row.iter().zip(self.mean.iter()).map(|(x, m)| x - m).collect();
                 self.components.iter().map(|component| {
-                    component.iter().zip(centered.iter()).map(|(c, x)| c * x).sum()
+                    component.iter().zip(centered.iter()).map(|(c, x)| -> f64 { c * x }).sum()
                 }).collect()
             }).collect()
         }
@@ -6494,7 +6634,7 @@ pub mod dimensionality {
         }
 
         fn squared_distance(&self, a: &[f64], b: &[f64]) -> f64 {
-            a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum()
+            a.iter().zip(b.iter()).map(|(x, y)| -> f64 { (x - y).powi(2) }).sum()
         }
     }
 
@@ -6521,17 +6661,17 @@ pub mod dimensionality {
 
         fn kernel_fn(&self, a: &[f64], b: &[f64]) -> f64 {
             match &self.kernel {
-                KernelType::Linear => a.iter().zip(b.iter()).map(|(x, y)| x * y).sum(),
+                KernelType::Linear => a.iter().zip(b.iter()).map(|(x, y)| -> f64 { x * y }).sum(),
                 KernelType::Polynomial { degree, coef0 } => {
-                    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+                    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| -> f64 { x * y }).sum();
                     (dot + coef0).powi(*degree as i32)
                 }
                 KernelType::RBF { gamma } => {
-                    let sq_dist: f64 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum();
+                    let sq_dist: f64 = a.iter().zip(b.iter()).map(|(x, y)| -> f64 { (x - y).powi(2) }).sum();
                     (-gamma * sq_dist).exp()
                 }
                 KernelType::Sigmoid { gamma, coef0 } => {
-                    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+                    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| -> f64 { x * y }).sum();
                     (gamma * dot + coef0).tanh()
                 }
             }
@@ -6575,7 +6715,7 @@ pub mod dimensionality {
 
                 for _ in 0..100 {
                     let new_v: Vec<f64> = deflated.iter()
-                        .map(|row| row.iter().zip(v.iter()).map(|(a, b)| a * b).sum())
+                        .map(|row| row.iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum())
                         .collect();
                     let norm: f64 = new_v.iter().map(|x| x * x).sum::<f64>().sqrt();
                     if norm < 1e-10 { break; }
@@ -6583,7 +6723,7 @@ pub mod dimensionality {
                 }
 
                 let eigenvalue: f64 = deflated.iter().zip(v.iter())
-                    .map(|(row, &vi)| vi * row.iter().zip(v.iter()).map(|(a, b)| a * b).sum::<f64>())
+                    .map(|(row, &vi)| -> f64 { vi * row.iter().zip(v.iter()).map(|(a, b)| -> f64 { a * b }).sum::<f64>() })
                     .sum();
 
                 if eigenvalue > 1e-10 {
@@ -6604,7 +6744,7 @@ pub mod dimensionality {
             data.iter().map(|x| {
                 let k: Vec<f64> = self.x_fit.iter().map(|xi| self.kernel_fn(x, xi)).collect();
                 self.alphas.iter().map(|alpha| {
-                    alpha.iter().zip(k.iter()).map(|(a, ki)| a * ki).sum()
+                    alpha.iter().zip(k.iter()).map(|(a, ki)| -> f64 { a * ki }).sum()
                 }).collect()
             }).collect()
         }
@@ -6618,6 +6758,9 @@ pub mod dimensionality {
             self.state
         }
         fn next_f64(&mut self) -> f64 { (self.next_u64() as f64) / (u64::MAX as f64) }
+        fn next_usize(&mut self, max: usize) -> usize {
+            if max == 0 { 0 } else { (self.next_u64() as usize) % max }
+        }
         fn next_gaussian(&mut self) -> f64 {
             let u1 = self.next_f64().max(1e-10);
             let u2 = self.next_f64();

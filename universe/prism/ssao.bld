@@ -1,8 +1,8 @@
 // BUILD-UNIVERSE Prism: Screen-Space Ambient Occlusion Shaders
 // Comprehensive SSAO implementations including SSAO, HBAO, GTAO, and more
 
-use prism::lib::*;
-use spectrum::color::*;
+use core::math::{Vec2, Vec3, Vec4, Mat4, lerp};
+use prism::gpu_api::*;
 
 // ============================================================================
 // SSAO CONFIGURATION
@@ -1113,14 +1113,14 @@ impl SSAOSystem {
             size: Extent3d { width: ao_width, height: ao_height, depth: 1 },
             format: TextureFormat::R16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         self.ao_texture_temp = device.create_texture(&TextureDescriptor {
             size: Extent3d { width: ao_width, height: ao_height, depth: 1 },
             format: TextureFormat::R16Float,
             usage: TextureUsage::STORAGE | TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         });
 
         // Generate noise texture
@@ -1146,7 +1146,10 @@ impl SSAOSystem {
 
         self.blur_h_pipeline = device.create_compute_pipeline(SSAO_BLUR_HORIZONTAL_SHADER);
         self.blur_v_pipeline = device.create_compute_pipeline(SSAO_BLUR_VERTICAL_SHADER);
-        self.apply_pipeline = device.create_render_pipeline(SSAO_APPLY_SHADER);
+        self.apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            fragment: SSAO_APPLY_SHADER,
+            ..Default::default()
+        });
     }
 
     fn generate_noise_texture(&self, device: &RenderDevice) -> Handle<Texture> {
@@ -1155,18 +1158,18 @@ impl SSAOSystem {
 
         for _ in 0..(size * size) {
             // Random rotation vectors in tangent space
-            let angle = rand::random::<f32>() * std::f32::consts::TAU;
+            let angle = rand::random_f32() * std::f32::consts::TAU;
             noise_data.push((angle.cos() * 0.5 + 0.5) as u8);
             noise_data.push((angle.sin() * 0.5 + 0.5) as u8);
-            noise_data.push(rand::random::<u8>());
-            noise_data.push(rand::random::<u8>());
+            noise_data.push(rand::random_u8());
+            noise_data.push(rand::random_u8());
         }
 
         device.create_texture_with_data(&TextureDescriptor {
             size: Extent3d { width: size, height: size, depth: 1 },
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsage::SAMPLED,
-            ..default()
+            ..Default::default()
         }, &noise_data)
     }
 
@@ -1175,8 +1178,8 @@ impl SSAOSystem {
 
         for i in 0..self.config.sample_count {
             // Cosine-weighted hemisphere distribution
-            let u1 = rand::random::<f32>();
-            let u2 = rand::random::<f32>();
+            let u1 = rand::random_f32();
+            let u2 = rand::random_f32();
 
             let r = (1.0 - u1 * u1).sqrt();
             let phi = std::f32::consts::TAU * u2;
@@ -1261,7 +1264,7 @@ impl SSAOSystem {
                     load_op: LoadOp::Load,
                     store_op: StoreOp::Store,
                 }],
-                ..default()
+                ..Default::default()
             });
 
             pass.set_pipeline(&self.apply_pipeline);
@@ -1277,7 +1280,7 @@ impl SSAOSystem {
         BindGroup::new()
     }
 
-    fn create_blur_bind_group(&self, input: &Texture, output: &Texture, depth: &Texture) -> BindGroup {
+    fn create_blur_bind_group(&self, input: &Handle<Texture>, output: &Handle<Texture>, depth: &Texture) -> BindGroup {
         BindGroup::new()
     }
 
@@ -1326,8 +1329,8 @@ fn generate_ssao_kernel(sample_count: u32) -> Vec<Vec4> {
     let mut kernel = Vec::with_capacity(sample_count as usize);
 
     for i in 0..sample_count {
-        let u1 = rand::random::<f32>();
-        let u2 = rand::random::<f32>();
+        let u1 = rand::random_f32();
+        let u2 = rand::random_f32();
 
         // Cosine-weighted hemisphere sampling
         let r = (1.0 - u1 * u1).sqrt();
@@ -1361,8 +1364,8 @@ fn generate_poisson_disk(count: u32) -> Vec<Vec2> {
 
         for _ in 0..30 {
             let candidate = Vec2::new(
-                rand::random::<f32>() * 2.0 - 1.0,
-                rand::random::<f32>() * 2.0 - 1.0
+                rand::random_f32() * 2.0 - 1.0,
+                rand::random_f32() * 2.0 - 1.0
             );
 
             if candidate.length() > 1.0 { continue; }

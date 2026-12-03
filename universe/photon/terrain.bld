@@ -18,8 +18,110 @@
 // =============================================================================
 
 use core::memory::{Buffer};
-use core::math::{Vec2, Vec3, Vec4, Mat4, Quat, AABB, Transform, Frustum};
-use photon::lib::{RenderContext, Shader, ComputeShader, Pipeline, Texture, Sampler};
+use core::math::{Vec2, Vec3, Vec4, Mat4, Quaternion as Quat, AABB, Transform, Frustum, Plane};
+
+pub struct Shader { pub name: String }
+pub struct ComputeShader { pub name: String }
+pub struct Pipeline { pub name: String }
+pub struct Texture { pub width: u32, pub height: u32, pub depth: u32 }
+impl Texture {
+    pub fn default() -> Self { Self { width: 1, height: 1, depth: 1 } }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
+    pub fn dimensions(&self) -> (u32, u32) { (self.width, self.height) }
+}
+pub struct Sampler { pub id: u32 }
+pub struct MeshHandle { pub id: u64 }
+impl MeshHandle {
+    pub fn default() -> Self { Self { id: 0 } }
+}
+
+pub struct Camera {
+    pub position: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+}
+
+impl Camera {
+    pub fn view_projection(&self) -> Mat4 {
+        Mat4::identity()
+    }
+    pub fn frustum(&self) -> Frustum {
+        let p = Plane::new(Vec3::new(0.0, 0.0, 1.0), 0.0);
+        Frustum { planes: [p, p, p, p, p, p] }
+    }
+}
+
+impl AABB {
+    pub fn default() -> Self {
+        AABB { min: Vec3::ZERO, max: Vec3::ZERO }
+    }
+    pub fn from_center_size(center: Vec3, size: Vec3) -> Self {
+        let half = size * 0.5;
+        AABB { min: center - half, max: center + half }
+    }
+    pub fn size(&self) -> Vec3 {
+        self.max - self.min
+    }
+}
+
+pub struct RenderContext {
+    pub id: u32,
+    pub default_pipeline: Pipeline,
+    pub elapsed_time: f32,
+}
+
+impl RenderContext {
+    pub fn mock() -> Self {
+        Self {
+            id: 0,
+            default_pipeline: Pipeline { name: "mock".to_string() },
+            elapsed_time: 0.0,
+        }
+    }
+    pub fn create_texture_2d<F, D>(&self, width: u32, height: u32, _format: F, _data: &D) -> Texture {
+        Texture { width, height, depth: 1 }
+    }
+    pub fn create_texture_3d<F, D>(&self, width: u32, height: u32, depth: u32, _format: F, _data: &D) -> Texture {
+        Texture { width, height, depth }
+    }
+    pub fn create_default_texture(&self) -> Texture {
+        Texture { width: 1, height: 1, depth: 1 }
+    }
+    pub fn update_texture_region<D>(&self, _tex: &Texture, _x: u32, _y: u32, _w: u32, _h: u32, _data: &D) {}
+    pub fn load_compute_shader(&self, path: &str) -> ComputeShader {
+        ComputeShader { name: path.to_string() }
+    }
+    pub fn load_shader(&self, path: &str) -> Shader {
+        Shader { name: path.to_string() }
+    }
+    pub fn load_shader_with_stages<S>(&self, _stages: &[S]) -> Shader {
+        Shader { name: "multi_stage".to_string() }
+    }
+    pub fn get_pipeline(&self, _name: &str) -> &Pipeline {
+        &self.default_pipeline
+    }
+    pub fn create_buffer<T>(&self, capacity: usize) -> Buffer<T> {
+        Buffer::new(capacity)
+    }
+    pub fn create_buffer_with_data<T>(&self, data: &[T]) -> Buffer<T> {
+        Buffer::new(data.len())
+    }
+    pub fn bind_buffer<T>(&self, _buf: &Buffer<T>) {}
+    pub fn bind_shader(&self, _shader: &Shader) {}
+    pub fn bind_texture(&self, _slot: u32, _tex: &Texture) {}
+    pub fn bind_material<M>(&self, _mat: &M) {}
+    pub fn set_uniform<T>(&self, _name: &str, _val: T) {}
+    pub fn set_uniform_array<T>(&self, _name: &str, _vals: &[T]) {}
+    pub fn dispatch_compute(&self, _shader: &ComputeShader, _x: u32, _y: u32, _z: u32) {}
+    pub fn draw_indexed(&self, _count: u32, _first_index: u32, _base_vertex: i32) {}
+    pub fn draw_patches(&self, _count: u32, _control_points: u32) {}
+    pub fn draw_mesh_instanced_indirect<M, B>(&self, _mesh: &M, _buf: &Buffer<B>, _offset: u32) {}
+    pub fn draw_fullscreen_quad(&self) {}
+    pub fn get_time(&self) -> f32 {
+        self.elapsed_time
+    }
+}
 
 // =============================================================================
 // REGION: Heightmap and Terrain Data (WP-116)
@@ -445,7 +547,7 @@ impl TerrainClipmap {
 
         for level in &mut self.levels {
             let scale = 1 << level.level;
-            let new_center = self.snap_to_grid(viewer_position.xz(), level.cell_size * 2.0);
+            let new_center = self.snap_to_grid(Vec2::new(viewer_position.x, viewer_position.z), level.cell_size * 2.0);
 
             if new_center != level.center {
                 // Update heightmap texture for this level
@@ -778,14 +880,21 @@ impl TerrainMaterialSystem {
 }
 
 /// Virtual texture for terrain
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PageKey {
+    pub x: u32,
+    pub y: u32,
+    pub mip: u32,
+}
+
 pub struct VirtualTexture {
     page_table: Texture,
     physical_cache: Texture,
     page_size: u32,
     virtual_size: u32,
     physical_size: u32,
-    resident_pages: HashMap<(u32, u32, u32), u32>,  // (x, y, mip) -> physical page
-    lru_cache: LRUCache<(u32, u32, u32), u32>,
+    resident_pages: HashMap<PageKey, u32>,  // (x, y, mip) -> physical page
+    lru_cache: PageLRUCache,
 }
 
 impl VirtualTexture {
@@ -810,12 +919,12 @@ impl VirtualTexture {
             virtual_size,
             physical_size,
             resident_pages: HashMap::new(),
-            lru_cache: LRUCache::new(cache_pages as usize),
+            lru_cache: PageLRUCache::new(cache_pages as usize),
         }
     }
 
     pub fn request_page(&mut self, x: u32, y: u32, mip: u32) -> Option<u32> {
-        let key = (x, y, mip);
+        let key = PageKey { x, y, mip };
 
         if let Some(&page) = self.resident_pages.get(&key) {
             self.lru_cache.touch(&key);
@@ -827,7 +936,7 @@ impl VirtualTexture {
     }
 
     pub fn load_page(&mut self, x: u32, y: u32, mip: u32, data: &[u8], context: &RenderContext) {
-        let key = (x, y, mip);
+        let key = PageKey { x, y, mip };
 
         // Find or allocate physical page
         let physical_page = if let Some(&page) = self.resident_pages.get(&key) {
@@ -858,9 +967,9 @@ impl VirtualTexture {
         }
 
         // Evict LRU page
-        if let Some((evicted_key, evicted_page)) = self.lru_cache.evict() {
-            self.resident_pages.remove(&evicted_key);
-            return evicted_page;
+        if let Some(evicted) = self.lru_cache.evict() {
+            self.resident_pages.remove(&evicted.key);
+            return evicted.page;
         }
 
         0
@@ -1526,7 +1635,7 @@ impl SDFTerrain {
         context.set_uniform("u_brush_strength", brush.strength);
         context.set_uniform("u_operation", brush.operation.id());
 
-        let affected_cells = (brush.radius * 2.0 / (self.bounds.size().x / self.resolution as f32)) as u32;
+        let affected_cells = (brush.radius * 2.0 / ((self.bounds.max.x - self.bounds.min.x) / self.resolution as f32)) as u32;
         context.dispatch_compute(&compute,
             (affected_cells + 7) / 8,
             (affected_cells + 7) / 8,
@@ -1557,7 +1666,7 @@ impl SDFTerrain {
 
     /// Sample SDF at world position
     pub fn sample(&self, world_pos: Vec3) -> f32 {
-        let local = (world_pos - self.bounds.min) / self.bounds.size();
+        let local = (world_pos - self.bounds.min) / (self.bounds.max - self.bounds.min);
         // Would sample from GPU texture
         0.0
     }
@@ -1605,7 +1714,7 @@ pub struct PlanetFace {
     direction: Vec3,
     up: Vec3,
     right: Vec3,
-    quadtree: QuadTree<TerrainChunk>,
+    quadtree: QuadTree,
 }
 
 /// Planetary terrain system using cube-sphere projection
@@ -1646,11 +1755,24 @@ pub struct TerrainChunk {
 }
 
 /// Quadtree node for planetary LOD
-pub struct QuadTree<T> {
+pub struct QuadTree {
     bounds: AABB,
-    children: Option<Box<[QuadTree<T>; 4]>>,
-    data: Option<T>,
+    children: Option<Vec<QuadTree>>,
+    data: Option<TerrainChunk>,
     depth: u32,
+}
+
+fn make_planet_face(dir: Vec3) -> PlanetFace {
+    let up = if dir.y.abs() > 0.5 { Vec3::Z } else { Vec3::Y };
+    let right = dir.cross(up).normalize();
+    let up = right.cross(dir).normalize();
+
+    PlanetFace {
+        direction: dir,
+        up,
+        right,
+        quadtree: QuadTree::new(AABB::default(), 0),
+    }
 }
 
 impl PlanetaryTerrain {
@@ -1664,19 +1786,14 @@ impl PlanetaryTerrain {
             -Vec3::Z,  // Back
         ];
 
-        let faces: [PlanetFace; 6] = std::array::from_fn(|i| {
-            let dir = directions[i];
-            let up = if dir.y.abs() > 0.5 { Vec3::Z } else { Vec3::Y };
-            let right = dir.cross(up).normalize();
-            let up = right.cross(dir).normalize();
-
-            PlanetFace {
-                direction: dir,
-                up,
-                right,
-                quadtree: QuadTree::new(AABB::default(), 0),
-            }
-        });
+        let faces: [PlanetFace; 6] = [
+            make_planet_face(directions[0]),
+            make_planet_face(directions[1]),
+            make_planet_face(directions[2]),
+            make_planet_face(directions[3]),
+            make_planet_face(directions[4]),
+            make_planet_face(directions[5]),
+        ];
 
         // Precompute LOD distances
         let mut lod_distances = Vec::new();
@@ -1730,7 +1847,7 @@ impl PlanetaryTerrain {
         self.process_loading(context);
     }
 
-    fn update_quadtree(&mut self, node: &mut QuadTree<TerrainChunk>,
+    fn update_quadtree(&mut self, node: &mut QuadTree,
                         viewer_pos: Vec3, context: &RenderContext) {
         // Calculate distance to node center
         let center = self.cube_to_sphere(node.bounds.center());
@@ -1769,7 +1886,7 @@ impl PlanetaryTerrain {
         self.max_lod
     }
 
-    fn request_chunk(&mut self, node: &QuadTree<TerrainChunk>, context: &RenderContext) {
+    fn request_chunk(&mut self, node: &QuadTree, context: &RenderContext) {
         // Queue chunk for loading
     }
 
@@ -1788,7 +1905,7 @@ impl PlanetaryTerrain {
         self.render_atmosphere(context, camera);
     }
 
-    fn render_quadtree(&self, node: &QuadTree<TerrainChunk>, context: &RenderContext, camera: &Camera) {
+    fn render_quadtree(&self, node: &QuadTree, context: &RenderContext, camera: &Camera) {
         if let Some(ref chunk) = node.data {
             if chunk.loaded {
                 context.bind_buffer(&chunk.vertex_buffer);
@@ -1815,7 +1932,7 @@ impl PlanetaryTerrain {
     }
 }
 
-impl<T> QuadTree<T> {
+impl QuadTree {
     pub fn new(bounds: AABB, depth: u32) -> Self {
         Self {
             bounds,
@@ -1836,12 +1953,12 @@ impl<T> QuadTree<T> {
             AABB::from_center_size(center + Vec3::new(half_size.x * 0.5, 0.0, half_size.z * 0.5), half_size),
         ];
 
-        self.children = Some(Box::new([
+        self.children = Some(vec![
             QuadTree::new(child_bounds[0], self.depth + 1),
             QuadTree::new(child_bounds[1], self.depth + 1),
             QuadTree::new(child_bounds[2], self.depth + 1),
             QuadTree::new(child_bounds[3], self.depth + 1),
-        ]));
+        ]);
     }
 
     pub fn merge(&mut self) {
@@ -1914,10 +2031,17 @@ impl TerrainDeformation {
 
     pub fn update(&mut self, context: &RenderContext, dt: f32) {
         // Update deformation timers
-        self.deformations.retain_mut(|d| {
+        let mut kept: Vec<Deformation> = Vec::new();
+        let mut di: usize = 0;
+        while di < self.deformations.len() {
+            let mut d = self.deformations[di].clone();
             d.time += dt;
-            d.time < d.duration || d.duration <= 0.0
-        });
+            if d.time < d.duration || d.duration <= 0.0 {
+                kept.push(d);
+            }
+            di += 1;
+        }
+        self.deformations = kept;
 
         // Apply active deformations
         for deformation in &self.deformations {
@@ -2275,7 +2399,7 @@ mod tests {
 
     #[test]
     fn test_quadtree() {
-        let mut tree: QuadTree<i32> = QuadTree::new(
+        let mut tree: QuadTree = QuadTree::new(
             AABB::from_center_size(Vec3::ZERO, Vec3::splat(100.0)),
             0,
         );
@@ -2324,42 +2448,52 @@ mod tests {
 }
 
 // Utility implementations
-struct LRUCache<K, V> {
-    capacity: usize,
-    map: HashMap<K, V>,
-    order: VecDeque<K>,
+pub struct EvictedPage {
+    pub key: PageKey,
+    pub page: u32,
 }
 
-impl<K: Eq + Hash + Clone, V: Clone> LRUCache<K, V> {
+struct PageLRUCache {
+    capacity: usize,
+    map: HashMap<PageKey, u32>,
+    order: Vec<PageKey>,
+}
+
+impl PageLRUCache {
     fn new(capacity: usize) -> Self {
         Self {
             capacity,
             map: HashMap::new(),
-            order: VecDeque::new(),
+            order: Vec::new(),
         }
     }
 
-    fn insert(&mut self, key: K, value: V) {
-        if self.map.len() >= self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.map.remove(&oldest);
+    fn insert(&mut self, key: PageKey, value: u32) {
+        if self.order.len() >= self.capacity && !self.order.is_empty() {
+            let oldest = self.order.remove(0);
+            self.map.remove(&oldest);
+        }
+        self.map.insert(key, value);
+        self.order.push(key);
+    }
+
+    fn touch(&mut self, key: &PageKey) {
+        let mut i: usize = 0;
+        while i < self.order.len() {
+            if self.order[i] == *key {
+                let k = self.order.remove(i);
+                self.order.push(k);
+                return;
             }
-        }
-        self.map.insert(key.clone(), value);
-        self.order.push_back(key);
-    }
-
-    fn touch(&mut self, key: &K) {
-        if let Some(pos) = self.order.iter().position(|k| k == key) {
-            self.order.remove(pos);
-            self.order.push_back(key.clone());
+            i += 1;
         }
     }
 
-    fn evict(&mut self) -> Option<(K, V)> {
-        if let Some(key) = self.order.pop_front() {
-            if let Some(value) = self.map.remove(&key) {
-                return Some((key, value));
+    fn evict(&mut self) -> Option<EvictedPage> {
+        if !self.order.is_empty() {
+            let key = self.order.remove(0);
+            if let Some(page) = self.map.remove(&key) {
+                return Some(EvictedPage { key, page });
             }
         }
         None

@@ -21,8 +21,8 @@
 //! This module provides both synchronous and asynchronous APIs for filesystem
 //! operations, with careful attention to cross-platform compatibility.
 
-use crate::io::{Read, Write, Seek, SeekFrom, IoError};
-use crate::time::SystemTime;
+use foundation::io_extended::{Read, Write, Seek, SeekFrom, IoError};
+use foundation::time::SystemTime;
 
 // =============================================================================
 // Path
@@ -31,18 +31,18 @@ use crate::time::SystemTime;
 /// A slice of a path (like &str for paths)
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Path {
-    inner: str,
+    inner: &str,
 }
 
 impl Path {
     /// Create a new Path from a string
-    pub fn new<S: AsRef<str> + ?Sized>(s: &S) -> &Path {
-        unsafe { &*(s.as_ref() as *const str as *const Path) }
+    pub fn new(s: &str) -> Path {
+        Path { inner: s }
     }
 
     /// Get the underlying string
     pub fn as_str(self: &Self) -> &str {
-        &self.inner
+        self.inner
     }
 
     /// Convert to owned PathBuf
@@ -79,7 +79,7 @@ impl Path {
     }
 
     /// Get the parent directory
-    pub fn parent(self: &Self) -> Option<&Path> {
+    pub fn parent(self: &Self) -> Option<Path> {
         let path = self.inner.trim_end_matches(MAIN_SEPARATOR);
         if path.is_empty() {
             return None;
@@ -126,10 +126,10 @@ impl Path {
     }
 
     /// Join with another path
-    pub fn join<P: AsRef<Path>>(self: &Self, path: P) -> PathBuf {
-        let path = path.as_ref();
-        if path.is_absolute() {
-            return path.to_path_buf();
+    pub fn join(self: &Self, path: &str) -> PathBuf {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            return p.to_path_buf();
         }
 
         let mut buf = self.to_path_buf();
@@ -138,26 +138,13 @@ impl Path {
     }
 
     /// Check if path starts with another path
-    pub fn starts_with<P: AsRef<Path>>(self: &Self, base: P) -> bool {
-        let base = base.as_ref();
-        self.components().zip(base.components()).all(|(a, b)| a == b)
-            && self.components().count() >= base.components().count()
+    pub fn starts_with(self: &Self, base: &str) -> bool {
+        self.inner.starts_with(base)
     }
 
     /// Check if path ends with another path
-    pub fn ends_with<P: AsRef<Path>>(self: &Self, child: P) -> bool {
-        let child = child.as_ref();
-        let self_components: Vec<_> = self.components().collect();
-        let child_components: Vec<_> = child.components().collect();
-
-        if child_components.len() > self_components.len() {
-            return false;
-        }
-
-        self_components[self_components.len() - child_components.len()..]
-            .iter()
-            .zip(child_components.iter())
-            .all(|(a, b)| a == b)
+    pub fn ends_with(self: &Self, child: &str) -> bool {
+        self.inner.ends_with(child)
     }
 
     /// Get path components iterator
@@ -180,17 +167,26 @@ impl Path {
 
     /// Check if path is a file
     pub fn is_file(self: &Self) -> bool ~ Foreign {
-        metadata(self).map(|m| m.is_file()).unwrap_or(false)
+        match metadata(self) {
+            Ok(m) => { let meta: Metadata = m; meta.is_file() },
+            Err(_) => false,
+        }
     }
 
     /// Check if path is a directory
     pub fn is_dir(self: &Self) -> bool ~ Foreign {
-        metadata(self).map(|m| m.is_dir()).unwrap_or(false)
+        match metadata(self) {
+            Ok(m) => { let meta: Metadata = m; meta.is_dir() },
+            Err(_) => false,
+        }
     }
 
     /// Check if path is a symbolic link
     pub fn is_symlink(self: &Self) -> bool ~ Foreign {
-        symlink_metadata(self).map(|m| m.is_symlink()).unwrap_or(false)
+        match symlink_metadata(self) {
+            Ok(m) => { let meta: Metadata = m; meta.is_symlink() },
+            Err(_) => false,
+        }
     }
 
     /// Get metadata
@@ -210,7 +206,10 @@ impl Path {
 
     /// Read the entire file to bytes
     pub fn read(self: &Self) -> Result<Vec<u8>, IoError> ~ Foreign {
-        read(self)
+        let mut file = File::open(self)?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+        Ok(buf)
     }
 
     /// Canonicalize the path (resolve symlinks and normalize)
@@ -259,7 +258,7 @@ pub struct Display<'a> {
 
 impl<'a> std::fmt::Display for Display<'a> {
     fn fmt(self: &Self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.path.as_str())
+        write!(f, "{}", self.path.inner)
     }
 }
 
@@ -362,28 +361,53 @@ impl PathBuf {
     }
 
     /// Get as a Path
-    pub fn as_path(self: &Self) -> &Path {
+    pub fn as_path(self: &Self) -> Path {
         Path::new(&self.inner)
     }
 
+    /// Get string slice
+    pub fn as_str(self: &Self) -> &str {
+        &self.inner
+    }
+
+    /// Get file name
+    pub fn file_name(self: &Self) -> Option<&str> {
+        let p: Path = Path::new(&self.inner);
+        p.file_name()
+    }
+
+    /// Get extension
+    pub fn extension(self: &Self) -> Option<&str> {
+        let p: Path = Path::new(&self.inner);
+        p.extension()
+    }
+
+    /// Join another path component
+    pub fn join(self: &Self, path: &str) -> PathBuf {
+        let p: Path = Path::new(&self.inner);
+        p.join(path)
+    }
+
     /// Push a path component
-    pub fn push<P: AsRef<Path>>(self: &mut Self, path: P) {
-        let path = path.as_ref();
-        if path.is_absolute() {
-            self.inner = path.as_str().to_string();
+    pub fn push(self: &mut Self, path: &str) {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            self.inner = p.inner.to_string();
             return;
         }
 
         if !self.inner.is_empty() && !self.inner.ends_with(MAIN_SEPARATOR) {
             self.inner.push(MAIN_SEPARATOR);
         }
-        self.inner.push_str(path.as_str());
+        self.inner.push_str(p.inner);
     }
 
     /// Pop the last component
     pub fn pop(self: &mut Self) -> bool {
-        if let Some(parent) = self.as_path().parent() {
-            self.inner = parent.as_str().to_string();
+        let p: Path = Path::new(&self.inner);
+        if let Some(parent) = p.parent() {
+            let par: Path = parent;
+            self.inner = par.inner.to_string();
             true
         } else {
             false
@@ -391,50 +415,49 @@ impl PathBuf {
     }
 
     /// Set the file name
-    pub fn set_file_name<S: AsRef<str>>(self: &mut Self, name: S) {
-        if self.as_path().file_name().is_some() {
+    pub fn set_file_name(self: &mut Self, name: &str) {
+        let p: Path = Path::new(&self.inner);
+        if p.file_name().is_some() {
             self.pop();
         }
-        self.push(Path::new(name.as_ref()));
+        self.push(name);
     }
 
     /// Set the extension
-    pub fn set_extension<S: AsRef<str>>(self: &mut Self, extension: S) -> bool {
-        let stem = match self.as_path().file_stem() {
+    pub fn set_extension(self: &mut Self, extension: &str) -> bool {
+        let p: Path = Path::new(&self.inner);
+        let stem = match p.file_stem() {
             Some(s) => s.to_string(),
             None => return false,
         };
 
         self.pop();
 
-        let ext = extension.as_ref();
-        if ext.is_empty() {
-            self.push(Path::new(&stem));
+        if extension.is_empty() {
+            self.push(&stem);
         } else {
-            self.push(Path::new(&format!("{}.{}", stem, ext)));
+            self.push(&format!("{}.{}", stem, extension));
         }
         true
     }
 
     /// Get capacity
     pub fn capacity(self: &Self) -> usize {
-        self.inner.capacity()
+        self.inner.len()
     }
 
     /// Clear the path
     pub fn clear(self: &mut Self) {
-        self.inner.clear();
+        self.inner = String::new();
     }
 
     /// Reserve capacity
     pub fn reserve(self: &mut Self, additional: usize) {
-        self.inner.reserve(additional);
+        let _ = additional;
     }
 
     /// Shrink to fit
-    pub fn shrink_to_fit(self: &mut Self) {
-        self.inner.shrink_to_fit();
-    }
+    pub fn shrink_to_fit(self: &mut Self) {}
 
     /// Convert to string
     pub fn into_string(self) -> String {
@@ -475,10 +498,7 @@ impl std::fmt::Display for PathBuf {
 }
 
 // Path separator
-#[cfg(windows)]
-const MAIN_SEPARATOR: char = '\\';
-#[cfg(not(windows))]
-const MAIN_SEPARATOR: char = '/';
+pub const MAIN_SEPARATOR: char = '/';
 
 // =============================================================================
 // File
@@ -491,12 +511,12 @@ pub struct File {
 
 impl File {
     /// Open a file for reading
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<File, IoError> {
+    pub fn open(path: &Path) -> Result<File, IoError> ~ Foreign {
         OpenOptions::new().read(true).open(path)
     }
 
     /// Create a file for writing (truncates existing)
-    pub fn create<P: AsRef<Path>>(path: P) -> Result<File, IoError> {
+    pub fn create(path: &Path) -> Result<File, IoError> ~ Foreign {
         OpenOptions::new()
             .write(true)
             .create(true)
@@ -505,7 +525,7 @@ impl File {
     }
 
     /// Create a new file (fails if exists)
-    pub fn create_new<P: AsRef<Path>>(path: P) -> Result<File, IoError> {
+    pub fn create_new(path: &Path) -> Result<File, IoError> ~ Foreign {
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -549,6 +569,38 @@ impl File {
         intrinsic::fchmod(self.handle, perm)
     }
 
+    /// Read all remaining bytes into buf
+    pub fn read_to_end(self: &mut Self, buf: &mut Vec<u8>) -> Result<usize, IoError> ~ Foreign {
+        let mut chunk = [0u8; 4096];
+        let mut total: usize = 0;
+        loop {
+            let n = intrinsic::read(self.handle, &mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            let mut i: usize = 0;
+            while i < n {
+                buf.push(chunk[i]);
+                i += 1;
+            }
+            total += n;
+        }
+        Ok(total)
+    }
+
+    /// Write all bytes from buf
+    pub fn write_all(self: &mut Self, buf: &[u8]) -> Result<(), IoError> ~ Foreign {
+        let mut offset: usize = 0;
+        while offset < buf.len() {
+            let n = intrinsic::write(self.handle, &buf[offset..])?;
+            if n == 0 {
+                break;
+            }
+            offset += n;
+        }
+        Ok(())
+    }
+
     /// Set file times
     pub fn set_times(self: &Self, times: FileTimes) -> Result<(), IoError> ~ Foreign {
         intrinsic::futimens(self.handle, times)
@@ -556,13 +608,13 @@ impl File {
 }
 
 impl Read for File {
-    fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> {
+    fn read(self: &mut Self, buf: &mut [u8]) -> Result<usize, IoError> ~ Foreign {
         intrinsic::read(self.handle, buf)
     }
 }
 
 impl Write for File {
-    fn write(self: &mut Self, buf: &[u8]) -> Result<usize, IoError> {
+    fn write(self: &mut Self, buf: &[u8]) -> Result<usize, IoError> ~ Foreign {
         intrinsic::write(self.handle, buf)
     }
 
@@ -572,7 +624,7 @@ impl Write for File {
 }
 
 impl Seek for File {
-    fn seek(self: &mut Self, pos: SeekFrom) -> Result<u64, IoError> {
+    fn seek(self: &mut Self, pos: SeekFrom) -> Result<u64, IoError> ~ Foreign {
         intrinsic::seek(self.handle, pos)
     }
 }
@@ -614,14 +666,14 @@ impl OpenOptions {
     }
 
     /// Set read access
-    pub fn read(mut self, read: bool) -> Self {
-        self.read = read;
+    pub fn read(mut self, enable_read: bool) -> Self {
+        self.read = enable_read;
         self
     }
 
     /// Set write access
-    pub fn write(mut self, write: bool) -> Self {
-        self.write = write;
+    pub fn write(mut self, enable_write: bool) -> Self {
+        self.write = enable_write;
         self
     }
 
@@ -656,8 +708,8 @@ impl OpenOptions {
     }
 
     /// Open the file
-    pub fn open<P: AsRef<Path>>(self: &Self, path: P) -> Result<File, IoError> ~ Foreign {
-        let handle = intrinsic::open(path.as_ref(), self)?;
+    pub fn open(self: &Self, path: &Path) -> Result<File, IoError> ~ Foreign {
+        let handle = intrinsic::open(path, self)?;
         Ok(File { handle })
     }
 }
@@ -945,12 +997,16 @@ impl DirEntry {
 
     /// Get file name
     pub fn file_name(self: &Self) -> &str {
-        self.path.file_name().unwrap_or("")
+        match self.path.file_name() {
+            Some(name) => name,
+            None => "",
+        }
     }
 
     /// Get metadata
     pub fn metadata(self: &Self) -> Result<Metadata, IoError> ~ Foreign {
-        metadata(&self.path)
+        let p = self.path.as_path();
+        metadata(&p)
     }
 
     /// Get file type
@@ -985,7 +1041,7 @@ impl Iterator for ReadDir {
     fn next(self: &mut Self) -> Option<Self::Item> ~ Foreign {
         match intrinsic::readdir_next(&mut self.inner) {
             Ok(Some((name, file_type, ino))) => {
-                let path = self.parent.join(Path::new(&name));
+                let path = self.parent.join(&name);
                 Some(Ok(DirEntry {
                     path,
                     file_type: Some(file_type),
@@ -1003,8 +1059,13 @@ impl Iterator for ReadDir {
 // Convenience Functions
 // =============================================================================
 
+/// Check if a path exists
+pub fn exists(path: &Path) -> bool ~ Foreign {
+    path.exists()
+}
+
 /// Read entire file to bytes
-pub fn read<P: AsRef<Path>>(path: P) -> Result<Vec<u8>, IoError> {
+pub fn read(path: &Path) -> Result<Vec<u8>, IoError> ~ Foreign {
     let mut file = File::open(path)?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
@@ -1012,49 +1073,48 @@ pub fn read<P: AsRef<Path>>(path: P) -> Result<Vec<u8>, IoError> {
 }
 
 /// Read entire file to string
-pub fn read_to_string<P: AsRef<Path>>(path: P) -> Result<String, IoError> ~ Foreign {
+pub fn read_to_string(path: &Path) -> Result<String, IoError> ~ Foreign {
     let bytes = read(path)?;
     String::from_utf8(bytes).map_err(|_| IoError::InvalidData("invalid UTF-8".to_string()))
 }
 
 /// Write bytes to file
-pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> Result<(), IoError> {
+pub fn write(path: &Path, contents: &[u8]) -> Result<(), IoError> ~ Foreign {
     let mut file = File::create(path)?;
-    file.write_all(contents.as_ref())
+    file.write_all(contents)
 }
 
 /// Get metadata
-pub fn metadata<P: AsRef<Path>>(path: P) -> Result<Metadata, IoError> ~ Foreign {
-    intrinsic::metadata(path.as_ref())
+pub fn metadata(path: &Path) -> Result<Metadata, IoError> ~ Foreign {
+    intrinsic::metadata(path)
 }
 
 /// Get symlink metadata
-pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> Result<Metadata, IoError> ~ Foreign {
-    intrinsic::symlink_metadata(path.as_ref())
+pub fn symlink_metadata(path: &Path) -> Result<Metadata, IoError> ~ Foreign {
+    intrinsic::symlink_metadata(path)
 }
 
 /// Read directory
-pub fn read_dir<P: AsRef<Path>>(path: P) -> Result<ReadDir, IoError> ~ Foreign {
-    let inner = intrinsic::opendir(path.as_ref())?;
+pub fn read_dir(path: &Path) -> Result<ReadDir, IoError> ~ Foreign {
+    let inner = intrinsic::opendir(path)?;
     Ok(ReadDir {
         inner,
-        parent: path.as_ref().to_path_buf(),
+        parent: path.to_path_buf(),
     })
 }
 
 /// Create a directory
-pub fn create_dir<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign {
-    intrinsic::mkdir(path.as_ref())
+pub fn create_dir(path: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::mkdir(path)
 }
 
 /// Create directory and all parent directories
-pub fn create_dir_all<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign {
-    let path = path.as_ref();
+pub fn create_dir_all(path: &Path) -> Result<(), IoError> ~ Foreign {
     if path.is_dir() {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        create_dir_all(parent)?;
+        create_dir_all(&parent)?;
     }
     match create_dir(path) {
         Ok(()) => Ok(()),
@@ -1064,26 +1124,27 @@ pub fn create_dir_all<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign 
 }
 
 /// Remove a file
-pub fn remove_file<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign {
-    intrinsic::unlink(path.as_ref())
+pub fn remove_file(path: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::unlink(path)
 }
 
 /// Remove an empty directory
-pub fn remove_dir<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign {
-    intrinsic::rmdir(path.as_ref())
+pub fn remove_dir(path: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::rmdir(path)
 }
 
 /// Remove a directory and all contents
-pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign {
-    let path = path.as_ref();
-
-    for entry in read_dir(path)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            remove_dir_all(&path)?;
+pub fn remove_dir_all(path: &Path) -> Result<(), IoError> ~ Foreign {
+    let mut dir: ReadDir = read_dir(path)?;
+    while let Some(entry_res) = dir.next() {
+        let entry: DirEntry = entry_res?;
+        let pbuf: PathBuf = entry.path();
+        let p: Path = pbuf.as_path();
+        let ft: FileType = entry.file_type()?;
+        if ft.is_dir() {
+            remove_dir_all(&p)?;
         } else {
-            remove_file(&path)?;
+            remove_file(&p)?;
         }
     }
 
@@ -1091,12 +1152,12 @@ pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign 
 }
 
 /// Rename a file or directory
-pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<(), IoError> ~ Foreign {
-    intrinsic::rename(from.as_ref(), to.as_ref())
+pub fn rename(from: &Path, to: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::rename(from, to)
 }
 
 /// Copy a file
-pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<u64, IoError> {
+pub fn copy(from: &Path, to: &Path) -> Result<u64, IoError> ~ Foreign {
     let mut src = File::open(from)?;
     let mut dst = File::create(to)?;
 
@@ -1115,34 +1176,60 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<u64, IoErr
     Ok(total)
 }
 
+/// Copy a directory recursively
+pub fn copy_dir(from: &Path, to: &Path) -> Result<u64, IoError> ~ Foreign {
+    create_dir_all(to)?;
+    let mut total: u64 = 0;
+    let mut dir: ReadDir = read_dir(from)?;
+    while let Some(entry_res) = dir.next() {
+        let entry: DirEntry = entry_res?;
+        let src_buf: PathBuf = entry.path();
+        let src_p: Path = src_buf.as_path();
+        let dst_buf: PathBuf = to.join(entry.file_name());
+        let dst_p: Path = dst_buf.as_path();
+        let ft: FileType = entry.file_type()?;
+        if ft.is_dir() {
+            total += copy_dir(&src_p, &dst_p)?;
+        } else {
+            total += copy(&src_p, &dst_p)?;
+        }
+    }
+    Ok(total)
+}
+
+/// Walk a directory recursively
+pub fn walk_dir(path: &Path) -> WalkDir ~ Foreign {
+    WalkDir::new(path)
+}
+
 /// Create a hard link
-pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> Result<(), IoError> ~ Foreign {
-    intrinsic::link(original.as_ref(), link.as_ref())
+pub fn hard_link(original: &Path, link: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::link(original, link)
 }
 
 /// Create a symbolic link
 #[cfg(unix)]
-pub fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> Result<(), IoError> ~ Foreign {
-    intrinsic::symlink(original.as_ref(), link.as_ref())
+pub fn symlink(original: &Path, link: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::symlink(original, link)
 }
 
 /// Read symbolic link target
-pub fn read_link<P: AsRef<Path>>(path: P) -> Result<PathBuf, IoError> ~ Foreign {
-    intrinsic::readlink(path.as_ref())
+pub fn read_link(path: &Path) -> Result<PathBuf, IoError> ~ Foreign {
+    intrinsic::readlink(path)
 }
 
 /// Canonicalize path
-pub fn canonicalize<P: AsRef<Path>>(path: P) -> Result<PathBuf, IoError> ~ Foreign {
-    intrinsic::realpath(path.as_ref())
+pub fn canonicalize(path: &Path) -> Result<PathBuf, IoError> ~ Foreign {
+    intrinsic::realpath(path)
 }
 
 /// Set permissions
-pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> Result<(), IoError> ~ Foreign {
-    intrinsic::chmod(path.as_ref(), perm)
+pub fn set_permissions(path: &Path, perm: Permissions) -> Result<(), IoError> ~ Foreign {
+    intrinsic::chmod(path, perm)
 }
 
 /// Check if two paths point to the same file
-pub fn same_file<P: AsRef<Path>, Q: AsRef<Path>>(path1: P, path2: Q) -> Result<bool, IoError> ~ Foreign {
+pub fn same_file(path1: &Path, path2: &Path) -> Result<bool, IoError> ~ Foreign {
     let m1 = metadata(path1)?;
     let m2 = metadata(path2)?;
 
@@ -1152,7 +1239,6 @@ pub fn same_file<P: AsRef<Path>, Q: AsRef<Path>>(path1: P, path2: Q) -> Result<b
     }
     #[cfg(not(unix))]
     {
-        // Fallback: compare canonical paths
         let c1 = canonicalize(path1)?;
         let c2 = canonicalize(path2)?;
         Ok(c1 == c2)
@@ -1165,8 +1251,8 @@ pub fn current_dir() -> Result<PathBuf, IoError> ~ Foreign {
 }
 
 /// Set current working directory
-pub fn set_current_dir<P: AsRef<Path>>(path: P) -> Result<(), IoError> ~ Foreign {
-    intrinsic::chdir(path.as_ref())
+pub fn set_current_dir(path: &Path) -> Result<(), IoError> ~ Foreign {
+    intrinsic::chdir(path)
 }
 
 /// Get temporary directory
@@ -1225,15 +1311,21 @@ impl Iterator for WalkDir {
 
             match iter.next() {
                 Some(Ok(entry)) => {
-                    let is_dir = entry.file_type()
-                        .map(|ft| ft.is_dir())
-                        .unwrap_or(false);
+                    let is_dir = match entry.file_type() {
+                        Ok(ft) => { let ftv: FileType = ft; ftv.is_dir() },
+                        Err(_) => false,
+                    };
 
-                    let should_descend = is_dir &&
-                        self.max_depth.map(|d| self.current_depth < d).unwrap_or(true);
+                    let should_descend = is_dir && match self.max_depth {
+                        Some(d) => self.current_depth < d,
+                        None => true,
+                    };
 
                     if should_descend {
-                        if let Ok(child_iter) = read_dir(entry.path()) {
+                        let ep_buf: PathBuf = entry.path();
+                        let ep: Path = ep_buf.as_path();
+                        let child_res: Result<ReadDir, IoError> = read_dir(&ep);
+                        if let Ok(child_iter) = child_res {
                             self.stack.push(child_iter);
                             self.current_depth += 1;
                         }
@@ -1293,34 +1385,37 @@ fn glob_match_impl(pattern: &[u8], path: &[u8]) -> bool {
 }
 
 /// Expand a glob pattern to matching paths
-pub fn glob<P: AsRef<Path>>(pattern: P) -> Result<Vec<PathBuf>, IoError> ~ Foreign {
-    let pattern = pattern.as_ref().as_str();
+pub fn glob(pattern: &str) -> Result<Vec<PathBuf>, IoError> ~ Foreign {
     let mut results = Vec::new();
 
     // Find the base directory (part before first wildcard)
-    let base = pattern
-        .find(|c| c == '*' || c == '?' || c == '[')
-        .map(|i| {
+    let base = match pattern.find(|c| c == '*' || c == '?' || c == '[') {
+        Some(i) => {
             let s = &pattern[..i];
-            s.rfind(|c| c == '/' || c == '\\')
-                .map(|j| &pattern[..j])
-                .unwrap_or(".")
-        })
-        .unwrap_or(pattern);
+            match s.rfind(|c| c == '/' || c == '\\') {
+                Some(j) => &pattern[..j],
+                None => ".",
+            }
+        }
+        None => pattern,
+    };
 
     let base_path = Path::new(base);
     if !base_path.is_dir() {
         if glob_match(pattern, base) {
-            results.push(base_path.to_path_buf());
+            let base_buf = PathBuf { inner: base.to_string() };
+            results.push(base_buf);
         }
         return Ok(results);
     }
 
-    for entry in WalkDir::new(base_path) {
-        let entry = entry?;
-        let path_str = entry.path().as_path().as_str();
+    let mut walker = WalkDir::new(&base_path);
+    while let Some(entry_res) = walker.next() {
+        let entry: DirEntry = entry_res?;
+        let pbuf: PathBuf = entry.path();
+        let path_str = &pbuf.inner;
         if glob_match(pattern, path_str) {
-            results.push(entry.path());
+            results.push(pbuf);
         }
     }
 
@@ -1331,43 +1426,71 @@ pub fn glob<P: AsRef<Path>>(pattern: P) -> Result<Vec<PathBuf>, IoError> ~ Forei
 // Platform Intrinsics
 // =============================================================================
 
+extern "C" {
+    fn build_fs_open(path: &Path, options: &OpenOptions) -> Result<usize, IoError>;
+    fn build_fs_close(handle: usize) -> Result<(), IoError>;
+    fn build_fs_read(handle: usize, buf: &mut [u8]) -> Result<usize, IoError>;
+    fn build_fs_write(handle: usize, buf: &[u8]) -> Result<usize, IoError>;
+    fn build_fs_seek(handle: usize, pos: SeekFrom) -> Result<u64, IoError>;
+    fn build_fs_fsync(handle: usize, metadata: bool) -> Result<(), IoError>;
+    fn build_fs_ftruncate(handle: usize, size: u64) -> Result<(), IoError>;
+    fn build_fs_fmetadata(handle: usize) -> Result<Metadata, IoError>;
+    fn build_fs_dup(handle: usize) -> Result<usize, IoError>;
+    fn build_fs_fchmod(handle: usize, perm: Permissions) -> Result<(), IoError>;
+    fn build_fs_futimens(handle: usize, times: FileTimes) -> Result<(), IoError>;
+    fn build_fs_metadata(path: &Path) -> Result<Metadata, IoError>;
+    fn build_fs_symlink_metadata(path: &Path) -> Result<Metadata, IoError>;
+    fn build_fs_opendir(path: &Path) -> Result<usize, IoError>;
+    fn build_fs_readdir_next(iter: &mut usize) -> Result<Option<(String, FileType, u64)>, IoError>;
+    fn build_fs_mkdir(path: &Path) -> Result<(), IoError>;
+    fn build_fs_rmdir(path: &Path) -> Result<(), IoError>;
+    fn build_fs_unlink(path: &Path) -> Result<(), IoError>;
+    fn build_fs_rename(from: &Path, to: &Path) -> Result<(), IoError>;
+    fn build_fs_link(original: &Path, link: &Path) -> Result<(), IoError>;
+    fn build_fs_symlink(original: &Path, link: &Path) -> Result<(), IoError>;
+    fn build_fs_readlink(path: &Path) -> Result<PathBuf, IoError>;
+    fn build_fs_realpath(path: &Path) -> Result<PathBuf, IoError>;
+    fn build_fs_chmod(path: &Path, perm: Permissions) -> Result<(), IoError>;
+    fn build_fs_getcwd() -> Result<PathBuf, IoError>;
+    fn build_fs_chdir(path: &Path) -> Result<(), IoError>;
+    fn build_fs_temp_dir() -> PathBuf;
+    fn build_fs_home_dir() -> Option<PathBuf>;
+}
+
 mod intrinsic {
     use super::*;
 
     pub type FileHandle = usize;
     pub type DirIter = usize;
 
-    extern "build" {
-        pub fn open(path: &Path, options: &OpenOptions) -> Result<FileHandle, IoError>;
-        pub fn close(handle: FileHandle) -> Result<(), IoError>;
-        pub fn read(handle: FileHandle, buf: &mut [u8]) -> Result<usize, IoError>;
-        pub fn write(handle: FileHandle, buf: &[u8]) -> Result<usize, IoError>;
-        pub fn seek(handle: FileHandle, pos: SeekFrom) -> Result<u64, IoError>;
-        pub fn fsync(handle: FileHandle, metadata: bool) -> Result<(), IoError>;
-        pub fn ftruncate(handle: FileHandle, size: u64) -> Result<(), IoError>;
-        pub fn fmetadata(handle: FileHandle) -> Result<Metadata, IoError>;
-        pub fn dup(handle: FileHandle) -> Result<FileHandle, IoError>;
-        pub fn fchmod(handle: FileHandle, perm: Permissions) -> Result<(), IoError>;
-        pub fn futimens(handle: FileHandle, times: FileTimes) -> Result<(), IoError>;
-
-        pub fn metadata(path: &Path) -> Result<Metadata, IoError>;
-        pub fn symlink_metadata(path: &Path) -> Result<Metadata, IoError>;
-        pub fn opendir(path: &Path) -> Result<DirIter, IoError>;
-        pub fn readdir_next(iter: &mut DirIter) -> Result<Option<(String, FileType, u64)>, IoError>;
-        pub fn mkdir(path: &Path) -> Result<(), IoError>;
-        pub fn rmdir(path: &Path) -> Result<(), IoError>;
-        pub fn unlink(path: &Path) -> Result<(), IoError>;
-        pub fn rename(from: &Path, to: &Path) -> Result<(), IoError>;
-        pub fn link(original: &Path, link: &Path) -> Result<(), IoError>;
-        pub fn symlink(original: &Path, link: &Path) -> Result<(), IoError>;
-        pub fn readlink(path: &Path) -> Result<PathBuf, IoError>;
-        pub fn realpath(path: &Path) -> Result<PathBuf, IoError>;
-        pub fn chmod(path: &Path, perm: Permissions) -> Result<(), IoError>;
-        pub fn getcwd() -> Result<PathBuf, IoError>;
-        pub fn chdir(path: &Path) -> Result<(), IoError>;
-        pub fn temp_dir() -> PathBuf;
-        pub fn home_dir() -> Option<PathBuf>;
-    }
+    pub fn open(path: &Path, options: &OpenOptions) -> Result<FileHandle, IoError> ~ Foreign { build_fs_open(path, options) }
+    pub fn close(handle: FileHandle) -> Result<(), IoError> ~ Foreign { build_fs_close(handle) }
+    pub fn read(handle: FileHandle, buf: &mut [u8]) -> Result<usize, IoError> ~ Foreign { build_fs_read(handle, buf) }
+    pub fn write(handle: FileHandle, buf: &[u8]) -> Result<usize, IoError> ~ Foreign { build_fs_write(handle, buf) }
+    pub fn seek(handle: FileHandle, pos: SeekFrom) -> Result<u64, IoError> ~ Foreign { build_fs_seek(handle, pos) }
+    pub fn fsync(handle: FileHandle, sync_metadata: bool) -> Result<(), IoError> ~ Foreign { build_fs_fsync(handle, sync_metadata) }
+    pub fn ftruncate(handle: FileHandle, size: u64) -> Result<(), IoError> ~ Foreign { build_fs_ftruncate(handle, size) }
+    pub fn fmetadata(handle: FileHandle) -> Result<Metadata, IoError> ~ Foreign { build_fs_fmetadata(handle) }
+    pub fn dup(handle: FileHandle) -> Result<FileHandle, IoError> ~ Foreign { build_fs_dup(handle) }
+    pub fn fchmod(handle: FileHandle, perm: Permissions) -> Result<(), IoError> ~ Foreign { build_fs_fchmod(handle, perm) }
+    pub fn futimens(handle: FileHandle, times: FileTimes) -> Result<(), IoError> ~ Foreign { build_fs_futimens(handle, times) }
+    pub fn metadata(path: &Path) -> Result<Metadata, IoError> ~ Foreign { build_fs_metadata(path) }
+    pub fn symlink_metadata(path: &Path) -> Result<Metadata, IoError> ~ Foreign { build_fs_symlink_metadata(path) }
+    pub fn opendir(path: &Path) -> Result<DirIter, IoError> ~ Foreign { build_fs_opendir(path) }
+    pub fn readdir_next(iter: &mut DirIter) -> Result<Option<(String, FileType, u64)>, IoError> ~ Foreign { build_fs_readdir_next(iter) }
+    pub fn mkdir(path: &Path) -> Result<(), IoError> ~ Foreign { build_fs_mkdir(path) }
+    pub fn rmdir(path: &Path) -> Result<(), IoError> ~ Foreign { build_fs_rmdir(path) }
+    pub fn unlink(path: &Path) -> Result<(), IoError> ~ Foreign { build_fs_unlink(path) }
+    pub fn rename(from: &Path, to: &Path) -> Result<(), IoError> ~ Foreign { build_fs_rename(from, to) }
+    pub fn link(original: &Path, link: &Path) -> Result<(), IoError> ~ Foreign { build_fs_link(original, link) }
+    pub fn symlink(original: &Path, link: &Path) -> Result<(), IoError> ~ Foreign { build_fs_symlink(original, link) }
+    pub fn readlink(path: &Path) -> Result<PathBuf, IoError> ~ Foreign { build_fs_readlink(path) }
+    pub fn realpath(path: &Path) -> Result<PathBuf, IoError> ~ Foreign { build_fs_realpath(path) }
+    pub fn chmod(path: &Path, perm: Permissions) -> Result<(), IoError> ~ Foreign { build_fs_chmod(path, perm) }
+    pub fn getcwd() -> Result<PathBuf, IoError> ~ Foreign { build_fs_getcwd() }
+    pub fn chdir(path: &Path) -> Result<(), IoError> ~ Foreign { build_fs_chdir(path) }
+    pub fn temp_dir() -> PathBuf ~ Foreign { build_fs_temp_dir() }
+    pub fn home_dir() -> Option<PathBuf> ~ Foreign { build_fs_home_dir() }
 }
 
 // =============================================================================
@@ -1383,7 +1506,8 @@ mod tests {
         let path = Path::new("/home/user/file.txt");
 
         assert!(path.is_absolute());
-        assert_eq!(path.parent().unwrap().as_str(), "/home/user");
+        let parent: Path = path.parent().unwrap();
+        assert_eq!(parent.inner, "/home/user");
         assert_eq!(path.file_name(), Some("file.txt"));
         assert_eq!(path.file_stem(), Some("file"));
         assert_eq!(path.extension(), Some("txt"));
@@ -1448,13 +1572,13 @@ mod tests {
     #[test]
     fn test_ancestors() {
         let path = Path::new("/home/user/documents/file.txt");
-        let ancestors: Vec<_> = path.ancestors().collect();
+        let ancestors: Vec<Path> = path.ancestors().collect();
 
         assert_eq!(ancestors.len(), 5);
-        assert_eq!(ancestors[0].as_str(), "/home/user/documents/file.txt");
-        assert_eq!(ancestors[1].as_str(), "/home/user/documents");
-        assert_eq!(ancestors[2].as_str(), "/home/user");
-        assert_eq!(ancestors[3].as_str(), "/home");
-        assert_eq!(ancestors[4].as_str(), "/");
+        assert_eq!(ancestors[0].inner, "/home/user/documents/file.txt");
+        assert_eq!(ancestors[1].inner, "/home/user/documents");
+        assert_eq!(ancestors[2].inner, "/home/user");
+        assert_eq!(ancestors[3].inner, "/home");
+        assert_eq!(ancestors[4].inner, "/");
     }
 }

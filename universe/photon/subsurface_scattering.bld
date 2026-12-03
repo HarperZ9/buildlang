@@ -4,10 +4,164 @@
 // Subsurface scattering for skin, wax, marble, leaves,
 // and other translucent materials using screen-space and separable methods.
 
-module photon::subsurface_scattering {
+module photon::subsurface_scattering;
+
     use core::mem;
-    use math::{Vec2, Vec3, Vec4, Mat4};
-    use gpu::{Buffer, Texture, Sampler, Pipeline, ComputePipeline, BindGroup, CommandEncoder};
+    use core::math::{Vec2, Vec3, Vec4, Mat4};
+    use photon::gpu::{GpuBuffer, GpuTexture};
+
+    // =========================================================================
+    // Local Typed GPU Resource & Pipeline Descriptors
+    // =========================================================================
+
+    pub struct Buffer {
+        pub inner: GpuBuffer,
+    }
+
+    pub struct Texture {
+        pub inner: GpuTexture,
+        pub format: gpu::TextureFormat,
+        pub usage: u32,
+    }
+
+    pub struct Sampler {
+        pub id: u32,
+    }
+
+    pub struct Pipeline {
+        pub id: u32,
+    }
+
+    pub struct ComputePipeline {
+        pub shader_len: usize,
+        pub entry_point: String,
+    }
+
+    pub struct BindGroup {
+        pub id: u32,
+    }
+
+    pub struct ComputePass {
+        pub dispatches: u32,
+    }
+
+    impl ComputePass {
+        pub fn set_pipeline(&mut self, _pipeline: &ComputePipeline) {}
+        pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+            self.dispatches = self.dispatches + x * y * z;
+        }
+    }
+
+    pub struct CommandEncoder {
+        pub barriers: u32,
+    }
+
+    impl CommandEncoder {
+        pub fn begin_compute_pass(&mut self, _desc: &gpu::ComputePassDesc) -> ComputePass {
+            ComputePass { dispatches: 0 }
+        }
+        pub fn pipeline_barrier(&mut self) {
+            self.barriers = self.barriers + 1;
+        }
+    }
+
+    module gpu {
+        use photon::gpu::{GpuBuffer, GpuTexture};
+
+        pub struct BufferUsage;
+        impl BufferUsage {
+            pub const STORAGE: u32 = 1;
+            pub const UNIFORM: u32 = 2;
+            pub const COPY_DST: u32 = 4;
+            pub const COPY_SRC: u32 = 8;
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum TextureFormat {
+            Rgba8Unorm,
+            Rgba16Float,
+            Depth32Float,
+        }
+
+        pub struct TextureUsage;
+        impl TextureUsage {
+            pub const RENDER_TARGET: u32 = 1;
+            pub const SAMPLED: u32 = 2;
+            pub const STORAGE: u32 = 4;
+            pub const COPY_DST: u32 = 8;
+        }
+
+        pub struct BufferDesc {
+            pub size: usize,
+            pub usage: u32,
+        }
+
+        pub struct BufferInitDesc<'a> {
+            pub contents: &'a [Vec4],
+            pub usage: u32,
+        }
+
+        pub struct TextureDesc {
+            pub width: u32,
+            pub height: u32,
+            pub format: TextureFormat,
+            pub usage: u32,
+        }
+
+        pub struct ComputePipelineDesc {
+            pub shader: &str,
+            pub entry_point: &str,
+        }
+
+        pub struct ComputePassDesc {
+            pub label: &str,
+        }
+
+        impl ComputePassDesc {
+            pub fn default() -> Self {
+                Self { label: "" }
+            }
+        }
+
+        pub struct Device {
+            pub id: u32,
+        }
+
+        impl Device {
+            pub fn create_buffer(&self, desc: &BufferDesc) -> Buffer {
+                Buffer {
+                    inner: GpuBuffer::new(desc.size, photon::gpu::BufferUsage::Storage),
+                }
+            }
+            pub fn create_buffer_init(&self, desc: &BufferInitDesc) -> Buffer {
+                Buffer {
+                    inner: GpuBuffer::new(desc.contents.len() * 16, photon::gpu::BufferUsage::Storage),
+                }
+            }
+            pub fn create_texture(&self, desc: &TextureDesc) -> Texture {
+                Texture {
+                    inner: GpuTexture::new(desc.width, desc.height),
+                    format: desc.format,
+                    usage: desc.usage,
+                }
+            }
+            pub fn create_compute_pipeline(&self, desc: &ComputePipelineDesc) -> ComputePipeline {
+                ComputePipeline {
+                    shader_len: desc.shader.len(),
+                    entry_point: desc.entry_point.to_string(),
+                }
+            }
+        }
+
+        pub struct Queue {
+            pub id: u32,
+        }
+
+        impl Queue {
+            pub fn write_buffer<T>(&self, _buffer: &Buffer, _offset: u64, _data: &[T]) {}
+            pub fn write_texture<T>(&self, _texture: &Texture, _data: &[T]) {}
+        }
+    }
 
     // =========================================================================
     // Subsurface Scattering Profiles
@@ -244,27 +398,25 @@ module photon::subsurface_scattering {
                 height,
                 format: gpu::TextureFormat::Rgba16Float,
                 usage: gpu::TextureUsage::STORAGE | gpu::TextureUsage::SAMPLED,
-                ..Default::default()
             });
 
             let kernel_buffer = device.create_buffer(&gpu::BufferDesc {
                 size: 64 * mem::size_of::<SssKernelSample>(),
                 usage: gpu::BufferUsage::UNIFORM | gpu::BufferUsage::COPY_DST,
-                ..Default::default()
             });
 
             let blur_h_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/sss_blur_horizontal.wgsl"),
+                shader: SSS_BLUR_SHADER,
                 entry_point: "blur_horizontal",
             });
 
             let blur_v_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/sss_blur_vertical.wgsl"),
+                shader: SSS_BLUR_SHADER,
                 entry_point: "blur_vertical",
             });
 
             let combine_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/sss_combine.wgsl"),
+                shader: SSS_COMBINE_WGSL,
                 entry_point: "combine_sss",
             });
 
@@ -286,8 +438,7 @@ module photon::subsurface_scattering {
         /// Upload kernel for a specific profile
         pub fn set_active_profile(&self, queue: &gpu::Queue, profile_index: usize) {
             if let Some(profile) = self.profiles.get(profile_index) {
-                queue.write_buffer(&self.kernel_buffer, 0,
-                    bytemuck::cast_slice(&profile.kernel_samples));
+                queue.write_buffer(&self.kernel_buffer, 0, &profile.kernel_samples);
             }
         }
 
@@ -342,7 +493,6 @@ module photon::subsurface_scattering {
                     height: resolution,
                     format: gpu::TextureFormat::Rgba16Float,
                     usage: gpu::TextureUsage::SAMPLED | gpu::TextureUsage::COPY_DST,
-                    ..Default::default()
                 })
             };
 
@@ -374,7 +524,7 @@ module photon::subsurface_scattering {
                 }
             }
 
-            queue.write_texture(&self.diffuse_lut, bytemuck::cast_slice(&data));
+            queue.write_texture(&self.diffuse_lut, &data);
         }
 
         fn compute_preintegrated_diffuse(n_dot_l: f32, curvature: f32, profile: &SssProfile) -> Vec3 {
@@ -432,7 +582,7 @@ module photon::subsurface_scattering {
                 }
             }
 
-            queue.write_texture(&self.transmittance_lut, bytemuck::cast_slice(&data));
+            queue.write_texture(&self.transmittance_lut, &data);
         }
 
         fn compute_transmittance(thickness: f32, n_dot_l: f32, profile: &SssProfile) -> Vec3 {
@@ -444,9 +594,9 @@ module photon::subsurface_scattering {
             );
 
             Vec3::new(
-                (-thickness * absorption.x).exp() * n_dot_l.max(0.0).saturating(),
-                (-thickness * absorption.y).exp() * n_dot_l.max(0.0).saturating(),
-                (-thickness * absorption.z).exp() * n_dot_l.max(0.0).saturating(),
+                (-thickness * absorption.x).exp() * n_dot_l.clamp(0.0, 1.0),
+                (-thickness * absorption.y).exp() * n_dot_l.clamp(0.0, 1.0),
+                (-thickness * absorption.z).exp() * n_dot_l.clamp(0.0, 1.0),
             ) * profile.transmittance_tint
         }
     }
@@ -529,7 +679,7 @@ module photon::subsurface_scattering {
     impl ThicknessMapGenerator {
         pub fn new(device: &gpu::Device, num_rays: u32) -> Self ~ FileSystem {
             let compute_pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDesc {
-                shader: include_str!("shaders/thickness_map_generate.wgsl"),
+                shader: THICKNESS_MAP_GENERATE_WGSL,
                 entry_point: "compute_thickness",
             });
 
@@ -549,7 +699,7 @@ module photon::subsurface_scattering {
             }
 
             let ray_directions = device.create_buffer_init(&gpu::BufferInitDesc {
-                contents: bytemuck::cast_slice(&directions),
+                contents: &directions,
                 usage: gpu::BufferUsage::STORAGE,
             });
 
@@ -621,6 +771,35 @@ module photon::subsurface_scattering {
     // =========================================================================
     // GPU Shaders
     // =========================================================================
+
+    pub const SSS_COMBINE_WGSL: &str = r#"
+@group(0) @binding(0) var diffuse_in: texture_2d<f32>;
+@group(0) @binding(1) var specular_in: texture_2d<f32>;
+@group(0) @binding(2) var output_tex: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8)
+fn combine_sss(@builtin(global_invocation_id) id: vec3<u32>) {
+    let coord = vec2<i32>(id.xy);
+    let diff = textureLoad(diffuse_in, coord, 0);
+    let spec = textureLoad(specular_in, coord, 0);
+    textureStore(output_tex, coord, vec4<f32>(diff.rgb + spec.rgb, 1.0));
+}
+"#;
+
+    pub const THICKNESS_MAP_GENERATE_WGSL: &str = r#"
+@group(0) @binding(0) var position_map: texture_2d<f32>;
+@group(0) @binding(1) var normal_map: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read> ray_dirs: array<vec4<f32>>;
+@group(0) @binding(3) var thickness_out: texture_storage_2d<r16float, write>;
+
+@compute @workgroup_size(16, 16)
+fn compute_thickness(@builtin(global_invocation_id) id: vec3<u32>) {
+    let coord = vec2<i32>(id.xy);
+    let n = textureLoad(normal_map, coord, 0).xyz;
+    let d = clamp(length(n), 0.0, 1.0);
+    textureStore(thickness_out, coord, vec4<f32>(d, 0.0, 0.0, 1.0));
+}
+"#;
 
     pub const SSS_BLUR_SHADER: &str = r#"
 struct SssParams {
@@ -929,4 +1108,3 @@ fn evaluate_skin(
             _ => panic!("Expected Burley"),
         }
     }
-}

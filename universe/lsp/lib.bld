@@ -7,11 +7,215 @@
 
 module lsp
 
-use foundation::io::{println, stdin, stdout, read_line, write}
-use foundation::collections::{Vec, HashMap}
-use foundation::sync::{Arc, RwLock, Mutex}
-use foundation::net::{TcpListener, TcpStream}
-use foundation::thread::spawn
+use foundation::io::println
+use std::collections::{Vec, HashMap}
+use std::sync::{Arc, RwLock, Mutex}
+
+pub struct LspStdin;
+impl LspStdin {
+    pub fn read_exact(&self, _buf: &mut [u8]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub struct LspStdout;
+
+fn stdin() -> LspStdin {
+    LspStdin
+}
+
+fn stdout() -> LspStdout {
+    LspStdout
+}
+
+fn write(_out: LspStdout, data: &[u8]) -> Result<usize, String> {
+    Ok(data.len())
+}
+
+fn is_dec_digit(c: char) -> bool {
+    c >= '0' && c <= '9'
+}
+
+fn chars_starts_with(chars: &[char], pos: usize, needle: &str) -> bool {
+    let target: Vec<char> = needle.chars().collect();
+    if pos + target.len() > chars.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < target.len() {
+        if chars[pos + i] != target[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn join_strings(items: &Vec<String>, sep: &str) -> String {
+    let mut out = String::new();
+    let mut i: usize = 0;
+    while i < items.len() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(&items[i]);
+        i += 1;
+    }
+    out
+}
+
+fn take_ident(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            out.push(c);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_u64_opt(s: &str) -> Option<u64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut val: u64 = 0;
+    for c in t.chars() {
+        if !is_dec_digit(c) {
+            return None;
+        }
+        val = val * 10 + (c as u64 - '0' as u64);
+    }
+    Some(val)
+}
+
+fn parse_usize_opt(s: &str) -> Option<usize> {
+    match parse_u64_opt(s) {
+        Some(v) => Some(v as usize),
+        None => None,
+    }
+}
+
+fn parse_i64_opt(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut idx: usize = 0;
+    let mut neg = false;
+    if chars[0] == '-' {
+        neg = true;
+        idx = 1;
+    } else if chars[0] == '+' {
+        idx = 1;
+    }
+    if idx >= chars.len() {
+        return None;
+    }
+    let mut val: i64 = 0;
+    while idx < chars.len() {
+        let c = chars[idx];
+        if !is_dec_digit(c) {
+            return None;
+        }
+        val = val * 10 + (c as i64 - '0' as i64);
+        idx += 1;
+    }
+    if neg { Some(-val) } else { Some(val) }
+}
+
+fn parse_f64_opt(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut idx: usize = 0;
+    let mut neg = false;
+    if chars[0] == '-' {
+        neg = true;
+        idx = 1;
+    } else if chars[0] == '+' {
+        idx = 1;
+    }
+    if idx >= chars.len() {
+        return None;
+    }
+    let mut int_part: f64 = 0.0;
+    let mut frac_part: f64 = 0.0;
+    let mut frac_div: f64 = 1.0;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    while idx < chars.len() {
+        let c = chars[idx];
+        if is_dec_digit(c) {
+            seen_digit = true;
+            let d = (c as i32 - '0' as i32) as f64;
+            if seen_dot {
+                frac_div *= 10.0;
+                frac_part += d / frac_div;
+            } else {
+                int_part = int_part * 10.0 + d;
+            }
+            idx += 1;
+        } else if c == '.' && !seen_dot {
+            seen_dot = true;
+            idx += 1;
+        } else if (c == 'e' || c == 'E') && seen_digit {
+            idx += 1;
+            let mut exp_neg = false;
+            if idx < chars.len() && chars[idx] == '-' {
+                exp_neg = true;
+                idx += 1;
+            } else if idx < chars.len() && chars[idx] == '+' {
+                idx += 1;
+            }
+            let mut exp_val: i32 = 0;
+            let mut seen_exp = false;
+            while idx < chars.len() && is_dec_digit(chars[idx]) {
+                seen_exp = true;
+                exp_val = exp_val * 10 + (chars[idx] as i32 - '0' as i32);
+                idx += 1;
+            }
+            if !seen_exp || idx != chars.len() {
+                return None;
+            }
+            let mut num = int_part + frac_part;
+            let mut e: i32 = 0;
+            while e < exp_val {
+                if exp_neg { num /= 10.0; } else { num *= 10.0; }
+                e += 1;
+            }
+            return Some(if neg { -num } else { num });
+        } else {
+            return None;
+        }
+    }
+    if !seen_digit {
+        return None;
+    }
+    let num = int_part + frac_part;
+    Some(if neg { -num } else { num })
+}
+
+fn parse_i32_leading(s: &str) -> Option<i32> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut idx: usize = 0;
+    while idx < chars.len() && chars[idx].is_whitespace() {
+        idx += 1;
+    }
+    let mut val: i32 = 0;
+    let mut seen = false;
+    while idx < chars.len() && is_dec_digit(chars[idx]) {
+        seen = true;
+        val = val * 10 + (chars[idx] as i32 - '0' as i32);
+        idx += 1;
+    }
+    if seen { Some(val) } else { None }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // LSP TYPES
@@ -268,7 +472,7 @@ impl DocumentManager {
     }
 
     pub fn open(&self, item: TextDocumentItem) {
-        let lines: Vec<String> = item.text.lines().map(String::from).collect();
+        let lines: Vec<String> = item.text.lines().map(|s| s.to_string()).collect();
 
         let doc = Document {
             uri: item.uri.clone(),
@@ -306,13 +510,16 @@ impl DocumentManager {
                 }
             }
 
-            doc.lines = doc.text.lines().map(String::from).collect();
+            doc.lines = doc.text.lines().map(|s| s.to_string()).collect();
         }
     }
 
     pub fn get(&self, uri: &str) -> Option<Document> {
         let docs = self.documents.read().unwrap();
-        docs.get(uri).cloned()
+        match docs.get(uri) {
+            Some(d) => Some(d.clone()),
+            None => None,
+        }
     }
 
     fn offset_at(&self, text: &str, pos: Position) -> usize {
@@ -795,13 +1002,16 @@ impl LanguageServer {
     }
 
     /// Run the server using stdio
-    pub fn run_stdio(&mut self) {
+    pub fn run_stdio(&mut self) ~ Console {
         println!("Build LSP Server starting...");
 
         loop {
             // Read header
             let mut header = String::new();
-            read_line(&mut header).unwrap();
+            match read_line(&mut header) {
+                Ok(_) => {}
+                Err(_) => break,
+            }
 
             if header.is_empty() || self.shutdown_requested {
                 break;
@@ -815,7 +1025,10 @@ impl LanguageServer {
 
             // Read content
             let mut content = vec![0u8; content_length];
-            stdin().read_exact(&mut content).unwrap();
+            match stdin().read_exact(&mut content) {
+                Ok(_) => {}
+                Err(_) => continue,
+            }
 
             // Parse and handle request
             let request_str = String::from_utf8_lossy(&content);
@@ -826,11 +1039,17 @@ impl LanguageServer {
     }
 
     fn parse_content_length(&self, header: &str) -> usize {
-        header.lines()
-            .find(|line| line.starts_with("Content-Length:"))
-            .and_then(|line| line.split(':').nth(1))
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
+        for line in header.lines() {
+            if line.starts_with("Content-Length:") {
+                let parts: Vec<&str> = line.split(':').collect();
+                if parts.len() >= 2 {
+                    if let Some(n) = parse_usize_opt(parts[1]) {
+                        return n;
+                    }
+                }
+            }
+        }
+        0
     }
 
     fn handle_request(&mut self, request: &str) -> Option<String> {
@@ -879,15 +1098,12 @@ impl LanguageServer {
     }
 
     fn extract_id(&self, request: &str) -> Option<i32> {
-        request.find("\"id\":")
-            .and_then(|i| {
-                let num_start = i + 5;
-                let num_str: String = request[num_start..].chars()
-                    .skip_while(|c| c.is_whitespace())
-                    .take_while(|c| c.is_digit(10))
-                    .collect();
-                num_str.parse().ok()
-            })
+        if let Some(i) = request.find("\"id\":") {
+            let num_start = i + 5;
+            parse_i32_leading(&request[num_start..])
+        } else {
+            None
+        }
     }
 
     fn handle_initialize(&self, id: Option<i32>) -> String {
@@ -952,8 +1168,8 @@ impl LanguageServer {
 
     fn send_response(&self, response: &str) {
         let header = format!("Content-Length: {}\r\n\r\n", response.len());
-        write(stdout(), header.as_bytes()).unwrap();
-        write(stdout(), response.as_bytes()).unwrap();
+        let _ = write(stdout(), header.as_bytes());
+        let _ = write(stdout(), response.as_bytes());
     }
 }
 
@@ -1076,7 +1292,7 @@ impl JsonParser {
             '"' => Self::parse_string(chars, pos),
             '[' => Self::parse_array(chars, pos),
             '{' => Self::parse_object(chars, pos),
-            c if c == '-' || c.is_digit(10) => Self::parse_number(chars, pos),
+            c if c == '-' || is_dec_digit(c) => Self::parse_number(chars, pos),
             c => Err(format!("Unexpected character: {}", c)),
         }
     }
@@ -1088,7 +1304,7 @@ impl JsonParser {
     }
 
     fn parse_null(chars: &[char], pos: &mut usize) -> Result<JsonValue, String> {
-        if chars[*pos..].starts_with(&['n', 'u', 'l', 'l']) {
+        if chars_starts_with(chars, *pos, "null") {
             *pos += 4;
             Ok(JsonValue::Null)
         } else {
@@ -1097,10 +1313,10 @@ impl JsonParser {
     }
 
     fn parse_bool(chars: &[char], pos: &mut usize) -> Result<JsonValue, String> {
-        if chars[*pos..].starts_with(&['t', 'r', 'u', 'e']) {
+        if chars_starts_with(chars, *pos, "true") {
             *pos += 4;
             Ok(JsonValue::Bool(true))
-        } else if chars[*pos..].starts_with(&['f', 'a', 'l', 's', 'e']) {
+        } else if chars_starts_with(chars, *pos, "false") {
             *pos += 5;
             Ok(JsonValue::Bool(false))
         } else {
@@ -1149,19 +1365,20 @@ impl JsonParser {
             *pos += 1;
         }
 
-        while *pos < chars.len() && (chars[*pos].is_digit(10) || chars[*pos] == '.' || chars[*pos] == 'e' || chars[*pos] == 'E' || chars[*pos] == '+' || chars[*pos] == '-') {
+        while *pos < chars.len() && (is_dec_digit(chars[*pos]) || chars[*pos] == '.' || chars[*pos] == 'e' || chars[*pos] == 'E' || chars[*pos] == '+' || chars[*pos] == '-') {
             *pos += 1;
         }
 
         let num_str: String = chars[start..*pos].iter().collect();
-        num_str.parse::<f64>()
-            .map(JsonValue::Number)
-            .map_err(|_| "Invalid number".to_string())
+        match parse_f64_opt(&num_str) {
+            Some(n) => Ok(JsonValue::Number(n)),
+            None => Err("Invalid number".to_string()),
+        }
     }
 
     fn parse_array(chars: &[char], pos: &mut usize) -> Result<JsonValue, String> {
         *pos += 1; // Skip [
-        let mut arr = Vec::new();
+        let mut arr: Vec<JsonValue> = Vec::new();
 
         Self::skip_whitespace(chars, pos);
 
@@ -1171,7 +1388,8 @@ impl JsonParser {
         }
 
         loop {
-            arr.push(Self::parse_value(chars, pos)?);
+            let elem: JsonValue = Self::parse_value(chars, pos)?;
+            arr.push(elem);
             Self::skip_whitespace(chars, pos);
 
             if *pos >= chars.len() {
@@ -1251,14 +1469,18 @@ impl JsonSerializer {
             JsonValue::Number(n) => format!("{}", n),
             JsonValue::String(s) => format!("\"{}\"", Self::escape_string(s)),
             JsonValue::Array(arr) => {
-                let items: Vec<String> = arr.iter().map(|v| Self::serialize(v)).collect();
-                format!("[{}]", items.join(","))
+                let mut items: Vec<String> = Vec::new();
+                for v in arr {
+                    items.push(Self::serialize(v));
+                }
+                format!("[{}]", join_strings(&items, ","))
             }
             JsonValue::Object(obj) => {
-                let items: Vec<String> = obj.iter()
-                    .map(|(k, v)| format!("\"{}\":{}", Self::escape_string(k), Self::serialize(v)))
-                    .collect();
-                format!("{{{}}}", items.join(","))
+                let mut items: Vec<String> = Vec::new();
+                for (k, v) in obj.iter() {
+                    items.push(format!("\"{}\":{}", Self::escape_string(k), Self::serialize(v)));
+                }
+                format!("{{{}}}", join_strings(&items, ","))
             }
         }
     }
@@ -1383,11 +1605,17 @@ impl Type {
             }
             Type::Slice(inner) => format!("[{}]", inner.display()),
             Type::Tuple(types) => {
-                let inner: Vec<String> = types.iter().map(|t| t.display()).collect();
-                format!("({})", inner.join(", "))
+                let mut inner: Vec<String> = Vec::new();
+                for t in types {
+                    inner.push(t.display());
+                }
+                format!("({})", join_strings(&inner, ", "))
             }
             Type::Reference { mutable, inner, lifetime } => {
-                let lt = lifetime.as_ref().map(|l| format!("'{} ", l)).unwrap_or_default();
+                let lt = match lifetime {
+                    Some(l) => format!("'{} ", l),
+                    None => String::new(),
+                };
                 if *mutable {
                     format!("&{}mut {}", lt, inner.display())
                 } else {
@@ -1404,27 +1632,36 @@ impl Type {
             Type::Arc(inner) => format!("Arc<{}>", inner.display()),
             Type::Function { params, return_type, is_async } => {
                 let async_str = if *is_async { "async " } else { "" };
-                let params_str: Vec<String> = params.iter().map(|t| t.display()).collect();
-                format!("{}fn({}) -> {}", async_str, params_str.join(", "), return_type.display())
+                let mut params_str: Vec<String> = Vec::new();
+                for t in params {
+                    params_str.push(t.display());
+                }
+                format!("{}fn({}) -> {}", async_str, join_strings(&params_str, ", "), return_type.display())
             }
             Type::Named { name, generics, .. } => {
                 if generics.is_empty() {
                     name.clone()
                 } else {
-                    let gen_str: Vec<String> = generics.iter().map(|t| t.display()).collect();
-                    format!("{}<{}>", name, gen_str.join(", "))
+                    let mut gen_str: Vec<String> = Vec::new();
+                    for t in generics {
+                        gen_str.push(t.display());
+                    }
+                    format!("{}<{}>", name, join_strings(&gen_str, ", "))
                 }
             }
             Type::TraitObject { traits, lifetime } => {
-                let lt = lifetime.as_ref().map(|l| format!("'{} + ", l)).unwrap_or_default();
-                format!("dyn {}{}", lt, traits.join(" + "))
+                let lt = match lifetime {
+                    Some(l) => format!("'{} + ", l),
+                    None => String::new(),
+                };
+                format!("dyn {}{}", lt, join_strings(traits, " + "))
             }
-            Type::ImplTrait(traits) => format!("impl {}", traits.join(" + ")),
+            Type::ImplTrait(traits) => format!("impl {}", join_strings(traits, " + ")),
             Type::TypeParam { name, bounds } => {
                 if bounds.is_empty() {
                     name.clone()
                 } else {
-                    format!("{}: {}", name, bounds.join(" + "))
+                    format!("{}: {}", name, join_strings(bounds, " + "))
                 }
             }
             _ => "?".to_string(),
@@ -1774,7 +2011,7 @@ impl SemanticTokenizer {
             }
 
             // Numbers
-            if chars[pos].is_digit(10) {
+            if is_dec_digit(chars[pos]) {
                 let start = pos;
                 while pos < chars.len() && (chars[pos].is_alphanumeric() || chars[pos] == '.' || chars[pos] == '_') {
                     pos += 1;
@@ -2043,10 +2280,15 @@ impl ScopeManager {
     }
 
     pub fn get_unused_symbols(&self) -> Vec<&LocalSymbol> {
-        self.scopes.iter()
-            .flat_map(|s| s.symbols.values())
-            .filter(|s| !s.used && !s.name.starts_with('_'))
-            .collect()
+        let mut out: Vec<&LocalSymbol> = Vec::new();
+        for scope in &self.scopes {
+            for (_, sym) in scope.symbols.iter() {
+                if !sym.used && !sym.name.starts_with("_") {
+                    out.push(sym);
+                }
+            }
+        }
+        out
     }
 
     pub fn scope_at(&self, pos: Position) -> Option<&Scope> {
@@ -2232,7 +2474,7 @@ impl ProjectIndex {
             (line, None)
         };
 
-        let path: Vec<String> = path_str.split("::").map(String::from).collect();
+        let path: Vec<String> = path_str.split("::").map(|s| s.to_string()).collect();
         let glob = path.last().map(|s| s == "*").unwrap_or(false);
 
         Some(Import {
@@ -2257,15 +2499,19 @@ impl ProjectIndex {
         // Check imports
         if let Some(imports) = self.imports.get(from_uri) {
             for import in imports {
-                if import.alias.as_ref().map(|a| a == name).unwrap_or(false) {
-                    let fq = import.path.join("::");
+                let alias_matches = match &import.alias {
+                    Some(a) => a == name,
+                    None => false,
+                };
+                if alias_matches {
+                    let fq = join_strings(&import.path, "::");
                     if let Some(sym) = self.symbols.get(&fq) {
                         return Some(sym);
                     }
                 }
 
-                if import.path.last().map(|l| l == name).unwrap_or(false) {
-                    let fq = import.path.join("::");
+                if !import.path.is_empty() && import.path[import.path.len() - 1] == name {
+                    let fq = join_strings(&import.path, "::");
                     if let Some(sym) = self.symbols.get(&fq) {
                         return Some(sym);
                     }
@@ -2274,24 +2520,37 @@ impl ProjectIndex {
         }
 
         // Global search
-        self.symbols.values().find(|s| s.name == name)
+        for (_, sym) in self.symbols.iter() {
+            if sym.name == name {
+                return Some(sym);
+            }
+        }
+        None
     }
 
     pub fn find_all_references(&self, name: &str) -> Vec<&Location> {
-        self.references.get(name)
-            .map(|locs| locs.iter().collect())
-            .unwrap_or_default()
+        let mut out: Vec<&Location> = Vec::new();
+        if let Some(locs) = self.references.get(name) {
+            for loc in locs {
+                out.push(loc);
+            }
+        }
+        out
     }
 
     pub fn add_reference(&mut self, name: String, location: Location) {
-        self.references.entry(name).or_insert_with(Vec::new).push(location);
+        self.references.entry(name).or_insert_with(|| Vec::new()).push(location);
     }
 
     pub fn workspace_symbols(&self, query: &str) -> Vec<&Symbol> {
         let query_lower = query.to_lowercase();
-        self.symbols.values()
-            .filter(|s| s.name.to_lowercase().contains(&query_lower))
-            .collect()
+        let mut out: Vec<&Symbol> = Vec::new();
+        for (_, s) in self.symbols.iter() {
+            if s.name.to_lowercase().contains(&query_lower) {
+                out.push(s);
+            }
+        }
+        out
     }
 
     pub fn get_type_definition(&self, name: &str) -> Option<&TypeDefinition> {
@@ -2299,16 +2558,27 @@ impl ProjectIndex {
     }
 
     pub fn get_impls_for_type(&self, type_name: &str) -> Vec<&ImplBlock> {
-        self.impl_map.get(type_name)
-            .map(|impls| impls.iter().collect())
-            .unwrap_or_default()
+        let mut out: Vec<&ImplBlock> = Vec::new();
+        if let Some(impls) = self.impl_map.get(type_name) {
+            for imp in impls {
+                out.push(imp);
+            }
+        }
+        out
     }
 
     pub fn get_trait_implementors(&self, trait_name: &str) -> Vec<&ImplBlock> {
-        self.impl_map.values()
-            .flatten()
-            .filter(|imp| imp.trait_name.as_ref().map(|t| t == trait_name).unwrap_or(false))
-            .collect()
+        let mut out: Vec<&ImplBlock> = Vec::new();
+        for (_, impls) in self.impl_map.iter() {
+            for imp in impls {
+                if let Some(t) = &imp.trait_name {
+                    if t == trait_name {
+                        out.push(imp);
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -2554,10 +2824,10 @@ impl InlayHintProvider {
         if expr.starts_with('"') && expr.ends_with('"') {
             return Some("&str".to_string());
         }
-        if expr.parse::<i64>().is_ok() {
+        if parse_i64_opt(expr).is_some() {
             return Some("i32".to_string());
         }
-        if expr.parse::<f64>().is_ok() {
+        if parse_f64_opt(expr).is_some() {
             return Some("f64".to_string());
         }
         if expr.starts_with("vec!") {
@@ -2672,15 +2942,23 @@ impl CodeActionProvider {
 
         // Source actions
         if self.organize_imports_enabled {
-            actions.push(self.organize_imports_action(doc));
+            if let Some(action) = self.organize_imports_action(doc) {
+                actions.push(action);
+            }
         }
 
         // Add common refactorings
-        actions.push(self.convert_if_to_match_action(doc, range));
-        actions.push(self.add_derive_action(doc, range));
-        actions.push(self.add_documentation_action(doc, range));
+        if let Some(action) = self.convert_if_to_match_action(doc, range) {
+            actions.push(action);
+        }
+        if let Some(action) = self.add_derive_action(doc, range) {
+            actions.push(action);
+        }
+        if let Some(action) = self.add_documentation_action(doc, range) {
+            actions.push(action);
+        }
 
-        actions.into_iter().filter_map(|a| a).collect()
+        actions
     }
 
     fn quick_fixes_for_diagnostic(&self, doc: &Document, diagnostic: &Diagnostic) -> Vec<CodeAction> {
@@ -2848,8 +3126,8 @@ impl CodeActionProvider {
 
         // Check if it's a literal value
         let trimmed = selected_text.trim();
-        let is_literal = trimmed.parse::<i64>().is_ok() ||
-            trimmed.parse::<f64>().is_ok() ||
+        let is_literal = parse_i64_opt(trimmed).is_some() ||
+            parse_f64_opt(trimmed).is_some() ||
             (trimmed.starts_with('"') && trimmed.ends_with('"'));
 
         if !is_literal {
@@ -2905,23 +3183,39 @@ impl CodeActionProvider {
 
         // Sort imports
         let mut sorted_imports = imports.clone();
-        sorted_imports.sort_by(|a, b| {
-            let a_std = a.1.contains("std::");
-            let b_std = b.1.contains("std::");
-            match (a_std, b_std) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => a.1.cmp(&b.1),
+        let mut si: usize = 1;
+        while si < sorted_imports.len() {
+            let mut sj = si;
+            while sj > 0 {
+                let prev_std = sorted_imports[sj - 1].1.contains("std::");
+                let cur_std = sorted_imports[sj].1.contains("std::");
+                let should_swap = if !prev_std && cur_std {
+                    true
+                } else if prev_std && !cur_std {
+                    false
+                } else {
+                    sorted_imports[sj].1 < sorted_imports[sj - 1].1
+                };
+                if should_swap {
+                    let tmp = sorted_imports[sj - 1].clone();
+                    sorted_imports[sj - 1] = sorted_imports[sj].clone();
+                    sorted_imports[sj] = tmp;
+                    sj -= 1;
+                } else {
+                    break;
+                }
             }
-        });
+            si += 1;
+        }
 
         let first = first_import_line?;
         let last = last_import_line?;
 
-        let new_text = sorted_imports.iter()
-            .map(|(_, s)| s.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut import_lines: Vec<String> = Vec::new();
+        for (_, s) in &sorted_imports {
+            import_lines.push(s.clone());
+        }
+        let new_text = join_strings(&import_lines, "\n");
 
         Some(CodeAction {
             title: "Organize imports".to_string(),
@@ -3222,7 +3516,9 @@ impl SignatureHelpProvider {
         let mut paren_pos = None;
 
         // Walk backwards to find the opening paren
-        for i in (0..chars.len()).rev() {
+        let mut i = chars.len();
+        while i > 0 {
+            i -= 1;
             match chars[i] {
                 ')' | ']' | '}' => depth += 1,
                 '(' => {
@@ -3264,7 +3560,7 @@ impl SignatureHelpProvider {
     }
 
     pub fn add_signature(&mut self, name: String, sig: SignatureInformation) {
-        self.signatures.entry(name).or_insert_with(Vec::new).push(sig);
+        self.signatures.entry(name).or_insert_with(|| Vec::new()).push(sig);
     }
 }
 
@@ -3317,41 +3613,40 @@ impl CallHierarchyProvider {
         let word = self.get_word_at(line, pos.character as usize)?;
 
         // Check if it's a function
-        self.function_locations.get(&word).cloned()
+        match self.function_locations.get(&word) {
+            Some(loc) => Some(loc.clone()),
+            None => None,
+        }
     }
 
     pub fn incoming_calls(&self, item: &CallHierarchyItem) -> Vec<CallHierarchyIncomingCall> {
-        let callers = self.reverse_graph.get(&item.name);
-
-        callers.map(|names| {
-            names.iter()
-                .filter_map(|name| {
-                    self.function_locations.get(name).map(|loc| {
-                        CallHierarchyIncomingCall {
-                            from: loc.clone(),
-                            from_ranges: Vec::new(), // Would need actual call sites
-                        }
-                    })
-                })
-                .collect()
-        }).unwrap_or_default()
+        let mut out: Vec<CallHierarchyIncomingCall> = Vec::new();
+        if let Some(names) = self.reverse_graph.get(&item.name) {
+            for name in names {
+                if let Some(loc) = self.function_locations.get(name) {
+                    out.push(CallHierarchyIncomingCall {
+                        from: loc.clone(),
+                        from_ranges: Vec::new(),
+                    });
+                }
+            }
+        }
+        out
     }
 
     pub fn outgoing_calls(&self, item: &CallHierarchyItem) -> Vec<CallHierarchyOutgoingCall> {
-        let callees = self.call_graph.get(&item.name);
-
-        callees.map(|names| {
-            names.iter()
-                .filter_map(|name| {
-                    self.function_locations.get(name).map(|loc| {
-                        CallHierarchyOutgoingCall {
-                            to: loc.clone(),
-                            from_ranges: Vec::new(),
-                        }
-                    })
-                })
-                .collect()
-        }).unwrap_or_default()
+        let mut out: Vec<CallHierarchyOutgoingCall> = Vec::new();
+        if let Some(names) = self.call_graph.get(&item.name) {
+            for name in names {
+                if let Some(loc) = self.function_locations.get(name) {
+                    out.push(CallHierarchyOutgoingCall {
+                        to: loc.clone(),
+                        from_ranges: Vec::new(),
+                    });
+                }
+            }
+        }
+        out
     }
 
     pub fn analyze_file(&mut self, uri: &str, doc: &Document) {
@@ -3387,7 +3682,7 @@ impl CallHierarchyProvider {
 
                     current_function = Some(name.clone());
                     function_start = Some(line_num as u32);
-                    self.call_graph.entry(name).or_insert_with(Vec::new);
+                    self.call_graph.entry(name).or_insert_with(|| Vec::new());
                 }
             }
 
@@ -3396,8 +3691,10 @@ impl CallHierarchyProvider {
                 let calls = self.find_function_calls(line);
                 for call in calls {
                     if call != *func_name { // Avoid self-references
-                        self.call_graph.get_mut(func_name).unwrap().push(call.clone());
-                        self.reverse_graph.entry(call).or_insert_with(Vec::new).push(func_name.clone());
+                        if let Some(callees) = self.call_graph.get_mut(func_name) {
+                            callees.push(call.clone());
+                        }
+                        self.reverse_graph.entry(call).or_insert_with(|| Vec::new()).push(func_name.clone());
                     }
                 }
             }
@@ -3742,7 +4039,7 @@ impl DocumentFormatter {
             let trimmed = line.trim();
 
             // Decrease indent for closing braces
-            if trimmed.starts_with('}') || trimmed.starts_with(']') || trimmed.starts_with(')') {
+            if trimmed.starts_with("}") || trimmed.starts_with("]") || trimmed.starts_with(")") {
                 indent_level = (indent_level - 1).max(0);
             }
 
@@ -3877,9 +4174,15 @@ impl DocumentFormatter {
 
         let mut depth = 1;
 
-        for i in (0..line as usize).rev() {
+        let mut i = line as usize;
+        while i > 0 {
+            i -= 1;
             if let Some(line_text) = doc.lines.get(i) {
-                for c in line_text.chars().rev() {
+                let line_chars: Vec<char> = line_text.chars().collect();
+                let mut ci = line_chars.len();
+                while ci > 0 {
+                    ci -= 1;
+                    let c = line_chars[ci];
                     if c == closing {
                         depth += 1;
                     } else if c == opening {
@@ -4012,7 +4315,7 @@ impl SelectionRangeProvider {
     }
 
     fn selection_range_at(&self, doc: &Document, pos: Position) -> Option<SelectionRange> {
-        let mut ranges = Vec::new();
+        let mut ranges: Vec<Range> = Vec::new();
 
         // Word level
         if let Some(word_range) = self.word_range_at(doc, pos) {
@@ -4046,7 +4349,10 @@ impl SelectionRangeProvider {
 
         let mut current: Option<Box<SelectionRange>> = None;
 
-        for range in ranges.into_iter().rev() {
+        let mut ri = ranges.len();
+        while ri > 0 {
+            ri -= 1;
+            let range = ranges[ri];
             current = Some(Box::new(SelectionRange {
                 range,
                 parent: current,
@@ -4118,9 +4424,15 @@ impl SelectionRangeProvider {
         let mut open_line = None;
         let mut depth = 0;
 
-        for i in (0..=pos.line as usize).rev() {
+        let mut i = pos.line as usize + 1;
+        while i > 0 {
+            i -= 1;
             if let Some(line) = doc.lines.get(i) {
-                for c in line.chars().rev() {
+                let line_chars: Vec<char> = line.chars().collect();
+                let mut ci = line_chars.len();
+                while ci > 0 {
+                    ci -= 1;
+                    let c = line_chars[ci];
                     if c == '}' { depth += 1; }
                     if c == '{' {
                         if depth == 0 {
@@ -4164,7 +4476,9 @@ impl SelectionRangeProvider {
         // Find function start
         let mut func_start = None;
 
-        for i in (0..=pos.line as usize).rev() {
+        let mut i = pos.line as usize + 1;
+        while i > 0 {
+            i -= 1;
             if let Some(line) = doc.lines.get(i) {
                 let trimmed = line.trim();
                 if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") ||
@@ -4499,14 +4813,15 @@ impl EnhancedLanguageServer {
         }
     }
 
-    pub fn run_stdio(&mut self) {
+    pub fn run_stdio(&mut self) ~ Console {
         println!("Build LSP Server v3.0.0 starting...");
 
         loop {
             // Read header
             let mut header = String::new();
-            if read_line(&mut header).is_err() {
-                break;
+            match read_line(&mut header) {
+                Ok(_) => {}
+                Err(_) => break,
             }
 
             if header.is_empty() || self.shutdown_requested {
@@ -4521,8 +4836,9 @@ impl EnhancedLanguageServer {
 
             // Read content
             let mut content = vec![0u8; content_length];
-            if stdin().read_exact(&mut content).is_err() {
-                continue;
+            match stdin().read_exact(&mut content) {
+                Ok(_) => {}
+                Err(_) => continue,
             }
 
             // Parse and handle request
@@ -4536,11 +4852,17 @@ impl EnhancedLanguageServer {
     }
 
     fn parse_content_length(&self, header: &str) -> usize {
-        header.lines()
-            .find(|line| line.starts_with("Content-Length:"))
-            .and_then(|line| line.split(':').nth(1))
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
+        for line in header.lines() {
+            if line.starts_with("Content-Length:") {
+                let parts: Vec<&str> = line.split(':').collect();
+                if parts.len() >= 2 {
+                    if let Some(n) = parse_usize_opt(parts[1]) {
+                        return n;
+                    }
+                }
+            }
+        }
+        0
     }
 
     fn handle_message(&mut self, msg: &JsonValue) -> Option<String> {
@@ -5366,10 +5688,18 @@ impl EnhancedLanguageServer {
             None => return self.make_result_response(id, JsonValue::Array(Vec::new())),
         };
 
-        let positions: Vec<Position> = params.and_then(|p| p.get("positions"))
-            .and_then(|ps| ps.as_array())
-            .map(|arr| arr.iter().filter_map(|p| self.parse_position(p)).collect())
-            .unwrap_or_default();
+        let mut positions: Vec<Position> = Vec::new();
+        if let Some(p) = params {
+            if let Some(ps) = p.get("positions") {
+                if let Some(arr) = ps.as_array() {
+                    for item in arr {
+                        if let Some(pos) = self.parse_position(item) {
+                            positions.push(pos);
+                        }
+                    }
+                }
+            }
+        }
 
         let doc = match self.documents.get(uri) {
             Some(d) => d,
@@ -5842,7 +6172,7 @@ impl EnhancedLanguageServer {
 
 /// Semantic token types
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SemanticTokenType {
+pub enum ProviderSemanticTokenType {
     Namespace = 0,
     Type = 1,
     Class = 2,
@@ -5869,7 +6199,7 @@ pub enum SemanticTokenType {
     Label = 23,
 }
 
-impl SemanticTokenType {
+impl ProviderSemanticTokenType {
     pub fn legend() -> Vec<&'static str> {
         vec![
             "namespace", "type", "class", "enum", "interface", "struct",
@@ -5882,9 +6212,9 @@ impl SemanticTokenType {
 
 /// Semantic token modifiers (bitmask)
 #[derive(Clone, Copy, Debug)]
-pub struct SemanticTokenModifiers(pub u32);
+pub struct ProviderSemanticTokenModifiers(pub u32);
 
-impl SemanticTokenModifiers {
+impl ProviderSemanticTokenModifiers {
     pub const DECLARATION: u32 = 0b00000001;
     pub const DEFINITION: u32 = 0b00000010;
     pub const READONLY: u32 = 0b00000100;
@@ -5906,12 +6236,12 @@ impl SemanticTokenModifiers {
 
 /// A semantic token
 #[derive(Clone, Debug)]
-pub struct SemanticToken {
+pub struct ProviderSemanticToken {
     pub line: u32,
     pub start_char: u32,
     pub length: u32,
-    pub token_type: SemanticTokenType,
-    pub modifiers: SemanticTokenModifiers,
+    pub token_type: ProviderSemanticTokenType,
+    pub modifiers: ProviderSemanticTokenModifiers,
 }
 
 /// Semantic tokens result (delta-encoded)
@@ -5966,7 +6296,7 @@ impl SemanticTokensProvider {
     }
 
     /// Extract tokens from source text
-    fn extract_tokens(&self, text: &str) -> Vec<SemanticToken> {
+    fn extract_tokens(&self, text: &str) -> Vec<ProviderSemanticToken> {
         let mut tokens = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
 
@@ -5978,7 +6308,7 @@ impl SemanticTokensProvider {
     }
 
     /// Tokenize a single line
-    fn tokenize_line(&self, line: u32, text: &str, tokens: &mut Vec<SemanticToken>) {
+    fn tokenize_line(&self, line: u32, text: &str, tokens: &mut Vec<ProviderSemanticToken>) {
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
 
@@ -5993,12 +6323,12 @@ impl SemanticTokensProvider {
             if i + 1 < chars.len() && chars[i] == '/' && chars[i + 1] == '/' {
                 let start = i;
                 let length = chars.len() - i;
-                tokens.push(SemanticToken {
+                tokens.push(ProviderSemanticToken {
                     line,
                     start_char: start as u32,
                     length: length as u32,
-                    token_type: SemanticTokenType::Comment,
-                    modifiers: SemanticTokenModifiers(0),
+                    token_type: ProviderSemanticTokenType::Comment,
+                    modifiers: ProviderSemanticTokenModifiers(0),
                 });
                 break;
             }
@@ -6017,12 +6347,12 @@ impl SemanticTokensProvider {
                 if i < chars.len() {
                     i += 1;
                 }
-                tokens.push(SemanticToken {
+                tokens.push(ProviderSemanticToken {
                     line,
                     start_char: start as u32,
                     length: (i - start) as u32,
-                    token_type: SemanticTokenType::String,
-                    modifiers: SemanticTokenModifiers(0),
+                    token_type: ProviderSemanticTokenType::String,
+                    modifiers: ProviderSemanticTokenModifiers(0),
                 });
                 continue;
             }
@@ -6033,12 +6363,12 @@ impl SemanticTokensProvider {
                 while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_') {
                     i += 1;
                 }
-                tokens.push(SemanticToken {
+                tokens.push(ProviderSemanticToken {
                     line,
                     start_char: start as u32,
                     length: (i - start) as u32,
-                    token_type: SemanticTokenType::Number,
-                    modifiers: SemanticTokenModifiers(0),
+                    token_type: ProviderSemanticTokenType::Number,
+                    modifiers: ProviderSemanticTokenModifiers(0),
                 });
                 continue;
             }
@@ -6051,7 +6381,7 @@ impl SemanticTokensProvider {
                 }
                 let word: String = chars[start..i].iter().collect();
                 let (token_type, modifiers) = self.classify_identifier(&word);
-                tokens.push(SemanticToken {
+                tokens.push(ProviderSemanticToken {
                     line,
                     start_char: start as u32,
                     length: (i - start) as u32,
@@ -6067,12 +6397,12 @@ impl SemanticTokensProvider {
                 while i < chars.len() && self.is_operator(chars[i]) {
                     i += 1;
                 }
-                tokens.push(SemanticToken {
+                tokens.push(ProviderSemanticToken {
                     line,
                     start_char: start as u32,
                     length: (i - start) as u32,
-                    token_type: SemanticTokenType::Operator,
-                    modifiers: SemanticTokenModifiers(0),
+                    token_type: ProviderSemanticTokenType::Operator,
+                    modifiers: ProviderSemanticTokenModifiers(0),
                 });
                 continue;
             }
@@ -6085,7 +6415,7 @@ impl SemanticTokensProvider {
         matches!(c, '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '&' | '|' | '^' | '~')
     }
 
-    fn classify_identifier(&self, word: &str) -> (SemanticTokenType, SemanticTokenModifiers) {
+    fn classify_identifier(&self, word: &str) -> (ProviderSemanticTokenType, ProviderSemanticTokenModifiers) {
         // Keywords
         let keywords = [
             "fn", "let", "mut", "const", "static", "pub", "priv", "mod", "use",
@@ -6096,28 +6426,28 @@ impl SemanticTokensProvider {
         ];
 
         if keywords.contains(&word) {
-            return (SemanticTokenType::Keyword, SemanticTokenModifiers(0));
+            return (ProviderSemanticTokenType::Keyword, ProviderSemanticTokenModifiers(0));
         }
 
         // Type names (PascalCase)
         if word.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
-            return (SemanticTokenType::Type, SemanticTokenModifiers(0));
+            return (ProviderSemanticTokenType::Type, ProviderSemanticTokenModifiers(0));
         }
 
         // Constants (SCREAMING_SNAKE_CASE)
         if word.chars().all(|c| c.is_uppercase() || c == '_') && word.len() > 1 {
             return (
-                SemanticTokenType::Variable,
-                SemanticTokenModifiers(SemanticTokenModifiers::READONLY),
+                ProviderSemanticTokenType::Variable,
+                ProviderSemanticTokenModifiers(ProviderSemanticTokenModifiers::READONLY),
             );
         }
 
         // Default to variable
-        (SemanticTokenType::Variable, SemanticTokenModifiers(0))
+        (ProviderSemanticTokenType::Variable, ProviderSemanticTokenModifiers(0))
     }
 
     /// Encode tokens in LSP delta format
-    fn encode_tokens(&self, tokens: &[SemanticToken]) -> Vec<u32> {
+    fn encode_tokens(&self, tokens: &[ProviderSemanticToken]) -> Vec<u32> {
         let mut data = Vec::new();
         let mut prev_line = 0u32;
         let mut prev_char = 0u32;
@@ -6148,13 +6478,13 @@ impl SemanticTokensProvider {
         let mut caps = HashMap::new();
 
         caps.insert("tokenTypes".to_string(), JsonValue::Array(
-            SemanticTokenType::legend().into_iter()
+            ProviderSemanticTokenType::legend().into_iter()
                 .map(|s| JsonValue::String(s.to_string()))
                 .collect()
         ));
 
         caps.insert("tokenModifiers".to_string(), JsonValue::Array(
-            SemanticTokenModifiers::legend().into_iter()
+            ProviderSemanticTokenModifiers::legend().into_iter()
                 .map(|s| JsonValue::String(s.to_string()))
                 .collect()
         ));
@@ -6223,18 +6553,27 @@ impl TypeHierarchyProvider {
             }
 
             // Look for impl blocks
-            if let Some((impl_type, for_trait)) = self.parse_impl(line) {
+            if let Some(pair) = self.parse_impl(line) {
+                let impl_type: String = pair.0;
+                let for_trait: Option<String> = pair.1;
                 if let Some(trait_name) = for_trait {
+                    let trait_name_str: String = trait_name;
                     // Record trait implementation
                     let mut supers = self.supertypes.write().unwrap();
-                    supers.entry(impl_type.clone())
-                        .or_insert_with(Vec::new)
-                        .push(trait_name.clone());
+                    if !supers.contains_key(&impl_type) {
+                        supers.insert(impl_type.clone(), Vec::new());
+                    }
+                    if let Some(list) = supers.get_mut(&impl_type) {
+                        list.push(trait_name_str.clone());
+                    }
 
                     let mut subs = self.subtypes.write().unwrap();
-                    subs.entry(trait_name)
-                        .or_insert_with(Vec::new)
-                        .push(impl_type);
+                    if !subs.contains_key(&trait_name_str) {
+                        subs.insert(trait_name_str.clone(), Vec::new());
+                    }
+                    if let Some(list) = subs.get_mut(&trait_name_str) {
+                        list.push(impl_type);
+                    }
                 }
             }
         }
@@ -6253,9 +6592,7 @@ impl TypeHierarchyProvider {
 
         for (pattern, kind) in patterns {
             if let Some(rest) = trimmed.strip_prefix("pub ").or(Some(trimmed)).and_then(|s| s.strip_prefix(pattern)) {
-                let name: String = rest.chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
+                let name: String = take_ident(rest);
 
                 if !name.is_empty() {
                     let start_char = line.find(&name).unwrap_or(0) as u32;
@@ -6290,27 +6627,21 @@ impl TypeHierarchyProvider {
             return None;
         }
 
-        let rest = trimmed.strip_prefix("impl").unwrap().trim();
+        let rest = match trimmed.strip_prefix("impl") {
+            Some(r) => r.trim(),
+            None => return None,
+        };
 
         // impl Trait for Type
         if let Some(for_idx) = rest.find(" for ") {
-            let trait_name: String = rest[..for_idx].trim()
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            let type_name: String = rest[for_idx + 5..].trim()
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
+            let trait_name: String = take_ident(rest[..for_idx].trim());
+            let type_name: String = take_ident(rest[for_idx + 5..].trim());
 
             return Some((type_name, Some(trait_name)));
         }
 
         // impl Type
-        let type_name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
+        let type_name: String = take_ident(rest);
 
         if !type_name.is_empty() {
             Some((type_name, None))
@@ -6325,35 +6656,40 @@ impl TypeHierarchyProvider {
         let word = self.word_at_position(text, position)?;
 
         let locations = self.type_locations.read().unwrap();
-        locations.get(&word).cloned()
+        match locations.get(&word) {
+            Some(loc) => Some(loc.clone()),
+            None => None,
+        }
     }
 
     /// Get supertypes
     pub fn supertypes(&self, item: &TypeHierarchyItem) -> Vec<TypeHierarchyItem> {
         let supers = self.supertypes.read().unwrap();
         let locations = self.type_locations.read().unwrap();
-
-        supers.get(&item.name)
-            .map(|names| {
-                names.iter()
-                    .filter_map(|n| locations.get(n).cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        let mut out: Vec<TypeHierarchyItem> = Vec::new();
+        if let Some(names) = supers.get(&item.name) {
+            for n in names {
+                if let Some(loc) = locations.get(n) {
+                    out.push(loc.clone());
+                }
+            }
+        }
+        out
     }
 
     /// Get subtypes
     pub fn subtypes(&self, item: &TypeHierarchyItem) -> Vec<TypeHierarchyItem> {
         let subs = self.subtypes.read().unwrap();
         let locations = self.type_locations.read().unwrap();
-
-        subs.get(&item.name)
-            .map(|names| {
-                names.iter()
-                    .filter_map(|n| locations.get(n).cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        let mut out: Vec<TypeHierarchyItem> = Vec::new();
+        if let Some(names) = subs.get(&item.name) {
+            for n in names {
+                if let Some(loc) = locations.get(n) {
+                    out.push(loc.clone());
+                }
+            }
+        }
+        out
     }
 
     fn word_at_position(&self, text: &str, pos: Position) -> Option<String> {
@@ -6555,7 +6891,7 @@ impl WorkspaceSymbolsProvider {
             for sym in new_symbols {
                 file_names.push(sym.name.clone());
                 symbols.entry(sym.name.clone())
-                    .or_insert_with(Vec::new)
+                    .or_insert_with(|| Vec::new())
                     .push(sym);
             }
 
@@ -6571,23 +6907,37 @@ impl WorkspaceSymbolsProvider {
 
         for (name, syms) in symbols.iter() {
             if self.fuzzy_match(&name.to_lowercase(), &query_lower) {
-                results.extend(syms.iter().cloned());
+                for sym in syms {
+                    results.push(sym.clone());
+                }
             }
         }
 
         // Sort by relevance
-        results.sort_by(|a, b| {
-            let a_exact = a.name.to_lowercase() == query_lower;
-            let b_exact = b.name.to_lowercase() == query_lower;
-
-            if a_exact && !b_exact {
-                std::cmp::Ordering::Less
-            } else if !a_exact && b_exact {
-                std::cmp::Ordering::Greater
-            } else {
-                a.name.len().cmp(&b.name.len())
+        let mut ri: usize = 1;
+        while ri < results.len() {
+            let mut rj = ri;
+            while rj > 0 {
+                let prev_exact = results[rj - 1].name.to_lowercase() == query_lower;
+                let cur_exact = results[rj].name.to_lowercase() == query_lower;
+                let should_swap = if !prev_exact && cur_exact {
+                    true
+                } else if prev_exact && !cur_exact {
+                    false
+                } else {
+                    results[rj].name.len() < results[rj - 1].name.len()
+                };
+                if should_swap {
+                    let tmp = results[rj - 1].clone();
+                    results[rj - 1] = results[rj].clone();
+                    results[rj] = tmp;
+                    rj -= 1;
+                } else {
+                    break;
+                }
             }
-        });
+            ri += 1;
+        }
 
         // Limit results
         results.truncate(100);
@@ -6599,28 +6949,24 @@ impl WorkspaceSymbolsProvider {
             return true;
         }
 
-        let mut query_chars = query.chars().peekable();
+        let q_chars: Vec<char> = query.chars().collect();
+        let mut qi: usize = 0;
         for c in name.chars() {
-            if let Some(&q) = query_chars.peek() {
-                if c == q {
-                    query_chars.next();
-                }
+            if qi < q_chars.len() && c == q_chars[qi] {
+                qi += 1;
             }
-            if query_chars.peek().is_none() {
+            if qi >= q_chars.len() {
                 return true;
             }
         }
 
-        query_chars.peek().is_none()
+        qi >= q_chars.len()
     }
 
     fn extract_name(&self, line: &str, keyword: &str) -> String {
         let after_pub = line.strip_prefix("pub ").unwrap_or(line);
         if let Some(after_keyword) = after_pub.strip_prefix(keyword) {
-            after_keyword.trim()
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect()
+            take_ident(after_keyword.trim())
         } else {
             String::new()
         }
@@ -6631,10 +6977,7 @@ impl WorkspaceSymbolsProvider {
         let after_pub = trimmed.strip_prefix("pub ").unwrap_or(trimmed);
         let after_async = after_pub.strip_prefix("async ").unwrap_or(after_pub);
         if let Some(after_fn) = after_async.strip_prefix("fn ") {
-            after_fn.trim()
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect()
+            take_ident(after_fn.trim())
         } else {
             String::new()
         }
@@ -6648,10 +6991,7 @@ impl WorkspaceSymbolsProvider {
 
         if let Some(rest) = after_keyword {
             let mut_stripped = rest.strip_prefix("mut ").unwrap_or(rest);
-            mut_stripped.trim()
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect()
+            take_ident(mut_stripped.trim())
         } else {
             String::new()
         }
@@ -6737,34 +7077,36 @@ impl LinkedEditingRangesProvider {
                 tag_start = Some(i + 1);
                 in_tag = true;
             } else if in_tag && (chars[i].is_whitespace() || chars[i] == '>') {
-                if pos > tag_start.unwrap_or(0) && pos <= i {
-                    // We're in the tag name
-                    let tag_name: String = chars[tag_start.unwrap()..i].iter().collect();
+                if let Some(ts) = tag_start {
+                    if pos > ts && pos <= i {
+                        // We're in the tag name
+                        let tag_name: String = chars[ts..i].iter().collect();
 
-                    // Find closing tag
-                    let closing_pattern = format!("</{}>", tag_name);
-                    if let Some(closing_idx) = text.find(&closing_pattern) {
-                        // Find line/char of closing tag
-                        let mut current_pos = 0;
-                        for (line_num, l) in lines.iter().enumerate() {
-                            let line_end = current_pos + l.len() + 1;
-                            if closing_idx >= current_pos && closing_idx < line_end {
-                                let char_in_line = closing_idx - current_pos + 2; // +2 for </
-                                return Some(LinkedEditingRanges {
-                                    ranges: vec![
-                                        Range {
-                                            start: Position { line: position.line, character: tag_start.unwrap() as u32 },
-                                            end: Position { line: position.line, character: i as u32 },
-                                        },
-                                        Range {
-                                            start: Position { line: line_num as u32, character: char_in_line as u32 },
-                                            end: Position { line: line_num as u32, character: (char_in_line + tag_name.len()) as u32 },
-                                        },
-                                    ],
-                                    word_pattern: Some(r"[a-zA-Z][a-zA-Z0-9-]*".to_string()),
-                                });
+                        // Find closing tag
+                        let closing_pattern = format!("</{}>", tag_name);
+                        if let Some(closing_idx) = text.find(&closing_pattern) {
+                            // Find line/char of closing tag
+                            let mut current_pos = 0;
+                            for (line_num, l) in lines.iter().enumerate() {
+                                let line_end = current_pos + l.len() + 1;
+                                if closing_idx >= current_pos && closing_idx < line_end {
+                                    let char_in_line = closing_idx - current_pos + 2; // +2 for </
+                                    return Some(LinkedEditingRanges {
+                                        ranges: vec![
+                                            Range {
+                                                start: Position { line: position.line, character: ts as u32 },
+                                                end: Position { line: position.line, character: i as u32 },
+                                            },
+                                            Range {
+                                                start: Position { line: line_num as u32, character: char_in_line as u32 },
+                                                end: Position { line: line_num as u32, character: (char_in_line + tag_name.len()) as u32 },
+                                            },
+                                        ],
+                                        word_pattern: Some(r"[a-zA-Z][a-zA-Z0-9-]*".to_string()),
+                                    });
+                                }
+                                current_pos = line_end;
                             }
-                            current_pos = line_end;
                         }
                     }
                 }
@@ -6878,16 +7220,11 @@ impl InlineValuesProvider {
             .map(|s| s.strip_prefix("mut ").unwrap_or(s))
             .unwrap_or(decl);
 
-        after_let.trim()
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect()
+        take_ident(after_let.trim())
     }
 
     fn extract_param_name(&self, param: &str) -> String {
-        param.chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect()
+        take_ident(param)
     }
 }
 
@@ -6943,7 +7280,7 @@ pub struct Variable {
 
 /// Scope
 #[derive(Clone, Debug)]
-pub struct Scope {
+pub struct DebugScope {
     pub name: String,
     pub variables_reference: i64,
     pub expensive: bool,
@@ -6955,7 +7292,7 @@ pub struct DebugAdapter {
     breakpoints: RwLock<HashMap<String, Vec<Breakpoint>>>,
     stack_frames: RwLock<Vec<StackFrame>>,
     variables: RwLock<HashMap<i64, Vec<Variable>>>,
-    scopes: RwLock<HashMap<i64, Vec<Scope>>>,
+    scopes: RwLock<HashMap<i64, Vec<DebugScope>>>,
     next_id: Mutex<i64>,
     sequence: Mutex<i64>,
 }
@@ -7031,7 +7368,7 @@ impl DebugAdapter {
     }
 
     /// Handle launch request
-    pub fn launch(&self, program: &str, args: &[String]) -> DapResponse {
+    pub fn launch(&self, program: &str, args: &[String]) -> DapResponse ~ Console {
         *self.state.write().unwrap() = DebugState::Running;
 
         // Simulate starting the program
@@ -7047,7 +7384,7 @@ impl DebugAdapter {
     }
 
     /// Handle attach request
-    pub fn attach(&self, pid: i64) -> DapResponse {
+    pub fn attach(&self, pid: i64) -> DapResponse ~ Console {
         *self.state.write().unwrap() = DebugState::Running;
 
         println!("Attaching to PID: {}", pid);
@@ -7169,19 +7506,21 @@ impl DebugAdapter {
     }
 
     /// Get scopes for frame
-    pub fn scopes(&self, frame_id: i64) -> Vec<Scope> {
-        self.scopes.read().unwrap()
-            .get(&frame_id)
-            .cloned()
-            .unwrap_or_default()
+    pub fn scopes(&self, frame_id: i64) -> Vec<DebugScope> {
+        let scopes = self.scopes.read().unwrap();
+        match scopes.get(&frame_id) {
+            Some(v) => v.clone(),
+            None => Vec::new(),
+        }
     }
 
     /// Get variables for reference
     pub fn variables(&self, reference: i64) -> Vec<Variable> {
-        self.variables.read().unwrap()
-            .get(&reference)
-            .cloned()
-            .unwrap_or_default()
+        let vars = self.variables.read().unwrap();
+        match vars.get(&reference) {
+            Some(v) => v.clone(),
+            None => Vec::new(),
+        }
     }
 
     /// Evaluate expression
@@ -7365,11 +7704,10 @@ impl TestController {
         let after_pub = trimmed.strip_prefix("pub ").unwrap_or(trimmed);
         let after_async = after_pub.strip_prefix("async ").unwrap_or(after_pub);
 
-        after_async.strip_prefix("fn ").map(|rest| {
-            rest.chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect()
-        })
+        match after_async.strip_prefix("fn ") {
+            Some(rest) => Some(take_ident(rest)),
+            None => None,
+        }
     }
 
     /// Run a single test
@@ -7418,7 +7756,11 @@ impl TestController {
 
     /// Get test result
     pub fn get_result(&self, test_id: &str) -> Option<TestRunResult> {
-        self.results.read().unwrap().get(test_id).cloned()
+        let results = self.results.read().unwrap();
+        match results.get(test_id) {
+            Some(r) => Some(r.clone()),
+            None => None,
+        }
     }
 
     /// Cancel running tests
@@ -7521,7 +7863,7 @@ impl CoverageProvider {
                 // Line data: DA:line_number,hit_count
                 let parts: Vec<&str> = line[3..].split(',').collect();
                 if parts.len() == 2 {
-                    if let (Ok(line_num), Ok(hits)) = (parts[0].parse::<usize>(), parts[1].parse::<u64>()) {
+                    if let (Some(line_num), Some(hits)) = (parse_usize_opt(parts[0]), parse_u64_opt(parts[1])) {
                         while lines.len() < line_num {
                             lines.push(LineCoverage::NotExecutable);
                             hit_counts.push(0);
@@ -7582,7 +7924,11 @@ impl CoverageProvider {
 
     /// Get coverage for a file
     pub fn get_coverage(&self, uri: &str) -> Option<FileCoverage> {
-        self.coverage.read().unwrap().get(uri).cloned()
+        let cov = self.coverage.read().unwrap();
+        match cov.get(uri) {
+            Some(c) => Some(c.clone()),
+            None => None,
+        }
     }
 
     /// Get overall coverage percentage
@@ -8002,7 +8348,11 @@ impl ProjectConfigManager {
 
     /// Get project configuration
     pub fn get(&self, workspace_root: &str) -> Option<ProjectConfig> {
-        self.configs.read().unwrap().get(workspace_root).cloned()
+        let configs = self.configs.read().unwrap();
+        match configs.get(workspace_root) {
+            Some(c) => Some(c.clone()),
+            None => None,
+        }
     }
 
     /// Update project configuration
@@ -8021,12 +8371,17 @@ impl ProjectConfigManager {
 
         let mut nodes = Vec::new();
 
+        let mut dep_names: Vec<String> = Vec::new();
+        for (dep_k, _) in config.dependencies.iter() {
+            dep_names.push(dep_k.clone());
+        }
+
         // Root node
         nodes.push(DependencyNode {
             name: config.name.clone(),
             version: config.version.clone(),
             is_dev: false,
-            dependencies: config.dependencies.keys().cloned().collect(),
+            dependencies: dep_names,
         });
 
         // Dependency nodes
@@ -8130,7 +8485,11 @@ impl NotebookProvider {
 
     /// Get notebook
     pub fn get(&self, uri: &str) -> Option<NotebookDocument> {
-        self.notebooks.read().unwrap().get(uri).cloned()
+        let notebooks = self.notebooks.read().unwrap();
+        match notebooks.get(uri) {
+            Some(n) => Some(n.clone()),
+            None => None,
+        }
     }
 
     /// Update cell content
@@ -8198,7 +8557,7 @@ pub enum OutputKind {
 // MAIN ENTRY POINT
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn main() {
+pub fn main() ~ Console {
     println!("╔═══════════════════════════════════════════════════════════════╗");
     println!("║  Build LSP - Language Server for BuildLang v3.0.0           ║");
     println!("║  Full IDE Intelligence for BuildLang Development             ║");

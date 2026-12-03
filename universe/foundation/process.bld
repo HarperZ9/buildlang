@@ -12,7 +12,7 @@
 
 use foundation::io::{Read, Write};
 use foundation::collections::{Vec, HashMap};
-use foundation::fs::Path;
+use foundation::fs::*;
 
 // ============================================================================
 // Exit Status
@@ -387,14 +387,14 @@ impl Child {
             return Ok(self.status);
         }
 
-        match intrinsic::try_wait(self.pid) {
-            Ok(Some(status)) => {
+        let opt: Option<ExitStatus> = intrinsic::try_wait(self.pid)?;
+        match opt {
+            Some(status) => {
                 self.exited = true;
                 self.status = Some(status);
                 Ok(Some(status))
             }
-            Ok(None) => Ok(None),
-            Err(e) => Err(e),
+            None => Ok(None),
         }
     }
 
@@ -681,11 +681,17 @@ pub mod env {
     pub fn home_dir() -> Option<Path> {
         #[cfg(unix)]
         {
-            var("HOME").map(Path::from)
+            match var("HOME") {
+                Some(p) => Some(Path::new(p.as_str())),
+                None => None,
+            }
         }
         #[cfg(windows)]
         {
-            var("USERPROFILE").map(Path::from)
+            match var("USERPROFILE") {
+                Some(p) => Some(Path::new(p.as_str())),
+                None => None,
+            }
         }
     }
 
@@ -693,13 +699,20 @@ pub mod env {
     pub fn temp_dir() -> Path {
         #[cfg(unix)]
         {
-            var("TMPDIR").map(Path::from).unwrap_or_else(|| Path::from("/tmp"))
+            match var("TMPDIR") {
+                Some(p) => Path::new(p.as_str()),
+                None => Path::new("/tmp"),
+            }
         }
         #[cfg(windows)]
         {
-            var("TEMP").or_else(|| var("TMP"))
-                .map(Path::from)
-                .unwrap_or_else(|| Path::from("C:\\Windows\\Temp"))
+            match var("TEMP") {
+                Some(p) => Path::new(p.as_str()),
+                None => match var("TMP") {
+                    Some(p) => Path::new(p.as_str()),
+                    None => Path::new("C:\\Windows\\Temp"),
+                },
+            }
         }
     }
 
@@ -911,6 +924,182 @@ impl Pipeline {
         }
 
         last_output.ok_or(ProcessError::Other("No output".to_string()))
+    }
+}
+
+// ============================================================================
+// Platform Intrinsics (FFI declarations)
+// ============================================================================
+
+extern "C" {
+    fn build_proc_pipe_read(fd: i32, buf: &mut [u8]) -> i64;
+    fn build_proc_pipe_write(fd: i32, buf: &[u8]) -> i64;
+    fn build_proc_spawn(program: &str) -> i32;
+    fn build_proc_try_wait(pid: u32, code_out: *mut i32) -> i32;
+    fn build_proc_wait(pid: u32) -> i32;
+    fn build_proc_kill(pid: u32, sig: i32) -> i32;
+    fn build_proc_register_signal(sig: i32) -> i32;
+    fn build_proc_reset_signal(sig: i32) -> i32;
+    fn build_proc_get_env(key: &str) -> Option<String>;
+    fn build_proc_set_env(key: &str, value: &str);
+    fn build_proc_remove_env(key: &str);
+    fn build_proc_get_all_env() -> HashMap<String, String>;
+    fn build_proc_getcwd() -> String;
+    fn build_proc_chdir(path: &str) -> i32;
+    fn build_proc_current_exe() -> String;
+    fn build_proc_args() -> Vec<String>;
+    fn build_proc_getpid() -> u32;
+    fn build_proc_getppid() -> u32;
+    fn build_proc_exit(code: i32) -> !;
+    fn build_proc_abort() -> !;
+    fn build_proc_exec(program: &str) -> i32;
+}
+
+mod intrinsic {
+    use super::*;
+
+    pub fn pipe_read(fd: i32, buf: &mut [u8]) -> Result<usize, IoError> ~ Foreign {
+        let n = build_proc_pipe_read(fd, buf);
+        if n < 0 {
+            Err(IoError::InvalidData("pipe_read failed".to_string()))
+        } else {
+            Ok(n as usize)
+        }
+    }
+
+    pub fn pipe_write(fd: i32, buf: &[u8]) -> Result<usize, IoError> ~ Foreign {
+        let n = build_proc_pipe_write(fd, buf);
+        if n < 0 {
+            Err(IoError::InvalidData("pipe_write failed".to_string()))
+        } else {
+            Ok(n as usize)
+        }
+    }
+
+    pub fn spawn_process(cmd: &Command) -> Result<Child, ProcessError> ~ Foreign {
+        let pid = build_proc_spawn(cmd.get_program());
+        if pid < 0 {
+            Err(ProcessError::Other("spawn_process failed".to_string()))
+        } else {
+            Ok(Child {
+                pid: pid as u32,
+                stdin: None,
+                stdout: None,
+                stderr: None,
+                exited: false,
+                status: None,
+            })
+        }
+    }
+
+    pub fn try_wait(pid: u32) -> Result<Option<ExitStatus>, ProcessError> ~ Foreign {
+        let mut code: i32 = 0;
+        let rc = build_proc_try_wait(pid, &mut code as *mut i32);
+        if rc < 0 {
+            Err(ProcessError::Other("try_wait failed".to_string()))
+        } else if rc == 0 {
+            Ok(None)
+        } else {
+            Ok(Some(ExitStatus::from_code(code)))
+        }
+    }
+
+    pub fn wait_process(pid: u32) -> Result<ExitStatus, ProcessError> ~ Foreign {
+        let code = build_proc_wait(pid);
+        if code < 0 {
+            Err(ProcessError::Other("wait_process failed".to_string()))
+        } else {
+            Ok(ExitStatus::from_code(code))
+        }
+    }
+
+    pub fn kill_process(pid: u32, sig: Signal) -> Result<(), ProcessError> ~ Foreign {
+        let rc = build_proc_kill(pid, sig.as_raw());
+        if rc < 0 {
+            Err(ProcessError::Other("kill_process failed".to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn register_signal_handler(sig: Signal, _handler: Box<dyn Fn() + 'static>) -> Result<(), ProcessError> ~ Foreign {
+        let rc = build_proc_register_signal(sig.as_raw());
+        if rc < 0 {
+            Err(ProcessError::Other("register_signal_handler failed".to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn reset_signal_handler(sig: Signal) -> Result<(), ProcessError> ~ Foreign {
+        let rc = build_proc_reset_signal(sig.as_raw());
+        if rc < 0 {
+            Err(ProcessError::Other("reset_signal_handler failed".to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn get_env_var(key: &str) -> Option<String> ~ Foreign {
+        build_proc_get_env(key)
+    }
+
+    pub fn set_env_var(key: &str, value: &str) ~ Foreign {
+        build_proc_set_env(key, value);
+    }
+
+    pub fn remove_env_var(key: &str) ~ Foreign {
+        build_proc_remove_env(key);
+    }
+
+    pub fn get_all_env_vars() -> HashMap<String, String> ~ Foreign {
+        build_proc_get_all_env()
+    }
+
+    pub fn get_current_dir() -> Result<Path, ProcessError> ~ Foreign {
+        Ok(Path::new(build_proc_getcwd().as_str()))
+    }
+
+    pub fn set_current_dir(path: &Path) -> Result<(), ProcessError> ~ Foreign {
+        let rc = build_proc_chdir(path.as_str());
+        if rc < 0 {
+            Err(ProcessError::Other("set_current_dir failed".to_string()))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn get_current_exe() -> Result<Path, ProcessError> ~ Foreign {
+        Ok(Path::new(build_proc_current_exe().as_str()))
+    }
+
+    pub fn get_args() -> Vec<String> ~ Foreign {
+        build_proc_args()
+    }
+
+    pub fn get_pid() -> u32 ~ Foreign {
+        build_proc_getpid()
+    }
+
+    pub fn get_ppid() -> u32 ~ Foreign {
+        build_proc_getppid()
+    }
+
+    pub fn exit_process(code: i32) -> ! ~ Foreign {
+        build_proc_exit(code)
+    }
+
+    pub fn abort_process() -> ! ~ Foreign {
+        build_proc_abort()
+    }
+
+    pub fn exec_process(program: &str, _args: &[String]) -> Result<(), ProcessError> ~ Foreign {
+        let rc = build_proc_exec(program);
+        if rc < 0 {
+            Err(ProcessError::Other("exec_process failed".to_string()))
+        } else {
+            Ok(())
+        }
     }
 }
 

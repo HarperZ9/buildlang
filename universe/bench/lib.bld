@@ -7,10 +7,19 @@
 
 module bench
 
-use foundation::io::{println, print, File, write_string}
-use foundation::collections::{Vec, HashMap}
-use foundation::time::{Instant, Duration}
+use foundation::io::{println, print, File}
+use foundation::collections::Vec
+use std::collections::HashMap
+use foundation::time::{Instant, Duration, sleep}
 use foundation::math::{sqrt, log}
+
+fn write_string(path: &str, content: &str) -> Result<(), String> ~ FileSystem {
+    if write_file(path, content) {
+        Ok(())
+    } else {
+        Err(format!("Failed to write file: {}", path))
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // BENCHMARK CONFIGURATION
@@ -218,7 +227,10 @@ impl Bencher {
     pub fn with_config(config: BenchConfig) -> Self {
         let baseline = if config.compare_baseline {
             if let Some(ref path) = config.baseline_path {
-                load_baseline(path).unwrap_or_default()
+                match load_baseline(path) {
+                    Ok(b) => b,
+                    Err(_) => HashMap::new(),
+                }
             } else {
                 HashMap::new()
             }
@@ -246,7 +258,7 @@ impl Bencher {
 
     /// Run a benchmark
     pub fn bench<F>(&mut self, name: &str, mut f: F)
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration),
     {
         print!("Benchmarking {}... ", name);
@@ -319,7 +331,7 @@ impl Bencher {
 
     /// Run a benchmark with throughput measurement
     pub fn bench_throughput<F>(&mut self, name: &str, size: u64, unit: ThroughputUnit, mut f: F)
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration),
     {
         self.bench(name, |iter| f(iter));
@@ -431,7 +443,7 @@ impl Bencher {
     }
 
     /// Save results as new baseline
-    pub fn save_baseline(&self, path: &str) -> Result<(), String> ~ Console {
+    pub fn save_baseline(&self, path: &str) -> Result<(), String> ~ Console + FileSystem {
         let mut content = String::new();
 
         for result in &self.results {
@@ -459,12 +471,12 @@ impl Iteration {
     }
 
     /// Start timing
-    pub fn start(&mut self) {
+    pub fn start(&mut self) ~ Foreign {
         self.start = Some(Instant::now());
     }
 
     /// Stop timing
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) ~ Foreign {
         if let Some(start) = self.start.take() {
             self.elapsed = start.elapsed();
         }
@@ -472,7 +484,7 @@ impl Iteration {
 
     /// Run the closure and time it
     pub fn iter<F, R>(&mut self, f: F) -> R
-    where
+    ~ Foreign where
         F: FnOnce() -> R,
     {
         self.start();
@@ -529,7 +541,7 @@ pub fn benchmark_suite<F>(name: &str, f: F)
 // EXAMPLE BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn run_example_benchmarks() ~ Console {
+pub fn run_example_benchmarks() ~ Console + Foreign {
     benchmark_suite("BUILD-UNIVERSE", |b| {
         // Memory allocation benchmarks
         b.group("Memory Operations");
@@ -1302,7 +1314,7 @@ impl AsyncBencher {
 
     /// Benchmark an async function
     pub fn bench_async<F, Fut>(&mut self, name: &str, mut f: F)
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut() -> Fut,
         Fut: Future<Output = ()>,
     {
@@ -1555,7 +1567,7 @@ tr:nth-child(even) { background-color: #f9f9f9; }
             let verdict_str = match comp.verdict {
                 RegressionVerdict::Improved => "✓ Improved",
                 RegressionVerdict::Regressed => "✗ Regressed",
-                RegressionVerdict::NoChange => "— No Change",
+                RegressionVerdict::NoChange => "- No Change",
             };
 
             table.push_str(&format!(
@@ -1827,10 +1839,15 @@ impl BenchHistory {
         }
 
         // Use linear regression on recent points
-        let recent: Vec<_> = self.data_points.iter()
-            .rev()
-            .take(10)
-            .collect();
+        let mut recent: Vec<&HistoryPoint> = Vec::new();
+        let count = self.data_points.len().min(10);
+        let mut idx = self.data_points.len();
+        let mut taken = 0;
+        while taken < count {
+            idx -= 1;
+            recent.push(&self.data_points[idx]);
+            taken += 1;
+        }
 
         let n = recent.len() as f64;
         let x: Vec<f64> = (0..recent.len()).map(|i| i as f64).collect();
@@ -1930,7 +1947,7 @@ impl ExtendedBencher {
 
     /// Run parametric benchmark across multiple sizes
     pub fn bench_parametric<F>(&mut self, name: &str, config: &ParametricConfig, mut f: F)
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(u64, &mut Iteration),
     {
         println!("\n{} (parametric)", name);
@@ -1968,7 +1985,7 @@ impl ExtendedBencher {
 
     /// Benchmark with memory profiling
     pub fn bench_with_memory<F>(&mut self, name: &str, mut f: F) -> MemoryProfile
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration),
     {
         self.memory_profiler.start();
@@ -1978,7 +1995,7 @@ impl ExtendedBencher {
 
     /// Benchmark with hardware performance counters
     pub fn bench_with_perf<F>(&mut self, name: &str, mut f: F) -> Option<PerfCounters>
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration),
     {
         if !PerfProfiler::is_available() {
@@ -2006,7 +2023,10 @@ impl ExtendedBencher {
 
     /// Compare with baseline and detect regressions
     pub fn compare_with_baseline(&self, baseline_path: &str) -> Vec<RegressionReport> {
-        let baseline = load_baseline(baseline_path).unwrap_or_default();
+        let baseline = match load_baseline(baseline_path) {
+            Ok(b) => b,
+            Err(_) => HashMap::new(),
+        };
         let mut reports = Vec::new();
 
         for result in &self.inner.results {
@@ -2066,7 +2086,7 @@ impl<'a> CriterionGroup<'a> {
     }
 
     pub fn bench_function<F>(&mut self, name: &str, mut f: F) -> &mut Self
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration),
     {
         self.bencher.bench(name, |iter| f(iter));
@@ -2074,7 +2094,7 @@ impl<'a> CriterionGroup<'a> {
     }
 
     pub fn bench_with_input<I, F>(&mut self, name: &str, input: I, mut f: F) -> &mut Self
- ~ Console where
+ ~ Console + Foreign where
         I: Clone,
         F: FnMut(&mut Iteration, I),
     {
@@ -2138,7 +2158,7 @@ impl<'a> ComparisonBench<'a> {
     }
 
     pub fn compare<F>(&mut self, impl_name: &str, mut f: F) -> &mut Self
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration),
     {
         let bench_name = format!("{}/{}", self.name, impl_name);
@@ -2193,33 +2213,32 @@ pub fn flush_cache() {
 
 /// Memory barrier
 pub fn memory_barrier() {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        core::arch::x86_64::_mm_mfence();
-    }
+    let mut barrier: u64 = 0;
+    barrier = Iteration::black_box(barrier);
+    let _ = barrier;
 }
 
 /// Prevent instruction reordering
 pub fn compiler_fence() {
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    let mut fence: u64 = 0;
+    fence = Iteration::black_box(fence);
+    let _ = fence;
 }
 
 /// Read CPU timestamp counter
 #[cfg(target_arch = "x86_64")]
-pub fn rdtsc() -> u64 {
-    unsafe {
-        core::arch::x86_64::_rdtsc()
-    }
+pub fn rdtsc() -> u64 ~ Clock {
+    clock_ns() as u64
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-pub fn rdtsc() -> u64 {
-    0 // Fallback
+pub fn rdtsc() -> u64 ~ Clock {
+    clock_ns() as u64
 }
 
 /// CPU cycles for an operation
 pub fn measure_cycles<F, R>(f: F) -> (R, u64)
-where
+~ Clock where
     F: FnOnce() -> R,
 {
     compiler_fence();
@@ -2774,7 +2793,7 @@ impl ConcurrentBencher {
 
     /// Run a concurrent benchmark
     pub fn bench_concurrent<F>(&mut self, name: &str, f: F) -> ConcurrentResult
- ~ Console where
+ ~ Console + Foreign where
         F: Fn(usize) + Send + Sync + Clone,
     {
         println!("Concurrent benchmark: {} ({} threads)", name, self.config.thread_count);
@@ -2861,7 +2880,7 @@ impl ConcurrentBencher {
 
     /// Scalability benchmark (vary thread count)
     pub fn bench_scalability<F>(&mut self, name: &str, max_threads: usize, f: F) -> ScalabilityResult
- ~ Console where
+ ~ Console + Foreign where
         F: Fn(usize) + Send + Sync + Clone,
     {
         println!("\nScalability benchmark: {}", name);
@@ -3077,7 +3096,7 @@ impl RaplProfiler {
 
     /// Profile a benchmark for energy consumption
     pub fn profile<F>(&mut self, name: &str, mut f: F) -> EnergyProfile
-    where
+    ~ Foreign where
         F: FnMut() -> u64, // Returns operation count
     {
         self.start();
@@ -3210,7 +3229,7 @@ impl IoBenchSuite {
     }
 
     /// Run sequential read benchmark
-    pub fn bench_sequential_read(&self) -> IoResult ~ Console {
+    pub fn bench_sequential_read(&self) -> IoResult ~ Console + Foreign {
         let mut config = self.config.clone();
         config.access_pattern = IoAccessPattern::Sequential;
         config.read_ratio = 1.0;
@@ -3219,7 +3238,7 @@ impl IoBenchSuite {
     }
 
     /// Run sequential write benchmark
-    pub fn bench_sequential_write(&self) -> IoResult ~ Console {
+    pub fn bench_sequential_write(&self) -> IoResult ~ Console + Foreign {
         let mut config = self.config.clone();
         config.access_pattern = IoAccessPattern::Sequential;
         config.read_ratio = 0.0;
@@ -3228,7 +3247,7 @@ impl IoBenchSuite {
     }
 
     /// Run random read benchmark
-    pub fn bench_random_read(&self) -> IoResult ~ Console {
+    pub fn bench_random_read(&self) -> IoResult ~ Console + Foreign {
         let mut config = self.config.clone();
         config.access_pattern = IoAccessPattern::Random;
         config.read_ratio = 1.0;
@@ -3237,7 +3256,7 @@ impl IoBenchSuite {
     }
 
     /// Run random write benchmark
-    pub fn bench_random_write(&self) -> IoResult ~ Console {
+    pub fn bench_random_write(&self) -> IoResult ~ Console + Foreign {
         let mut config = self.config.clone();
         config.access_pattern = IoAccessPattern::Random;
         config.read_ratio = 0.0;
@@ -3246,7 +3265,7 @@ impl IoBenchSuite {
     }
 
     /// Run mixed random read/write benchmark
-    pub fn bench_random_mixed(&self, read_ratio: f64) -> IoResult ~ Console {
+    pub fn bench_random_mixed(&self, read_ratio: f64) -> IoResult ~ Console + Foreign {
         let mut config = self.config.clone();
         config.access_pattern = IoAccessPattern::Random;
         config.read_ratio = read_ratio;
@@ -3254,7 +3273,7 @@ impl IoBenchSuite {
         self.run_benchmark(&format!("Random Mixed ({:.0}% read)", read_ratio * 100.0), config)
     }
 
-    fn run_benchmark(&self, name: &str, config: IoBenchConfig) -> IoResult ~ Console {
+    fn run_benchmark(&self, name: &str, config: IoBenchConfig) -> IoResult ~ Console + Foreign {
         println!("Running I/O benchmark: {}", name);
 
         let mut histogram = HdrHistogram::new(1, 1_000_000_000, 3);
@@ -3272,7 +3291,7 @@ impl IoBenchSuite {
             let is_read = (i as f64 / config.num_operations as f64) < config.read_ratio;
 
             // Simulated latency
-            std::thread::sleep(Duration::from_micros(10));
+            sleep(Duration::from_micros(10));
 
             let latency_ns = op_start.elapsed().as_nanos() as u64;
             histogram.record_value(latency_ns);
@@ -3320,7 +3339,7 @@ impl IoBenchSuite {
     }
 
     /// Run full I/O benchmark suite
-    pub fn run_all(&self) -> Vec<IoResult> ~ Console {
+    pub fn run_all(&self) -> Vec<IoResult> ~ Console + Foreign {
         println!("\n╔═══════════════════════════════════════════════════════════════╗");
         println!("║  I/O Benchmark Suite                                          ║");
         println!("╚═══════════════════════════════════════════════════════════════╝\n");
@@ -3444,38 +3463,38 @@ impl NetworkBenchSuite {
     }
 
     /// Run ping benchmark (latency only)
-    pub fn bench_ping(&self) -> NetworkResult ~ Console {
+    pub fn bench_ping(&self) -> NetworkResult ~ Console + Foreign {
         self.run_benchmark("Ping", |_| {
             // Simulated ping
-            std::thread::sleep(Duration::from_micros(100));
+            sleep(Duration::from_micros(100));
             Ok(())
         })
     }
 
     /// Run throughput benchmark
-    pub fn bench_throughput(&self) -> NetworkResult ~ Console {
+    pub fn bench_throughput(&self) -> NetworkResult ~ Console + Foreign {
         let mut config = self.config.clone();
         config.request_size = 65536;  // 64 KB
         config.response_size = 65536;
 
         self.run_benchmark("Throughput", |_| {
             // Simulated large transfer
-            std::thread::sleep(Duration::from_micros(500));
+            sleep(Duration::from_micros(500));
             Ok(())
         })
     }
 
     /// Run request/response benchmark
-    pub fn bench_request_response(&self) -> NetworkResult ~ Console {
+    pub fn bench_request_response(&self) -> NetworkResult ~ Console + Foreign {
         self.run_benchmark("Request/Response", |_| {
             // Simulated request/response
-            std::thread::sleep(Duration::from_micros(200));
+            sleep(Duration::from_micros(200));
             Ok(())
         })
     }
 
     fn run_benchmark<F>(&self, name: &str, mut f: F) -> NetworkResult
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(usize) -> Result<(), String>,
     {
         println!("Running network benchmark: {}", name);
@@ -3781,7 +3800,7 @@ impl CiBenchRunner {
     }
 
     /// Save current results as new baseline
-    pub fn save_baseline(&self, path: &str) -> Result<(), String> ~ Console {
+    pub fn save_baseline(&self, path: &str) -> Result<(), String> ~ Console + FileSystem {
         let mut baseline = HashMap::new();
 
         for (name, runs) in &self.current_results {
@@ -4255,7 +4274,7 @@ impl AllocatorBencher {
     }
 
     /// Run allocator benchmark
-    pub fn run(&mut self, name: &str) -> AllocatorResult {
+    pub fn run(&mut self, name: &str) -> AllocatorResult ~ Foreign {
         let mut alloc_histogram = HdrHistogram::new(1, 1_000_000_000, 3);
         let mut dealloc_histogram = HdrHistogram::new(1, 1_000_000_000, 3);
 
@@ -4406,7 +4425,7 @@ pub struct ProgressBar {
 }
 
 impl ProgressBar {
-    pub fn new(total: u64, label: &str) -> Self {
+    pub fn new(total: u64, label: &str) -> Self ~ Foreign {
         ProgressBar {
             total,
             current: 0,
@@ -4416,17 +4435,17 @@ impl ProgressBar {
         }
     }
 
-    pub fn set(&mut self, current: u64) ~ Console {
+    pub fn set(&mut self, current: u64) ~ Console + Foreign {
         self.current = current.min(self.total);
         self.draw();
     }
 
-    pub fn inc(&mut self) ~ Console {
+    pub fn inc(&mut self) ~ Console + Foreign {
         self.current = (self.current + 1).min(self.total);
         self.draw();
     }
 
-    fn draw(&self) ~ Console {
+    fn draw(&self) ~ Console + Foreign {
         let progress = self.current as f64 / self.total as f64;
         let filled = (progress * self.width as f64) as usize;
         let empty = self.width - filled;
@@ -4442,10 +4461,9 @@ impl ProgressBar {
 
         print!("\r{} |{}| {:5.1}% ETA: {:.1}s  ",
             self.label, bar, progress * 100.0, eta);
-        std::io::Write::flush(&mut std::io::stdout()).ok();
     }
 
-    pub fn finish(&self) ~ Console {
+    pub fn finish(&self) ~ Console + Foreign {
         let elapsed = self.start_time.elapsed().as_secs_f64();
         println!("\r{} |{}| 100.0% Done in {:.1}s",
             self.label,
@@ -4538,8 +4556,6 @@ impl LiveDisplay {
                 format_duration(bench.current_mean),
                 bench.samples);
         }
-
-        std::io::Write::flush(&mut std::io::stdout()).ok();
     }
 }
 
@@ -4699,7 +4715,7 @@ impl FuzzedBenchRunner {
 
     /// Run benchmark with fuzzed vector inputs
     pub fn fuzz_bench_vec<F>(&mut self, name: &str, mut f: F)
- ~ Console where
+ ~ Console + Foreign where
         F: FnMut(&mut Iteration, &[u8]),
     {
         let mut fuzzer = BenchFuzzer::new(|seed| {
@@ -4860,7 +4876,7 @@ impl JsonReportGenerator {
     }
 
     /// Save report to file
-    pub fn save(&self, path: &str) -> Result<(), String> {
+    pub fn save(&self, path: &str) -> Result<(), String> ~ FileSystem {
         let json = self.generate();
         write_string(path, &json)
     }
@@ -4930,7 +4946,7 @@ pub mod presets {
 // MAIN ENTRY POINT
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn main() ~ Console {
+pub fn main() ~ Console + Foreign {
     run_example_benchmarks();
 }
 
@@ -4938,7 +4954,7 @@ pub fn main() ~ Console {
 // EXTENDED EXAMPLE BENCHMARKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub fn run_extended_examples() ~ Console {
+pub fn run_extended_examples() ~ Console + Foreign {
     println!("\n╔═══════════════════════════════════════════════════════════════╗");
     println!("║  BUILD-UNIVERSE Extended Benchmark Examples                  ║");
     println!("╚═══════════════════════════════════════════════════════════════╝\n");
@@ -4992,7 +5008,7 @@ pub fn run_extended_examples() ~ Console {
     let mut progress = ProgressBar::new(50, "Processing");
     for i in 0..=50 {
         progress.set(i);
-        std::thread::sleep(Duration::from_millis(20));
+        sleep(Duration::from_millis(20));
     }
     progress.finish();
 

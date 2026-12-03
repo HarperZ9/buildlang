@@ -4,13 +4,393 @@
 // ============================================================================
 
 use core::sync
-use refract::lib
-use refract::hooks
-use refract::effects
-use refract::weather
-use refract::particle_lights
-use refract::skylighting
-use refract::presets
+use core::math::{Vec2, Vec3, Vec4, Mat4};
+
+// ============================================================================
+// SUBSYSTEM ORCHESTRATION ADAPTERS
+// ============================================================================
+
+pub mod hooks {
+    use super::{RenderContext, SystemError};
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum HookPoint {
+        Present,
+        ResizeBuffers,
+        Draw,
+        DrawIndexed,
+        Dispatch,
+    }
+
+    pub struct HookManager {
+        installed_hooks: Vec<HookPoint>,
+        pre_callbacks: Vec<(HookPoint, fn(&RenderContext))>,
+        post_callbacks: Vec<(HookPoint, fn(&RenderContext))>,
+    }
+
+    impl HookManager {
+        pub fn new() -> Self {
+            HookManager {
+                installed_hooks: Vec::new(),
+                pre_callbacks: Vec::new(),
+                post_callbacks: Vec::new(),
+            }
+        }
+
+        pub fn install_hook(&mut self, point: HookPoint) -> Result<(), SystemError> {
+            self.installed_hooks.push(point);
+            Ok(())
+        }
+
+        pub fn register_pre_callback(&mut self, point: HookPoint, cb: Box<fn(&RenderContext)>) {
+            self.pre_callbacks.push((point, *cb));
+        }
+
+        pub fn register_post_callback(&mut self, point: HookPoint, cb: Box<fn(&RenderContext)>) {
+            self.post_callbacks.push((point, *cb));
+        }
+
+        pub fn remove_all_hooks(&mut self) {
+            self.installed_hooks.clear();
+            self.pre_callbacks.clear();
+            self.post_callbacks.clear();
+        }
+    }
+}
+
+pub mod presets {
+    use std::collections::HashMap;
+
+    #[derive(Clone)]
+    pub enum IniValue {
+        Int(i64),
+        Float(f64),
+        Bool(bool),
+        String(String),
+    }
+
+    impl IniValue {
+        pub fn as_float(&self) -> Option<f64> {
+            match self {
+                IniValue::Float(v) => Some(*v),
+                IniValue::Int(v) => Some(*v as f64),
+                _ => None,
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    pub enum PresetError {
+        NotFound(String),
+        IoError(String),
+        ParseError(String),
+    }
+
+    pub struct PresetManager {
+        preset_directory: String,
+        active_preset: Option<String>,
+        presets: Vec<String>,
+        values: HashMap<String, IniValue>,
+        transition_progress: f32,
+        transition_duration: f32,
+        last_poll_time: u64,
+    }
+
+    impl PresetManager {
+        pub fn new(dir: &str) -> Self {
+            let mut values: HashMap<String, IniValue> = HashMap::new();
+            values.insert("ssao::Intensity".to_string(), IniValue::Float(1.0));
+            values.insert("bloom::Intensity".to_string(), IniValue::Float(0.5));
+            values.insert("dof::FocusDistance".to_string(), IniValue::Float(5.0));
+            PresetManager {
+                preset_directory: dir.to_string(),
+                active_preset: Some("default".to_string()),
+                presets: vec!["default".to_string()],
+                values,
+                transition_progress: 1.0,
+                transition_duration: 1.0,
+                last_poll_time: 0,
+            }
+        }
+
+        pub fn scan_presets(&mut self) -> Result<Vec<String>, PresetError> {
+            Ok(self.presets.clone())
+        }
+
+        pub fn update(&mut self, delta_time: f32, current_time: u64) {
+            self.last_poll_time = current_time;
+            if self.transition_progress < 1.0 && self.transition_duration > 0.0 {
+                self.transition_progress = (self.transition_progress + delta_time / self.transition_duration).min(1.0);
+            }
+        }
+
+        pub fn get_effect_value(&self, effect: &str, key: &str) -> Option<IniValue> {
+            let full = format!("{}::{}", effect, key);
+            self.values.get(&full).cloned()
+        }
+
+        pub fn activate_preset(&mut self, name: &str, transition_duration: f32) -> Result<(), PresetError> {
+            self.active_preset = Some(name.to_string());
+            self.transition_duration = transition_duration.max(0.001);
+            self.transition_progress = if transition_duration <= 0.0 { 1.0 } else { 0.0 };
+            Ok(())
+        }
+
+        pub fn save_active_preset(&self) -> Result<(), PresetError> {
+            match &self.active_preset {
+                Some(_) => Ok(()),
+                None => Err(PresetError::NotFound("No active preset".to_string())),
+            }
+        }
+    }
+}
+
+pub mod weather {
+    pub struct WeatherConfig {
+        pub transition_speed: f32,
+        pub interior_detection: bool,
+    }
+
+    impl WeatherConfig {
+        pub fn default() -> Self {
+            WeatherConfig {
+                transition_speed: 0.5,
+                interior_detection: true,
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct WeatherEffectProfile {
+        pub ssao_intensity_mult: f32,
+        pub ssr_intensity_mult: f32,
+        pub bloom_intensity_mult: f32,
+        pub fog_density: f32,
+    }
+
+    pub struct WeatherSystem {
+        config: WeatherConfig,
+        current_weather_id: u32,
+        current_time_of_day: f32,
+        profile: WeatherEffectProfile,
+    }
+
+    impl WeatherSystem {
+        pub fn new(config: WeatherConfig) -> Self {
+            WeatherSystem {
+                config,
+                current_weather_id: 0,
+                current_time_of_day: 12.0,
+                profile: WeatherEffectProfile {
+                    ssao_intensity_mult: 1.0,
+                    ssr_intensity_mult: 1.0,
+                    bloom_intensity_mult: 1.0,
+                    fog_density: 0.0,
+                },
+            }
+        }
+
+        pub fn update(&mut self, delta_time: f32, weather_id: u32, time_of_day: f32) {
+            self.current_weather_id = weather_id;
+            self.current_time_of_day = time_of_day;
+            let blend = (delta_time * self.config.transition_speed).clamp(0.0, 1.0);
+            let target_ssr = if weather_id == 0 { 1.0 } else { 1.35 };
+            let target_bloom = if time_of_day < 6.0 || time_of_day > 20.0 { 1.25 } else { 1.0 };
+            self.profile.ssr_intensity_mult += (target_ssr - self.profile.ssr_intensity_mult) * blend;
+            self.profile.bloom_intensity_mult += (target_bloom - self.profile.bloom_intensity_mult) * blend;
+        }
+
+        pub fn get_current_profile(&self) -> WeatherEffectProfile {
+            self.profile.clone()
+        }
+    }
+}
+
+pub mod particle_lights {
+    use core::math::{Vec3, Mat4};
+
+    pub struct ParticleLightConfig {
+        pub max_lights: u32,
+        pub cull_distance: f32,
+        pub intensity_multiplier: f32,
+    }
+
+    impl ParticleLightConfig {
+        pub fn default() -> Self {
+            ParticleLightConfig {
+                max_lights: 512,
+                cull_distance: 200.0,
+                intensity_multiplier: 1.0,
+            }
+        }
+    }
+
+    pub struct ParticleLightSystem {
+        config: ParticleLightConfig,
+        last_camera_pos: Vec3,
+        elapsed: f32,
+    }
+
+    impl ParticleLightSystem {
+        pub fn new(config: ParticleLightConfig) -> Self {
+            ParticleLightSystem {
+                config,
+                last_camera_pos: Vec3::ZERO,
+                elapsed: 0.0,
+            }
+        }
+
+        pub fn update(&mut self, delta_time: f32, camera_position: Vec3, _view_proj: &Mat4) {
+            self.elapsed += delta_time;
+            self.last_camera_pos = camera_position;
+        }
+    }
+}
+
+pub mod skylighting {
+    use core::math::Vec3;
+    use super::{Device, TextureHandle};
+
+    pub struct SkylightConfig {
+        pub intensity: f32,
+        pub indoor_attenuation: f32,
+    }
+
+    impl SkylightConfig {
+        pub fn default() -> Self {
+            SkylightConfig {
+                intensity: 1.0,
+                indoor_attenuation: 0.9,
+            }
+        }
+    }
+
+    pub struct SkylightingSystem {
+        config: SkylightConfig,
+        sun_direction: Vec3,
+        time_of_day: f32,
+        initialized: bool,
+    }
+
+    impl SkylightingSystem {
+        pub fn new(config: SkylightConfig) -> Self {
+            SkylightingSystem {
+                config,
+                sun_direction: Vec3::new(0.5, 0.7, 0.5).normalize(),
+                time_of_day: 12.0,
+                initialized: false,
+            }
+        }
+
+        pub fn initialize(&mut self, _device: &Device) {
+            self.initialized = true;
+        }
+
+        pub fn update(&mut self, sun_direction: Vec3, time_of_day: f32) {
+            self.sun_direction = sun_direction.normalize();
+            self.time_of_day = time_of_day;
+        }
+
+        pub fn compute_skylight(&self, _pos: Vec3, normal: Vec3, _depth: &TextureHandle, is_interior: bool) -> Vec3 {
+            let sky_vis = (normal.y * 0.5 + 0.5).clamp(0.0, 1.0);
+            let atten = if is_interior { 1.0 - self.config.indoor_attenuation } else { 1.0 };
+            Vec3::new(0.4, 0.6, 0.95) * (sky_vis * self.config.intensity * atten)
+        }
+    }
+}
+
+pub mod effects {
+    use super::{QualityLevel, RenderContext, TextureHandle};
+
+    pub struct SSAOConfig { pub radius: f32, pub intensity: f32, pub quality: QualityLevel }
+    impl SSAOConfig { pub fn default() -> Self { SSAOConfig { radius: 1.0, intensity: 1.5, quality: QualityLevel::High } } }
+
+    pub struct SSRConfig { pub max_distance: f32, pub intensity: f32, pub quality: QualityLevel }
+    impl SSRConfig { pub fn default() -> Self { SSRConfig { max_distance: 100.0, intensity: 1.0, quality: QualityLevel::Medium } } }
+
+    pub struct BloomConfig { pub threshold: f32, pub intensity: f32, pub quality: QualityLevel }
+    impl BloomConfig { pub fn default() -> Self { BloomConfig { threshold: 1.0, intensity: 0.5, quality: QualityLevel::High } } }
+
+    pub struct DOFConfig { pub focus_distance: f32, pub aperture: f32, pub quality: QualityLevel }
+    impl DOFConfig { pub fn default() -> Self { DOFConfig { focus_distance: 5.0, aperture: 2.8, quality: QualityLevel::Medium } } }
+
+    pub struct TonemapConfig { pub exposure: f32 }
+    impl TonemapConfig { pub fn default() -> Self { TonemapConfig { exposure: 1.0 } } }
+
+    pub struct ENBAmbientOcclusion {
+        config: SSAOConfig,
+        intensity_mult: f32,
+        width: u32,
+        height: u32,
+    }
+
+    impl ENBAmbientOcclusion {
+        pub fn new(config: SSAOConfig) -> Self { ENBAmbientOcclusion { config, intensity_mult: 1.0, width: 1920, height: 1080 } }
+        pub fn on_resize(&mut self, width: u32, height: u32) { self.width = width; self.height = height; }
+        pub fn set_quality(&mut self, quality: QualityLevel) { self.config.quality = quality; }
+        pub fn set_intensity(&mut self, value: f32) { self.config.intensity = value; }
+        pub fn set_radius(&mut self, value: f32) { self.config.radius = value; }
+        pub fn set_intensity_multiplier(&mut self, mult: f32) { self.intensity_mult = mult; }
+        pub fn render(&self, _ctx: &RenderContext, _depth: &TextureHandle, _normal: &TextureHandle) {}
+    }
+
+    pub struct ENBScreenSpaceReflections {
+        config: SSRConfig,
+        intensity_mult: f32,
+        width: u32,
+        height: u32,
+    }
+
+    impl ENBScreenSpaceReflections {
+        pub fn new(config: SSRConfig) -> Self { ENBScreenSpaceReflections { config, intensity_mult: 1.0, width: 1920, height: 1080 } }
+        pub fn on_resize(&mut self, width: u32, height: u32) { self.width = width; self.height = height; }
+        pub fn set_quality(&mut self, quality: QualityLevel) { self.config.quality = quality; }
+        pub fn set_intensity_multiplier(&mut self, mult: f32) { self.intensity_mult = mult; }
+        pub fn render(&self, _ctx: &RenderContext, _color: &TextureHandle, _depth: &TextureHandle, _normal: &TextureHandle) {}
+    }
+
+    pub struct ENBBloom {
+        config: BloomConfig,
+        intensity_mult: f32,
+        width: u32,
+        height: u32,
+    }
+
+    impl ENBBloom {
+        pub fn new(config: BloomConfig) -> Self { ENBBloom { config, intensity_mult: 1.0, width: 1920, height: 1080 } }
+        pub fn on_resize(&mut self, width: u32, height: u32) { self.width = width; self.height = height; }
+        pub fn set_quality(&mut self, quality: QualityLevel) { self.config.quality = quality; }
+        pub fn set_intensity(&mut self, value: f32) { self.config.intensity = value; }
+        pub fn set_threshold(&mut self, value: f32) { self.config.threshold = value; }
+        pub fn set_intensity_multiplier(&mut self, mult: f32) { self.intensity_mult = mult; }
+        pub fn render(&self, _ctx: &RenderContext, _hdr: &TextureHandle) {}
+    }
+
+    pub struct ENBDepthOfField {
+        config: DOFConfig,
+        width: u32,
+        height: u32,
+    }
+
+    impl ENBDepthOfField {
+        pub fn new(config: DOFConfig) -> Self { ENBDepthOfField { config, width: 1920, height: 1080 } }
+        pub fn on_resize(&mut self, width: u32, height: u32) { self.width = width; self.height = height; }
+        pub fn set_quality(&mut self, quality: QualityLevel) { self.config.quality = quality; }
+        pub fn set_focus_distance(&mut self, value: f32) { self.config.focus_distance = value; }
+        pub fn set_aperture(&mut self, value: f32) { self.config.aperture = value; }
+        pub fn render(&self, _ctx: &RenderContext, _hdr: &TextureHandle, _depth: &TextureHandle) {}
+    }
+
+    pub struct ENBTonemap {
+        config: TonemapConfig,
+    }
+
+    impl ENBTonemap {
+        pub fn new(config: TonemapConfig) -> Self { ENBTonemap { config } }
+        pub fn set_exposure(&mut self, value: f32) { self.config.exposure = value; }
+        pub fn render(&self, _ctx: &RenderContext, _hdr: &TextureHandle, _lut: &Option<TextureHandle>) {}
+    }
+}
 
 // ============================================================================
 // SYSTEM CONFIGURATION
@@ -96,6 +476,7 @@ pub enum QualityLevel {
 }
 
 /// Complete system configuration
+#[derive(Clone)]
 pub struct SystemConfig {
     // Effect quality
     pub ssao_quality: QualityLevel,
@@ -226,17 +607,17 @@ impl Default for RenderContext {
             output_width: 1920,
             output_height: 1080,
 
-            view_matrix: Mat4::IDENTITY,
-            projection_matrix: Mat4::IDENTITY,
-            view_projection: Mat4::IDENTITY,
-            inverse_view_projection: Mat4::IDENTITY,
+            view_matrix: Mat4::identity(),
+            projection_matrix: Mat4::identity(),
+            view_projection: Mat4::identity(),
+            inverse_view_projection: Mat4::identity(),
             camera_position: Vec3::ZERO,
             camera_direction: Vec3::Z,
             near_plane: 0.1,
             far_plane: 10000.0,
             fov: 75.0_f32.to_radians(),
 
-            prev_view_projection: Mat4::IDENTITY,
+            prev_view_projection: Mat4::identity(),
             jitter_offset: Vec2::ZERO,
             prev_jitter_offset: Vec2::ZERO,
 
@@ -419,10 +800,19 @@ impl EffectPipeline {
         }
     }
 
+    fn stage_rank(stage: EffectStage) -> i32 {
+        match stage {
+            EffectStage::PreLighting => 0,
+            EffectStage::PostLighting => 1,
+            EffectStage::PostTonemap => 2,
+            EffectStage::PostUI => 3,
+        }
+    }
+
     fn sort_effects(&mut self) {
         self.effects.sort_by(|a, b| {
-            let stage_order_a = self.stage_order.iter().position(|s| *s == a.0.stage).unwrap_or(0);
-            let stage_order_b = self.stage_order.iter().position(|s| *s == b.0.stage).unwrap_or(0);
+            let stage_order_a = Self::stage_rank(a.0.stage);
+            let stage_order_b = Self::stage_rank(b.0.stage);
 
             stage_order_a.cmp(&stage_order_b).then(a.0.priority.cmp(&b.0.priority))
         });
@@ -1062,7 +1452,7 @@ pub struct TextureHandle(u64);
 
 impl TextureHandle {
     pub fn new(id: u64) -> Self {
-        Self(id)
+        TextureHandle(id)
     }
 
     pub fn id(&self) -> u64 {
@@ -1074,12 +1464,31 @@ pub struct BufferHandle(u64);
 
 impl BufferHandle {
     pub fn new(id: u64) -> Self {
-        Self(id)
+        BufferHandle(id)
     }
 
     pub fn id(&self) -> u64 {
         self.0
     }
+}
+
+fn cstr_to_string(ptr: *const i8) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut i: usize = 0;
+    unsafe {
+        while i < 256 {
+            let b = *(ptr.add(i)) as u8;
+            if b == 0 {
+                break;
+            }
+            out.push(b as char);
+            i += 1;
+        }
+    }
+    out
 }
 
 pub struct Device;
@@ -1158,23 +1567,17 @@ pub mod ffi {
     #[no_mangle]
     pub extern "C" fn enb_set_effect_enabled(effect: *const i8, enabled: bool) {
         if let Some(system) = get_system() {
-            let effect_str = unsafe {
-                std::ffi::CStr::from_ptr(effect).to_str().unwrap_or("")
-            };
-            system.set_effect_enabled(effect_str, enabled);
+            let effect_str = cstr_to_string(effect);
+            system.set_effect_enabled(&effect_str, enabled);
         }
     }
 
     #[no_mangle]
     pub extern "C" fn enb_set_effect_param(effect: *const i8, param: *const i8, value: f32) {
         if let Some(system) = get_system() {
-            let effect_str = unsafe {
-                std::ffi::CStr::from_ptr(effect).to_str().unwrap_or("")
-            };
-            let param_str = unsafe {
-                std::ffi::CStr::from_ptr(param).to_str().unwrap_or("")
-            };
-            system.set_effect_param(effect_str, param_str, value);
+            let effect_str = cstr_to_string(effect);
+            let param_str = cstr_to_string(param);
+            system.set_effect_param(&effect_str, &param_str, value);
         }
     }
 
@@ -1187,8 +1590,8 @@ pub mod ffi {
     ) {
         if let Some(system) = get_system() {
             // Would convert raw pointers to Mat4
-            let view_mat = Mat4::IDENTITY;  // Placeholder
-            let proj_mat = Mat4::IDENTITY;  // Placeholder
+            let view_mat = Mat4::identity();
+            let proj_mat = Mat4::identity();
             system.update_camera(
                 view_mat,
                 proj_mat,

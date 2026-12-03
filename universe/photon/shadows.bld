@@ -16,7 +16,187 @@
 // =============================================================================
 
 use core::mem;
-use crate::photon::{RenderContext, Pipeline, Buffer, Texture};
+use core::math::{Vec2, Vec3, Vec4, Mat4, Mat4x4, AABB};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextureFormat {
+    R32F,
+    RG16F,
+    RG32F,
+    RGBA32F,
+}
+
+struct RenderContext {
+    id: u32,
+}
+
+struct Buffer {
+    id: u32,
+}
+
+struct Texture {
+    width: u32,
+    height: u32,
+    is_cube: bool,
+}
+
+impl Texture {
+    fn new_depth(_ctx: &RenderContext, width: u32, height: u32) -> Self {
+        Self { width, height, is_cube: false }
+    }
+
+    fn new_2d(_ctx: &RenderContext, width: u32, height: u32, _format: TextureFormat) -> Self {
+        Self { width, height, is_cube: false }
+    }
+
+    fn new_cube_depth(_ctx: &RenderContext, resolution: u32) -> Self {
+        Self { width: resolution, height: resolution, is_cube: true }
+    }
+
+    fn upload_data<T>(&self, _ctx: &RenderContext, _data: &[T]) {}
+}
+
+struct Pipeline {
+    id: u32,
+}
+
+impl Pipeline {
+    fn new_gaussian_blur(_ctx: &RenderContext) -> Self {
+        Self { id: 1 }
+    }
+}
+
+struct CommandBuffer {
+    id: u32,
+}
+
+impl CommandBuffer {
+    fn begin_render_pass(&mut self, _tex: &Texture) {}
+    fn begin_render_pass_depth(&mut self, _tex: &Texture) {}
+    fn begin_render_pass_cube_face(&mut self, _tex: &Texture, _face: usize) {}
+    fn end_render_pass(&mut self) {}
+    fn set_depth_bias(&mut self, _bias: f32, _slope: f32) {}
+    fn set_viewport(&mut self, _vp: &Viewport) {}
+    fn bind_pipeline(&mut self, _pipeline: &Pipeline) {}
+    fn bind_texture(&mut self, _slot: u32, _tex: &Texture) {}
+    fn bind_storage_texture(&mut self, _slot: u32, _tex: &Texture) {}
+    fn dispatch_blur_horizontal(&mut self, _res: u32) {}
+    fn dispatch_blur_vertical(&mut self, _res: u32) {}
+    fn push_constants<T>(&mut self, _data: &T) {}
+    fn draw_mesh(&mut self, _mesh: &MeshRef) {}
+}
+
+fn shadow_rand_f32(state: &mut u32) -> f32 {
+    let mut x = *state;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 17);
+    x = x ^ (x << 5);
+    *state = x;
+    (x & 0x00FFFFFF) as f32 / 16777216.0
+}
+
+struct MeshRef {
+    id: u32,
+}
+
+struct ShadowCaster {
+    world_matrix: Mat4,
+    mesh: MeshRef,
+}
+
+struct Scene {
+    casters: Vec<ShadowCaster>,
+}
+
+impl Scene {
+    fn shadow_casters(&self) -> &Vec<ShadowCaster> {
+        &self.casters
+    }
+}
+
+struct Camera {
+    near: f32,
+    far: f32,
+    view: Mat4,
+    proj: Mat4,
+}
+
+impl Camera {
+    fn view_projection(&self) -> Mat4 {
+        self.proj.mul_mat4(self.view)
+    }
+
+    fn view_matrix(&self) -> Mat4 {
+        self.view
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LightType {
+    Directional,
+    Point,
+    Spot,
+}
+
+struct Light {
+    id: u32,
+    light_type: LightType,
+    position: Vec3,
+    direction: Vec3,
+    range: f32,
+}
+
+impl Light {
+    fn is_directional(&self) -> bool {
+        self.light_type == LightType::Directional
+    }
+
+    fn is_point(&self) -> bool {
+        self.light_type == LightType::Point
+    }
+}
+
+impl Mat4 {
+    fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Self {
+        let f = (target - eye).normalize();
+        let s = f.cross(up).normalize();
+        let u = s.cross(f);
+        Mat4 {
+            x_axis: Vec4::new(s.x, u.x, -f.x, 0.0),
+            y_axis: Vec4::new(s.y, u.y, -f.y, 0.0),
+            z_axis: Vec4::new(s.z, u.z, -f.z, 0.0),
+            w_axis: Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+        }
+    }
+
+    fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+        let rl = right - left;
+        let tb = top - bottom;
+        let fn_d = far - near;
+        Mat4 {
+            x_axis: Vec4::new(2.0 / rl, 0.0, 0.0, 0.0),
+            y_axis: Vec4::new(0.0, 2.0 / tb, 0.0, 0.0),
+            z_axis: Vec4::new(0.0, 0.0, -2.0 / fn_d, 0.0),
+            w_axis: Vec4::new(
+                -(right + left) / rl,
+                -(top + bottom) / tb,
+                -(far + near) / fn_d,
+                1.0,
+            ),
+        }
+    }
+
+    fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Self {
+        let f = 1.0 / (fov_y * 0.5).tan();
+        let nf = 1.0 / (near - far);
+        Mat4 {
+            x_axis: Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+            y_axis: Vec4::new(0.0, f, 0.0, 0.0),
+            z_axis: Vec4::new(0.0, 0.0, (far + near) * nf, -1.0),
+            w_axis: Vec4::new(0.0, 0.0, (2.0 * far * near) * nf, 0.0),
+        }
+    }
+}
 
 // =============================================================================
 // SHADOW CONSTANTS (WP-086)
@@ -221,8 +401,8 @@ impl ShadowMap {
         let light_pos = center - light_dir * radius;
         let light_target = center;
 
-        let view = Mat4x4::look_at(light_pos, light_target, Vec3::new(0.0, 1.0, 0.0));
-        let proj = Mat4x4::orthographic(-radius, radius, -radius, radius, 0.0, radius * 2.0);
+        let view = Mat4::look_at(light_pos, light_target, Vec3::new(0.0, 1.0, 0.0));
+        let proj = Mat4::orthographic(-radius, radius, -radius, radius, 0.0, radius * 2.0);
 
         self.light_matrix = proj * view;
         self.near = 0.0;
@@ -237,8 +417,8 @@ impl ShadowMap {
         angle: f32,
         range: f32,
     ) {
-        let view = Mat4x4::look_at(position, position + direction, Vec3::new(0.0, 1.0, 0.0));
-        let proj = Mat4x4::perspective(angle * 2.0, 1.0, 0.1, range);
+        let view = Mat4::look_at(position, position + direction, Vec3::new(0.0, 1.0, 0.0));
+        let proj = Mat4::perspective(angle * 2.0, 1.0, 0.1, range);
 
         self.light_matrix = proj * view;
         self.near = 0.1;
@@ -352,7 +532,7 @@ struct Cascade {
     /// Shadow map
     shadow_map: ShadowMap,
     /// View-projection matrix
-    view_proj: Mat4x4<f32>,
+    view_proj: Mat4,
     /// Split distance
     split_distance: f32,
     /// Texel size in world units
@@ -439,7 +619,8 @@ impl CascadedShadowMaps {
         near: f32,
         far: f32,
     ) -> [Vec3<f32>; 8] {
-        let inv_view_proj = camera.view_projection().inverse();
+        let vp: Mat4 = camera.view_projection();
+        let inv_view_proj: Mat4 = vp.inverse();
 
         let mut corners = [Vec3::zero(); 8];
 
@@ -455,9 +636,9 @@ impl CascadedShadowMaps {
             Vec4::new(-1.0,  1.0, 1.0, 1.0),
         ];
 
-        for (i, ndc_corner) in ndc.iter().enumerate() {
-            let world = inv_view_proj * *ndc_corner;
-            corners[i] = world.xyz() / world.w;
+        for i in 0..8 {
+            let world: Vec4 = inv_view_proj.mul_vec4(ndc[i]);
+            corners[i] = Vec3::new(world.x, world.y, world.z) / world.w;
         }
 
         // Adjust depth for cascade split
@@ -504,13 +685,13 @@ impl CascadedShadowMaps {
 
         // Calculate light view matrix
         let light_pos = center - light_dir * radius;
-        let view = Mat4x4::look_at(light_pos, center, Vec3::new(0.0, 1.0, 0.0));
+        let view = Mat4::look_at(light_pos, center, Vec3::new(0.0, 1.0, 0.0));
 
         // Calculate orthographic projection
-        let proj = Mat4x4::orthographic(-radius, radius, -radius, radius, 0.0, radius * 2.0);
+        let proj = Mat4::orthographic(-radius, radius, -radius, radius, 0.0, radius * 2.0);
 
         // Stabilization: snap to texel grid
-        let mut view_proj = proj * view;
+        let mut view_proj = proj.mul_mat4(view);
 
         if stabilize {
             let origin = view_proj * Vec4::new(0.0, 0.0, 0.0, 1.0);
@@ -519,8 +700,8 @@ impl CascadedShadowMaps {
             let offset_x = (origin.x % texel_size) / 2.0;
             let offset_y = (origin.y % texel_size) / 2.0;
 
-            view_proj.m[3][0] -= offset_x;
-            view_proj.m[3][1] -= offset_y;
+            view_proj.w_axis.x -= offset_x;
+            view_proj.w_axis.y -= offset_y;
         }
 
         let texel_size = (2.0 * radius) / resolution as f32;
@@ -582,7 +763,7 @@ impl CascadedShadowMaps {
 
     fn sample_cascade(&self, cascade: &Cascade, world_pos: Vec3<f32>) -> f32 {
         // Transform to light space
-        let light_pos = cascade.view_proj * Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
+        let light_pos = cascade.view_proj.mul_vec4(Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0));
         let ndc = light_pos.xyz() / light_pos.w;
 
         // Convert to UV coordinates
@@ -841,6 +1022,7 @@ impl PCSSRenderer {
 
         // Use Mitchell's best-candidate algorithm
         let candidates = 30;
+        let mut rng_state: u32 = 0xA341316C;
 
         for _ in 0..count {
             let mut best_sample = Vec2::zero();
@@ -848,8 +1030,8 @@ impl PCSSRenderer {
 
             for _ in 0..candidates {
                 // Generate random sample in unit disk
-                let angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
-                let r = rand::random::<f32>().sqrt();
+                let angle = shadow_rand_f32(&mut rng_state) * std::f32::consts::PI * 2.0;
+                let r = shadow_rand_f32(&mut rng_state).sqrt();
                 let sample = Vec2::new(angle.cos() * r, angle.sin() * r);
 
                 // Find distance to nearest existing sample
@@ -871,9 +1053,10 @@ impl PCSSRenderer {
     fn generate_rotation_texture(&mut self, ctx: &RenderContext) {
         let size = 64;
         let mut data = Vec::with_capacity(size * size * 2);
+        let mut rng_state: u32 = 0xC8013EA4;
 
         for _ in 0..(size * size) {
-            let angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
+            let angle = shadow_rand_f32(&mut rng_state) * std::f32::consts::PI * 2.0;
             // Store sin/cos as 16-bit floats
             data.push(((angle.cos() * 0.5 + 0.5) * 65535.0) as u16);
             data.push(((angle.sin() * 0.5 + 0.5) * 65535.0) as u16);
@@ -1315,7 +1498,7 @@ impl PointLightShadow {
         self.range = range;
 
         // Calculate face matrices
-        let proj = Mat4x4::perspective(
+        let proj = Mat4::perspective(
             std::f32::consts::FRAC_PI_2,
             1.0,
             0.1,
@@ -1332,7 +1515,7 @@ impl PointLightShadow {
         ];
 
         for (i, (dir, up)) in directions.iter().enumerate() {
-            let view = Mat4x4::look_at(position, position + *dir, *up);
+            let view = Mat4::look_at(position, position + *dir, *up);
             self.face_matrices[i] = proj * view;
         }
     }

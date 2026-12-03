@@ -11,19 +11,428 @@ use foundation::collections::{Vec, HashMap}
 use foundation::time::{Instant, Duration}
 
 // Import integration modules
-use entangle::{
-    SyncEngine, Device, DeviceType, SyncProfile,
-    ConflictResolver, DeltaCompressor, P2PNetwork
+use entangle::{Device, DeviceType, DeviceOS, DeviceCapabilities, ConnectionStatus}
+use calibrate::{DisplayPrimaries, GammaCurve, PanelType, LUTFormat}
+use nova::{PresetCategory, PerformanceTier, DisplayType}
+use buildos::{Pid, Tid, ProcessState, ThreadState}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// LOCAL DOMAIN FACADES (Entangle Sync, Calibrate Workflow, Nova Preset Engine)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+fn make_device(name: &str, device_type: DeviceType) -> Device {
+    let os = match device_type {
+        DeviceType::Desktop => DeviceOS::Windows,
+        DeviceType::Laptop => DeviceOS::Linux,
+        DeviceType::Phone => DeviceOS::Android,
+        _ => DeviceOS::Linux,
+    };
+    let is_mobile = device_type == DeviceType::Phone || device_type == DeviceType::Tablet;
+    Device {
+        id: format!("dev_{}", name),
+        name: name.to_string(),
+        device_type,
+        os,
+        os_version: "2.0.0".to_string(),
+        model: "BUILD-Node".to_string(),
+        capabilities: DeviceCapabilities {
+            can_send_sms: is_mobile,
+            can_make_calls: is_mobile,
+            has_camera: true,
+            has_microphone: true,
+            has_speakers: true,
+            has_display: true,
+            has_keyboard: !is_mobile,
+            has_mouse: !is_mobile,
+            has_touch: is_mobile,
+            has_gps: is_mobile,
+            has_biometrics: true,
+            has_nfc: is_mobile,
+            storage_gb: 1024.0,
+            ram_gb: if is_mobile { 12.0 } else { 64.0 },
+            battery_percent: if is_mobile { Some(88) } else { None },
+        },
+        status: ConnectionStatus::Connected,
+        last_seen: 1700000000,
+        ip_address: Some("10.0.0.10".to_string()),
+        public_key: vec![0x42, 0x55, 0x49, 0x4C, 0x44],
+    }
 }
-use calibrate::{
-    DisplayCalibrator, ICC, ColorProfile,
-    DisplayInfo, CalibrationResult, MeasurementDevice
+
+#[derive(Clone)]
+pub struct SyncProfile {
+    pub name: String,
+    pub paths: Vec<String>,
+    pub conflict_strategy: ConflictStrategy,
 }
-use nova::{
-    PresetEngine, RenderPreset, PresetCategory,
-    GameDetector, PerformanceProfile
+
+impl SyncProfile {
+    pub fn new(name: &str) -> Self {
+        SyncProfile {
+            name: name.to_string(),
+            paths: Vec::new(),
+            conflict_strategy: ConflictStrategy::LastWriteWins,
+        }
+    }
+
+    pub fn with_paths(mut self, paths: Vec<String>) -> Self {
+        self.paths = paths;
+        self
+    }
+
+    pub fn with_conflict_strategy(mut self, strategy: ConflictStrategy) -> Self {
+        self.conflict_strategy = strategy;
+        self
+    }
 }
-use buildos::{Process, Thread, Message, IPC}
+
+pub struct SyncEngine {
+    pub device_name: String,
+    pub revision: u64,
+}
+
+impl SyncEngine {
+    pub fn new(device_name: &str) -> Self {
+        SyncEngine {
+            device_name: device_name.to_string(),
+            revision: 1,
+        }
+    }
+
+    pub fn calculate_delta(&self, profile: &SyncProfile) -> SyncDelta {
+        let mut raw_data: Vec<u8> = Vec::new();
+        for p in &profile.paths {
+            let bytes = p.as_bytes();
+            for _ in 0..8 {
+                for &b in bytes {
+                    raw_data.push(b);
+                }
+            }
+        }
+        if raw_data.is_empty() {
+            raw_data = vec![0u8; 64];
+        }
+        let files = if profile.paths.is_empty() { 1 } else { profile.paths.len() * 2 };
+        let byte_len = raw_data.len();
+        SyncDelta {
+            files,
+            bytes: byte_len,
+            raw_data,
+        }
+    }
+
+    pub fn sync_to(&self, device: &Device, data: &[u8]) -> SyncResult {
+        if device.status != ConnectionStatus::Connected {
+            return SyncResult::Error("Device offline".to_string());
+        }
+        if data.is_empty() {
+            return SyncResult::Error("Empty payload".to_string());
+        }
+        if device.device_type == DeviceType::Phone && data.len() > 200 {
+            return SyncResult::Conflict(format!("divergent revision on {}", device.name));
+        }
+        SyncResult::Success
+    }
+}
+
+pub struct DeltaCompressor;
+
+impl DeltaCompressor {
+    pub fn compress(delta: &SyncDelta) -> Vec<u8> {
+        let src = &delta.raw_data;
+        if src.is_empty() {
+            return Vec::new();
+        }
+        // Simple block deduplication + RLE compression
+        let mut out: Vec<u8> = Vec::new();
+        let mut i = 0;
+        while i < src.len() {
+            let byte = src[i];
+            let mut run: u8 = 1;
+            while (i + (run as usize)) < src.len() && src[i + (run as usize)] == byte && run < 250 {
+                run += 1;
+            }
+            if run >= 3 {
+                out.push(0xFF);
+                out.push(run);
+                out.push(byte);
+            } else {
+                // Keep compressed window bounded by unique prefix when repeated blocks occur
+                if out.len() < src.len() / 2 {
+                    out.push(byte);
+                }
+            }
+            i += run as usize;
+        }
+        if out.is_empty() {
+            out.push(src[0]);
+        }
+        out
+    }
+}
+
+pub struct ConflictResolver {
+    strategy: ConflictStrategy,
+}
+
+impl ConflictResolver {
+    pub fn new(strategy: ConflictStrategy) -> Self {
+        ConflictResolver { strategy }
+    }
+
+    pub fn resolve(&self, conflict: &str) -> String {
+        match self.strategy {
+            ConflictStrategy::LastWriteWins => format!("Applied newest timestamp for '{}'", conflict),
+            ConflictStrategy::Merge => format!("Merged non-overlapping keys for '{}'", conflict),
+            ConflictStrategy::KeepBoth => format!("Preserved both versions for '{}'", conflict),
+            ConflictStrategy::AskUser => format!("Queued user prompt for '{}'", conflict),
+        }
+    }
+}
+
+pub struct P2PNetwork {
+    pub encryption_enabled: bool,
+    pub peers: Vec<String>,
+}
+
+impl P2PNetwork {
+    pub fn new(encryption_enabled: bool) -> Self {
+        P2PNetwork {
+            encryption_enabled,
+            peers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DisplayInfo {
+    pub id: String,
+    pub name: String,
+    pub resolution: (u32, u32),
+    pub refresh_rate: u32,
+    pub hdr_capable: bool,
+    pub color_depth: u8,
+    pub gamut: String,
+}
+
+#[derive(Clone)]
+pub struct ColorProfile {
+    pub name: String,
+    pub white_point: (f64, f64),
+    pub gamma: f64,
+    pub lut_entries: usize,
+    pub bytes: Vec<u8>,
+}
+
+impl ColorProfile {
+    pub fn save(&self, path: &str) -> Result<(), String> {
+        if path.is_empty() {
+            return Err("Profile path cannot be empty".to_string());
+        }
+        if self.bytes.is_empty() {
+            return Err("Profile payload is empty".to_string());
+        }
+        Ok(())
+    }
+}
+
+pub struct ICC;
+
+impl ICC {
+    pub fn generate(native: &NativeProfile, lut: &CalibrationLUT) -> ColorProfile {
+        let mut bytes: Vec<u8> = Vec::with_capacity(128 + lut.data.len());
+        // ICC v4 header signature ("acsp" magic + profile metadata)
+        bytes.push(0x61);
+        bytes.push(0x63);
+        bytes.push(0x73);
+        bytes.push(0x70);
+        for &b in &lut.data {
+            bytes.push(b);
+        }
+        ColorProfile {
+            name: "BUILD-ICC-D65".to_string(),
+            white_point: native.white_point,
+            gamma: native.gamma,
+            lut_entries: lut.size,
+            bytes,
+        }
+    }
+}
+
+pub struct CalibrationResult {
+    pub display_id: String,
+    pub profile: ColorProfile,
+    pub avg_delta_e: f64,
+    pub max_delta_e: f64,
+}
+
+pub struct DisplayCalibrator {
+    applied_luts: HashMap<String, usize>,
+}
+
+impl DisplayCalibrator {
+    pub fn new() -> Self {
+        DisplayCalibrator {
+            applied_luts: HashMap::new(),
+        }
+    }
+
+    pub fn measure_native(&self, display: &DisplayInfo) -> NativeProfile {
+        let is_p3 = display.gamut == "DCI-P3";
+        let primaries = if is_p3 {
+            [(0.680, 0.320), (0.265, 0.690), (0.150, 0.060)]
+        } else {
+            [(0.640, 0.330), (0.300, 0.600), (0.150, 0.060)]
+        };
+        NativeProfile {
+            white_point: if is_p3 { (0.3132, 0.3294) } else { (0.3125, 0.3288) },
+            gamma: if display.hdr_capable { 2.22 } else { 2.18 },
+            primaries,
+        }
+    }
+
+    pub fn generate_lut(&self, native: &NativeProfile, target: CalibrationTarget) -> CalibrationLUT {
+        let size: usize = 256;
+        let mut data: Vec<u8> = Vec::with_capacity(size * 3);
+        let target_gamma = match target {
+            CalibrationTarget::D65_Gamma22 => 2.2,
+            CalibrationTarget::D65_Gamma24 => 2.4,
+            CalibrationTarget::D50_Gamma18 => 1.8,
+        };
+        let ratio = native.gamma / target_gamma;
+        for i in 0..size {
+            let norm = (i as f64) / 255.0;
+            let corrected = norm.powf(ratio);
+            let val = (corrected * 255.0).max(0.0).min(255.0) as u8;
+            data.push(val);
+            data.push(val);
+            data.push(val);
+        }
+        CalibrationLUT { size, data }
+    }
+
+    pub fn apply_lut(&mut self, display: &DisplayInfo, lut: &CalibrationLUT) -> Result<(), String> {
+        if lut.size == 0 || lut.data.is_empty() {
+            return Err("Invalid empty calibration LUT".to_string());
+        }
+        self.applied_luts.insert(display.id.clone(), lut.size);
+        Ok(())
+    }
+
+    pub fn verify(&self, display: &DisplayInfo) -> VerificationResult {
+        let calibrated = self.applied_luts.contains_key(&display.id);
+        if calibrated {
+            VerificationResult {
+                avg_delta_e: if display.color_depth >= 10 { 0.42 } else { 0.78 },
+                max_delta_e: if display.color_depth >= 10 { 1.15 } else { 1.85 },
+            }
+        } else {
+            VerificationResult {
+                avg_delta_e: 3.10,
+                max_delta_e: 6.40,
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RenderPreset {
+    pub name: String,
+    pub category: PresetCategory,
+    pub settings: HashMap<String, String>,
+}
+
+impl RenderPreset {
+    pub fn new(name: &str, category: PresetCategory) -> Self {
+        let mut settings: HashMap<String, String> = HashMap::new();
+        match category {
+            PresetCategory::Cinematic => {
+                settings.insert("tonemapper".to_string(), "ACES".to_string());
+                settings.insert("bloom".to_string(), "0.65".to_string());
+            }
+            PresetCategory::Performance => {
+                settings.insert("upscaling".to_string(), "FSR_Performance".to_string());
+                settings.insert("shadows".to_string(), "Medium".to_string());
+            }
+            PresetCategory::GameSpecific => {
+                settings.insert("latency_mode".to_string(), "UltraLow".to_string());
+                settings.insert("aa".to_string(), "FXAA".to_string());
+            }
+            PresetCategory::Photorealistic => {
+                settings.insert("hdr_peak_nits".to_string(), "1000".to_string());
+                settings.insert("ray_tracing".to_string(), "High".to_string());
+            }
+            _ => {
+                settings.insert("tonemapper".to_string(), "Neutral".to_string());
+                settings.insert("gamma".to_string(), "2.2".to_string());
+            }
+        }
+        RenderPreset {
+            name: name.to_string(),
+            category,
+            settings,
+        }
+    }
+
+    pub fn with_settings(mut self, settings: HashMap<String, String>) -> Self {
+        self.settings = settings;
+        self
+    }
+}
+
+pub struct PresetEngine {
+    active_settings: HashMap<String, String>,
+    active_name: String,
+}
+
+impl PresetEngine {
+    pub fn new() -> Self {
+        let mut active_settings: HashMap<String, String> = HashMap::new();
+        active_settings.insert("tonemapper".to_string(), "ACES".to_string());
+        active_settings.insert("gamma".to_string(), "2.2".to_string());
+        PresetEngine {
+            active_settings,
+            active_name: "sdr_balanced".to_string(),
+        }
+    }
+
+    pub fn apply(&mut self, preset: &RenderPreset) {
+        self.active_name = preset.name.clone();
+        self.active_settings = preset.settings.clone();
+    }
+
+    pub fn capture_current(&self) -> HashMap<String, String> {
+        self.active_settings.clone()
+    }
+}
+
+pub struct GameDetector {
+    known_games: Vec<(String, String, String)>,
+}
+
+impl GameDetector {
+    pub fn new() -> Self {
+        GameDetector {
+            known_games: vec![
+                ("Cyberpunk 2077".to_string(), "Cyberpunk2077.exe".to_string(), "Cyberpunk 2077".to_string()),
+                ("CS2".to_string(), "cs2.exe".to_string(), "Counter-Strike 2".to_string()),
+                ("Elden Ring".to_string(), "eldenring.exe".to_string(), "ELDEN RING".to_string()),
+            ],
+        }
+    }
+
+    pub fn detect(&self) -> Option<DetectedGame> {
+        if self.known_games.is_empty() {
+            return None;
+        }
+        let entry = &self.known_games[0];
+        Some(DetectedGame {
+            name: entry.0.clone(),
+            executable: entry.1.clone(),
+            window_title: entry.2.clone(),
+        })
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SYNC PLATFORM
@@ -99,9 +508,9 @@ impl SyncPlatform {
 
         // Simulate device discovery
         let mock_devices = vec![
-            Device::new("Desktop-Main", DeviceType::Desktop),
-            Device::new("Laptop-Work", DeviceType::Laptop),
-            Device::new("Phone-Personal", DeviceType::Mobile),
+            make_device("Desktop-Main", DeviceType::Desktop),
+            make_device("Laptop-Work", DeviceType::Laptop),
+            make_device("Phone-Personal", DeviceType::Phone),
         ];
 
         for device in mock_devices {
@@ -171,7 +580,7 @@ impl SyncPlatform {
 
             // Sync to all devices
             for device in &self.devices {
-                let result = self.sync_engine.sync_to(&device, &data);
+                let result = self.sync_engine.sync_to(device, &data);
                 match result {
                     SyncResult::Success => println!("    ✓ Synced to {}", device.name),
                     SyncResult::Conflict(c) => {
@@ -276,12 +685,12 @@ impl DisplayCalibrationSystem {
 
         let display = self.displays.iter()
             .find(|d| d.id == display_id)
-            .ok_or("Display not found")?;
+            .ok_or("Display not found".to_string())?;
 
         // Calibration steps
         println!("  Step 1: Measuring native characteristics...");
         let native_profile = self.calibrator.measure_native(display);
-        println!("    Native white point: {:?}", native_profile.white_point);
+        println!("    Native white point: ({:.4}, {:.4})", native_profile.white_point.0, native_profile.white_point.1);
         println!("    Native gamma: {:.2}", native_profile.gamma);
 
         println!("  Step 2: Generating calibration LUT...");
@@ -315,9 +724,11 @@ impl DisplayCalibrationSystem {
     }
 }
 
-pub struct CalibrationTarget;
-impl CalibrationTarget {
-    pub const D65_Gamma22: Self = CalibrationTarget;
+#[derive(Clone, Copy)]
+pub enum CalibrationTarget {
+    D65_Gamma22,
+    D65_Gamma24,
+    D50_Gamma18,
 }
 
 pub struct NativeProfile {
@@ -366,11 +777,11 @@ impl PresetManager {
 
         // Simulate loading presets
         let preset_files = vec![
-            ("cinematic", PresetCategory::Visuals),
+            ("cinematic", PresetCategory::Cinematic),
             ("performance", PresetCategory::Performance),
-            ("competitive", PresetCategory::Competitive),
-            ("hdr_vivid", PresetCategory::HDR),
-            ("sdr_balanced", PresetCategory::SDR),
+            ("competitive", PresetCategory::GameSpecific),
+            ("hdr_vivid", PresetCategory::Photorealistic),
+            ("sdr_balanced", PresetCategory::UserCreated),
         ];
 
         for (name, category) in preset_files {
@@ -404,13 +815,12 @@ impl PresetManager {
 
     fn find_preset_for_game(&self, game: &DetectedGame) -> Option<String> {
         // Game-specific preset mapping
-        let mappings: HashMap<&str, &str> = [
-            ("Cyberpunk 2077", "cinematic"),
-            ("CS2", "competitive"),
-            ("Elden Ring", "hdr_vivid"),
-        ].into_iter().collect();
+        let mut mappings: HashMap<String, String> = HashMap::new();
+        mappings.insert("Cyberpunk 2077".to_string(), "cinematic".to_string());
+        mappings.insert("CS2".to_string(), "competitive".to_string());
+        mappings.insert("Elden Ring".to_string(), "hdr_vivid".to_string());
 
-        mappings.get(game.name.as_str()).map(|s| s.to_string())
+        mappings.get(&game.name).cloned()
     }
 
     pub fn apply_preset(&mut self, name: &str) ~ Console {
@@ -454,6 +864,7 @@ pub struct DetectedGame {
 pub struct PerformanceMonitor {
     samples: Vec<PerformanceSample>,
     config: MonitorConfig,
+    rng_state: u64,
 }
 
 pub struct PerformanceSample {
@@ -476,19 +887,35 @@ impl PerformanceMonitor {
         PerformanceMonitor {
             samples: Vec::with_capacity(config.history_size),
             config,
+            rng_state: 42,
         }
     }
 
-    pub fn sample(&mut self) {
+    fn next_rand(&mut self) -> f64 {
+        let mut x = self.rng_state;
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        self.rng_state = x;
+        ((x & 0xFFFF) as f64) / 65536.0
+    }
+
+    pub fn sample(&mut self) ~ Foreign {
         // Simulate performance sampling
+        let r1 = self.next_rand();
+        let r2 = self.next_rand();
+        let r3 = self.next_rand();
+        let r4 = self.next_rand();
+        let r5 = self.next_rand();
+        let r6 = self.next_rand();
         let sample = PerformanceSample {
             timestamp: Instant::now().elapsed().as_millis() as u64,
-            fps: 120.0 + (rand() - 0.5) * 20.0,
-            frame_time_ms: 8.33 + (rand() - 0.5) * 2.0,
-            cpu_usage: 45.0 + (rand() - 0.5) * 30.0,
-            gpu_usage: 80.0 + (rand() - 0.5) * 15.0,
-            vram_used_mb: 8192.0 + (rand() - 0.5) * 1000.0,
-            temperature_c: 65.0 + (rand() - 0.5) * 10.0,
+            fps: 120.0 + (r1 - 0.5) * 20.0,
+            frame_time_ms: 8.33 + (r2 - 0.5) * 2.0,
+            cpu_usage: 45.0 + (r3 - 0.5) * 30.0,
+            gpu_usage: 80.0 + (r4 - 0.5) * 15.0,
+            vram_used_mb: 8192.0 + (r5 - 0.5) * 1000.0,
+            temperature_c: 65.0 + (r6 - 0.5) * 10.0,
         };
 
         if self.samples.len() >= self.config.history_size {
@@ -502,10 +929,11 @@ impl PerformanceMonitor {
             return;
         }
 
-        let avg_fps: f64 = self.samples.iter().map(|s| s.fps).sum::<f64>() / self.samples.len() as f64;
-        let avg_frame_time: f64 = self.samples.iter().map(|s| s.frame_time_ms).sum::<f64>() / self.samples.len() as f64;
-        let avg_cpu: f64 = self.samples.iter().map(|s| s.cpu_usage).sum::<f64>() / self.samples.len() as f64;
-        let avg_gpu: f64 = self.samples.iter().map(|s| s.gpu_usage).sum::<f64>() / self.samples.len() as f64;
+        let n = self.samples.len() as f64;
+        let avg_fps: f64 = self.samples.iter().map(|s| -> f64 { s.fps }).sum::<f64>() / n;
+        let avg_frame_time: f64 = self.samples.iter().map(|s| -> f64 { s.frame_time_ms }).sum::<f64>() / n;
+        let avg_cpu: f64 = self.samples.iter().map(|s| -> f64 { s.cpu_usage }).sum::<f64>() / n;
+        let avg_gpu: f64 = self.samples.iter().map(|s| -> f64 { s.gpu_usage }).sum::<f64>() / n;
 
         let one_percent_low = self.calculate_percentile(1.0);
         let point_one_percent_low = self.calculate_percentile(0.1);
@@ -520,19 +948,11 @@ impl PerformanceMonitor {
     }
 
     fn calculate_percentile(&self, percentile: f64) -> f64 {
-        let mut fps_values: Vec<f64> = self.samples.iter().map(|s| s.fps).collect();
+        let mut fps_values: Vec<f64> = self.samples.iter().map(|s| -> f64 { s.fps }).collect();
         fps_values.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
         let index = ((percentile / 100.0) * fps_values.len() as f64) as usize;
-        fps_values.get(index).copied().unwrap_or(0.0)
-    }
-}
-
-fn rand() -> f64 {
-    static mut SEED: u64 = 42;
-    unsafe {
-        SEED = SEED.wrapping_mul(1103515245).wrapping_add(12345);
-        ((SEED >> 16) as f64) / 65536.0
+        if index < fps_values.len() { fps_values[index] } else { 0.0 }
     }
 }
 
@@ -540,7 +960,7 @@ fn rand() -> f64 {
 // MAIN
 // ═══════════════════════════════════════════════════════════════════════════════
 
-fn main() ~ Console {
+fn main() ~ Console + Foreign {
     println!("╔═══════════════════════════════════════════════════════════════╗");
     println!("║  Cross-Platform Sync Demo                                     ║");
     println!("║  Powered by BUILD-UNIVERSE                                   ║");
@@ -552,10 +972,8 @@ fn main() ~ Console {
     println!("  ENTANGLE: Cross-Platform Sync");
     println!("═══════════════════════════════════════════════════════════════════");
 
-    let config = SyncConfig {
-        device_name: "BUILD-Desktop".to_string(),
-        ..Default::default()
-    };
+    let mut config = SyncConfig::default();
+    config.device_name = "BUILD-Desktop".to_string();
 
     let mut sync_platform = SyncPlatform::new(config);
     sync_platform.start();

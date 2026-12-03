@@ -15,8 +15,328 @@
 // =============================================================================
 
 use core::mem;
-use crate::photon::{RenderContext, Pipeline, Buffer, Texture};
-use crate::photon::path_tracing::{Ray, HitInfo, Material, BSDF};
+use core::math::{Vec2, Vec3, Vec4, UVec3};
+
+// =============================================================================
+// LOCAL MATH, GPU RESOURCE, AND PATH TRACING SUPPORT TYPES
+// =============================================================================
+
+impl Vec3 {
+    pub fn max_component(self) -> f32 {
+        self.x.max(self.y).max(self.z)
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.x == 0.0 && self.y == 0.0 && self.z == 0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mat3x4 {
+    pub rows: [[f32; 4]; 3],
+}
+
+impl Mat3x4 {
+    pub fn identity() -> Self {
+        Self {
+            rows: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        }
+    }
+}
+
+pub struct RenderContext {
+    pub device_id: u32,
+    pub base_address: u64,
+}
+
+pub struct Pipeline {
+    pub id: u64,
+}
+
+pub struct BufferUsage;
+impl BufferUsage {
+    pub const STORAGE: u32 = 1;
+    pub const ACCELERATION_STRUCTURE: u32 = 2;
+    pub const SHADER_BINDING_TABLE: u32 = 4;
+}
+
+#[derive(Clone)]
+pub struct Buffer<T> {
+    pub size: usize,
+    pub address: u64,
+    pub count: usize,
+    pub usage: u32,
+    pub _phantom: Vec<T>,
+}
+
+impl<T> Buffer<T> {
+    pub fn new(ctx: &RenderContext, usage: u32) -> Self {
+        Self {
+            size: 0,
+            address: ctx.base_address,
+            count: 0,
+            usage,
+            _phantom: Vec::new(),
+        }
+    }
+
+    pub fn new_sized(ctx: &RenderContext, size: usize, usage: u32) -> Self {
+        Self {
+            size,
+            address: ctx.base_address + size as u64,
+            count: size,
+            usage,
+            _phantom: Vec::new(),
+        }
+    }
+
+    pub fn new_capacity(ctx: &RenderContext, capacity: usize, usage: u32) -> Self {
+        Self {
+            size: capacity * 64,
+            address: ctx.base_address + capacity as u64,
+            count: capacity,
+            usage,
+            _phantom: Vec::new(),
+        }
+    }
+
+    pub fn device_address(&self) -> u64 {
+        self.address
+    }
+
+    pub fn upload(&mut self, _ctx: &RenderContext, data: &[T]) {
+        self.count = data.len();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TextureFormat {
+    R8Unorm,
+    R32F,
+    RG16F,
+    RGBA16F,
+}
+
+#[derive(Clone)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub format: TextureFormat,
+}
+
+impl Texture {
+    pub fn new_2d(_ctx: &RenderContext, width: u32, height: u32, format: TextureFormat) -> Self {
+        Self {
+            width,
+            height,
+            format,
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+}
+
+pub struct CommandBuffer {
+    pub dispatches: u64,
+}
+
+impl CommandBuffer {
+    pub fn build_acceleration_structure(
+        &mut self,
+        _result: &Buffer<u8>,
+        _scratch: &Buffer<u8>,
+        _geometries: &[GeometryDesc],
+        _flags: BLASBuildFlags,
+    ) {}
+
+    pub fn update_acceleration_structure(
+        &mut self,
+        _result: &Buffer<u8>,
+        _scratch: &Buffer<u8>,
+        _geometries: &[GeometryDesc],
+    ) {}
+
+    pub fn query_acceleration_structure_size(&mut self, result: &Buffer<u8>) -> usize {
+        if result.count > 0 { result.count } else { 4096 }
+    }
+
+    pub fn compact_acceleration_structure(&mut self, _src: &Buffer<u8>, _dst: &Buffer<u8>) {}
+
+    pub fn build_tlas(
+        &mut self,
+        _result: &Buffer<u8>,
+        _scratch: &Buffer<u8>,
+        _instances: &Buffer<InstanceDesc>,
+        _count: u32,
+        _flags: TLASBuildFlags,
+    ) {}
+
+    pub fn update_tlas(
+        &mut self,
+        _result: &Buffer<u8>,
+        _scratch: &Buffer<u8>,
+        _instances: &Buffer<InstanceDesc>,
+        _count: u32,
+    ) {}
+
+    pub fn bind_rt_pipeline(&mut self, _pipeline: &RTPipeline) {}
+    pub fn bind_acceleration_structure(&mut self, _slot: u32, _tlas: &TLAS) {}
+    pub fn bind_texture(&mut self, _slot: u32, _texture: &Texture) {}
+    pub fn bind_storage_texture(&mut self, _slot: u32, _texture: &Texture) {}
+    pub fn push_constants<T>(&mut self, _data: &T) {}
+
+    pub fn trace_rays(&mut self, width: u32, height: u32, depth: u32) {
+        self.dispatches = self.dispatches + (width as u64) * (height as u64) * (depth as u64);
+    }
+}
+
+pub struct GBuffer {
+    pub position: Texture,
+    pub normal: Texture,
+    pub color: Texture,
+}
+
+pub struct Light {
+    pub position: Vec3,
+    pub direction: Vec3,
+    pub color: Vec3,
+    pub radius: f32,
+}
+
+impl Light {
+    pub fn sample(&self, _hit_pos: Vec3, _rng: &mut RNG) -> (Vec3, Vec3, Vec3, f32) {
+        (self.position, self.direction.normalize(), self.color, 1.0)
+    }
+}
+
+pub struct Camera {
+    pub position: Vec3,
+    pub direction: Vec3,
+    pub fov: f32,
+}
+
+pub struct Vertex {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+}
+
+pub struct Mesh {
+    pub vertex_buffer: Buffer<Vec3>,
+    pub vertex_count: u32,
+    pub index_buffer: Buffer<u32>,
+    pub index_count: u32,
+}
+
+pub struct RNG {
+    pub state: u64,
+}
+
+impl RNG {
+    pub fn next_f32(&mut self) -> f32 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let bits = ((self.state >> 40) as u32) & 0xFFFFFF;
+        (bits as f32) / 16777216.0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Ray {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub t_min: f32,
+    pub t_max: f32,
+}
+
+impl Ray {
+    pub fn new(origin: Vec3, direction: Vec3) -> Self {
+        Self {
+            origin,
+            direction: direction.normalize(),
+            t_min: DEFAULT_RAY_TMIN,
+            t_max: DEFAULT_RAY_TMAX,
+        }
+    }
+}
+
+pub struct HitInfo {
+    pub t: f32,
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub material_id: u32,
+}
+
+pub struct BSDF {
+    pub albedo: Vec3,
+    pub roughness: f32,
+    pub metallic: f32,
+}
+
+pub struct Material {
+    pub albedo: Vec3,
+    pub emission: Vec3,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub specular: bool,
+}
+
+impl Material {
+    pub fn is_specular(&self) -> bool {
+        self.specular
+    }
+
+    pub fn sample(
+        &self,
+        wo: Vec3,
+        normal: Vec3,
+        _rng: &mut RNG,
+    ) -> (Vec3, f32, Vec3, bool) {
+        let reflected = (normal * (2.0 * wo.dot(normal)) - wo).normalize();
+        let inv_pi = 0.318309886;
+        (reflected, inv_pi, self.albedo * inv_pi, self.specular)
+    }
+
+    pub fn evaluate(&self, _wo: Vec3, _wi: Vec3, _normal: Vec3) -> Vec3 {
+        self.albedo * 0.318309886
+    }
+
+    pub fn pdf(&self, _wo: Vec3, wi: Vec3, normal: Vec3) -> f32 {
+        wi.dot(normal).max(0.0) * 0.318309886
+    }
+}
+
+pub struct Scene {
+    pub materials: Vec<Material>,
+    pub lights: Vec<Light>,
+    pub env_color: Vec3,
+}
+
+impl Scene {
+    pub fn environment_radiance(&self, _dir: Vec3) -> Vec3 {
+        self.env_color
+    }
+
+    pub fn get_material(&self, material_id: u32) -> &Material {
+        let idx = (material_id as usize) % self.materials.len().max(1);
+        &self.materials[idx]
+    }
+
+    pub fn sample_light(&self, rng: &mut RNG) -> (&Light, f32) {
+        let count = self.lights.len().max(1);
+        let idx = ((rng.next_f32() * count as f32) as usize) % count;
+        (&self.lights[idx], 1.0 / (count as f32))
+    }
+}
 
 // =============================================================================
 // RAY TRACING CONSTANTS (WP-072)
@@ -117,14 +437,14 @@ struct GeometryDesc {
     geometry_type: GeometryType,
     flags: GeometryFlags,
     /// Vertex buffer (for triangles)
-    vertex_buffer: Option<Buffer<Vec3<f32>>>,
+    vertex_buffer: Option<Buffer<Vec3>>,
     vertex_stride: u32,
     vertex_count: u32,
     /// Index buffer (for triangles)
     index_buffer: Option<Buffer<u32>>,
     index_count: u32,
     /// Transform (optional)
-    transform: Option<Mat3x4<f32>>,
+    transform: Option<Mat3x4>,
     /// AABB buffer (for procedural geometry)
     aabb_buffer: Option<Buffer<AABB>>,
     aabb_count: u32,
@@ -133,14 +453,14 @@ struct GeometryDesc {
 /// Axis-aligned bounding box
 @align(16)
 struct AABB {
-    min: Vec3<f32>,
+    min: Vec3,
     _pad0: f32,
-    max: Vec3<f32>,
+    max: Vec3,
     _pad1: f32,
 }
 
 impl AABB {
-    fn new(min: Vec3<f32>, max: Vec3<f32>) -> Self {
+    fn new(min: Vec3, max: Vec3) -> Self {
         Self {
             min,
             _pad0: 0.0,
@@ -149,11 +469,11 @@ impl AABB {
         }
     }
 
-    fn center(&self) -> Vec3<f32> {
+    fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }
 
-    fn extent(&self) -> Vec3<f32> {
+    fn extent(&self) -> Vec3 {
         self.max - self.min
     }
 
@@ -296,7 +616,7 @@ impl BLAS {
         let compacted_size = cmd.query_acceleration_structure_size(&self.result_buffer);
 
         // Create compacted buffer
-        let compacted_buffer = Buffer::new_sized(
+        let compacted_buffer: Buffer<u8> = Buffer::new_sized(
             ctx,
             compacted_size,
             BufferUsage::ACCELERATION_STRUCTURE,
@@ -314,7 +634,7 @@ impl BLAS {
 @align(64)
 struct InstanceDesc {
     /// 3x4 row-major transform matrix
-    transform: Mat3x4<f32>,
+    transform: Mat3x4,
     /// Instance ID (24 bits) and mask (8 bits)
     instance_id_and_mask: u32,
     /// SBT offset (24 bits) and flags (8 bits)
@@ -325,7 +645,7 @@ struct InstanceDesc {
 
 impl InstanceDesc {
     fn new(
-        transform: Mat3x4<f32>,
+        transform: Mat3x4,
         instance_id: u32,
         mask: u8,
         sbt_offset: u32,
@@ -572,6 +892,7 @@ struct SBTDispatchParams {
 // =============================================================================
 
 /// RT shadow configuration
+#[derive(Clone)]
 struct RTShadowConfig {
     /// Enable soft shadows
     soft_shadows: bool,
@@ -687,9 +1008,9 @@ impl RTShadowRenderer {
 
 /// Light data for shadow tracing
 struct LightData {
-    position: Vec3<f32>,
-    direction: Vec3<f32>,
-    color: Vec3<f32>,
+    position: Vec3,
+    direction: Vec3,
+    color: Vec3,
     radius: f32,
     shadow_config: RTShadowConfig,
 }
@@ -935,7 +1256,7 @@ struct RTRefractionConfig {
     /// Enable caustics
     caustics: bool,
     /// Absorption color for volumetric materials
-    absorption: Vec3<f32>,
+    absorption: Vec3,
     /// Absorption density
     absorption_density: f32,
 }
@@ -993,7 +1314,7 @@ impl RTRefractionRenderer {
     }
 
     /// Calculate refraction direction using Snell's law
-    fn refract(incident: Vec3<f32>, normal: Vec3<f32>, eta: f32) -> Option<Vec3<f32>> {
+    fn refract(incident: Vec3, normal: Vec3, eta: f32) -> Option<Vec3> {
         let cos_i = (-incident).dot(normal);
         let sin2_t = eta * eta * (1.0 - cos_i * cos_i);
 
@@ -1012,7 +1333,7 @@ struct RTRefractionData {
     max_depth: u32,
     dispersion: u32,
     dispersion_amount: f32,
-    absorption: Vec3<f32>,
+    absorption: Vec3,
     absorption_density: f32,
 }
 
@@ -1086,18 +1407,18 @@ struct IrradianceCache {
     /// Irradiance probe data
     probes: Buffer<IrradianceProbe>,
     /// Probe grid dimensions
-    grid_size: Vec3<u32>,
+    grid_size: UVec3,
     /// World-space bounds
     bounds: AABB,
     /// Probe spacing
-    spacing: Vec3<f32>,
+    spacing: Vec3,
 }
 
 /// Single irradiance probe
 @align(32)
 struct IrradianceProbe {
     /// SH coefficients for irradiance (L0, L1)
-    sh_coeffs: [Vec4<f32>; 4],
+    sh_coeffs: [Vec4; 4],
     /// Visibility distance
     visibility_distance: f32,
     /// Last update frame
@@ -1136,11 +1457,11 @@ struct Reservoir {
 @align(16)
 struct RTGISample {
     /// Light sample direction
-    direction: Vec3<f32>,
+    direction: Vec3,
     /// Sample distance
     distance: f32,
     /// Incoming radiance
-    radiance: Vec3<f32>,
+    radiance: Vec3,
     /// PDF of this sample
     pdf: f32,
 }
@@ -1255,7 +1576,7 @@ impl RTGIRenderer {
 
 impl IrradianceCache {
     fn new(ctx: &RenderContext, resolution: u32) -> Self {
-        let grid_size = Vec3::new(resolution, resolution / 2, resolution);
+        let grid_size = UVec3::new(resolution, resolution / 2, resolution);
         let probe_count = (grid_size.x * grid_size.y * grid_size.z) as usize;
 
         Self {
@@ -1373,7 +1694,7 @@ impl HybridPipeline {
     fn add_instance(
         &mut self,
         blas_index: usize,
-        transform: Mat3x4<f32>,
+        transform: Mat3x4,
         material_id: u32,
     ) {
         let blas = &self.blas_collection[blas_index];
@@ -1727,9 +2048,9 @@ struct PathState {
     /// Current ray
     ray: Ray,
     /// Path throughput
-    throughput: Vec3<f32>,
+    throughput: Vec3,
     /// Accumulated radiance
-    radiance: Vec3<f32>,
+    radiance: Vec3,
     /// Current bounce
     bounce: u32,
     /// Is specular path
@@ -1737,7 +2058,7 @@ struct PathState {
     /// Previous hit PDF
     prev_pdf: f32,
     /// Previous hit normal
-    prev_normal: Vec3<f32>,
+    prev_normal: Vec3,
 }
 
 impl PathState {
@@ -1787,7 +2108,7 @@ impl MultiBounceTracer {
         tlas: &TLAS,
         scene: &Scene,
         rng: &mut RNG,
-    ) -> Vec3<f32> {
+    ) -> Vec3 {
         let mut state = PathState::new(initial_ray);
 
         while state.bounce < self.config.max_bounces {
@@ -1866,7 +2187,7 @@ impl MultiBounceTracer {
         scene: &Scene,
         tlas: &TLAS,
         rng: &mut RNG,
-    ) -> Vec3<f32> {
+    ) -> Vec3 {
         let mut result = Vec3::zero();
 
         // Sample a light
@@ -1927,10 +2248,10 @@ impl MultiBounceTracer {
 
 /// Path hit information
 struct PathHit {
-    position: Vec3<f32>,
-    normal: Vec3<f32>,
-    wo: Vec3<f32>,
-    uv: Vec2<f32>,
+    position: Vec3,
+    normal: Vec3,
+    wo: Vec3,
+    uv: Vec2,
     material_id: u32,
 }
 

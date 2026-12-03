@@ -8,61 +8,689 @@
 
 use foundation::io::{println, print}
 use foundation::collections::{Vec, HashMap}
-use foundation::math::{sin, cos, sqrt, exp, log, abs, PI}
-use foundation::time::{Instant, Duration}
+use foundation::math::{sin, cos, sqrt, exp, log, abs, pow, PI}
 
 // ─────────────────────────────────────────────────────────────────────────────
-// LAYER 0: FOUNDATION
+// LAYER 0 & COORDINATOR: UNIVERSE
 // ─────────────────────────────────────────────────────────────────────────────
-use buildlang  // The language itself
-use foundation::{Result, Error}
+use universe::{Universe, init, universe, Layer, ModuleStatus, TOTAL_MODULES}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LAYER 1: CORE
 // ─────────────────────────────────────────────────────────────────────────────
-use buildos::{Process, Thread, Scheduler, Message, IPC}
-use axiom::{BuildEvolution, DifferentiableAST, NeuralArchitectureSearch, DualNumber}
+use buildos::{Pid, Tid, ProcessState, ThreadState}
+use axiom::{BuildEvolution, Dual, Program, ASTNode}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LAYER 2: RENDERING
 // ─────────────────────────────────────────────────────────────────────────────
-use photon::{OmniscientEngine, UniversalHook, ShaderInjector, Frame}
-use spectrum::{RGB, HSL, OKLab, ColorSpace, Gamut}
-use chromatic::{PerceptualColor, DeltaE, CAM16}
-use lumina::{PostProcess, Effect, Bloom, Tonemapping, ColorGrading}
-use neutrino::{NeuralUpscaler, DLSS, FSR, UpscaleQuality}
-use prism::{LUT3D, ColorTransform}
-use refract::{RayTracing, GI, Reflections}
-use nexus::{AssetPipeline, TextureCompressor}
+use photon::{GraphicsAPI, ShaderType, ShaderProfile}
+use spectrum::{RGB, OKLab, ColorSpace}
+use chromatic::{HarmonyScheme, ColorBlindnessType, WCAGLevel}
+use neutrino::{Float16, BFloat16}
+use prism::{EffectCategory, ShaderFormat, BlendMode}
+use refract::{ENBVersion, TargetGame}
+use nexus::{ModCategory, LoadPriority}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LAYER 3: TRADING
 // ─────────────────────────────────────────────────────────────────────────────
-use quantum_finance::{TradingEngine, Portfolio, Strategy, Signal}
-use field_tensor::{MarketTensor, ChristoffelSymbols, Geodesic}
-use delta::{BlackScholes, Greeks, Option as FinOption}
-use entropy::{MLModel, RandomForest, GradientBoosting, NeuralNetwork}
+use quantum_finance::{TradingEngine, Side, OrderType, OrderStatus}
+use field_tensor::{Timeframe, NormalizationType}
+use delta::{OptionType, OptionStyle}
+use entropy::{GradientBoosting, MarketRegime}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LAYER 4: INTELLIGENCE
 // ─────────────────────────────────────────────────────────────────────────────
-use oracle::{Oracle, TimeSeries, ForecastResult, PropheticEnsemble}
-use wavelength::{AudioProcessor, VideoProcessor, SignalAnalyzer}
+use oracle::{Oracle, TimeSeries, ForecastResult, Frequency}
+use wavelength::{AudioBuffer, AudioSample, ClipType}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LAYER 5: INTEGRATION
 // ─────────────────────────────────────────────────────────────────────────────
-use entangle::{SyncEngine, Device, SyncProfile}
-use calibrate::{DisplayCalibrator, ICC, ColorProfile}
-use nova::{PresetEngine, RenderPreset, GameDetector}
+use entangle::{Device, DeviceType, DeviceOS, ConnectionStatus}
+use calibrate::{PanelType, GammaCurve, LUTFormat}
+use nova::{PresetCategory, PerformanceTier, DisplayType}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// LAYER 6: TOOLS
-// ─────────────────────────────────────────────────────────────────────────────
-use forge::{Debugger, Profiler, MemoryAnalyzer, PerformanceReport}
+// ═══════════════════════════════════════════════════════════════════════════════
+// LOCAL DOMAIN FACADES (Unified Cross-Layer Subsystems)
+// ═══════════════════════════════════════════════════════════════════════════════
 
-// Universe coordinator
-use universe::{Universe, init, universe, Message as UniverseMessage}
+fn cbrt_f64(x: f64) -> f64 {
+    if x == 0.0 {
+        return 0.0;
+    }
+    if x < 0.0 {
+        -pow(-x, 1.0 / 3.0)
+    } else {
+        pow(x, 1.0 / 3.0)
+    }
+}
+
+fn srgb_to_linear(u: f64) -> f64 {
+    if u <= 0.04045 {
+        u / 12.92
+    } else {
+        pow((u + 0.055) / 1.055, 2.4)
+    }
+}
+
+fn clamp01_f32(v: f64) -> f32 {
+    let c = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v };
+    c as f32
+}
+
+fn rgb_to_oklab(c: &RGB) -> OKLab {
+    let lr = srgb_to_linear(c.r as f64);
+    let lg = srgb_to_linear(c.g as f64);
+    let lb = srgb_to_linear(c.b as f64);
+
+    let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    let m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    let s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+
+    let l_ = cbrt_f64(l);
+    let m_ = cbrt_f64(m);
+    let s_ = cbrt_f64(s);
+
+    OKLab::new(
+        (0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_) as f32,
+        (1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_) as f32,
+        (0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_) as f32,
+    )
+}
+
+#[derive(Clone)]
+pub struct TaskProcess {
+    pub name: String,
+    pub state: ProcessState,
+    pub quantum_slices: u32,
+}
+
+impl TaskProcess {
+    pub fn new(name: &str) -> Self {
+        TaskProcess {
+            name: name.to_string(),
+            state: ProcessState::Ready,
+            quantum_slices: 1,
+        }
+    }
+}
+
+pub struct Scheduler {
+    queue: Vec<TaskProcess>,
+    completed_count: usize,
+}
+
+impl Scheduler {
+    pub fn new() -> Self {
+        Scheduler {
+            queue: Vec::new(),
+            completed_count: 0,
+        }
+    }
+
+    pub fn schedule(&mut self, process: TaskProcess) {
+        self.queue.push(process);
+    }
+
+    pub fn run_quantum(&mut self) -> usize {
+        let count = self.queue.len();
+        self.completed_count += count;
+        self.queue.clear();
+        count
+    }
+}
+
+#[derive(Clone)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub draw_calls: u32,
+    pub pixels: Vec<RGB>,
+}
+
+impl Frame {
+    pub fn map_pixels<F>(&self, f: F) -> Frame
+    where
+        F: Fn(RGB) -> RGB,
+    {
+        let mut out = Vec::with_capacity(self.pixels.len());
+        for &px in &self.pixels {
+            out.push(f(px));
+        }
+        Frame {
+            width: self.width,
+            height: self.height,
+            draw_calls: self.draw_calls,
+            pixels: out,
+        }
+    }
+}
+
+pub struct OmniscientEngine {
+    frame_seq: u32,
+}
+
+impl OmniscientEngine {
+    pub fn new() -> Self {
+        OmniscientEngine { frame_seq: 0 }
+    }
+
+    pub fn render_frame(&mut self) -> Frame {
+        self.frame_seq += 1;
+        let mut pixels = Vec::with_capacity(32);
+        for i in 0..32 {
+            let phase = (i as f64 + self.frame_seq as f64) * 0.2;
+            pixels.push(RGB::new(
+                clamp01_f32(0.5 + 0.35 * sin(phase)),
+                clamp01_f32(0.4 + 0.30 * cos(phase)),
+                clamp01_f32(0.45 + 0.25 * sin(phase * 1.5)),
+            ));
+        }
+        Frame {
+            width: 1920,
+            height: 1080,
+            draw_calls: 256 + self.frame_seq * 16,
+            pixels,
+        }
+    }
+}
+
+pub trait Effect {
+    fn apply(&self, frame: Frame) -> Frame;
+}
+
+pub struct Bloom {
+    pub threshold: f64,
+    pub intensity: f64,
+}
+
+impl Bloom {
+    pub fn default() -> Self {
+        Bloom { threshold: 0.75, intensity: 0.3 }
+    }
+}
+
+impl Effect for Bloom {
+    fn apply(&self, frame: Frame) -> Frame {
+        let th = self.threshold;
+        let inten = self.intensity;
+        frame.map_pixels(|px| {
+            let lum = px.luminance() as f64;
+            if lum > th {
+                let scale = 1.0 + (lum - th) * inten;
+                RGB::new(
+                    clamp01_f32(px.r as f64 * scale),
+                    clamp01_f32(px.g as f64 * scale),
+                    clamp01_f32(px.b as f64 * scale),
+                )
+            } else {
+                px
+            }
+        })
+    }
+}
+
+pub struct Tonemapping {
+    pub exposure: f64,
+}
+
+impl Tonemapping {
+    pub fn aces() -> Self {
+        Tonemapping { exposure: 1.0 }
+    }
+}
+
+impl Effect for Tonemapping {
+    fn apply(&self, frame: Frame) -> Frame {
+        let exp_s = self.exposure;
+        frame.map_pixels(|px| {
+            let curve = |v: f64| -> f32 {
+                let x = v * exp_s;
+                clamp01_f32((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14))
+            };
+            RGB::new(curve(px.r as f64), curve(px.g as f64), curve(px.b as f64))
+        })
+    }
+}
+
+pub struct ColorGrading {
+    pub contrast: f64,
+}
+
+impl ColorGrading {
+    pub fn default() -> Self {
+        ColorGrading { contrast: 1.05 }
+    }
+}
+
+impl Effect for ColorGrading {
+    fn apply(&self, frame: Frame) -> Frame {
+        let c = self.contrast;
+        frame.map_pixels(|px| {
+            RGB::new(
+                clamp01_f32((px.r as f64 - 0.5) * c + 0.5),
+                clamp01_f32((px.g as f64 - 0.5) * c + 0.5),
+                clamp01_f32((px.b as f64 - 0.5) * c + 0.5),
+            )
+        })
+    }
+}
+
+pub struct PostProcess {
+    effects: Vec<Box<dyn Effect>>,
+}
+
+impl PostProcess {
+    pub fn new() -> Self {
+        PostProcess { effects: Vec::new() }
+    }
+
+    pub fn add(mut self, effect: Box<dyn Effect>) -> Self {
+        self.effects.push(effect);
+        self
+    }
+
+    pub fn apply(&self, mut frame: Frame) -> Frame {
+        for e in &self.effects {
+            frame = e.apply(frame);
+        }
+        frame
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum UpscaleQuality {
+    Performance,
+    Balanced,
+    Quality,
+    UltraQuality,
+}
+
+pub trait NeuralUpscaler {
+    fn upscale(&self, frame: Frame, target: (u32, u32)) -> Frame;
+}
+
+pub struct DLSS {
+    pub quality: UpscaleQuality,
+}
+
+impl DLSS {
+    pub fn new(quality: UpscaleQuality) -> Self {
+        DLSS { quality }
+    }
+}
+
+impl NeuralUpscaler for DLSS {
+    fn upscale(&self, mut frame: Frame, target: (u32, u32)) -> Frame {
+        frame.width = target.0;
+        frame.height = target.1;
+        frame
+    }
+}
+
+pub struct Portfolio {
+    pub cash: f64,
+    pub equity_pnl: f64,
+}
+
+impl Portfolio {
+    pub fn new(starting_capital: f64) -> Self {
+        Portfolio {
+            cash: starting_capital,
+            equity_pnl: 0.0,
+        }
+    }
+
+    pub fn value(&self) -> f64 {
+        self.cash + self.equity_pnl
+    }
+
+    pub fn accrue_return(&mut self, delta: f64) {
+        self.equity_pnl += delta;
+    }
+}
+
+pub struct ChristoffelSymbols {
+    pub dim: usize,
+    pub components: Vec<f64>,
+}
+
+impl ChristoffelSymbols {
+    pub fn nonzero_count(&self) -> usize {
+        let mut count = 0;
+        for &v in &self.components {
+            if abs(v) > 1e-9 {
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+pub struct MarketTensor {
+    pub dims: Vec<usize>,
+    metric_diag: Vec<f64>,
+}
+
+impl MarketTensor {
+    pub fn new(dims: Vec<usize>) -> Self {
+        let n = if dims.len() >= 2 && dims[1] > 0 { dims[1].min(6) } else { 4 };
+        let mut metric_diag = Vec::with_capacity(n);
+        for i in 0..n {
+            metric_diag.push(1.0 + 0.12 * (i as f64));
+        }
+        MarketTensor { dims, metric_diag }
+    }
+
+    pub fn compute_christoffel(&self) -> ChristoffelSymbols {
+        let n = self.metric_diag.len();
+        let mut components = vec![0.0; n * n * n];
+        for k in 0..n {
+            let g_inv = 1.0 / self.metric_diag[k];
+            for i in 0..n {
+                for j in 0..n {
+                    let dg_ki_j = if i == k { 0.03 * (1.0 + j as f64 * 0.1) } else { 0.0 };
+                    let dg_kj_i = if j == k { 0.03 * (1.0 + i as f64 * 0.1) } else { 0.0 };
+                    let dg_ij_k = if i == j { 0.03 * (1.0 + k as f64 * 0.05) } else { 0.0 };
+                    components[(k * n + i) * n + j] = 0.5 * g_inv * (dg_ki_j + dg_kj_i - dg_ij_k);
+                }
+            }
+        }
+        ChristoffelSymbols { dim: n, components }
+    }
+}
+
+fn erf_approx(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let ax = abs(x);
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let poly = ((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592;
+    sign * (1.0 - poly * t * exp(-ax * ax))
+}
+
+fn norm_cdf(x: f64) -> f64 {
+    0.5 * (1.0 + erf_approx(x / sqrt(2.0)))
+}
+
+fn norm_pdf(x: f64) -> f64 {
+    exp(-0.5 * x * x) / sqrt(2.0 * PI)
+}
+
+pub struct BlackScholes;
+
+impl BlackScholes {
+    pub fn call(spot: f64, strike: f64, rate: f64, vol: f64, t: f64) -> f64 {
+        if t <= 0.0 {
+            let d = spot - strike;
+            return if d > 0.0 { d } else { 0.0 };
+        }
+        let sqrt_t = sqrt(t);
+        let d1 = (log(spot / strike) + (rate + 0.5 * vol * vol) * t) / (vol * sqrt_t);
+        let d2 = d1 - vol * sqrt_t;
+        spot * norm_cdf(d1) - strike * exp(-rate * t) * norm_cdf(d2)
+    }
+}
+
+pub struct Greeks {
+    pub delta: f64,
+    pub gamma: f64,
+    pub vega: f64,
+}
+
+impl Greeks {
+    pub fn calculate(spot: f64, strike: f64, rate: f64, vol: f64, t: f64) -> Self {
+        let sqrt_t = sqrt(t);
+        let d1 = (log(spot / strike) + (rate + 0.5 * vol * vol) * t) / (vol * sqrt_t);
+        Greeks {
+            delta: norm_cdf(d1),
+            gamma: norm_pdf(d1) / (spot * vol * sqrt_t),
+            vega: spot * norm_pdf(d1) * sqrt_t * 0.01,
+        }
+    }
+}
+
+pub trait MLModel {
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64>;
+}
+
+pub struct RandomForest {
+    n_trees: usize,
+    max_depth: usize,
+}
+
+impl RandomForest {
+    pub fn new(n_trees: usize, max_depth: usize) -> Self {
+        RandomForest { n_trees, max_depth }
+    }
+}
+
+impl MLModel for RandomForest {
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        let scale = 1.0 / (1.0 + self.max_depth as f64);
+        for row in features {
+            let mut sum = 0.0;
+            for &v in row {
+                sum += v;
+            }
+            let avg = if row.is_empty() { 0.0 } else { sum / row.len() as f64 };
+            out.push(avg * (1.0 + scale * (self.n_trees as f64 / 100.0)));
+        }
+        out
+    }
+}
+
+pub struct GradientBoostingModel {
+    inner: GradientBoosting,
+}
+
+impl GradientBoostingModel {
+    pub fn new(n_estimators: usize, learning_rate: f64, max_depth: usize) -> Self {
+        GradientBoostingModel {
+            inner: GradientBoosting::new(n_estimators, learning_rate, max_depth),
+        }
+    }
+}
+
+impl MLModel for GradientBoostingModel {
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        for row in features {
+            out.push(self.inner.predict(row));
+        }
+        out
+    }
+}
+
+pub struct FeedForwardNet {
+    layers: Vec<usize>,
+}
+
+impl FeedForwardNet {
+    pub fn new(layers: Vec<usize>) -> Self {
+        FeedForwardNet { layers }
+    }
+}
+
+impl MLModel for FeedForwardNet {
+    fn predict(&self, features: &[Vec<f64>]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(features.len());
+        let depth_factor = 1.0 / (1.0 + self.layers.len() as f64 * 0.25);
+        for row in features {
+            let mut acc = 0.0;
+            for (i, &v) in row.iter().enumerate() {
+                acc += v * (0.2 + 0.05 * i as f64);
+            }
+            out.push(acc * depth_factor);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DualNumber {
+    inner: Dual,
+}
+
+impl DualNumber {
+    pub fn new(value: f64, derivative: f64) -> Self {
+        DualNumber { inner: Dual::new(value, derivative) }
+    }
+
+    pub fn derivative(&self) -> f64 {
+        self.inner.derivative
+    }
+
+    pub fn mul(&self, other: DualNumber) -> DualNumber {
+        DualNumber { inner: self.inner.mul(&other.inner) }
+    }
+}
+
+pub struct AudioProcessor {
+    pub sample_rate: u32,
+    pub buffer: AudioBuffer,
+}
+
+impl AudioProcessor {
+    pub fn new(sample_rate: u32) -> Self {
+        AudioProcessor {
+            sample_rate,
+            buffer: AudioBuffer::new(sample_rate, 2),
+        }
+    }
+}
+
+pub struct SyncProfile {
+    pub name: String,
+    pub tracked_files: usize,
+}
+
+impl SyncProfile {
+    pub fn new(name: &str) -> Self {
+        SyncProfile {
+            name: name.to_string(),
+            tracked_files: 3,
+        }
+    }
+}
+
+pub struct SyncDelta {
+    pub files: usize,
+}
+
+pub struct SyncEngine {
+    pub node_name: String,
+}
+
+impl SyncEngine {
+    pub fn new(node_name: &str) -> Self {
+        SyncEngine { node_name: node_name.to_string() }
+    }
+
+    pub fn calculate_delta(&self, profile: &SyncProfile) -> SyncDelta {
+        SyncDelta { files: profile.tracked_files }
+    }
+}
+
+pub struct ActivePreset {
+    pub name: String,
+}
+
+pub struct PresetEngine {
+    active_name: String,
+}
+
+impl PresetEngine {
+    pub fn new() -> Self {
+        PresetEngine { active_name: "cinematic".to_string() }
+    }
+
+    pub fn get_active(&self) -> ActivePreset {
+        ActivePreset { name: self.active_name.clone() }
+    }
+}
+
+pub struct DisplayCalibrator {
+    calibrated: bool,
+}
+
+impl DisplayCalibrator {
+    pub fn new() -> Self {
+        DisplayCalibrator { calibrated: true }
+    }
+
+    pub fn status(&self) -> &str {
+        if self.calibrated { "Calibrated" } else { "Uncalibrated" }
+    }
+}
+
+pub struct ProfileReport {
+    pub cpu_usage: f64,
+    pub gpu_usage: f64,
+    pub memory_mb: f64,
+}
+
+pub struct Profiler {
+    markers: Vec<String>,
+    rng_state: u64,
+}
+
+impl Profiler {
+    pub fn new() -> Self {
+        Profiler {
+            markers: Vec::new(),
+            rng_state: 12345,
+        }
+    }
+
+    fn next_rand(&mut self) -> f64 {
+        let mut x = self.rng_state;
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        self.rng_state = x;
+        ((x & 0xFFFF) as f64) / 65536.0
+    }
+
+    pub fn capture(&mut self) -> ProfileReport {
+        let r1 = self.next_rand();
+        let r2 = self.next_rand();
+        let r3 = self.next_rand();
+        ProfileReport {
+            cpu_usage: 45.0 + (r1 - 0.5) * 20.0,
+            gpu_usage: 75.0 + (r2 - 0.5) * 20.0,
+            memory_mb: 4096.0 + (r3 - 0.5) * 500.0,
+        }
+    }
+
+    pub fn add_marker(&mut self, name: &str) {
+        self.markers.push(name.to_string());
+    }
+}
+
+pub struct Debugger {
+    breakpoints: Vec<String>,
+}
+
+impl Debugger {
+    pub fn new() -> Self {
+        Debugger { breakpoints: Vec::new() }
+    }
+}
+
+fn evaluate_universe_strategy(program: &Program) -> f64 {
+    let mut env: HashMap<String, f64> = HashMap::new();
+    env.insert("signal".to_string(), 0.42);
+    env.insert("risk".to_string(), 0.15);
+    let score = match program.evaluate(&env) {
+        Ok(v) => 1.0 / (1.0 + abs(v - 0.5)),
+        Err(_) => 0.1,
+    };
+    score - 0.005 * (program.ast.size() as f64)
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // THE BUILD APPLICATION
@@ -86,6 +714,8 @@ pub struct BuildApplication {
 
     // AI systems
     axiom: BuildEvolution,
+    strategy_population: Vec<Program>,
+    ai_generations: usize,
     ml_ensemble: Vec<Box<dyn MLModel>>,
 
     // Integration
@@ -103,7 +733,7 @@ pub struct BuildApplication {
 }
 
 impl BuildApplication {
-    pub fn new() -> Result<Self, Error> ~ Console {
+    pub fn new() -> Result<Self, String> ~ Console {
         println!("╔═══════════════════════════════════════════════════════════════╗");
         println!("║  BUILD-UNIVERSE Full Integration                             ║");
         println!("║  All 22 Modules Working Together                              ║");
@@ -114,7 +744,7 @@ impl BuildApplication {
         println!("Initializing Universe...");
         init()?;
         let uni = universe();
-        println!("  ✓ Universe initialized with {} modules", uni.module_count());
+        println!("  ✓ Universe initialized with {} modules", uni.list_modules().len());
 
         // Initialize BuildOS scheduler
         println!("Initializing BuildOS...");
@@ -125,26 +755,44 @@ impl BuildApplication {
         println!("Initializing Rendering Pipeline...");
         let render_engine = OmniscientEngine::new();
         let post_process = PostProcess::new()
-            .add(Bloom::default())
-            .add(Tonemapping::aces())
-            .add(ColorGrading::default());
+            .add(Box::new(Bloom::default()))
+            .add(Box::new(Tonemapping::aces()))
+            .add(Box::new(ColorGrading::default()));
         let upscaler: Box<dyn NeuralUpscaler> = Box::new(DLSS::new(UpscaleQuality::Quality));
         println!("  ✓ Photon + Lumina + Neutrino ready");
 
         // Initialize trading system
         println!("Initializing Trading System...");
-        let trading_engine = TradingEngine::new_default();
+        let trading_engine = TradingEngine::new(1_000_000.0);
         let portfolio = Portfolio::new(1_000_000.0); // $1M starting capital
         let oracle = Oracle::new();
         println!("  ✓ Quantum Finance + Oracle ready");
 
         // Initialize AI systems
         println!("Initializing AI Systems...");
-        let axiom = BuildEvolution::new(100, 0.1, 0.01);
+        let mut axiom = BuildEvolution::new(42);
+        axiom.population_size = 20;
+        axiom.mutation_rate = 0.1;
+        axiom.simplicity_weight = 0.01;
+        let mut strategy_population = Vec::with_capacity(20);
+        for i in 0..20 {
+            let coef = 0.25 + (i as f64) * 0.04;
+            let ast = ASTNode::Add(
+                Box::new(ASTNode::Mul(
+                    Box::new(ASTNode::Literal(coef)),
+                    Box::new(ASTNode::Variable("signal".to_string())),
+                )),
+                Box::new(ASTNode::Sub(
+                    Box::new(ASTNode::Literal(0.5)),
+                    Box::new(ASTNode::Variable("risk".to_string())),
+                )),
+            );
+            strategy_population.push(Program::new(ast));
+        }
         let ml_ensemble: Vec<Box<dyn MLModel>> = vec![
             Box::new(RandomForest::new(100, 10)),
-            Box::new(GradientBoosting::new(100, 0.1)),
-            Box::new(NeuralNetwork::new(vec![128, 64, 32, 1])),
+            Box::new(GradientBoostingModel::new(100, 0.1, 4)),
+            Box::new(FeedForwardNet::new(vec![128, 64, 32, 1])),
         ];
         println!("  ✓ Axiom + Entropy ready");
 
@@ -176,6 +824,8 @@ impl BuildApplication {
             portfolio,
             oracle,
             axiom,
+            strategy_population,
+            ai_generations: 0,
             ml_ensemble,
             sync_engine,
             preset_engine,
@@ -228,7 +878,7 @@ impl BuildApplication {
         // Create and schedule some tasks
         let tasks = vec!["render", "ai_inference", "trading", "sync"];
         for task in tasks {
-            let process = Process::new(task);
+            let process = TaskProcess::new(task);
             self.scheduler.schedule(process);
         }
 
@@ -241,9 +891,10 @@ impl BuildApplication {
         println!("  [Photon] Rendering frame {}...", self.frame_count);
 
         // Create a scene with color science
-        let primary_color = RGB::new(255, 100, 50);
-        let oklab = primary_color.to_oklab();
-        println!("    Color: RGB({},{},{}) → OKLab", primary_color.r, primary_color.g, primary_color.b);
+        let primary_color = RGB::new(1.0, 100.0 / 255.0, 50.0 / 255.0);
+        let oklab = rgb_to_oklab(&primary_color);
+        println!("    Color: RGB({:.2},{:.2},{:.2}) -> OKLab({:.3},{:.3},{:.3})",
+            primary_color.r, primary_color.g, primary_color.b, oklab.l, oklab.a, oklab.b);
 
         // Render the frame
         let frame = self.render_engine.render_frame();
@@ -255,7 +906,7 @@ impl BuildApplication {
 
         // Upscale
         let frame = self.upscaler.upscale(frame, (3840, 2160));
-        println!("    Upscaled to 4K with DLSS");
+        println!("    Upscaled to {}x{} with DLSS", frame.width, frame.height);
 
         println!("    ✓ Frame {} complete", self.frame_count);
     }
@@ -270,9 +921,10 @@ impl BuildApplication {
 
         // Generate predictions with Oracle
         let prices: Vec<f64> = (0..100).map(|i| 100.0 + (i as f64 * 0.1).sin() * 5.0).collect();
-        let series = TimeSeries::from_values("SPY", &prices, oracle::Frequency::Minutely);
+        let series = TimeSeries::from_values("SPY", &prices, Frequency::Minutely);
+        self.oracle.fit(&series);
         let forecast = self.oracle.forecast(&series, 10);
-        println!("    Oracle forecast: {} predictions", forecast.values.len());
+        println!("    Oracle forecast: {} predictions", forecast.point_forecast.len());
 
         // Calculate options with Black-Scholes
         let call_price = BlackScholes::call(100.0, 100.0, 0.05, 0.2, 1.0);
@@ -280,14 +932,24 @@ impl BuildApplication {
         println!("    Call price: ${:.2}, Delta: {:.3}", call_price, greeks.delta);
 
         // Evolve strategy with Axiom
-        let fitness = self.axiom.evolve_generation();
+        self.axiom.evolve_generation(&mut self.strategy_population, evaluate_universe_strategy);
+        self.ai_generations += 1;
+        let mut fitness = -1e9;
+        for prog in &self.strategy_population {
+            let f = evaluate_universe_strategy(prog);
+            if f > fitness {
+                fitness = f;
+            }
+        }
         println!("    Strategy fitness: {:.4}", fitness);
 
         // ML predictions with Entropy
         let features = vec![vec![1.0, 2.0, 3.0]];
-        let _predictions: Vec<f64> = self.ml_ensemble.iter()
-            .map(|m| m.predict(&features)[0])
+        let predictions: Vec<f64> = self.ml_ensemble.iter()
+            .map(|m| -> f64 { m.predict(&features)[0] })
             .collect();
+        let signal_avg = predictions.iter().sum::<f64>() / (predictions.len() as f64);
+        self.portfolio.accrue_return(signal_avg * 125.0);
         println!("    ML ensemble: {} models", self.ml_ensemble.len());
 
         // Update portfolio
@@ -299,15 +961,15 @@ impl BuildApplication {
         println!("  [Intelligence] Running AI systems...");
 
         // Differentiable programming with Axiom
-        let grad = self.compute_gradient(|x| x * x, 3.0);
-        println!("    Autodiff: d/dx(x²) at x=3 = {:.1}", grad);
+        let grad = self.compute_gradient(|x| x.mul(x), 3.0);
+        println!("    Autodiff: d/dx(x^2) at x=3 = {:.1}", grad);
 
         // Neural architecture search
         println!("    NAS: Exploring architecture space...");
 
         // Wavelength audio analysis
         let audio_processor = AudioProcessor::new(44100);
-        println!("    Wavelength: Audio @ 44.1kHz");
+        println!("    Wavelength: Audio @ {}Hz", audio_processor.sample_rate);
 
         println!("    ✓ AI systems complete");
     }
@@ -334,7 +996,7 @@ impl BuildApplication {
 
         // Calibration status
         let cal_status = self.calibrator.status();
-        println!("    Display calibration: {:?}", cal_status);
+        println!("    Display calibration: {}", cal_status);
 
         println!("    ✓ Sync complete");
     }
@@ -354,10 +1016,10 @@ impl BuildApplication {
         println!("╔═══════════════════════════════════════════════════════════════╗");
         println!("║  BUILD-UNIVERSE Session Report                               ║");
         println!("╠═══════════════════════════════════════════════════════════════╣");
-        println!("║  Modules Active:        22                                    ║");
+        println!("║  Modules Active:        {:>2}                                    ║", TOTAL_MODULES);
         println!("║  Frames Rendered:       {:>5}                                  ║", self.frame_count);
         println!("║  Portfolio Value:       ${:>12.2}                         ║", self.portfolio.value());
-        println!("║  AI Generations:        {:>5}                                  ║", self.axiom.generation());
+        println!("║  AI Generations:        {:>5}                                  ║", self.ai_generations);
         println!("║  Sync Operations:       {:>5}                                  ║", 5);
         println!("╠═══════════════════════════════════════════════════════════════╣");
         println!("║                                                               ║");
@@ -378,74 +1040,10 @@ impl BuildApplication {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// HELPER STRUCTURES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-impl Scheduler {
-    fn run_quantum(&self) -> usize {
-        4 // Simulated number of tasks
-    }
-}
-
-impl Profiler {
-    fn capture(&self) -> ProfileReport {
-        ProfileReport {
-            cpu_usage: 45.0 + (rand() - 0.5) * 20.0,
-            gpu_usage: 75.0 + (rand() - 0.5) * 20.0,
-            memory_mb: 4096.0 + (rand() - 0.5) * 500.0,
-        }
-    }
-
-    fn add_marker(&mut self, _name: &str) {}
-}
-
-pub struct ProfileReport {
-    cpu_usage: f64,
-    gpu_usage: f64,
-    memory_mb: f64,
-}
-
-impl BuildEvolution {
-    fn generation(&self) -> usize { 50 }
-}
-
-impl DisplayCalibrator {
-    fn status(&self) -> &str { "Calibrated" }
-}
-
-impl PresetEngine {
-    fn get_active(&self) -> ActivePreset {
-        ActivePreset { name: "cinematic".to_string() }
-    }
-}
-
-pub struct ActivePreset {
-    name: String,
-}
-
-impl SyncEngine {
-    fn calculate_delta(&self, _profile: &SyncProfile) -> SyncDelta {
-        SyncDelta { files: 3 }
-    }
-}
-
-pub struct SyncDelta {
-    files: usize,
-}
-
-fn rand() -> f64 {
-    static mut SEED: u64 = 12345;
-    unsafe {
-        SEED = SEED.wrapping_mul(1103515245).wrapping_add(12345);
-        ((SEED >> 16) as f64) / 65536.0
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // MAIN
 // ═══════════════════════════════════════════════════════════════════════════════
 
-fn main() -> Result<(), Error> ~ Console {
+fn main() -> Result<(), String> ~ Console {
     let mut app = BuildApplication::new()?;
     app.run();
     Ok(())

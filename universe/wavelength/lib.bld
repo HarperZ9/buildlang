@@ -20,7 +20,7 @@ module build_media
 
 use std::collections::{HashMap, VecDeque}
 use std::math::{sqrt, exp, log, abs, min, max}
-use titan_color::{RGB, Vec3}
+use spectrum::{RGB, Vec3}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // MEDIA TYPES
@@ -294,7 +294,7 @@ impl BeatDetector {
     /// Detect beats in audio
     pub fn detect_beats(&self, audio: &AudioBuffer) -> Vec<Beat> {
         let mut beats = Vec::new();
-        let mut energy_history: VecDeque<f64> = VecDeque::new();
+        let mut energy_history: Vec<f64> = Vec::new();
         
         let hop_size = self.window_size / 4;
         let history_size = 43; // ~1 second at typical hop
@@ -328,9 +328,12 @@ impl BeatDetector {
                 }
             }
             
-            energy_history.push_back(energy);
+            energy_history.push(energy);
             if energy_history.len() > history_size {
-                energy_history.pop_front();
+                for hi in 1..energy_history.len() {
+                    energy_history[hi - 1] = energy_history[hi];
+                }
+                energy_history.pop();
             }
             
             i += hop_size;
@@ -2202,7 +2205,8 @@ impl SpectrumAnalyzer {
                     WindowType::Kaiser(beta) => {
                         let m = (size - 1) as f64 / 2.0;
                         let k = i as f64 - m;
-                        let arg = 1.0 - (k / m).powi(2);
+                        let r = k / m;
+                        let arg = 1.0 - r * r;
                         Self::bessel_i0(beta * arg.sqrt().max(0.0)) / Self::bessel_i0(beta)
                     }
                 }
@@ -2214,7 +2218,8 @@ impl SpectrumAnalyzer {
         let mut sum = 1.0;
         let mut term = 1.0;
         for k in 1..50 {
-            term *= (x / (2.0 * k as f64)).powi(2);
+            let r = x / (2.0 * k as f64);
+            term *= r * r;
             sum += term;
             if term < 1e-12 { break; }
         }
@@ -2268,8 +2273,9 @@ impl SpectrumAnalyzer {
             if freq >= nyquist { break; }
 
             // Bark scale formula
+            let f_ratio = freq / 7500.0;
             let bark = 13.0 * (freq / 1000.0 * 0.76).atan()
-                + 3.5 * ((freq / 7500.0).powi(2)).atan();
+                + 3.5 * (f_ratio * f_ratio).atan();
             let band = ((bark / 24.0) * num_bands as f64) as usize;
 
             if band < num_bands {
@@ -3078,12 +3084,25 @@ impl SpectralNoiseReduction {
             output.extend_from_slice(&self.output_buffer[..self.hop_size]);
 
             // Shift buffers
-            self.output_buffer.copy_within(self.hop_size.., 0);
+            let shift_len = self.fft_size - self.hop_size;
+            for i in 0..shift_len {
+                self.output_buffer[i] = self.output_buffer[i + self.hop_size];
+            }
             for i in (self.fft_size - self.hop_size)..self.fft_size {
                 self.output_buffer[i] = 0.0;
             }
 
-            self.input_buffer.drain(..self.hop_size);
+            if self.hop_size < self.input_buffer.len() {
+                let rem = self.input_buffer.len() - self.hop_size;
+                for idx in 0..rem {
+                    self.input_buffer[idx] = self.input_buffer[idx + self.hop_size];
+                }
+                for _ in 0..self.hop_size {
+                    self.input_buffer.pop();
+                }
+            } else {
+                self.input_buffer.clear();
+            }
         }
 
         output
@@ -3098,7 +3117,7 @@ impl SpectralNoiseReduction {
 pub struct VideoDenoiser {
     strength: f64,
     temporal_radius: usize,
-    frame_buffer: VecDeque<VideoFrame>,
+    frame_buffer: Vec<VideoFrame>,
 }
 
 impl VideoDenoiser {
@@ -3106,13 +3125,13 @@ impl VideoDenoiser {
         VideoDenoiser {
             strength: strength.clamp(0.0, 1.0),
             temporal_radius,
-            frame_buffer: VecDeque::with_capacity(temporal_radius * 2 + 1),
+            frame_buffer: Vec::with_capacity(temporal_radius * 2 + 1),
         }
     }
 
     /// Denoise frame using temporal averaging
     pub fn denoise(&mut self, frame: VideoFrame) -> Option<VideoFrame> {
-        self.frame_buffer.push_back(frame);
+        self.frame_buffer.push(frame);
 
         if self.frame_buffer.len() < self.temporal_radius * 2 + 1 {
             return None;  // Need more frames
@@ -3165,7 +3184,12 @@ impl VideoDenoiser {
         }
 
         // Remove oldest frame
-        self.frame_buffer.pop_front();
+        if !self.frame_buffer.is_empty() {
+            for fi in 1..self.frame_buffer.len() {
+                self.frame_buffer[fi - 1] = self.frame_buffer[fi].clone();
+            }
+            self.frame_buffer.pop();
+        }
 
         Some(result)
     }
@@ -3194,9 +3218,10 @@ impl VideoDenoiser {
                         let neighbor = frame.get_pixel(nx, ny);
 
                         let spatial_dist = (dx * dx + dy * dy) as f64;
-                        let range_dist = ((center.r - neighbor.r).powi(2)
-                                        + (center.g - neighbor.g).powi(2)
-                                        + (center.b - neighbor.b).powi(2)) as f64;
+                        let dr = center.r - neighbor.r;
+                        let dg = center.g - neighbor.g;
+                        let db = center.b - neighbor.b;
+                        let range_dist = (dr * dr + dg * dg + db * db) as f64;
 
                         let weight = (spatial_coeff * spatial_dist + range_coeff * range_dist).exp();
 
@@ -3407,7 +3432,9 @@ impl TransitionRenderer {
 
         for y in 0..result.height {
             for x in 0..result.width {
-                let dist = ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt();
+                let dx = x as f64 - cx;
+                let dy = y as f64 - cy;
+                let dist = (dx * dx + dy * dy).sqrt();
 
                 if dist < radius {
                     result.set_pixel(x, y, to.get_pixel(x, y));
@@ -3509,8 +3536,9 @@ impl AudioCrossfade {
                 (gain_a.clamp(0.0, 1.0), gain_b.clamp(0.0, 1.0))
             }
             FadeType::Exponential => {
-                let gain_a = (1.0 - t).powi(2);
-                let gain_b = t.powi(2);
+                let inv_t = 1.0 - t;
+                let gain_a = inv_t * inv_t;
+                let gain_b = t * t;
                 (gain_a, gain_b)
             }
             FadeType::SCurve => {
@@ -3914,7 +3942,7 @@ impl ConvBlock {
             Activation::LeakyReLU(alpha) => if x > 0.0 { x } else { alpha * x },
             Activation::PReLU => if x > 0.0 { x } else { 0.25 * x },
             Activation::SiLU => x / (1.0 + (-x).exp()),
-            Activation::GELU => 0.5 * x * (1.0 + (0.7978845608 * (x + 0.044715 * x.powi(3))).tanh()),
+            Activation::GELU => 0.5 * x * (1.0 + (0.7978845608 * (x + 0.044715 * x * x * x)).tanh()),
         }
     }
 }
@@ -4207,9 +4235,10 @@ impl SpatialDenoiser {
                         let spatial_dist = dx * dx + dy * dy;
                         let spatial_weight = (-spatial_dist / (2.0 * self.sigma_spatial * self.sigma_spatial)).exp();
 
-                        let color_diff = (center.r - neighbor.r).powi(2) +
-                                        (center.g - neighbor.g).powi(2) +
-                                        (center.b - neighbor.b).powi(2);
+                        let dr = center.r - neighbor.r;
+                        let dg = center.g - neighbor.g;
+                        let db = center.b - neighbor.b;
+                        let color_diff = dr * dr + dg * dg + db * db;
                         let color_weight = (-color_diff / (2.0 * self.sigma_color * self.sigma_color)).exp();
 
                         let weight = spatial_weight * color_weight;
@@ -4302,7 +4331,10 @@ impl NonLocalMeansDenoiser {
 
                 let p1 = frame.get_pixel(px1, py1);
                 let p2 = frame.get_pixel(px2, py2);
-                dist += (p1.r - p2.r).powi(2) + (p1.g - p2.g).powi(2) + (p1.b - p2.b).powi(2);
+                let dr = p1.r - p2.r;
+                let dg = p1.g - p2.g;
+                let db = p1.b - p2.b;
+                dist += (dr * dr + dg * dg + db * db) as f64;
                 count += 1;
             }
         }
@@ -4312,7 +4344,7 @@ impl NonLocalMeansDenoiser {
 
 /// Temporal denoiser with motion compensation
 pub struct TemporalDenoiser {
-    frame_buffer: VecDeque<VideoFrame>,
+    frame_buffer: Vec<VideoFrame>,
     buffer_size: usize,
     blend_strength: f64,
     motion_threshold: f64,
@@ -4321,7 +4353,7 @@ pub struct TemporalDenoiser {
 impl TemporalDenoiser {
     pub fn new(buffer_size: usize, strength: f64) -> Self {
         Self {
-            frame_buffer: VecDeque::with_capacity(buffer_size),
+            frame_buffer: Vec::with_capacity(buffer_size),
             buffer_size,
             blend_strength: strength.clamp(0.0, 1.0),
             motion_threshold: 0.1,
@@ -4329,9 +4361,12 @@ impl TemporalDenoiser {
     }
 
     pub fn process(&mut self, frame: &VideoFrame) -> VideoFrame {
-        self.frame_buffer.push_back(frame.clone());
+        self.frame_buffer.push(frame.clone());
         if self.frame_buffer.len() > self.buffer_size {
-            self.frame_buffer.pop_front();
+            for fi in 1..self.frame_buffer.len() {
+                self.frame_buffer[fi - 1] = self.frame_buffer[fi].clone();
+            }
+            self.frame_buffer.pop();
         }
 
         if self.frame_buffer.len() < 2 {
@@ -4581,6 +4616,53 @@ impl FrameInterpolator {
 // AI AUDIO ENHANCEMENT
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/// Soft-knee dynamics compressor for voice and audio mastering
+pub struct DynamicsProcessor {
+    sample_rate: f64,
+    threshold_db: f64,
+    ratio: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    envelope: f64,
+}
+
+impl DynamicsProcessor {
+    pub fn new(sample_rate: f64) -> Self {
+        let attack_coeff = (-1.0 / (0.010 * sample_rate)).exp();
+        let release_coeff = (-1.0 / (0.100 * sample_rate)).exp();
+        Self {
+            sample_rate,
+            threshold_db: -18.0,
+            ratio: 4.0,
+            attack_coeff,
+            release_coeff,
+            envelope: 0.0,
+        }
+    }
+
+    pub fn process(&mut self, samples: &[f64]) -> Vec<f64> {
+        let mut output = Vec::with_capacity(samples.len());
+        for i in 0..samples.len() {
+            let s = samples[i];
+            let level = s.abs();
+            if level > self.envelope {
+                self.envelope = self.attack_coeff * self.envelope + (1.0 - self.attack_coeff) * level;
+            } else {
+                self.envelope = self.release_coeff * self.envelope + (1.0 - self.release_coeff) * level;
+            }
+            let level_db = if self.envelope > 1e-10 { 20.0 * self.envelope.log10() } else { -100.0 };
+            let gain_db = if level_db > self.threshold_db {
+                (self.threshold_db + (level_db - self.threshold_db) / self.ratio) - level_db
+            } else {
+                0.0
+            };
+            let gain = (10.0_f64).powf(gain_db / 20.0);
+            output.push(s * gain);
+        }
+        output
+    }
+}
+
 /// Voice enhancement for clarity
 pub struct VoiceEnhancer {
     sample_rate: u32,
@@ -4646,12 +4728,25 @@ impl VoiceEnhancer {
         let mut output = samples.to_vec();
 
         let window_size = (self.sample_rate as f64 * 0.01) as usize;
-        for chunk in output.chunks_mut(window_size) {
-            let energy: f64 = chunk.iter().map(|x| x * x).sum::<f64>() / chunk.len() as f64;
-            if energy > self.de_esser_threshold * self.de_esser_threshold {
-                for sample in chunk.iter_mut() {
-                    *sample *= 0.7;
+        if window_size > 0 {
+            let mut start: usize = 0;
+            while start < output.len() {
+                let end = if start + window_size < output.len() {
+                    start + window_size
+                } else {
+                    output.len()
+                };
+                let mut sum_sq: f64 = 0.0;
+                for idx in start..end {
+                    sum_sq += output[idx] * output[idx];
                 }
+                let energy: f64 = sum_sq / (end - start) as f64;
+                if energy > self.de_esser_threshold * self.de_esser_threshold {
+                    for idx in start..end {
+                        output[idx] *= 0.7;
+                    }
+                }
+                start = end;
             }
         }
         output
@@ -4683,14 +4778,18 @@ impl SpectralNoiseGate {
         let mut accumulator = vec![0.0; num_bins];
         let mut count = 0;
 
-        for chunk in noise_samples.chunks(self.fft_size) {
-            if chunk.len() == self.fft_size {
-                let spectrum = self.compute_magnitude_spectrum(chunk);
-                for (i, mag) in spectrum.iter().enumerate() {
-                    accumulator[i] += mag;
-                }
-                count += 1;
+        let mut pos: usize = 0;
+        while pos + self.fft_size <= noise_samples.len() {
+            let mut chunk: Vec<f64> = Vec::with_capacity(self.fft_size);
+            for k in 0..self.fft_size {
+                chunk.push(noise_samples[pos + k]);
             }
+            let spectrum = self.compute_magnitude_spectrum(&chunk);
+            for i in 0..spectrum.len() {
+                accumulator[i] += spectrum[i];
+            }
+            count += 1;
+            pos += self.fft_size;
         }
 
         if count > 0 {
@@ -4704,17 +4803,20 @@ impl SpectralNoiseGate {
         let mut output = Vec::with_capacity(samples.len());
         let reduction = 10.0_f64.powf(self.reduction_db / 20.0);
 
-        for chunk in samples.chunks(self.hop_size) {
-            let processed: Vec<f64> = chunk.iter().map(|&s| {
+        let mut pos: usize = 0;
+        while pos < samples.len() {
+            let end = if pos + self.hop_size < samples.len() { pos + self.hop_size } else { samples.len() };
+            for idx in pos..end {
+                let s = samples[idx];
                 let level = s.abs();
                 let level_db = if level > 0.0 { 20.0 * level.log10() } else { -100.0 };
                 if level_db < self.threshold_db {
-                    s * reduction
+                    output.push(s * reduction);
                 } else {
-                    s
+                    output.push(s);
                 }
-            }).collect();
-            output.extend(processed);
+            }
+            pos = end;
         }
         output
     }
@@ -5840,7 +5942,8 @@ impl SRTParser {
             let lines: Vec<&str> = block.lines().collect();
             if lines.len() < 3 { continue; }
 
-            let id = lines[0].trim().parse::<u32>().unwrap_or(0);
+            let id_str: String = lines[0].trim().to_string();
+            let id: u32 = match id_str.parse::<u32>() { Ok(v) => v, Err(_) => 0 };
 
             let times: Vec<&str> = lines[1].split(" --> ").collect();
             if times.len() != 2 { continue; }
@@ -5848,7 +5951,11 @@ impl SRTParser {
             let start_time = Self::parse_timestamp(times[0]);
             let end_time = Self::parse_timestamp(times[1]);
 
-            let text = lines[2..].join("\n");
+            let mut text = String::new();
+            for li in 2..lines.len() {
+                if li > 2 { text.push_str("\n"); }
+                text.push_str(lines[li]);
+            }
 
             cues.push(SubtitleCue {
                 id,
@@ -5867,9 +5974,9 @@ impl SRTParser {
         let parts: Vec<&str> = ts.trim().replace(',', ".").split(':').collect();
         if parts.len() != 3 { return 0.0; }
 
-        let hours: f64 = parts[0].parse().unwrap_or(0.0);
-        let minutes: f64 = parts[1].parse().unwrap_or(0.0);
-        let seconds: f64 = parts[2].parse().unwrap_or(0.0);
+        let hours: f64 = match parts[0].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+        let minutes: f64 = match parts[1].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+        let seconds: f64 = match parts[2].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
 
         hours * 3600.0 + minutes * 60.0 + seconds
     }
@@ -5932,7 +6039,9 @@ impl WebVTTParser {
             if times.len() != 2 { continue; }
 
             let start_time = Self::parse_timestamp(times[0].trim());
-            let end_time = Self::parse_timestamp(times[1].trim().split_whitespace().next().unwrap_or(""));
+            let end_tokens: Vec<&str> = times[1].trim().split_whitespace().collect();
+            let end_tok = if !end_tokens.is_empty() { end_tokens[0] } else { "" };
+            let end_time = Self::parse_timestamp(end_tok);
 
             let mut text = String::new();
             while i < lines.len() && !lines[i].trim().is_empty() {
@@ -5959,14 +6068,14 @@ impl WebVTTParser {
         let parts: Vec<&str> = ts.split(':').collect();
         match parts.len() {
             2 => {
-                let minutes: f64 = parts[0].parse().unwrap_or(0.0);
-                let seconds: f64 = parts[1].parse().unwrap_or(0.0);
+                let minutes: f64 = match parts[0].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+                let seconds: f64 = match parts[1].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
                 minutes * 60.0 + seconds
             }
             3 => {
-                let hours: f64 = parts[0].parse().unwrap_or(0.0);
-                let minutes: f64 = parts[1].parse().unwrap_or(0.0);
-                let seconds: f64 = parts[2].parse().unwrap_or(0.0);
+                let hours: f64 = match parts[0].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+                let minutes: f64 = match parts[1].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+                let seconds: f64 = match parts[2].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
                 hours * 3600.0 + minutes * 60.0 + seconds
             }
             _ => 0.0,
@@ -6053,9 +6162,9 @@ impl ASSParser {
         let parts: Vec<&str> = ts.trim().split(':').collect();
         if parts.len() != 3 { return 0.0; }
 
-        let hours: f64 = parts[0].parse().unwrap_or(0.0);
-        let minutes: f64 = parts[1].parse().unwrap_or(0.0);
-        let seconds: f64 = parts[2].parse().unwrap_or(0.0);
+        let hours: f64 = match parts[0].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+        let minutes: f64 = match parts[1].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
+        let seconds: f64 = match parts[2].parse::<f64>() { Ok(v) => v, Err(_) => 0.0 };
 
         hours * 3600.0 + minutes * 60.0 + seconds
     }
@@ -6541,7 +6650,7 @@ pub struct DSPFFT {
 
 impl DSPFFT {
     pub fn new(size: usize) -> Self {
-        assert!(size.is_power_of_two(), "DSPFFT size must be power of 2");
+        assert!(size > 0 && (size & (size - 1)) == 0, "DSPFFT size must be power of 2");
         let mut twiddles = Vec::with_capacity(size / 2);
         let mut inverse_twiddles = Vec::with_capacity(size / 2);
 
@@ -6555,7 +6664,10 @@ impl DSPFFT {
     }
 
     pub fn forward(&self, signal: &[f64]) -> Vec<Complex> {
-        let mut buffer: Vec<_> = signal.iter().map(|&x| Complex::new(x, 0.0)).collect();
+        let mut buffer: Vec<Complex> = Vec::with_capacity(self.size);
+        for i in 0..signal.len() {
+            buffer.push(Complex::new(signal[i], 0.0));
+        }
         buffer.resize(self.size, Complex::new(0.0, 0.0));
         self.fft_recursive(&mut buffer, &self.twiddles);
         buffer
@@ -6566,7 +6678,11 @@ impl DSPFFT {
         buffer.resize(self.size, Complex::new(0.0, 0.0));
         self.fft_recursive(&mut buffer, &self.inverse_twiddles);
         let scale = 1.0 / self.size as f64;
-        buffer.iter().map(|c| c.re * scale).collect()
+        let mut out: Vec<f64> = Vec::with_capacity(buffer.len());
+        for i in 0..buffer.len() {
+            out.push(buffer[i].re * scale);
+        }
+        out
     }
 
     fn fft_recursive(&self, data: &mut [Complex], twiddles: &[Complex]) {
@@ -6574,11 +6690,18 @@ impl DSPFFT {
         if n <= 1 { return; }
 
         let half = n / 2;
-        let mut even: Vec<_> = (0..half).map(|i| data[2 * i]).collect();
-        let mut odd: Vec<_> = (0..half).map(|i| data[2 * i + 1]).collect();
+        let mut even: Vec<Complex> = Vec::with_capacity(half);
+        let mut odd: Vec<Complex> = Vec::with_capacity(half);
+        for i in 0..half {
+            even.push(data[2 * i]);
+            odd.push(data[2 * i + 1]);
+        }
 
         let step = self.size / n;
-        let sub_twiddles: Vec<_> = (0..half).map(|i| twiddles[i * step]).collect();
+        let mut sub_twiddles: Vec<Complex> = Vec::with_capacity(half);
+        for i in 0..half {
+            sub_twiddles.push(twiddles[i * step]);
+        }
 
         self.fft_recursive(&mut even, &sub_twiddles);
         self.fft_recursive(&mut odd, &sub_twiddles);
@@ -6591,11 +6714,22 @@ impl DSPFFT {
     }
 
     pub fn power_spectrum(&self, signal: &[f64]) -> Vec<f64> {
-        self.forward(signal).iter().map(|c| c.magnitude().powi(2)).collect()
+        let spec = self.forward(signal);
+        let mut out: Vec<f64> = Vec::with_capacity(spec.len());
+        for i in 0..spec.len() {
+            let m = spec[i].magnitude();
+            out.push(m * m);
+        }
+        out
     }
 
     pub fn magnitude_spectrum(&self, signal: &[f64]) -> Vec<f64> {
-        self.forward(signal).iter().map(|c| c.magnitude()).collect()
+        let spec = self.forward(signal);
+        let mut out: Vec<f64> = Vec::with_capacity(spec.len());
+        for i in 0..spec.len() {
+            out.push(spec[i].magnitude());
+        }
+        out
     }
 }
 
@@ -7078,19 +7212,26 @@ impl ProcSubtitleStyle {
 }
 
 /// SRT subtitle parser
-pub struct SRTParser;
+pub struct ProcSRTParser;
 
-impl SRTParser {
+impl ProcSRTParser {
     pub fn parse(content: &str) -> Vec<ProcSubtitleCue> {
         let mut cues = Vec::new();
-        let blocks: Vec<_> = content.split("\n\n").filter(|b| !b.trim().is_empty()).collect();
+        let raw_blocks: Vec<&str> = content.split("\n\n").collect();
 
-        for block in blocks {
-            let lines: Vec<_> = block.lines().collect();
+        for bi in 0..raw_blocks.len() {
+            let block = raw_blocks[bi];
+            if block.trim().is_empty() { continue; }
+            let lines: Vec<&str> = block.lines().collect();
             if lines.len() >= 3 {
-                if let Ok(id) = lines[0].trim().parse::<u32>() {
+                let id_str: String = lines[0].trim().to_string();
+                if let Ok(id) = id_str.parse::<u32>() {
                     if let Some((start, end)) = Self::parse_timing(lines[1]) {
-                        let text = lines[2..].join("\n");
+                        let mut text = String::new();
+                        for li in 2..lines.len() {
+                            if li > 2 { text.push_str("\n"); }
+                            text.push_str(lines[li]);
+                        }
                         cues.push(ProcSubtitleCue {
                             id, start_time: start, end_time: end, text,
                             style: ProcSubtitleStyle::default_style(),
@@ -7104,7 +7245,7 @@ impl SRTParser {
     }
 
     fn parse_timing(line: &str) -> Option<(i64, i64)> {
-        let parts: Vec<_> = line.split(" --> ").collect();
+        let parts: Vec<&str> = line.split(" --> ").collect();
         if parts.len() == 2 {
             let start = Self::parse_timestamp(parts[0].trim())?;
             let end = Self::parse_timestamp(parts[1].trim())?;
@@ -7114,13 +7255,20 @@ impl SRTParser {
 
     fn parse_timestamp(ts: &str) -> Option<i64> {
         let ts = ts.replace(',', ".");
-        let parts: Vec<_> = ts.split(':').collect();
+        let parts: Vec<&str> = ts.split(':').collect();
         if parts.len() == 3 {
-            let hours: i64 = parts[0].parse().ok()?;
-            let minutes: i64 = parts[1].parse().ok()?;
-            let secs_parts: Vec<_> = parts[2].split('.').collect();
-            let seconds: i64 = secs_parts[0].parse().ok()?;
-            let millis: i64 = secs_parts.get(1).and_then(|m| m.parse().ok()).unwrap_or(0);
+            let hours: i64 = match parts[0].parse::<i64>() { Ok(v) => v, Err(_) => return None };
+            let minutes: i64 = match parts[1].parse::<i64>() { Ok(v) => v, Err(_) => return None };
+            let secs_parts: Vec<&str> = parts[2].split('.').collect();
+            let seconds: i64 = match secs_parts[0].parse::<i64>() { Ok(v) => v, Err(_) => return None };
+            let millis: i64 = if secs_parts.len() > 1 {
+                match secs_parts[1].parse::<i64>() {
+                    Ok(v) => v,
+                    Err(_) => 0,
+                }
+            } else {
+                0
+            };
             Some(hours * 3600000 + minutes * 60000 + seconds * 1000 + millis)
         } else { None }
     }
@@ -7134,13 +7282,21 @@ impl VTTParser {
         let mut cues = Vec::new();
         let mut id = 0u32;
 
-        for block in content.split("\n\n").skip(1) {
-            let lines: Vec<_> = block.lines().collect();
+        let blocks: Vec<&str> = content.split("\n\n").collect();
+        let mut block_idx: usize = 1;
+        while block_idx < blocks.len() {
+            let block = blocks[block_idx];
+            block_idx += 1;
+            let lines: Vec<&str> = block.lines().collect();
             if lines.len() >= 2 {
                 for (i, line) in lines.iter().enumerate() {
                     if line.contains("-->") {
                         if let Some((start, end)) = Self::parse_timing(line) {
-                            let text = lines[i + 1..].join("\n");
+                            let mut text = String::new();
+                            for li in (i + 1)..lines.len() {
+                                if li > i + 1 { text.push_str("\n"); }
+                                text.push_str(lines[li]);
+                            }
                             id += 1;
                             cues.push(ProcSubtitleCue {
                                 id, start_time: start, end_time: end, text,
@@ -7157,11 +7313,12 @@ impl VTTParser {
     }
 
     fn parse_timing(line: &str) -> Option<(i64, i64)> {
-        let parts: Vec<_> = line.split(" --> ").collect();
+        let parts: Vec<&str> = line.split(" --> ").collect();
         if parts.len() >= 2 {
-            let start = SRTParser::parse_timestamp(parts[0].trim())?;
-            let end_part = parts[1].split_whitespace().next()?;
-            let end = SRTParser::parse_timestamp(end_part)?;
+            let start = ProcSRTParser::parse_timestamp(parts[0].trim())?;
+            let end_tokens: Vec<&str> = parts[1].split_whitespace().collect();
+            if end_tokens.is_empty() { return None; }
+            let end = ProcSRTParser::parse_timestamp(end_tokens[0])?;
             Some((start, end))
         } else { None }
     }
@@ -7209,7 +7366,12 @@ impl ContainerDemuxer {
     }
 
     fn detect_format(path: &str) -> Result<ContainerFormat, String> {
-        let ext = path.rsplit('.').next().unwrap_or("").to_lowercase();
+        let parts: Vec<&str> = path.split('.').collect();
+        let ext = if parts.len() > 1 {
+            parts[parts.len() - 1].to_lowercase()
+        } else {
+            String::new()
+        };
         match ext.as_str() {
             "mp4" | "m4v" | "m4a" => Ok(ContainerFormat::MP4),
             "mkv" | "mka" => Ok(ContainerFormat::MKV),
@@ -7501,9 +7663,17 @@ pub mod pipeline {
                     return Ok(input);
                 }
                 let ratio = self.target_rate as f64 / sample_rate as f64;
-                let input_samples: Vec<f32> = input.data.chunks(4)
-                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                    .collect();
+                let mut input_samples: Vec<f32> = Vec::with_capacity(input.data.len() / 4);
+                let mut bi: usize = 0;
+                while bi + 4 <= input.data.len() {
+                    input_samples.push(f32::from_le_bytes([
+                        input.data[bi],
+                        input.data[bi + 1],
+                        input.data[bi + 2],
+                        input.data[bi + 3],
+                    ]));
+                    bi += 4;
+                }
                 let output_len = (input_samples.len() as f64 * ratio) as usize;
                 let mut output_samples = Vec::with_capacity(output_len);
 
@@ -7525,7 +7695,10 @@ pub mod pipeline {
 
         fn configure(&mut self, config: &HashMap<String, String>) {
             if let Some(rate) = config.get("target_rate") {
-                self.target_rate = rate.parse().unwrap_or(self.target_rate);
+                let rate_s: String = format!("{}", rate);
+                if let Ok(v) = rate_s.parse::<u32>() {
+                    self.target_rate = v;
+                }
             }
         }
     }
@@ -7595,8 +7768,14 @@ pub mod pipeline {
         }
 
         fn configure(&mut self, config: &HashMap<String, String>) {
-            if let Some(w) = config.get("width") { self.target_width = w.parse().unwrap_or(self.target_width); }
-            if let Some(h) = config.get("height") { self.target_height = h.parse().unwrap_or(self.target_height); }
+            if let Some(w) = config.get("width") {
+                let w_s: String = format!("{}", w);
+                if let Ok(v) = w_s.parse::<u32>() { self.target_width = v; }
+            }
+            if let Some(h) = config.get("height") {
+                let h_s: String = format!("{}", h);
+                if let Ok(v) = h_s.parse::<u32>() { self.target_height = v; }
+            }
         }
     }
 
@@ -7640,9 +7819,17 @@ pub mod pipeline {
                 for (i, (buf, track)) in buffers.iter().zip(&self.tracks).enumerate() {
                     if track.muted { continue; }
                     if has_solo && !track.solo { continue; }
-                    let samples: Vec<f32> = buf.data.chunks(4)
-                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                        .collect();
+                    let mut samples: Vec<f32> = Vec::with_capacity(buf.data.len() / 4);
+                    let mut bi: usize = 0;
+                    while bi + 4 <= buf.data.len() {
+                        samples.push(f32::from_le_bytes([
+                            buf.data[bi],
+                            buf.data[bi + 1],
+                            buf.data[bi + 2],
+                            buf.data[bi + 3],
+                        ]));
+                        bi += 4;
+                    }
                     for (j, s) in samples.iter().enumerate() {
                         if j < mixed.len() {
                             mixed[j] += s * track.gain;
@@ -7705,11 +7892,17 @@ pub mod loudness {
 
             let momentary_size = self.sample_rate as usize * 400 / 1000 / 1024;
             if self.momentary_buffer.len() > momentary_size {
-                self.momentary_buffer.remove(0);
+                for idx in 1..self.momentary_buffer.len() {
+                    self.momentary_buffer[idx - 1] = self.momentary_buffer[idx];
+                }
+                self.momentary_buffer.pop();
             }
             let short_term_size = self.sample_rate as usize * 3 / 1024;
             if self.short_term_buffer.len() > short_term_size {
-                self.short_term_buffer.remove(0);
+                for idx in 1..self.short_term_buffer.len() {
+                    self.short_term_buffer[idx - 1] = self.short_term_buffer[idx];
+                }
+                self.short_term_buffer.pop();
             }
             self.integrated_sum += power;
             self.integrated_count += 1;
@@ -7838,7 +8031,12 @@ pub mod loudness {
         }
 
         pub fn process(&mut self, sample: f64) -> f64 {
-            self.buffer.remove(0);
+            if !self.buffer.is_empty() {
+                for idx in 1..self.buffer.len() {
+                    self.buffer[idx - 1] = self.buffer[idx];
+                }
+                self.buffer.pop();
+            }
             self.buffer.push(sample);
 
             let mut max_interp = sample.abs();
@@ -7942,7 +8140,7 @@ pub mod imaging {
     }
 
     /// Gaussian blur
-    pub fn gaussian_blur(img: &Image, sigma: f32) -> ImageBuffer {
+    pub fn gaussian_blur(img: &ImageBuffer, sigma: f32) -> ImageBuffer {
         let kernel_size = (sigma * 6.0).ceil() as usize | 1;
         let half = kernel_size / 2;
         let mut kernel = vec![0.0f32; kernel_size];
@@ -7990,7 +8188,7 @@ pub mod imaging {
     }
 
     /// Unsharp mask sharpening
-    pub fn unsharp_mask(img: &Image, sigma: f32, amount: f32, threshold: f32) -> ImageBuffer {
+    pub fn unsharp_mask(img: &ImageBuffer, sigma: f32, amount: f32, threshold: f32) -> ImageBuffer {
         let blurred = gaussian_blur(img, sigma);
         let mut result = ImageBuffer::new(img.width, img.height, img.channels);
 
@@ -8014,7 +8212,7 @@ pub mod imaging {
     }
 
     /// Histogram equalization
-    pub fn histogram_equalize(img: &Image) -> ImageBuffer {
+    pub fn histogram_equalize(img: &ImageBuffer) -> ImageBuffer {
         let mut result = ImageBuffer::new(img.width, img.height, img.channels);
         let num_pixels = (img.width * img.height) as usize;
 
@@ -8046,7 +8244,7 @@ pub mod imaging {
     }
 
     /// Morphological operations
-    pub fn erode(img: &Image, kernel_size: usize) -> ImageBuffer {
+    pub fn erode(img: &ImageBuffer, kernel_size: usize) -> ImageBuffer {
         let half = kernel_size / 2;
         let mut result = ImageBuffer::new(img.width, img.height, img.channels);
 
@@ -8069,7 +8267,7 @@ pub mod imaging {
         result
     }
 
-    pub fn dilate(img: &Image, kernel_size: usize) -> ImageBuffer {
+    pub fn dilate(img: &ImageBuffer, kernel_size: usize) -> ImageBuffer {
         let half = kernel_size / 2;
         let mut result = ImageBuffer::new(img.width, img.height, img.channels);
 
@@ -8093,7 +8291,7 @@ pub mod imaging {
     }
 
     /// Edge-preserving filter (bilateral-like)
-    pub fn edge_preserve_smooth(img: &Image, sigma_space: f32, sigma_color: f32) -> ImageBuffer {
+    pub fn edge_preserve_smooth(img: &ImageBuffer, sigma_space: f32, sigma_color: f32) -> ImageBuffer {
         let kernel_size = (sigma_space * 3.0).ceil() as i32;
         let mut result = ImageBuffer::new(img.width, img.height, img.channels);
 
@@ -8114,7 +8312,8 @@ pub mod imaging {
 
                         let mut color_dist = 0.0f32;
                         for c in 0..img.channels as usize {
-                            color_dist += (center[c] - neighbor[c]).powi(2);
+                            let diff = center[c] - neighbor[c];
+                            color_dist += diff * diff;
                         }
                         let color_weight = (-color_dist / (2.0 * sigma_color * sigma_color)).exp();
 
@@ -8166,7 +8365,7 @@ pub mod advanced_audio {
             let base = 100.0; let mult = 4.0;
             for i in 0..num_bands {
                 let low = if i == 0 { 20.0 } else { freqs[i - 1] };
-                let high = if i == num_bands - 1 { sample_rate / 2.0 } else { base * mult.powi(i as i32) };
+                let high = if i == num_bands - 1 { sample_rate / 2.0 } else { base * (mult as f32).powf(i as f32) };
                 if i < num_bands - 1 { freqs.push(high); }
                 bands.push(CompressorBand::new(low, high));
             }
@@ -8709,7 +8908,7 @@ pub mod video_effects {
                         Interpolation::Linear => t,
                         Interpolation::EaseIn => t * t,
                         Interpolation::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
-                        Interpolation::EaseInOut => if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 },
+                        Interpolation::EaseInOut => if t < 0.5 { 2.0 * t * t } else { let u = -2.0 * t + 2.0; 1.0 - (u * u) / 2.0 },
                     };
                     return self.keyframes[i].1 + (self.keyframes[i + 1].1 - self.keyframes[i].1) * t;
                 }

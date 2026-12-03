@@ -4,11 +4,9 @@
 
 module foundation::logging;
 
-use foundation::core::*;
-use foundation::time::{DateTime, SystemTime};
+use foundation::time::{DateTime, Instant, SystemTime};
 use foundation::io_extended::*;
-use foundation::fs::{File, OpenOptions};
-use foundation::serialization::json;
+use foundation::fs::*;
 
 // ============================================================================
 // LOG LEVELS
@@ -77,7 +75,7 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn new(level: Level, message: String) -> Self {
+    pub fn new(level: Level, message: String) -> Self ~ Foreign {
         Record {
             level,
             message,
@@ -320,7 +318,7 @@ impl ConsoleOutput {
 }
 
 impl Output for ConsoleOutput {
-    fn write(self: &mut Self, formatted: &str) {
+    fn write(self: &mut Self, formatted: &str) ~ Console {
         if self.use_stderr {
             eprintln!("{}", formatted);
         } else {
@@ -343,11 +341,11 @@ pub struct FileOutput {
 }
 
 impl FileOutput {
-    pub fn new(path: &str) -> Result<Self, IoError> {
+    pub fn new(path: &str) -> Result<Self, IoError> ~ Foreign {
         let file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)?;
+            .open(&Path::new(path))?;
 
         Ok(FileOutput {
             file,
@@ -366,20 +364,20 @@ impl FileOutput {
         self.max_backups = n; self
     }
 
-    fn rotate(self: &mut Self) {
+    fn rotate(self: &mut Self) ~ Foreign {
         // Rotate existing backups
         for i in (1..self.max_backups).rev() {
             let old = format!("{}.{}", self.path, i);
             let new = format!("{}.{}", self.path, i + 1);
-            let _ = std::fs::rename(&old, &new);
+            let _ = rename(&Path::new(&old), &Path::new(&new));
         }
 
         // Move current log to .1
         let backup = format!("{}.1", self.path);
-        let _ = std::fs::rename(&self.path, &backup);
+        let _ = rename(&Path::new(&self.path), &Path::new(&backup));
 
         // Create new log file
-        if let Ok(f) = OpenOptions::new().create(true).write(true).open(&self.path) {
+        if let Ok(f) = OpenOptions::new().create(true).write(true).open(&Path::new(&self.path)) {
             self.file = f;
             self.current_size = 0;
         }
@@ -387,7 +385,7 @@ impl FileOutput {
 }
 
 impl Output for FileOutput {
-    fn write(self: &mut Self, formatted: &str) {
+    fn write(self: &mut Self, formatted: &str) ~ Foreign {
         let bytes = formatted.as_bytes();
 
         if self.current_size + bytes.len() > self.max_size {
@@ -401,7 +399,7 @@ impl Output for FileOutput {
         self.current_size += 1;
     }
 
-    fn flush(self: &mut Self) {
+    fn flush(self: &mut Self) ~ Foreign {
         let _ = self.file.flush();
     }
 }
@@ -502,27 +500,27 @@ impl Logger {
         }
     }
 
-    pub fn trace(self: &Self, message: &str) {
+    pub fn trace(self: &Self, message: &str) ~ Foreign {
         self.log(Record::new(Level::Trace, message.to_string()));
     }
 
-    pub fn debug(self: &Self, message: &str) {
+    pub fn debug(self: &Self, message: &str) ~ Foreign {
         self.log(Record::new(Level::Debug, message.to_string()));
     }
 
-    pub fn info(self: &Self, message: &str) {
+    pub fn info(self: &Self, message: &str) ~ Foreign {
         self.log(Record::new(Level::Info, message.to_string()));
     }
 
-    pub fn warn(self: &Self, message: &str) {
+    pub fn warn(self: &Self, message: &str) ~ Foreign {
         self.log(Record::new(Level::Warn, message.to_string()));
     }
 
-    pub fn error(self: &Self, message: &str) {
+    pub fn error(self: &Self, message: &str) ~ Foreign {
         self.log(Record::new(Level::Error, message.to_string()));
     }
 
-    pub fn fatal(self: &Self, message: &str) {
+    pub fn fatal(self: &Self, message: &str) ~ Foreign {
         self.log(Record::new(Level::Fatal, message.to_string()));
     }
 }
@@ -531,32 +529,44 @@ impl Logger {
 // GLOBAL LOGGER
 // ============================================================================
 
-static GLOBAL_LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
+extern "C" {
+    fn build_logging_set_global(logger: *const Logger);
+    fn build_logging_get_global() -> *const Logger;
+}
 
 /// Initialize the global logger
-pub fn init(config: LoggerConfig) {
-    let _ = GLOBAL_LOGGER.set(Logger::new(config));
+pub fn init(config: LoggerConfig) ~ Foreign {
+    let boxed = Box::new(Logger::new(config));
+    unsafe {
+        build_logging_set_global(&*boxed as *const Logger);
+    }
 }
 
 /// Initialize with default configuration
-pub fn init_default() {
+pub fn init_default() ~ Foreign {
     init(LoggerConfig::new()
         .level(Level::Info)
         .add_output(ConsoleOutput::stdout(), TextFormatter::new().with_color()));
 }
 
 /// Get the global logger
-pub fn logger() -> &'static Logger {
-    GLOBAL_LOGGER.get().expect("Logger not initialized")
+pub fn logger() -> &'static Logger ~ Foreign {
+    unsafe {
+        let ptr = build_logging_get_global();
+        if ptr.is_null() {
+            panic!("Logger not initialized");
+        }
+        &*ptr
+    }
 }
 
 // Convenience macros (as functions in Build)
-pub fn trace(message: &str) { if let Some(l) = GLOBAL_LOGGER.get() { l.trace(message); } }
-pub fn debug(message: &str) { if let Some(l) = GLOBAL_LOGGER.get() { l.debug(message); } }
-pub fn info(message: &str) { if let Some(l) = GLOBAL_LOGGER.get() { l.info(message); } }
-pub fn warn(message: &str) { if let Some(l) = GLOBAL_LOGGER.get() { l.warn(message); } }
-pub fn error(message: &str) { if let Some(l) = GLOBAL_LOGGER.get() { l.error(message); } }
-pub fn fatal(message: &str) { if let Some(l) = GLOBAL_LOGGER.get() { l.fatal(message); } }
+pub fn trace(message: &str) ~ Foreign { unsafe { let p = build_logging_get_global(); if !p.is_null() { (*p).trace(message); } } }
+pub fn debug(message: &str) ~ Foreign { unsafe { let p = build_logging_get_global(); if !p.is_null() { (*p).debug(message); } } }
+pub fn info(message: &str) ~ Foreign { unsafe { let p = build_logging_get_global(); if !p.is_null() { (*p).info(message); } } }
+pub fn warn(message: &str) ~ Foreign { unsafe { let p = build_logging_get_global(); if !p.is_null() { (*p).warn(message); } } }
+pub fn error(message: &str) ~ Foreign { unsafe { let p = build_logging_get_global(); if !p.is_null() { (*p).error(message); } } }
+pub fn fatal(message: &str) ~ Foreign { unsafe { let p = build_logging_get_global(); if !p.is_null() { (*p).fatal(message); } } }
 
 // ============================================================================
 // STRUCTURED LOGGING BUILDER
@@ -568,7 +578,7 @@ pub struct LogBuilder {
 }
 
 impl LogBuilder {
-    pub fn new(level: Level, message: &str) -> Self {
+    pub fn new(level: Level, message: &str) -> Self ~ Foreign {
         LogBuilder { record: Record::new(level, message.to_string()) }
     }
 
@@ -588,17 +598,20 @@ impl LogBuilder {
         self.record = self.record.line(line); self
     }
 
-    pub fn log(self: Self) {
-        if let Some(l) = GLOBAL_LOGGER.get() { l.log(self.record); }
+    pub fn log(self: Self) ~ Foreign {
+        unsafe {
+            let p = build_logging_get_global();
+            if !p.is_null() { (*p).log(self.record); }
+        }
     }
 }
 
 // Convenience builders
-pub fn trace_with(message: &str) -> LogBuilder { LogBuilder::new(Level::Trace, message) }
-pub fn debug_with(message: &str) -> LogBuilder { LogBuilder::new(Level::Debug, message) }
-pub fn info_with(message: &str) -> LogBuilder { LogBuilder::new(Level::Info, message) }
-pub fn warn_with(message: &str) -> LogBuilder { LogBuilder::new(Level::Warn, message) }
-pub fn error_with(message: &str) -> LogBuilder { LogBuilder::new(Level::Error, message) }
+pub fn trace_with(message: &str) -> LogBuilder ~ Foreign { LogBuilder::new(Level::Trace, message) }
+pub fn debug_with(message: &str) -> LogBuilder ~ Foreign { LogBuilder::new(Level::Debug, message) }
+pub fn info_with(message: &str) -> LogBuilder ~ Foreign { LogBuilder::new(Level::Info, message) }
+pub fn warn_with(message: &str) -> LogBuilder ~ Foreign { LogBuilder::new(Level::Warn, message) }
+pub fn error_with(message: &str) -> LogBuilder ~ Foreign { LogBuilder::new(Level::Error, message) }
 
 // ============================================================================
 // SPAN-BASED TRACING
@@ -615,7 +628,7 @@ pub struct Span {
 }
 
 impl Span {
-    pub fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self ~ Foreign {
         Span {
             name: name.to_string(),
             trace_id: generate_trace_id(),
@@ -626,7 +639,7 @@ impl Span {
         }
     }
 
-    pub fn child(self: &Self, name: &str) -> Span {
+    pub fn child(self: &Self, name: &str) -> Span ~ Foreign {
         Span {
             name: name.to_string(),
             trace_id: self.trace_id,
@@ -641,33 +654,39 @@ impl Span {
         self.fields.push((key.to_string(), value.into())); self
     }
 
-    pub fn enter(self: &Self) {
+    pub fn enter(self: &Self) ~ Foreign {
+        let trace_hi = (self.trace_id >> 64) as u64;
+        let trace_lo = self.trace_id as u64;
         info_with(&format!("enter span: {}", self.name))
-            .field("trace_id", format!("{:032x}", self.trace_id))
+            .field("trace_id", format!("{:016x}{:016x}", trace_hi, trace_lo))
             .field("span_id", format!("{:016x}", self.span_id))
             .log();
     }
 
-    pub fn exit(self: &Self) {
+    pub fn exit(self: &Self) ~ Foreign {
         let duration = self.start_time.elapsed();
+        let trace_hi = (self.trace_id >> 64) as u64;
+        let trace_lo = self.trace_id as u64;
         info_with(&format!("exit span: {}", self.name))
-            .field("trace_id", format!("{:032x}", self.trace_id))
+            .field("trace_id", format!("{:016x}{:016x}", trace_hi, trace_lo))
             .field("span_id", format!("{:016x}", self.span_id))
             .field("duration_ms", duration.as_millis() as i64)
             .log();
     }
 }
 
-fn generate_trace_id() -> u128 {
-    use foundation::crypto::random_bytes;
-    let bytes = random_bytes(16);
-    u128::from_le_bytes(bytes.try_into().unwrap())
+extern "C" {
+    fn build_logging_random_u64() -> u64;
 }
 
-fn generate_span_id() -> u64 {
-    use foundation::crypto::random_bytes;
-    let bytes = random_bytes(8);
-    u64::from_le_bytes(bytes.try_into().unwrap())
+fn generate_trace_id() -> u128 ~ Foreign {
+    let hi = build_logging_random_u64() as u128;
+    let lo = build_logging_random_u64() as u128;
+    (hi << 64) | lo
+}
+
+fn generate_span_id() -> u64 ~ Foreign {
+    build_logging_random_u64()
 }
 
 /// Guard that logs span exit on drop
@@ -676,7 +695,7 @@ pub struct SpanGuard {
 }
 
 impl SpanGuard {
-    pub fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self ~ Foreign {
         let span = Span::new(name);
         span.enter();
         SpanGuard { span }
@@ -684,7 +703,7 @@ impl SpanGuard {
 }
 
 impl Drop for SpanGuard {
-    fn drop(self: &mut Self) {
+    fn drop(self: &mut Self) ~ Foreign {
         self.span.exit();
     }
 }
@@ -707,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn test_text_formatter() {
+    fn test_text_formatter() ~ Foreign {
         let formatter = TextFormatter::new();
         let record = Record::new(Level::Info, "test message".to_string())
             .target("test");
@@ -717,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn test_json_formatter() {
+    fn test_json_formatter() ~ Foreign {
         let formatter = JsonFormatter::new();
         let record = Record::new(Level::Error, "error occurred".to_string())
             .field("code", 500);
