@@ -4229,6 +4229,40 @@ fn superoptimize_function(
                             if !use_l && !use_r {
                                 continue;
                             }
+                            let is_scalar_float_reduction =
+                                dest_ty.is_float() && matches!(op, BinOp::Add | BinOp::Sub) && {
+                                    let acc_opt = match (&left, &right, use_l, use_r) {
+                                        (MirValue::Local(acc), _, false, true) => Some((*acc, cr)),
+                                        (_, MirValue::Local(acc), true, false) => Some((*acc, cl)),
+                                        _ => None,
+                                    };
+                                    if let Some((acc, mul_expr)) = acc_opt {
+                                        let acc_root = resolve_copy_root(acc, &copy_env);
+                                        let mut mul_locals = HashSet::new();
+                                        collect_expr_locals(mul_expr, &mut mul_locals);
+                                        let acc_not_in_mul = !mul_locals.contains(&acc)
+                                            && !mul_locals.contains(&acc_root);
+                                        let writes_back_acc = blocks[bi]
+                                            .stmts
+                                            .get(stmt_idx + 1)
+                                            .is_some_and(|next_st| {
+                                                matches!(
+                                                    &next_st.kind,
+                                                    MirStmtKind::Assign {
+                                                        dest: nd,
+                                                        value: MirRValue::Use(MirValue::Local(sv))
+                                                    } if (*nd == acc || *nd == acc_root)
+                                                        && *sv == dest_id
+                                                )
+                                            });
+                                        (mutated_locals.contains(&acc)
+                                            || mutated_locals.contains(&acc_root))
+                                            && acc_not_in_mul
+                                            && writes_back_acc
+                                    } else {
+                                        false
+                                    }
+                                };
                             if let Some(res) = saturate_binop(
                                 op,
                                 cl,
@@ -4236,7 +4270,7 @@ fn superoptimize_function(
                                 &dest_ty,
                                 operand_ty.as_ref(),
                                 allow_int_shift,
-                                config.allow_fma_contract,
+                                config.allow_fma_contract && !is_scalar_float_reduction,
                                 enable_v6,
                                 enable_v7,
                             ) {

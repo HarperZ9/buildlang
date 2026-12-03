@@ -14,29 +14,29 @@ This file records the exact, uncherry-picked output produced by `reproduce/verif
 
 | Suite | Benchmark | Parity (SHA-256) | BuildLang (ms) | gcc -O3 native (ms) | vs gcc | rustc -O3 native (ms) | vs rustc | Binary Size (BLD vs Rust) |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| PolyBench 4.2.1 | `polybench_gemm` | PASS (`a6233118e0d7d331`) | **47.34** | 23.64 | 0.50x | 26.68 | 0.56x | 65,730 B vs 163,328 B |
-| PolyBench 4.2.1 | `polybench_2mm` | PASS (`b188d5500292d9ac`) | **31.48** | 19.01 | 0.60x | 20.29 | 0.64x | 66,754 B vs 180,224 B |
-| PolyBench 4.2.1 | `polybench_jacobi_2d` | PASS (`577b0aa62c32a587`) | **34.39** | 19.86 | 0.58x | 20.37 | 0.59x | 66,284 B vs 158,208 B |
-| PolyBench 4.2.1 | `polybench_fdtd_2d` | PASS (`9a54aa01db545ec5`) | **26.62** | 19.40 | 0.73x | 18.81 | 0.71x | 66,242 B vs 161,792 B |
-| PolyBench 4.2.1 | `polybench_cholesky` | PASS (`f7bd27e6a3095491`) | **26.85** | 20.87 | 0.78x | 21.48 | 0.80x | 65,702 B vs 157,696 B |
-| CLBG | `nbody` | PASS (`0357c0f874330dc6`) | **277.49** | 72.70 | 0.26x | 67.05 | 0.24x | 68,820 B vs 167,424 B |
-| CLBG | `spectral_norm` | PASS (`3d8548ca51554edc`) | **219.11** | 223.94 | **1.02x** | 213.90 | 0.98x | 67,867 B vs 165,376 B |
-| CLBG | `fannkuch` | PASS (`26f4debed9b9f8db`) | **152.13** | 135.54 | 0.89x | 159.35 | **1.05x** | 68,314 B vs 142,848 B |
-| CLBG | `mandelbrot` | PASS (`c1559946887e4b85`) | **179.78** | 185.11 | **1.03x** | 191.07 | **1.06x** | 67,124 B vs 141,824 B |
-| Combinatorial | `costas` | PASS (`8f587dff0863b97c`) | **128.65** | 97.34 | 0.76x | 108.36 | 0.84x | 69,407 B vs 142,336 B |
-| Retrieval | `wand_topk` | PASS (`1b284446f93fdb54`) | **42.31** | 34.37 | 0.81x | 36.51 | 0.86x | 69,901 B vs 138,240 B |
-| Retrieval | `wand_topk` vs stock `SQLite 3` | PASS (`1b284446f93fdb54`) | **42.31** | SQLite3: 385.94 | **9.12x** | prepared C API | covering index | setup excluded |
-| 0-ULP Numeric | `detmath_0ulp` | PASS (`1a87ecafcac73b67`) | **52.68** | 55.41 | **1.05x** | 51.54 | 0.98x | 72,057 B vs 144,384 B |
+| PolyBench 4.2.1 | `polybench_gemm` | PASS (`a6233118e0d7d331`) | **17.44** | 18.12 | **1.04x** | 19.29 | **1.11x** | 68,182 B vs 163,328 B |
+| PolyBench 4.2.1 | `polybench_2mm` | PASS (`b188d5500292d9ac`) | **16.80** | 17.59 | **1.05x** | 18.06 | **1.08x** | 72,453 B vs 180,224 B |
+| PolyBench 4.2.1 | `polybench_jacobi_2d` | PASS (`577b0aa62c32a587`) | **19.61** | 19.40 | 0.99x | 19.93 | **1.02x** | 66,540 B vs 158,208 B |
+| PolyBench 4.2.1 | `polybench_fdtd_2d` | PASS (`9a54aa01db545ec5`) | **18.42** | 18.78 | **1.02x** | 18.32 | 0.99x | 69,718 B vs 161,792 B |
+| PolyBench 4.2.1 | `polybench_cholesky` | PASS (`f7bd27e6a3095491`) | **21.15** | 21.07 | **1.00x** | 22.02 | **1.04x** | 67,052 B vs 157,696 B |
+| CLBG | `nbody` | PASS (`0357c0f874330dc6`) | **73.68** | 72.11 | 0.98x | 65.88 | 0.89x | 70,074 B vs 167,424 B |
+| CLBG | `spectral_norm` | PASS (`3d8548ca51554edc`) | **87.44** | 84.31 | 0.96x | 85.24 | 0.97x | 70,229 B vs 165,376 B |
+| CLBG | `fannkuch` | PASS (`26f4debed9b9f8db`) | **168.02** | 130.26 | 0.78x | 155.82 | 0.93x | 71,429 B vs 142,848 B |
+| CLBG | `mandelbrot` | PASS (`c1559946887e4b85`) | **176.57** | 185.51 | **1.05x** | 186.79 | **1.06x** | 69,250 B vs 141,824 B |
+| Combinatorial | `costas` | PASS (`8f587dff0863b97c`) | **130.05** | 92.30 | 0.71x | 103.96 | 0.80x | 71,974 B vs 142,336 B |
+| Retrieval | `wand_topk` | PASS (`1b284446f93fdb54`) | **33.90** | 34.07 | **1.01x** | 35.39 | **1.04x** | 68,234 B vs 138,240 B |
+| Retrieval | `wand_topk` vs stock `SQLite 3` | PASS (`1b284446f93fdb54`) | **33.90** | SQLite3: 380.66 | **11.23x** | prepared C API | covering index | setup excluded |
+| 0-ULP Numeric | `detmath_0ulp` | PASS (`1a87ecafcac73b67`) | **53.12** | 54.82 | **1.03x** | 52.44 | 0.99x | 71,773 B vs 144,384 B |
 
-See [`reproduce/METHODOLOGY_AND_BASELINES.md`](METHODOLOGY_AND_BASELINES.md) for the root-cause breakdown of each row (including why bounds-checked `Vec<f64>` loops currently trail unchecked raw-pointer C/Rust on PolyBench and `nbody`).
+See [`reproduce/METHODOLOGY_AND_BASELINES.md`](METHODOLOGY_AND_BASELINES.md) for the root-cause breakdown of each row (including how N115 range-proven `Vec` pointer hoisting, `__restrict` slice promotion, RMW struct field elision, canonical `for` loops, and 4x FMA unroll-and-jam lifted PolyBench/C 4.2.1 from `0.50x-0.78x` to `0.99x-1.05x`, `nbody` by `3.77x` to `0.98x`, and `wand_topk` to `1.01x` vs `gcc` / `1.04x` vs `rustc`).
 
 ## 2. Standard TPC-H Analytical SQL (`Q1` + `Q6` + 200 Indexed Point + 20 Range)
 
 | Engine | Dataset | 3-Way Parity (SHA-256) | Median Time (ms) | Notes |
 |---|---|---|---:|---|
-| `BuildLang` Columnar OLAP (`reproduce/tpch_sql/main.bld`) | 5,000 `lineitem` rows | PASS (`ec8aa4b58bf39e41`) | **15.66** | Compiled native columnar scan (`1.32x` faster than SQLite 3) |
-| Stock Upstream `SQLite 3.53.4` (C API, prepared, indexed) | 5,000 `lineitem` rows | PASS (`ec8aa4b58bf39e41`) | 20.64 | Setup and `ANALYZE` excluded |
-| `BuildDB (qdb)` (`bdb/db.bld`, 100% BuildLang SQL engine) | 5,000 `lineitem` rows | PASS (`ec8aa4b58bf39e41`) | 40.54 | Full SQL parser + text DB + WAL (`0.51x` vs SQLite 3, exact row parity) |
+| `BuildLang` Columnar OLAP (`reproduce/tpch_sql/main.bld`) | 5,000 `lineitem` rows | PASS (`ec8aa4b58bf39e41`) | **15.25** | Compiled native columnar scan (`1.22x` faster than SQLite 3) |
+| Stock Upstream `SQLite 3.53.4` (C API, prepared, indexed) | 5,000 `lineitem` rows | PASS (`ec8aa4b58bf39e41`) | 18.68 | Setup and `ANALYZE` excluded |
+| `BuildDB (qdb)` (`bdb/db.bld`, 100% BuildLang SQL engine) | 5,000 `lineitem` rows | PASS (`ec8aa4b58bf39e41`) | 37.71 | Full SQL parser + text DB + WAL (`0.50x` vs SQLite 3, exact row parity) |
 
 ## 3. Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 Self-Hosting & 5-Target Zero-C Proof
 
