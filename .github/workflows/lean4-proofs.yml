@@ -54,7 +54,8 @@ jobs:
                    proofs/lean4/BuildOS/MicrokernelRefinement.lean \
                    proofs/lean4/Sciences/MathPhysicsSuite.lean \
                    proofs/lean4/Security/PostQuantumHotShield.lean \
-                   proofs/lean4/AI/SealKVPocketRLSoundness.lean; do
+                   proofs/lean4/AI/SealKVPocketRLSoundness.lean \
+                   proofs/lean4/Media/BldmLosslessCodecSoundness.lean; do
             stripped="$(sed 's/--.*$//' "$f")"
             if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(sorry|admit|axiom)([^A-Za-z0-9_]|$)'; then
               echo "FATAL: forbidden sorry/admit/axiom token found in $f"
@@ -72,13 +73,15 @@ jobs:
           lean --trust=0 proofs/lean4/Sciences/MathPhysicsSuite.lean
           lean --trust=0 proofs/lean4/Security/PostQuantumHotShield.lean
           lean --trust=0 proofs/lean4/AI/SealKVPocketRLSoundness.lean
+          lean --trust=0 proofs/lean4/Media/BldmLosslessCodecSoundness.lean
 
           sha256sum \
             proofs/lean4/BuildLang/SuperoptSoundness.lean \
             proofs/lean4/BuildOS/MicrokernelRefinement.lean \
             proofs/lean4/Sciences/MathPhysicsSuite.lean \
             proofs/lean4/Security/PostQuantumHotShield.lean \
-            proofs/lean4/AI/SealKVPocketRLSoundness.lean > proofs/out/lean4_proof_hashes.sha256
+            proofs/lean4/AI/SealKVPocketRLSoundness.lean \
+            proofs/lean4/Media/BldmLosslessCodecSoundness.lean > proofs/out/lean4_proof_hashes.sha256
 
           {
             echo "## Lean 4.36.0 Zero-Trust Kernel Verification (--trust=0)"
