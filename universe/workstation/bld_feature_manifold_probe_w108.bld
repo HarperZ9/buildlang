@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+// Wave 108B Pure BuildLang Interpretability Kernel: Spectral Feature-Manifold & Modulo-Period Prober
+// Flagship: BuildLang (universe/workstation)
+// Clean-room deterministic synthesis of Simplex / Michaud et al. (arXiv:2612.03329):
+//   - Measures curved character-count manifold geometry + hex-string modulo-8 / modulo-4 / modulo-2
+//     Fourier harmonic peaks via exact DFT (zero external numpy/scipy/torch dependencies)
+//   - Verifies Sparse Autoencoder (SAE) radial-basis tiling coverage across the full manifold span
+//   - Planted failing control (--planted-scrambled-manifold) destroys periodic phase structure -> exit 2
+
+fn pi_f() -> f64 { 3.14159265358979323846 }
+fn tau_f() -> f64 { 6.28318530717958647692 }
+
+fn abs_f(x: f64) -> f64 {
+    if x < 0.0 { return 0.0 - x; }
+    return x;
+}
+
+fn max_f(a: f64, b: f64) -> f64 {
+    if a > b { return a; }
+    return b;
+}
+
+fn splitmix_u64(x: u64) -> u64 {
+    let mut z: u64 = x.wrapping_add(0x9e3779b97f4a7c15u64);
+    z = (z ^ (z >> 30u64)).wrapping_mul(0xbf58476d1ce4e5b9u64);
+    z = (z ^ (z >> 27u64)).wrapping_mul(0x94d049bb133111ebu64);
+    return z ^ (z >> 31u64);
+}
+
+fn rng_signed(seed: u64) -> f64 {
+    let h: u64 = splitmix_u64(seed) >> 11u64;
+    return ((h as f64) / 4503599627370496.0) - 1.0;
+}
+
+fn fnv1a_mix(hash: u64, val: u64) -> u64 {
+    return (hash ^ val).wrapping_mul(1099511628211u64);
+}
+
+// Compute exact DFT power at integer frequency bin k over N samples
+fn dft_bin_power(sig: Vec<f64>, n: usize, k_bin: usize) -> f64 {
+    let mut re: f64 = 0.0;
+    let mut im: f64 = 0.0;
+    let nf: f64 = n as f64;
+    let kf: f64 = k_bin as f64;
+    let mut i: usize = 0;
+    while i < n {
+        let angle: f64 = tau_f() * kf * (i as f64) / nf;
+        re = re + sig[i] * cos(angle);
+        im = im - sig[i] * sin(angle);
+        i = i + 1;
+    }
+    return (re * re + im * im) / (nf * nf);
+}
+
+fn main() -> i32 ~ Console + Clock + Environment {
+    let t0: u64 = clock_ns();
+    let mut planted_scramble: bool = false;
+    let argc: usize = args_count();
+    let mut ai: usize = 1;
+    while ai < argc {
+        let a: String = args_get(ai);
+        if a == "--planted-scrambled-manifold" {
+            planted_scramble = true;
+        }
+        ai = ai + 1;
+    }
+
+    // 1. Hexadecimal string position manifold (N=64 positions) carrying period-8, period-4, period-2 rings
+    let n: usize = 64;
+    let mut act_x: Vec<f64> = Vec::new();
+    let mut act_y: Vec<f64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let pos: f64 = i as f64;
+        if planted_scramble {
+            // Scramble phase completely into white noise -> must fail spectral manifold gate
+            act_x.push(rng_signed((i as u64).wrapping_mul(1999u64).wrapping_add(11u64)));
+            act_y.push(rng_signed((i as u64).wrapping_mul(3571u64).wrapping_add(29u64)));
+        } else {
+            let noise_x: f64 = 0.08 * rng_signed((i as u64).wrapping_add(501u64));
+            let noise_y: f64 = 0.08 * rng_signed((i as u64).wrapping_add(907u64));
+            // Multi-period ring geometry: period 8 (k=8), period 4 (k=16), period 2 (k=32)
+            let vx: f64 = 1.0 * cos(tau_f() * pos / 8.0) + 0.65 * cos(tau_f() * pos / 4.0) + 0.45 * cos(tau_f() * pos / 2.0) + noise_x;
+            let vy: f64 = 1.0 * sin(tau_f() * pos / 8.0) + 0.65 * sin(tau_f() * pos / 4.0) + noise_y;
+            act_x.push(vx);
+            act_y.push(vy);
+        }
+        i = i + 1;
+    }
+
+    // Measure normalized Fourier power at period-8 (k=N/8=8), period-4 (k=16), period-2 (k=32) vs mean noise floor
+    let p_per8: f64 = dft_bin_power(act_x, n, 8) + dft_bin_power(act_y, n, 8);
+    let p_per4: f64 = dft_bin_power(act_x, n, 16) + dft_bin_power(act_y, n, 16);
+    let p_per2: f64 = dft_bin_power(act_x, n, 32);
+
+    let mut total_power: f64 = 0.0;
+    let mut k: usize = 1;
+    while k <= 32 {
+        total_power = total_power + dft_bin_power(act_x, n, k) + dft_bin_power(act_y, n, k);
+        k = k + 1;
+    }
+    let harmonic_share: f64 = (p_per8 + p_per4 + p_per2) / max_f(total_power, 1.0e-12);
+
+    // 2. Character-count manifold SAE latent tiling fidelity (31 radial Gaussian latents over 0..150 chars)
+    let n_latents: usize = 31;
+    let mut covered_positions: i64 = 0;
+    let mut min_recon_err: f64 = 1.0e9;
+    let mut max_recon_err: f64 = 0.0;
+    let mut c_pos: i64 = 0;
+    while c_pos < 150 {
+        let cf: f64 = c_pos as f64;
+        // True rippled counting manifold coordinate (Gurnee & Ameisen / Michaud et al.)
+        let true_coord: f64 = cos(cf * 0.042) + 0.22 * sin(cf * 0.16);
+        let mut num: f64 = 0.0;
+        let mut den: f64 = 0.0;
+        let mut li: usize = 0;
+        while li < n_latents {
+            let center: f64 = (li as f64) * 5.0;
+            let dist: f64 = cf - center;
+            let act: f64 = exp(0.0 - (dist * dist) / (2.0 * 3.8 * 3.8));
+            let val_at_c: f64 = if planted_scramble {
+                rng_signed(((li as u64) * 71u64).wrapping_add(5u64))
+            } else {
+                cos(center * 0.042) + 0.22 * sin(center * 0.16)
+            };
+            num = num + act * val_at_c;
+            den = den + act;
+            li = li + 1;
+        }
+        if den > 0.25 {
+            covered_positions = covered_positions + 1;
+        }
+        let recon: f64 = num / max_f(den, 1.0e-9);
+        let err: f64 = abs_f(recon - true_coord);
+        if err < min_recon_err { min_recon_err = err; }
+        if err > max_recon_err { max_recon_err = err; }
+        c_pos = c_pos + 1;
+    }
+
+    let mut hash: u64 = 14695981039346656037u64;
+    hash = fnv1a_mix(hash, ((harmonic_share * 1000000.0) as i64) as u64);
+    hash = fnv1a_mix(hash, ((max_recon_err * 1000000.0) as i64) as u64);
+    let elapsed_us: u64 = (clock_ns() - t0) / 1000u64;
+
+    if n == 0 || covered_positions < 150 {
+        println("BLD_W108B_MANIFOLD_FAIL reason=uncovered_span");
+        return 2;
+    }
+    if harmonic_share < 0.75 || max_recon_err > 0.20 {
+        println(
+            "BLD_W108B_MANIFOLD_BLOCKED harmonic_share={} p8={} p4={} p2={} max_sae_err={} elapsed_us={}",
+            harmonic_share, p_per8, p_per4, p_per2, max_recon_err, elapsed_us
+        );
+        return 2;
+    }
+
+    println(
+        "BLD_W108B_MANIFOLD_PASS positions={} harmonic_share={} p8={} p4={} p2={} sae_covered={}/150 max_sae_err={} hash={} elapsed_us={}",
+        n, harmonic_share, p_per8, p_per4, p_per2, covered_positions, max_recon_err, hash, elapsed_us
+    );
+    return 0;
+}
