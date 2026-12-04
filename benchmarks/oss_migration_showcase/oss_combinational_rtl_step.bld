@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: FSL-1.1-MIT
+//
+// Single-Cycle Combinational / 2-Stage Synthesizable Verilog RTL Datapath (`--target verilog`)
+// for the Open-Source Torture Showcase (`ChaCha20 ARX` + `LZ4 XXH` + `Box2D` Clamped Step).
+
+pub fn oss_rtl_datapath_step(seed: i64, state_b: i64, vel: i64) -> i64 {
+    let lz4_mix: i64 = (seed * 131 + 5) * 33 + seed;
+    let ca: i64 = seed + state_b;
+    let cb: i64 = state_b + ca * 3;
+    let bias: i64 = seed * 2 - vel;
+    let clamped_imp: i64 = if bias > 0 { bias } else { 0 };
+    lz4_mix + ca + cb + clamped_imp
+}

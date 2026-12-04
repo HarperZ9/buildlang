@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: FSL-1.1-MIT
+//
+// Zero-OS Pure Kernel (`--target wasm` + `--target verilog`) for the 5-Tool Open-Source
+// Torture Showcase (`LZ4` + `ChaCha20` + `SQLite WAND` + `Box2D` + `zlib Adler-32`).
+
+pub fn oss_combined_kernel(seed: i64) -> i64 {
+    let mut lz4_acc: i64 = seed * 131 + 5;
+    let mut i: i64 = 0;
+    while i < 4 {
+        lz4_acc = lz4_acc * 33 + seed + i;
+        i = i + 1;
+    }
+
+    let mut ca: i64 = seed;
+    let mut cb: i64 = 5;
+    let mut r: i64 = 0;
+    while r < 4 {
+        ca = ca + cb;
+        cb = cb + ca * 3;
+        r = r + 1;
+    }
+    let chacha_out: i64 = ca + cb;
+
+    let mut wand_score: i64 = 0;
+    let mut cur: i64 = 0;
+    while cur < 4 {
+        if seed + 5 > cur {
+            wand_score = wand_score + seed + 5;
+        } else {
+            wand_score = wand_score + 1;
+        }
+        cur = cur + 1;
+    }
+
+    let mut imp: i64 = 0;
+    let mut vel: i64 = 5;
+    let mut it: i64 = 0;
+    while it < 4 {
+        let bias: i64 = seed * 2 - vel;
+        if bias > 0 {
+            imp = imp + bias;
+            vel = vel + bias;
+        }
+        it = it + 1;
+    }
+
+    let mut s1: i64 = 1;
+    let mut s2: i64 = 0;
+    let mut k: i64 = 0;
+    while k < 4 {
+        s1 = (s1 + seed + k * 5) % 65521;
+        s2 = (s2 + s1) % 65521;
+        k = k + 1;
+    }
+    let adler_out: i64 = s2 * 65536 + s1;
+
+    lz4_acc + chacha_out + wand_score + imp + adler_out
+}

@@ -57,6 +57,7 @@ jobs:
                    proofs/lean4/Security/PostQuantumHotShield.lean \
                    proofs/lean4/Security/NonVacuityConservationPqcN144.lean \
                    proofs/lean4/Migration/ExabytePolyglotMigrationSoundness.lean \
+                   proofs/lean4/Migration/Universal46LangRosettaSoundness.lean \
                    proofs/lean4/AI/SealKVPocketRLSoundness.lean \
                    proofs/lean4/Media/BldmLosslessCodecSoundness.lean; do
             stripped="$(sed 's/--.*$//' "$f")"
@@ -78,6 +79,7 @@ jobs:
           lean --trust=0 proofs/lean4/Security/PostQuantumHotShield.lean
           lean --trust=0 proofs/lean4/Security/NonVacuityConservationPqcN144.lean
           lean --trust=0 proofs/lean4/Migration/ExabytePolyglotMigrationSoundness.lean
+          lean --trust=0 proofs/lean4/Migration/Universal46LangRosettaSoundness.lean
           lean --trust=0 proofs/lean4/AI/SealKVPocketRLSoundness.lean
           lean --trust=0 proofs/lean4/Media/BldmLosslessCodecSoundness.lean
 
@@ -89,6 +91,7 @@ jobs:
             proofs/lean4/Security/PostQuantumHotShield.lean \
             proofs/lean4/Security/NonVacuityConservationPqcN144.lean \
             proofs/lean4/Migration/ExabytePolyglotMigrationSoundness.lean \
+            proofs/lean4/Migration/Universal46LangRosettaSoundness.lean \
             proofs/lean4/AI/SealKVPocketRLSoundness.lean \
             proofs/lean4/Media/BldmLosslessCodecSoundness.lean > proofs/out/lean4_proof_hashes.sha256
 
