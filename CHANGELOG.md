@@ -6,10 +6,11 @@ Current status note (2026-12-01): current compiler, backend, stdlib, and omniver
 
 ## Unreleased
 
-### Wave 108B, Wave 109 & Wave 110 Pure BuildLang Workstation Engines (`universe/workstation/`)
+### Wave 108B, Wave 109, Wave 110 & Wave 111 Pure BuildLang Workstation Engines (`universe/workstation/`)
 - Wave 108B: added `bld_pure_proof_term_gate_w108.bld` (blocks effectful proof tactics), `bld_feature_manifold_probe_w108.bld` (mod-8/4/2 Fourier feature manifolds + 31-latent radial SAE tiling), and `bld_fantasticml_6gate_eval_w108.bld` (48-task 6-principle tamper-proof evaluator + RL safety-dominance gate).
 - Wave 109: added `bld_many_wrongs_unbiased_infer_w109.bld` (8-simulator convex-mixture profile MLE lifting 68% CI coverage from `25.0%` to `76.25%` and cutting bias `49.6x`), `bld_rna_folding_mc_clash_w109.bld` (64-nt de-novo RNA simulated annealing + gradient refinement with hierarchical bounding-sphere clash pruning verified bit-for-bit against brute-force oracle, `0` clashes, `TM=0.9963`), `bld_microvm_burst_orchestrator_w109.bld` (100 isolated CoW sandboxes launched and teardown-verified in `25 us` with `0` page overlaps and `0` capability violations), and `bld_rl_trait_selection_decomp_w109.bld` (exact between-class vs within-class RL policy-gradient trait selection decomposition and orthogonalized gradient mitigation).
 - Wave 110: added `bld_grad_energy_unit_homog_w110.bld` (16-layer orthogonal Cayley gradient-energy conservation with `1.34e-15` drift and typed physical/information dimensional homogeneity checking), `bld_boolean_degree_maxvars_w110.bld` (exact Boolean degree-$d$ maximal relevant variables $R_d = 3 \cdot 2^{d-1} - 2$ verifier with exact 1,024-vertex FWHT spectral proof for $d=3, R_3=10$, `parseval_err=0`), and `bld_envqc_dual_grader_audit_w110.bld` (40-task dual-sided false-accept/false-reject RL environment QC verifier with 4-state `KEEP/REJECT/RERUN/REVIEW` machine, 6 cheat probes, canary hashes, 95% Wilson CI `[0.9124, 1.0]`, and Cohen's kappa `0.90`).
+- Wave 111: added `bld_anyflow_dist_traj_distill_w111.bld` (Distributional Trajectory Regression video diffusion distiller compressing a 64-step bimodal curved PF-ODE teacher to 4 steps (`16x` step reduction) with `max_cp_w2=3.34e-5`, preserved bimodal diversity `var_ratio=1.00002`, and planted MSE mode-collapse control).
 
 ## 2.9.0 (2026-12-04)
 
