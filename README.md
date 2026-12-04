@@ -6,7 +6,7 @@
 
 **Tools are philosophy:** software and silicon that govern public records, scientific discovery, physical machines, and creative expression should state every capability they touch, compute the exact same bit-level answer on every machine, and carry a mathematical proof anyone can check offline.
 
-**BuildLang (`v2.2.0`, `buildc`)** is a self-hosted deterministic systems, OS microkernel, columnar DB, GPU, WebAssembly, and Ring -1 hardware RTL language (`0` open language gaps, `123+` certified omniverse kernels, `296` unified author ideas across `universe/selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the Stage-0 production host compiler crate in Rust while `universe/selfhost/` holds the verified Stage-2/Stage-3 fixed-point zero-C self-hosted compiler). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, `stdlib/web_surface.bld` compiles zero-JS WebGL2/WebGPU/DOM apps via `extern "wasm"`, and the V5/V7 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
+**BuildLang (`v2.4.0`, `buildc`)** is a self-hosted deterministic systems, OS microkernel, columnar DB, GPU, WebAssembly, and Ring -1 hardware RTL language (`0` open language gaps, `124+` certified omniverse kernels, `296` unified author ideas across `universe/selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the Stage-0 production host compiler crate in Rust while `universe/selfhost/` holds the verified Stage-2/Stage-3 fixed-point zero-C self-hosted compiler). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, `stdlib/web_surface.bld` compiles zero-JS WebGL2/WebGPU/DOM apps via `extern "wasm"`, and the V5/V7 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
 
 ```powershell
 # Windows (PowerShell): installs prebuilt buildc, qdb, and port with fail-closed SHA-256 verification
@@ -21,13 +21,13 @@ curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh 
 cargo install buildlang --locked
 ```
 
-[![version: 2.2.0](https://img.shields.io/badge/version-2.2.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
+[![version: 2.4.0](https://img.shields.io/badge/version-2.4.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
 [![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
 [![Independent Reproduction](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--only-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/blob/main/LICENSE)
-![self-hosted: BuildLang v2.2.0](https://img.shields.io/badge/self--hosted-BuildLang%20v2.2.0-e6e1d6?style=flat-square&labelColor=1a1712)
+![self-hosted: BuildLang v2.4.0](https://img.shields.io/badge/self--hosted-BuildLang%20v2.4.0-e6e1d6?style=flat-square&labelColor=1a1712)
 
-Explore: [**Independent Reproduction Suite (`reproduce/`)**](reproduce/), [**Verified Baseline Results**](reproduce/LATEST_VERIFIED_RESULTS.md), [**Getting Started Walkthrough**](docs/GETTING-STARTED.md), [**12-Language Migration, `debuild` and Peer Benchmarks**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md), [**Landing Page**](https://harperz9.github.io/buildlang.html), [**Build Universe**](universe/), [**Editor Support**](editors/).
+Explore: [**Independent Reproduction Suite (`reproduce/`)**](reproduce/), [**Verified Baseline Results**](reproduce/LATEST_VERIFIED_RESULTS.md), [**Getting Started Walkthrough**](docs/GETTING-STARTED.md), [**`46 x 46` Rosetta, `Lua <-> Odin` & `buildc prove` Guide**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md), [**Open-Source Torture-Test Migration Showcase (`LZ4`/`ChaCha20`/`SQLite`/`Box2D`/`zlib`)**](docs/OSS-MIGRATION-SHOWCASE.md), [**Landing Page**](https://harperz9.github.io/buildlang.html), [**Build Universe**](universe/), [**Editor Support**](editors/).
 
 ---
 
@@ -71,8 +71,8 @@ BuildLang grows directly out of shipped native graphics, audio, verification, an
   - **`N97` Fused GPU Ozaki-II RNS-CRT (`#432`):** **`8.29x` faster** and **`120x` lower relative error** than native consumer RTX 4090 hardware `FP64` (consumer Ada Lovelace FP64 runs at `1:64` of FP32 throughput; see [`reproduce/METHODOLOGY_AND_BASELINES.md`](reproduce/METHODOLOGY_AND_BASELINES.md) for datacenter A100/H100 `1:2` FP64 context).
   - **`N104` `HyperSym-SDM Pass 4` (`#441`):** **`1.799` BPB** (`67.94%` top-1, `88.75%` top-5) trained on `10.60 MB` multi-domain code/prose in **`45.2 s` on CPU with `0 MB` VRAM**, beating a `3.28M`-parameter RTX 4090 Causal Transformer (`3.014` BPB).
   - **`N101` + `N107` Multimodal Code Ontology & `Art-into-Code` (`#439`, `#443`):** `465,147` media/text records indexed as typed `bld_code`, plus 1:1 procedural image-to-`.bld` reconstruction (`28.80 dB` PSNR, `27.42x` compression) and `1.06M` px/s clean-room estuary marbling.
-- **Open-Ecosystem Any-to-Any Rosetta Hub (`buildc migrate`), 12-Language `port/`, Legacy COBOL `COMP-3` & `192K` funcs/s Binary Lifting (`debuild`):** Zero ecosystem lock-in: `buildc migrate <dir|stream> --to <bld|rust|c|js|ts|go|bend|python|zig|verilog> [--compile]` ingests mixed-language codebases (`COBOL`, `Fortran`, `Ada`, `C`, `C++`, `Rust`, `Java`, `C#`, `Python`, `TS`/`JS`, `Go`, `Bend`, `Zig`, `Lua`, `Ruby`, `SQL`, shaders, `Verilog`), `PE64`/`ELF64`/`Mach-O`/`WASM` binary IP, and multi-terabyte/exabyte streaming datasets (`.csv`, `.jsonl`, `.vsam`, `.comp3`) in **`O(1)` ring-buffer RAM** with exact `COMP-3` scaled-integer cent conservation (`Lean 4 --trust=0` proven in `ExabytePolyglotMigrationSoundness.lean`), alongside `debuild` (`0.556 ms` VM devirtualizer `N93`, **`1.43x`** speedup on lifted *Zero Parades* x86-64 code).
-- **One Complete Toolchain Binary:** `buildc` ships the compiler, runner, contract prover (`verify`), superoptimizer certificate verifier (`verify-cert`), BuildDB/BuildQL engine (`bql` / `qdb`), test runner, formatter, linter, package manager, LSP server, and stdio MCP server.
+- **Symmetric `46 x 46` Rosetta AST Hub (`buildc migrate`), Static Physics Analyzer (`buildc analyze`), Legacy COBOL `COMP-3` & `192K` funcs/s Binary Lifting (`debuild`):** Zero ecosystem lock-in across **46 inbound and 46 outbound languages (`2,116` directed migration pairs)**: `bld`, `lua`, `luau`, `odin`, `rust`, `c`, `cpp`, `zig`, `go`, `js`, `ts`, `python`, `julia`, `mojo`, `nim`, `bend`, `csharp`, `java`, `kotlin`, `swift`, `dart`, `ruby`, `php`, `elixir`, `gleam`, `haskell`, `ocaml`, `scala`, `clojure`, `r`, `d`, `vlang`, `crystal`, `fortran`, `cobol`, `ada`, `solidity`, `move`, `wgsl`, `hlsl`, `glsl`, `msl`, `cuda`, `sql`, `wat`, and `verilog` (`Lean 4 --trust=0` proven in `Universal46LangRosettaSoundness.lean` and `ExabytePolyglotMigrationSoundness.lean`). Lifts structured function ASTs (`Lua <-> Odin <-> BuildLang <-> Rust <-> C`) with built-in differential evaluation and runtime `assert` parity checks, streams multi-terabyte/exabyte datasets in **`O(1)` ring-buffer RAM**, lifts binaries via `debuild` (`0.556 ms` VM devirtualizer `N93`, **`1.43x`** speedup on *Zero Parades* x86-64 code), and runs `buildc analyze <dir> [--json]` to flag $O(N^k)$ loop depth, inner-loop heap allocations, `AoS -> SoA` (`4.00x` cache-line coalescing) candidates, GPU offloadable loops, float-currency hazards, and ambient OS capabilities across polyglot codebases.
+- **One Complete Toolchain Binary (Including Zero-Z3 6-Engine Formal Verifier `buildc prove`):** `buildc` ships the compiler, runner, `46 x 46` Rosetta migrator (`migrate`), **Zero-Z3 6-engine formal verifier & automatic `Lean 4 --trust=0` proof synthesizer (`prove`)**, static performance physics analyzer (`analyze`), contract prover (`verify`), superoptimizer & formal certificate verifier (`verify-cert`), BuildDB/BuildQL engine (`bql` / `qdb`), test runner, formatter, linter, package manager, LSP server, and stdio MCP server. `buildc prove <file|dir> --emit-lean proof.lean --emit-cert proof.cert.json` unifies relational interval/div-by-zero abstract interpretation, unbounded `k`-induction + automatic linear ranking termination synthesis, executable temporal `CTL` deadlock/livelock model checking, 4-way cross-language algebraic equivalence (`Orig == Odin == Lua == BuildLang`), constant-time secret non-interference, and standalone zero-axiom `Lean 4 --trust=0` kernel proof generation in milliseconds with zero external `Z3` flakiness.
 
 ---
 
@@ -125,17 +125,29 @@ buildc examples/quickstart/ledger.bld --target verilog -O 3 -o ledger.v
 
 ---
 
-## Open-Ecosystem Any-to-Any Rosetta Migration (`buildc migrate`), `port` & `debuild`
+## Symmetric `46 x 46` Rosetta Migration (`buildc migrate`), `buildc analyze`, `port` & `debuild`
 
 Full recipes, flags, and fail-closed diagnostics live in [**docs/MIGRATION-AND-TRANSPILER-GUIDE.md**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md).
 
-- **Any-to-Any Polyglot, Legacy COBOL/Fortran & Exabyte Streaming Hub (`buildc migrate` + `N145`):**
+- **Symmetric `46 x 46` AST Rosetta Hub (`Lua <-> Odin <-> BuildLang <-> 43 Languages`, `N145` + `N146`):**
   ```bash
-  # Migrate a mixed COBOL + Fortran + C + Rust + Python + binary + dataset repo to BuildLang, Rust, C, Go, JS, or Bend
-  buildc migrate ./legacy-repo --to bld --compile -o migrated.bld
+  # Direct Lua <-> Odin <-> BuildLang <-> Rust <-> C function-body AST migration with runtime parity assertions
+  buildc migrate gameplay.lua --to odin -o gameplay.odin
+  buildc migrate gameplay.odin --to lua -o roundtrip.lua
+  buildc migrate gameplay.odin --to bld --compile -o gameplay.bld
+
+  # Migrate a mixed polyglot + COBOL + Fortran + binary + streaming repo to any of 46 languages
   buildc migrate ./legacy-repo --to rust --compile -o migrated.rs
-  buildc migrate ./legacy-repo --to c --compile -o migrated.c
-  buildc migrate ./legacy-repo --to bend -o migrated.bend
+  buildc migrate ./legacy-repo --to zig -o migrated.zig
+  buildc migrate ./legacy-repo --to wgsl -o migrated.wgsl
+
+  # Audit asymptotic loop complexity, inner-loop allocations, AoS->SoA cache waste, GPU loops & float-money bugs
+  buildc analyze ./legacy-repo --json
+
+  # Push-button 6-engine formal verification + automatic zero-axiom Lean 4 (--trust=0) proof synthesis
+  buildc prove gameplay.lua --emit-lean gameplay_proof.lean --emit-cert gameplay.proof.json
+  buildc verify-cert gameplay.proof.json
+  lean --trust=0 gameplay_proof.lean
   ```
 - **12-Language Deterministic Source Porting (`port/` & `port/universal/`):**
   ```bash

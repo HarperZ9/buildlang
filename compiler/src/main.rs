@@ -9,6 +9,7 @@
 //!
 //! This is the main entry point for the BuildLang compiler command-line tool.
 
+mod analyze_cli;
 mod bench_cli;
 mod bql_cli;
 mod doctor_cli;
@@ -30,6 +31,8 @@ mod module_graph;
 mod pch_cache;
 mod pkg_check;
 mod pkg_cli;
+mod prove_cli;
+mod rosetta_ast;
 mod scientific_runtime;
 mod staticlib;
 mod stdlib_embed;
@@ -344,7 +347,7 @@ enum Commands {
         /// Input directory, source file, COBOL/Fortran module, binary IP, or streaming dataset
         input: PathBuf,
 
-        /// Target language to emit: bld, rust, c, js, ts, go, bend, python, zig, verilog
+        /// Target language to emit (46 supported: bld, lua, luau, odin, rust, c, cpp, zig, go, js, ts, python, julia, mojo, nim, bend, csharp, java, kotlin, swift, dart, ruby, php, elixir, gleam, haskell, ocaml, scala, clojure, r, d, vlang, crystal, fortran, cobol, ada, solidity, move, wgsl, hlsl, glsl, msl, cuda, sql, wat, verilog)
         #[arg(long, default_value = "bld", value_name = "LANG")]
         to: String,
 
@@ -364,7 +367,35 @@ enum Commands {
         #[arg(long, default_value_t = 8)]
         chunk_mb: usize,
 
-        /// Emit machine-readable buildlang.migrate-checkpoint/v1 JSON summary to stdout
+        /// Emit machine-readable buildlang.migrate-checkpoint/v2 JSON summary to stdout
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Static asymptotic complexity, loop-allocation, AoS->SoA, GPU-offload & capability analyzer across 46 languages
+    Analyze {
+        /// File or directory to analyze (.bld, .lua, .odin, .rs, .c, .cpp, .py, .go, .zig, .ts, .cbl, etc.)
+        path: PathBuf,
+
+        /// Emit machine-readable buildlang.analyze-report/v1 JSON to stdout
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Zero-Z3 6-engine formal verification suite (Octagon Abstract Interp, k-Induction + Ranking Termination, Temporal CTL, 4-Way Equivalence, Constant-Time & auto Lean 4 proof emission)
+    Prove {
+        /// File or directory to formally prove (.bld, .lua, .odin, .rs, .c, .cpp, .py, .go, .zig, .ts, .cbl, etc.)
+        path: PathBuf,
+
+        /// Synthesize a standalone zero-sorry, zero-axiom Lean 4 proof module (`lean --trust=0` ready)
+        #[arg(long, value_name = "FILE")]
+        emit_lean: Option<PathBuf>,
+
+        /// Write a sealed `buildlang.formal-proof-cert/v1` cryptographic proof certificate
+        #[arg(long, value_name = "FILE")]
+        emit_cert: Option<PathBuf>,
+
+        /// Emit machine-readable `buildlang.formal-proof-cert/v1` JSON to stdout
         #[arg(long)]
         json: bool,
     },
@@ -1111,6 +1142,13 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             }
             Ok(())
         }
+        Some(Commands::Analyze { path, json }) => analyze_cli::cmd_analyze(&path, json),
+        Some(Commands::Prove {
+            path,
+            emit_lean,
+            emit_cert,
+            json,
+        }) => prove_cli::cmd_prove(&path, emit_lean.as_deref(), emit_cert.as_deref(), json),
         Some(Commands::Explain { code }) => cmd_explain(code.as_deref()),
         Some(Commands::Build {
             path,
@@ -1380,6 +1418,22 @@ fn cmd_verify_cert(file: &Path, shader: Option<&Path>) -> Result<(), i32> {
         1
     })?;
     let schema = val.get("schema").and_then(|s| s.as_str()).unwrap_or("");
+    if schema == prove_cli::FORMAL_PROOF_CERT_SCHEMA {
+        let cert = prove_cli::verify_formal_proof_certificate(&raw).map_err(|e| {
+            eprintln!("FORMAL_PROOF_CERT VERIFY FAILED: {}", e);
+            1
+        })?;
+        println!(
+            "OK: {} verified (verdict={}, files={}, proved_fns={}, invariants={}, sha256={})",
+            cert.schema,
+            cert.verdict,
+            cert.scanned_files,
+            cert.proved_functions,
+            cert.synthesized_invariants.len(),
+            cert.cert_sha256
+        );
+        return Ok(());
+    }
     if schema == buildlang::codegen::GPU_TV_CERT_SCHEMA {
         let cert: buildlang::codegen::GpuTvCertificate =
             serde_json::from_str(&raw).map_err(|e| {

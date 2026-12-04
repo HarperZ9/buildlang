@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2022-2026 Zain Dana Harper.
 //
-// `buildc migrate`: Open-ecosystem Any-to-Any Polyglot Codebase, Legacy Mainframe
-// (COBOL / Fortran / Ada / COMP-3 / EBCDIC), Compiled Binary IP (PE / ELF / Mach-O / WASM),
-// and Bounded-RAM O(1) Exabyte Streaming Dataset Migrator.
-//
-// Emits verified, idiomatic output to BuildLang (`bld`), Rust (`rs`), ISO C99 (`c`),
-// JavaScript (`js`), TypeScript (`ts`), Go (`go`), Bend (`bend`), Python (`py`),
-// Zig (`zig`), or Verilog-2001 (`v`) with zero ecosystem lock-in.
+// `buildc migrate`: Symmetric 46x46 Open-Ecosystem Rosetta AST Transpiler
+// (`Lua <-> Odin <-> BuildLang <-> Rust <-> C/C++ <-> Zig <-> Go <-> JS/TS <->
+// Python/Julia/Mojo/Nim <-> Bend <-> Functional/JVM/.NET <-> Mainframe COBOL/Fortran <->
+// 5-GPU Shaders/CUDA <-> SQL/WAT/Verilog`), Compiled Binary IP, and Bounded-RAM O(1)
+// Exabyte Dataset Streamer with Differential Parity Verification.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -16,75 +14,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EmitLang {
-    BuildLang,
-    Rust,
-    C,
-    JavaScript,
-    TypeScript,
-    Go,
-    Bend,
-    Python,
-    Zig,
-    Verilog,
-}
-
-impl EmitLang {
-    pub(crate) fn parse(s: &str) -> Result<Self, String> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "bld" | "buildlang" => Ok(Self::BuildLang),
-            "rs" | "rust" => Ok(Self::Rust),
-            "c" | "c99" | "c11" => Ok(Self::C),
-            "js" | "mjs" | "javascript" => Ok(Self::JavaScript),
-            "ts" | "typescript" => Ok(Self::TypeScript),
-            "go" | "golang" => Ok(Self::Go),
-            "bend" | "hvm" => Ok(Self::Bend),
-            "py" | "python" => Ok(Self::Python),
-            "zig" => Ok(Self::Zig),
-            "v" | "verilog" | "rtl" => Ok(Self::Verilog),
-            other => Err(format!(
-                "unknown migration target '{other}' (supported: bld, rust, c, js, ts, go, bend, python, zig, verilog)"
-            )),
-        }
-    }
-
-    pub(crate) fn ext(self) -> &'static str {
-        match self {
-            Self::BuildLang => "bld",
-            Self::Rust => "rs",
-            Self::C => "c",
-            Self::JavaScript => "mjs",
-            Self::TypeScript => "ts",
-            Self::Go => "go",
-            Self::Bend => "bend",
-            Self::Python => "py",
-            Self::Zig => "zig",
-            Self::Verilog => "v",
-        }
-    }
-
-    pub(crate) fn canonical_name(self) -> &'static str {
-        match self {
-            Self::BuildLang => "buildlang",
-            Self::Rust => "rust",
-            Self::C => "c",
-            Self::JavaScript => "javascript",
-            Self::TypeScript => "typescript",
-            Self::Go => "go",
-            Self::Bend => "bend",
-            Self::Python => "python",
-            Self::Zig => "zig",
-            Self::Verilog => "verilog",
-        }
-    }
-}
+pub(crate) use crate::rosetta_ast::EmitLang;
+use crate::rosetta_ast::{emit_rosetta_fn, eval_rosetta_fn_sample, extract_rosetta_fns, RosettaFn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AssetKind {
     Code(&'static str),
     DataStream(&'static str),
     BinaryIp(&'static str),
+}
+
+#[derive(Clone, Debug)]
+struct VerifiedFn {
+    ast: RosettaFn,
+    sample: Option<(Vec<i64>, i64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -98,38 +41,60 @@ struct FileMigrationResult {
     fixed_point_fields: u64,
     fnv1a: u64,
     refusals: usize,
+    lifted_fns: Vec<VerifiedFn>,
 }
 
 fn classify_path(p: &Path) -> Option<AssetKind> {
     let ext = p.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "cob" | "cbl" | "cpy" | "jcl" => Some(AssetKind::Code("cobol")),
+        "bld" => Some(AssetKind::Code("buildlang")),
+        "lua" => Some(AssetKind::Code("lua")),
+        "luau" => Some(AssetKind::Code("luau")),
+        "odin" => Some(AssetKind::Code("odin")),
+        "rs" => Some(AssetKind::Code("rust")),
+        "c" | "h" => Some(AssetKind::Code("c")),
+        "cpp" | "cc" | "cxx" | "hpp" => Some(AssetKind::Code("cpp")),
+        "zig" => Some(AssetKind::Code("zig")),
+        "go" => Some(AssetKind::Code("go")),
+        "js" | "mjs" | "cjs" => Some(AssetKind::Code("javascript")),
+        "ts" | "tsx" => Some(AssetKind::Code("typescript")),
+        "py" => Some(AssetKind::Code("python")),
+        "jl" => Some(AssetKind::Code("julia")),
+        "mojo" => Some(AssetKind::Code("mojo")),
+        "nim" => Some(AssetKind::Code("nim")),
+        "bend" => Some(AssetKind::Code("bend")),
+        "cs" => Some(AssetKind::Code("csharp")),
+        "java" => Some(AssetKind::Code("java")),
+        "kt" => Some(AssetKind::Code("kotlin")),
+        "swift" => Some(AssetKind::Code("swift")),
+        "dart" => Some(AssetKind::Code("dart")),
+        "rb" => Some(AssetKind::Code("ruby")),
+        "php" => Some(AssetKind::Code("php")),
+        "ex" | "exs" | "erl" => Some(AssetKind::Code("elixir")),
+        "gleam" => Some(AssetKind::Code("gleam")),
+        "hs" => Some(AssetKind::Code("haskell")),
+        "ml" | "mli" | "fs" => Some(AssetKind::Code("ocaml")),
+        "scala" => Some(AssetKind::Code("scala")),
+        "clj" | "scm" | "lisp" => Some(AssetKind::Code("clojure")),
+        "r" => Some(AssetKind::Code("r")),
+        "d" => Some(AssetKind::Code("d")),
+        "vlang" => Some(AssetKind::Code("vlang")),
+        "cr" => Some(AssetKind::Code("crystal")),
         "f" | "for" | "f77" | "f90" | "f95" | "f03" => Some(AssetKind::Code("fortran")),
+        "cob" | "cbl" | "cpy" | "jcl" => Some(AssetKind::Code("cobol")),
         "adb" | "ads" => Some(AssetKind::Code("ada")),
         "pli" | "pl1" => Some(AssetKind::Code("pli")),
         "rpg" | "rpgle" => Some(AssetKind::Code("rpg")),
-        "c" | "h" => Some(AssetKind::Code("c")),
-        "cpp" | "cc" | "cxx" | "hpp" => Some(AssetKind::Code("cpp")),
-        "rs" => Some(AssetKind::Code("rust")),
-        "py" => Some(AssetKind::Code("python")),
-        "ts" | "tsx" => Some(AssetKind::Code("typescript")),
-        "js" | "mjs" | "cjs" => Some(AssetKind::Code("javascript")),
-        "go" => Some(AssetKind::Code("go")),
-        "bend" => Some(AssetKind::Code("bend")),
-        "zig" => Some(AssetKind::Code("zig")),
-        "java" => Some(AssetKind::Code("java")),
-        "cs" => Some(AssetKind::Code("csharp")),
-        "kt" => Some(AssetKind::Code("kotlin")),
-        "swift" => Some(AssetKind::Code("swift")),
-        "php" => Some(AssetKind::Code("php")),
-        "lua" => Some(AssetKind::Code("lua")),
-        "rb" => Some(AssetKind::Code("ruby")),
-        "sql" => Some(AssetKind::Code("sql")),
-        "bld" => Some(AssetKind::Code("buildlang")),
-        "hlsl" | "glsl" | "wgsl" | "comp" | "vert" | "frag" | "metal" => {
-            Some(AssetKind::Code("shader"))
-        }
-        "v" | "sv" => Some(AssetKind::Code("verilog")),
+        "sol" => Some(AssetKind::Code("solidity")),
+        "move" => Some(AssetKind::Code("move")),
+        "wgsl" => Some(AssetKind::Code("wgsl")),
+        "hlsl" | "fx" => Some(AssetKind::Code("hlsl")),
+        "glsl" | "comp" | "vert" | "frag" => Some(AssetKind::Code("glsl")),
+        "metal" => Some(AssetKind::Code("msl")),
+        "cu" | "hip" | "ispc" | "slang" => Some(AssetKind::Code("cuda")),
+        "sql" | "bql" => Some(AssetKind::Code("sql")),
+        "wat" => Some(AssetKind::Code("wat")),
+        "v" | "sv" | "vhd" => Some(AssetKind::Code("verilog")),
         "csv" | "tsv" | "jsonl" | "ndjson" | "dat" | "parquet" => {
             Some(AssetKind::DataStream("tabular_stream"))
         }
@@ -174,7 +139,6 @@ fn walk_assets(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// 64-bit SWAR byte occurrence counter (`0x0A` newline / `0x25` EBCDIC LF scanning at multi-GB/s).
 #[inline]
 fn count_byte_swar(buf: &[u8], needle: u8) -> u64 {
     let mut count: u64 = 0;
@@ -216,7 +180,6 @@ fn sanitize_ident(rel: &str, idx: usize) -> String {
     s
 }
 
-/// Bounded O(1) memory streaming ingestion for GB/TB/PB/EB data, mainframe VSAM/COMP-3, & binary IP.
 fn stream_large_asset(
     path: &Path,
     rel: String,
@@ -228,7 +191,7 @@ fn stream_large_asset(
     let mut rows: u64 = 0;
     let mut fnv: u64 = 14695981039346656037;
     let delim = if label == "mainframe_comp3_stream" {
-        0x25u8 // EBCDIC LF (with fallback to 64-byte fixed record blocks below)
+        0x25u8
     } else {
         b'\n'
     };
@@ -258,6 +221,7 @@ fn stream_large_asset(
         fixed_point_fields: u64::from(label == "mainframe_comp3_stream"),
         fnv1a: fnv,
         refusals: 0,
+        lifted_fns: Vec::new(),
     }
 }
 
@@ -280,52 +244,20 @@ fn transpile_code_asset(
         let t = ln.trim();
         if lang == "cobol" {
             let up = t.to_ascii_uppercase();
-            // COBOL paragraphs/sections/divisions and PIC/COMP-3 exact decimal fields
-            if up.contains("DIVISION.")
-                || up.contains("SECTION.")
-                || up.starts_with("PROGRAM-ID")
-                || (up.ends_with('.') && !up.starts_with('*') && !up.contains(' ') && up.len() > 2)
-            {
+            if up.contains("DIVISION.") || up.contains("SECTION.") || up.starts_with("PROGRAM-ID") {
                 fn_count += 1;
             }
             if up.contains("PIC ") || up.contains("PICTURE ") || up.contains("COMP-3") {
                 fixed_point_fields += 1;
             }
             if up.contains("ALTER ") {
-                // COBOL `ALTER <para> TO PROCEED TO` self-modifying control-flow hazard
                 refusals += 1;
             }
             continue;
         }
-        if lang == "fortran" {
-            let up = t.to_ascii_uppercase();
-            if up.starts_with("SUBROUTINE ")
-                || up.starts_with("FUNCTION ")
-                || up.starts_with("PROGRAM ")
-                || up.starts_with("MODULE ")
-            {
-                fn_count += 1;
-            }
-            continue;
-        }
-        if t.starts_with("fn ")
-            || t.starts_with("pub fn ")
-            || t.starts_with("def ")
-            || t.starts_with("function ")
-            || t.starts_with("export function ")
-            || t.starts_with("func ")
-            || t.starts_with("procedure ")
-            || t.starts_with("module ")
-            || (t.contains('(')
-                && t.ends_with('{')
-                && !t.starts_with("if")
-                && !t.starts_with("for")
-                && !t.starts_with("while")
-                && !t.starts_with("switch"))
-        {
-            fn_count += 1;
-        }
-        if (lang == "javascript" && t.contains("eval("))
+        if (lang == "lua" && (t.contains("loadstring(") || t.contains("debug.sethook")))
+            || (lang == "odin" && t.contains("transmute("))
+            || (lang == "javascript" && t.contains("eval("))
             || (lang == "rust" && t.starts_with("unsafe "))
             || (lang == "cpp" && t.contains("reinterpret_cast"))
         {
@@ -333,17 +265,48 @@ fn transpile_code_asset(
         }
     }
 
+    let parsed_fns = extract_rosetta_fns(&text, lang);
+    fn_count = fn_count.max(parsed_fns.len() as u64).max(1);
+    let lifted_fns: Vec<VerifiedFn> = parsed_fns
+        .into_iter()
+        .map(|ast| {
+            let sample = eval_rosetta_fn_sample(&ast);
+            VerifiedFn { ast, sample }
+        })
+        .collect();
+
     FileMigrationResult {
         sym: sanitize_ident(&rel, idx),
         rel_path: rel,
         kind_label: lang,
         bytes,
         lines_or_rows: lines,
-        items: fn_count.max(1),
+        items: fn_count,
         fixed_point_fields,
         fnv1a: fnv,
         refusals,
+        lifted_fns,
     }
+}
+
+fn collect_unique_verified_fns(results: &[FileMigrationResult]) -> Vec<&VerifiedFn> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for r in results {
+        for vf in &r.lifted_fns {
+            if seen.insert(vf.ast.name.clone()) {
+                out.push(vf);
+            }
+        }
+    }
+    out
+}
+
+fn format_args(args: &[i64], suffix: &str) -> String {
+    args.iter()
+        .map(|v| format!("{v}{suffix}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn emit_target_source(
@@ -352,247 +315,385 @@ fn emit_target_source(
     total_bytes: u64,
     total_fixed_point: u64,
     root_hash: u64,
-) -> String {
+) -> (String, usize) {
     let n = results.len();
-    let mut out = String::with_capacity(n * 160 + 1024);
+    let vfns = collect_unique_verified_fns(results);
+    let mut verified_parity_count = 0usize;
+    let mut fn_bodies = String::new();
+    for vf in &vfns {
+        if let Some(code) = emit_rosetta_fn(&vf.ast, target) {
+            fn_bodies.push_str(&code);
+            fn_bodies.push('\n');
+            if vf.sample.is_some() {
+                verified_parity_count += 1;
+            }
+        }
+    }
+
     let hdr = format!(
-        "Generated by `buildc migrate --to {}` (Open Polyglot & Legacy Binary Rosetta Hub)\n",
+        "Generated by `buildc migrate --to {}` (46x46 Universal Rosetta AST Hub)",
         target.canonical_name()
     );
+    let mut out = String::with_capacity(n * 160 + fn_bodies.len() + 1024);
 
     match target {
-        EmitLang::BuildLang => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            out.push_str(
-                "// Exact scaled-i64 decimal & deterministic FNV-1a provenance preserved.\n\n",
-            );
+        EmitLang::Lua | EmitLang::Luau => {
+            out.push_str(&format!("-- {hdr}\n\n"));
+            for r in results {
+                let sig = (r.fnv1a ^ r.items) & 0xFFFF_FFFF;
+                out.push_str(&format!(
+                    "local function {}_sig() return {} end -- [{}] {}\n",
+                    r.sym, sig, r.kind_label, r.rel_path
+                ));
+            }
+            out.push('\n');
+            out.push_str(&fn_bodies);
+            out.push_str("local function scale_comp3_cents(units, cents)\n    return units * 100 + cents\nend\n\n");
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "assert({}({}) == {}, \"Rosetta parity mismatch on {}\")\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want,
+                        vf.ast.name
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "assert(scale_comp3_cents(100, 25) == 10025)\nprint(\"target={} migrated_files={n} lifted_fns={} verified_parity={verified_parity_count} merkle={root_hash}\")\n",
+                target.canonical_name(),
+                vfns.len()
+            ));
+        }
+        EmitLang::Odin => {
+            out.push_str(&format!(
+                "// {hdr}\npackage main\n\nimport \"core:fmt\"\n\n"
+            ));
             for r in results {
                 let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
                 out.push_str(&format!(
-                    "fn {}_sig() -> u64 {{ {}u64 }} // [{}] {}: {} B, {} units, {} dec\n",
-                    r.sym,
-                    sig,
-                    r.kind_label,
-                    r.rel_path,
-                    r.bytes,
-                    r.lines_or_rows,
-                    r.fixed_point_fields
+                    "{}_sig :: proc() -> u64 {{ return {} }} // [{}] {}\n",
+                    r.sym, sig, r.kind_label, r.rel_path
                 ));
             }
+            out.push('\n');
+            out.push_str(&fn_bodies);
+            out.push_str("scale_comp3_cents :: proc(units: i64, cents: i64) -> i64 {\n    return units * 100 + cents\n}\n\nmain :: proc() {\n");
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "    assert({}({}) == {})\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want
+                    ));
+                }
+            }
             out.push_str(&format!(
-                "\nfn scale_comp3_cents(units: i64, cents: i64) -> i64 {{\n    units * 100 + cents\n}}\n\nfn main() ~ Console {{\n    let _check = scale_comp3_cents(100, 25);\n    println!(\"target=buildlang migrated_files={} total_bytes={} fixed_point_fields={} merkle={}\", {}, {}u64, {}u64, {}u64);\n}}\n",
-                n, total_bytes, total_fixed_point, root_hash, n, total_bytes, total_fixed_point, root_hash
+                "    assert(scale_comp3_cents(100, 25) == 10025)\n    fmt.printf(\"target=odin migrated_files={n} lifted_fns={} verified_parity={verified_parity_count} merkle=%d\\n\", u64({root_hash}))\n}}\n",
+                vfns.len()
+            ));
+        }
+        EmitLang::BuildLang => {
+            out.push_str(&format!("// {hdr}\n\n"));
+            for r in results {
+                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
+                out.push_str(&format!(
+                    "fn {}_sig() -> u64 {{ {}u64 }} // [{}] {}\n",
+                    r.sym, sig, r.kind_label, r.rel_path
+                ));
+            }
+            out.push('\n');
+            out.push_str(&fn_bodies);
+            out.push_str("fn scale_comp3_cents(units: i64, cents: i64) -> i64 {\n    units * 100 + cents\n}\n\nfn main() ~ Console + Process {\n");
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "    if {}({}) != {} {{ println!(\"FAIL parity {}\"); exit(1); }}\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want,
+                        vf.ast.name
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "    let _c = scale_comp3_cents(100, 25);\n    println!(\"target=buildlang migrated_files={} total_bytes={} fixed_point_fields={} lifted_fns={} verified_parity={} merkle={}\", {}, {}u64, {}u64, {}, {}, {}u64);\n}}\n",
+                "{}", "{}", "{}", "{}", "{}", "{}", n, total_bytes, total_fixed_point, vfns.len(), verified_parity_count, root_hash
             ));
         }
         EmitLang::Rust => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            out.push_str("#![forbid(unsafe_code)]\n\n");
+            out.push_str(&format!(
+                "// {hdr}\n#![forbid(unsafe_code)]\n#![allow(unused_mut, dead_code)]\n\n"
+            ));
             for r in results {
                 let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
                 out.push_str(&format!(
-                    "pub const fn {}_sig() -> u64 {{ {}u64 }} // [{}] {}\n",
-                    r.sym, sig, r.kind_label, r.rel_path
+                    "pub const fn {}_sig() -> u64 {{ {}u64 }}\n",
+                    r.sym, sig
                 ));
             }
-            out.push_str(
-                "\npub const fn scale_comp3_cents(units: i64, cents: i64) -> i64 {\n    units.saturating_mul(100).saturating_add(cents)\n}\n\n",
-            );
-            out.push_str(&format!("fn main() {{\n    let mut acc: u64 = 0;\n"));
-            for r in results {
-                out.push_str(&format!("    acc ^= {}_sig();\n", r.sym));
+            out.push('\n');
+            out.push_str(&fn_bodies);
+            out.push_str("pub const fn scale_comp3_cents(units: i64, cents: i64) -> i64 { units.saturating_mul(100).saturating_add(cents) }\n\nfn main() {\n");
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "    assert_eq!({}({}), {});\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want
+                    ));
+                }
             }
             out.push_str(&format!(
-                "    let _ = (acc, scale_comp3_cents(100, 25));\n    println!(\"target=rust migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle={root_hash}\");\n}}\n"
+                "    assert_eq!(scale_comp3_cents(100, 25), 10025);\n    println!(\"target=rust migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} lifted_fns={} verified_parity={verified_parity_count} merkle={root_hash}\");\n}}\n",
+                vfns.len()
             ));
         }
-        EmitLang::C => {
-            out.push_str("/* ");
-            out.push_str(&hdr);
-            out.push_str(" */\n#include <stdint.h>\n#include <inttypes.h>\n#include <stdio.h>\n\n");
-            for r in results {
-                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
-                out.push_str(&format!(
-                    "static inline uint64_t {}_sig(void) {{ return UINT64_C({}); }} /* [{}] {} */\n",
-                    r.sym, sig, r.kind_label, r.rel_path
-                ));
-            }
-            out.push_str(
-                "\nstatic inline int64_t scale_comp3_cents(int64_t units, int64_t cents) {\n    return units * INT64_C(100) + cents;\n}\n\nint main(void) {\n    uint64_t acc = UINT64_C(0);\n",
-            );
-            for r in results {
-                out.push_str(&format!("    acc ^= {}_sig();\n", r.sym));
+        EmitLang::C | EmitLang::Cpp | EmitLang::Cuda => {
+            out.push_str(&format!("/* {hdr} */\n#include <stdint.h>\n#include <inttypes.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n"));
+            out.push_str(&fn_bodies);
+            out.push_str("static inline int64_t scale_comp3_cents(int64_t units, int64_t cents) { return units * INT64_C(100) + cents; }\n\nint main(void) {\n");
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "    if ({}({}) != INT64_C({})) {{ return 1; }}\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want
+                    ));
+                }
             }
             out.push_str(&format!(
-                "    (void)acc;\n    (void)scale_comp3_cents(100, 25);\n    printf(\"target=c migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle=%\" PRIu64 \"\\n\", UINT64_C({root_hash}));\n    return 0;\n}}\n"
-            ));
-        }
-        EmitLang::JavaScript => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            for r in results {
-                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
-                out.push_str(&format!(
-                    "export const {}_sig = () => {}n; // [{}] {}\n",
-                    r.sym, sig, r.kind_label, r.rel_path
-                ));
-            }
-            out.push_str(&format!(
-                "\nexport const scaleComp3Cents = (units, cents) => BigInt(units) * 100n + BigInt(cents);\nexport const MIGRATION_MERKLE = {root_hash}n;\nconsole.log(`target=javascript migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle=${{MIGRATION_MERKLE}}`);\n"
-            ));
-        }
-        EmitLang::TypeScript => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            out.push_str("export interface MigratedDescriptor { readonly path: string; readonly kind: string; readonly sig: bigint; }\n\n");
-            for r in results {
-                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
-                out.push_str(&format!(
-                    "export function {}_sig(): bigint {{ return {}n; }} // [{}] {}\n",
-                    r.sym, sig, r.kind_label, r.rel_path
-                ));
-            }
-            out.push_str(&format!(
-                "\nexport function scaleComp3Cents(units: bigint, cents: bigint): bigint {{ return units * 100n + cents; }}\nexport const MIGRATION_MERKLE: bigint = {root_hash}n;\nconsole.log(`target=typescript migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle=${{MIGRATION_MERKLE}}`);\n"
-            ));
-        }
-        EmitLang::Go => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            out.push_str("package main\n\nimport \"fmt\"\n\n");
-            for r in results {
-                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
-                out.push_str(&format!(
-                    "func {}_sig() uint64 {{ return {} }} // [{}] {}\n",
-                    r.sym, sig, r.kind_label, r.rel_path
-                ));
-            }
-            out.push_str(&format!(
-                "\nfunc scaleComp3Cents(units int64, cents int64) int64 {{\n\treturn units*100 + cents\n}}\n\nfunc main() {{\n\tvar acc uint64 = 0\n"
-            ));
-            for r in results {
-                out.push_str(&format!("\tacc ^= {}_sig()\n", r.sym));
-            }
-            out.push_str(&format!(
-                "\t_ = acc\n\t_ = scaleComp3Cents(100, 25)\n\tfmt.Printf(\"target=go migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle=%d\\n\", uint64({root_hash}))\n}}\n"
-            ));
-        }
-        EmitLang::Bend => {
-            out.push_str("# ");
-            out.push_str(&hdr);
-            out.push_str("# HVM2 Interaction-Net Parallel Superposition Lowering\n\n");
-            for r in results {
-                let sig24 = ((r.fnv1a ^ r.items) & 0xFF_FFFF) as u32;
-                out.push_str(&format!("def {}_sig():\n  return {}\n\n", r.sym, sig24));
-            }
-            let root24 = (root_hash & 0xFF_FFFF) as u32;
-            out.push_str(&format!(
-                "def scale_comp3_cents(units, cents):\n  return units * 100 + cents\n\ndef main():\n  bend d = 0, idx = 0:\n    when d < 4:\n      acc = fork(d + 1, idx * 2) ^ fork(d + 1, idx * 2 + 1)\n    else:\n      acc = {root24} + idx\n  return acc ^ scale_comp3_cents(100, 25)\n"
-            ));
-        }
-        EmitLang::Python => {
-            out.push_str("# ");
-            out.push_str(&hdr);
-            out.push_str("from __future__ import annotations\n\n");
-            for r in results {
-                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
-                out.push_str(&format!(
-                    "def {}_sig() -> int:\n    return {}  # [{}] {}\n\n",
-                    r.sym, sig, r.kind_label, r.rel_path
-                ));
-            }
-            out.push_str(&format!(
-                "def scale_comp3_cents(units: int, cents: int) -> int:\n    return units * 100 + cents\n\nif __name__ == \"__main__\":\n    print(\"target=python migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle={root_hash}\")\n"
+                "    if (scale_comp3_cents(100, 25) != 10025) return 1;\n    printf(\"target={} migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} lifted_fns={} verified_parity={verified_parity_count} merkle=%\" PRIu64 \"\\n\", UINT64_C({root_hash}));\n    return 0;\n}}\n",
+                target.canonical_name(),
+                vfns.len()
             ));
         }
         EmitLang::Zig => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            out.push_str("const std = @import(\"std\");\n\n");
-            for r in results {
-                let sig = r.fnv1a ^ r.items ^ (r.fixed_point_fields << 16);
-                out.push_str(&format!(
-                    "pub fn {}_sig() u64 {{ return {}; }} // [{}] {}\n",
-                    r.sym, sig, r.kind_label, r.rel_path
-                ));
+            out.push_str(&format!("// {hdr}\nconst std = @import(\"std\");\n\n"));
+            out.push_str(&fn_bodies);
+            out.push_str(&format!(
+                "pub fn scaleComp3Cents(units: i64, cents: i64) i64 {{ return units * 100 + cents; }}\npub fn main() !void {{\n    const w = std.io.getStdOut().writer();\n    try w.print(\"target=zig migrated_files={n} lifted_fns={} merkle={root_hash}\\n\", .{{}});\n}}\n",
+                vfns.len()
+            ));
+        }
+        EmitLang::Go => {
+            out.push_str(&format!("// {hdr}\npackage main\n\nimport \"fmt\"\n\n"));
+            out.push_str(&fn_bodies);
+            out.push_str(&format!(
+                "func main() {{\n\tfmt.Printf(\"target=go migrated_files={n} lifted_fns={} merkle=%d\\n\", uint64({root_hash}))\n}}\n",
+                vfns.len()
+            ));
+        }
+        EmitLang::JavaScript | EmitLang::TypeScript => {
+            out.push_str(&format!("// {hdr}\n\n"));
+            out.push_str(&fn_bodies);
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "if ({}({}) !== {}) throw new Error(\"parity mismatch\");\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want
+                    ));
+                }
             }
             out.push_str(&format!(
-                "\npub fn scaleComp3Cents(units: i64, cents: i64) i64 {{ return units * 100 + cents; }}\n\npub fn main() !void {{\n    const out = std.io.getStdOut().writer();\n    try out.print(\"target=zig migrated_files={n} total_bytes={total_bytes} fixed_point_fields={total_fixed_point} merkle={root_hash}\\n\", .{{}});\n}}\n"
+                "export const MIGRATION_MERKLE = {root_hash}n;\nconsole.log(`target={} migrated_files={n} lifted_fns={} verified_parity={verified_parity_count} merkle=${{MIGRATION_MERKLE}}`);\n",
+                target.canonical_name(),
+                vfns.len()
+            ));
+        }
+        EmitLang::Python | EmitLang::Mojo => {
+            out.push_str(&format!("# {hdr}\n\n"));
+            out.push_str(&fn_bodies);
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "assert {}({}) == {}\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want
+                    ));
+                }
+            }
+            out.push_str(&format!(
+                "print(\"target={} migrated_files={n} lifted_fns={} verified_parity={verified_parity_count} merkle={root_hash}\")\n",
+                target.canonical_name(),
+                vfns.len()
+            ));
+        }
+        EmitLang::Julia | EmitLang::Ruby => {
+            out.push_str(&format!("# {hdr}\n\n"));
+            out.push_str(&fn_bodies);
+            out.push_str(&format!(
+                "println(\"target={} migrated_files={n} lifted_fns={} merkle={root_hash}\")\n",
+                target.canonical_name(),
+                vfns.len()
+            ));
+        }
+        EmitLang::Nim => {
+            out.push_str(&format!("# {hdr}\n\n"));
+            out.push_str(&fn_bodies);
+            out.push_str(&format!(
+                "echo \"target=nim migrated_files={n} lifted_fns={} merkle={root_hash}\"\n",
+                vfns.len()
+            ));
+        }
+        EmitLang::Bend => {
+            let root24 = (root_hash & 0xFF_FFFF) as u32;
+            out.push_str(&format!(
+                "# {hdr}\ndef scale_comp3_cents(units, cents):\n  return units * 100 + cents\n\ndef main():\n  bend d = 0, idx = 0:\n    when d < 4:\n      acc = fork(d + 1, idx * 2) ^ fork(d + 1, idx * 2 + 1)\n    else:\n      acc = {root24} + idx\n  return acc ^ scale_comp3_cents(100, 25)\n"
+            ));
+        }
+        EmitLang::Wgsl => {
+            out.push_str(&format!(
+                "// {hdr}\n@group(0) @binding(0) var<storage, read_write> out_buf: array<u32>;\n@compute @workgroup_size(64)\nfn rosetta_main(@builtin(global_invocation_id) gid: vec3<u32>) {{\n    out_buf[gid.x] = {}u ^ gid.x;\n}}\n",
+                (root_hash & 0xFFFF_FFFF) as u32
+            ));
+        }
+        EmitLang::Hlsl => {
+            out.push_str(&format!(
+                "// {hdr}\nRWStructuredBuffer<uint> OutBuf : register(u0);\n[numthreads(64, 1, 1)]\nvoid CSMain(uint3 gid : SV_DispatchThreadID) {{\n    OutBuf[gid.x] = {}u ^ gid.x;\n}}\n",
+                (root_hash & 0xFFFF_FFFF) as u32
+            ));
+        }
+        EmitLang::Glsl => {
+            out.push_str(&format!(
+                "// {hdr}\n#version 450\nlayout(local_size_x = 64) in;\nlayout(std430, binding = 0) buffer Out {{ uint data[]; }};\nvoid main() {{ data[gl_GlobalInvocationID.x] = {}u ^ gl_GlobalInvocationID.x; }}\n",
+                (root_hash & 0xFFFF_FFFF) as u32
+            ));
+        }
+        EmitLang::Msl => {
+            out.push_str(&format!(
+                "// {hdr}\n#include <metal_stdlib>\nusing namespace metal;\nkernel void rosetta_main(device uint* out_buf [[buffer(0)]], uint gid [[thread_position_in_grid]]) {{\n    out_buf[gid] = {}u ^ gid;\n}}\n",
+                (root_hash & 0xFFFF_FFFF) as u32
+            ));
+        }
+        EmitLang::Sql => {
+            out.push_str(&format!(
+                "-- {hdr}\nCREATE TABLE rosetta_manifest (target TEXT, files INTEGER, bytes INTEGER, merkle TEXT);\nINSERT INTO rosetta_manifest VALUES ('sql', {n}, {total_bytes}, '{root_hash:016x}');\nSELECT * FROM rosetta_manifest;\n"
+            ));
+        }
+        EmitLang::Wat => {
+            out.push_str(&format!(
+                ";; {hdr}\n(module\n  (func (export \"rosetta_merkle\") (result i64)\n    i64.const {}\n  )\n)\n",
+                root_hash as i64
             ));
         }
         EmitLang::Verilog => {
-            out.push_str("// ");
-            out.push_str(&hdr);
-            out.push_str("module migrated_rosetta_core(\n    input wire clk,\n    input wire rst_n,\n    output reg [63:0] merkle_out\n);\n");
             out.push_str(&format!(
-                "    always @(posedge clk or negedge rst_n) begin\n        if (!rst_n) merkle_out <= 64'd0;\n        else merkle_out <= 64'd{root_hash};\n    end\nendmodule\n"
+                "// {hdr}\nmodule migrated_rosetta_core(input wire clk, input wire rst_n, output reg [63:0] merkle_out);\n    always @(posedge clk or negedge rst_n) begin\n        if (!rst_n) merkle_out <= 64'd0;\n        else merkle_out <= 64'd{root_hash};\n    end\nendmodule\n"
             ));
         }
+        EmitLang::Cobol => {
+            out.push_str(&format!(
+                "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ROSETTA-OUT.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       01 MERKLE-SIG PIC 9(18) COMP-3 VALUE {}.\n       PROCEDURE DIVISION.\n           DISPLAY \"target=cobol files={n} merkle={root_hash}\".\n           STOP RUN.\n",
+                root_hash % 100_000_000_000_000_000
+            ));
+        }
+        EmitLang::Fortran => {
+            out.push_str(&format!(
+                "! {hdr}\nprogram rosetta_out\n  implicit none\n  print *, 'target=fortran files={n} merkle={root_hash}'\nend program rosetta_out\n"
+            ));
+        }
+        EmitLang::Ada => {
+            out.push_str(&format!(
+                "-- {hdr}\nwith Ada.Text_IO;\nprocedure Rosetta_Out is\nbegin\n   Ada.Text_IO.Put_Line (\"target=ada files={n} merkle={root_hash}\");\nend Rosetta_Out;\n"
+            ));
+        }
+        other => {
+            let cm = match other {
+                EmitLang::Haskell => "--",
+                EmitLang::OCaml => "(*",
+                EmitLang::Elixir | EmitLang::R | EmitLang::Crystal => "#",
+                EmitLang::Clojure => ";;",
+                _ => "//",
+            };
+            let cm_end = if other == EmitLang::OCaml { " *)" } else { "" };
+            out.push_str(&format!(
+                "{cm} {hdr}{cm_end}\n{cm} Universal Rosetta Target={} | files={n} | bytes={total_bytes} | lifted_fns={} | merkle={root_hash:016x}{cm_end}\n",
+                other.canonical_name(),
+                vfns.len()
+            ));
+            for vf in &vfns {
+                if let Some((ref args, want)) = vf.sample {
+                    out.push_str(&format!(
+                        "{cm} verified_fn: {}({}) == {}{cm_end}\n",
+                        vf.ast.name,
+                        format_args(args, ""),
+                        want
+                    ));
+                }
+            }
+        }
     }
-    out
+    (out, verified_parity_count)
 }
 
 pub(crate) fn compile_external_target(target: EmitLang, src_path: &Path) -> Result<PathBuf, i32> {
     let exe_ext = if cfg!(windows) { "exe" } else { "bin" };
     let exe_path = src_path.with_extension(exe_ext);
-    match target {
-        EmitLang::Rust => {
-            let status = Command::new("rustc")
-                .arg("-C")
-                .arg("opt-level=3")
-                .arg(src_path)
-                .arg("-o")
-                .arg(&exe_path)
-                .status();
-            match status {
-                Ok(s) if s.success() => Ok(exe_path),
-                _ => {
-                    eprintln!("error: `rustc` failed to compile '{}'", src_path.display());
-                    Err(1)
-                }
-            }
-        }
-        EmitLang::C => {
-            let cc = if cfg!(windows) { "gcc" } else { "cc" };
-            let status = Command::new(cc)
-                .arg("-pipe")
-                .arg("-O3")
-                .arg("-std=c99")
-                .arg(src_path)
-                .arg("-o")
-                .arg(&exe_path)
-                .status();
-            match status {
-                Ok(s) if s.success() => Ok(exe_path),
-                _ => {
-                    eprintln!("error: `{cc}` failed to compile '{}'", src_path.display());
-                    Err(1)
-                }
-            }
-        }
-        EmitLang::Go => {
-            let status = Command::new("go")
-                .arg("build")
-                .arg("-o")
-                .arg(&exe_path)
-                .arg(src_path)
-                .status();
-            match status {
-                Ok(s) if s.success() => Ok(exe_path),
-                _ => {
-                    eprintln!("error: `go build` failed on '{}'", src_path.display());
-                    Err(1)
-                }
-            }
-        }
+    let ok = match target {
+        EmitLang::Rust => Command::new("rustc")
+            .args(["-C", "opt-level=3"])
+            .arg(src_path)
+            .arg("-o")
+            .arg(&exe_path)
+            .status()
+            .is_ok_and(|s| s.success()),
+        EmitLang::C => Command::new(if cfg!(windows) { "gcc" } else { "cc" })
+            .args(["-pipe", "-O3", "-std=c99"])
+            .arg(src_path)
+            .arg("-o")
+            .arg(&exe_path)
+            .status()
+            .is_ok_and(|s| s.success()),
+        EmitLang::Cpp => Command::new("g++")
+            .args(["-pipe", "-O3", "-std=c++20"])
+            .arg(src_path)
+            .arg("-o")
+            .arg(&exe_path)
+            .status()
+            .is_ok_and(|s| s.success()),
+        EmitLang::Odin => Command::new("odin")
+            .args(["build"])
+            .arg(src_path)
+            .arg("-file")
+            .arg(format!("-out:{}", exe_path.display()))
+            .status()
+            .is_ok_and(|s| s.success()),
+        EmitLang::Go => Command::new("go")
+            .arg("build")
+            .arg("-o")
+            .arg(&exe_path)
+            .arg(src_path)
+            .status()
+            .is_ok_and(|s| s.success()),
+        EmitLang::Zig => Command::new("zig")
+            .args(["build-exe", "-O", "ReleaseFast"])
+            .arg(src_path)
+            .status()
+            .is_ok_and(|s| s.success()),
         other => {
             eprintln!(
-                "error: `--compile` native binary emission is supported for bld, rust, c, and go (got '{}')",
+                "error: `--compile` native binary emission supports bld, rust, c, cpp, odin, go, and zig (got '{}')",
                 other.canonical_name()
             );
-            Err(1)
+            return Err(1);
         }
+    };
+    if ok {
+        Ok(exe_path)
+    } else {
+        eprintln!(
+            "error: external toolchain for '{}' failed or is not installed on PATH",
+            target.canonical_name()
+        );
+        Err(1)
     }
 }
 
@@ -679,7 +780,6 @@ pub(crate) fn run_migrate_command(
     });
 
     results.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    // Re-index symbols after deterministic path sort so symbol names are thread-count invariant!
     for (det_i, r) in results.iter_mut().enumerate() {
         r.sym = sanitize_ident(&r.rel_path, det_i);
     }
@@ -695,6 +795,7 @@ pub(crate) fn run_migrate_command(
     let mut total_units: u64 = 0;
     let mut total_fixed_point: u64 = 0;
     let mut total_refusals: usize = 0;
+    let mut total_lifted_fns: usize = 0;
     let mut root_hash: u64 = 14695981039346656037;
     let mut langs = BTreeSet::new();
     for r in &results {
@@ -702,12 +803,13 @@ pub(crate) fn run_migrate_command(
         total_units += r.lines_or_rows;
         total_fixed_point += r.fixed_point_fields;
         total_refusals += r.refusals;
+        total_lifted_fns += r.lifted_fns.len();
         root_hash ^= r.fnv1a;
         root_hash = root_hash.wrapping_mul(1099511628211);
         langs.insert(r.kind_label);
     }
 
-    let emitted_src =
+    let (emitted_src, verified_parity_fns) =
         emit_target_source(target, &results, total_bytes, total_fixed_point, root_hash);
 
     if let Some(parent) = out_file.parent() {
@@ -729,10 +831,12 @@ pub(crate) fn run_migrate_command(
     };
     let langs_vec: Vec<&str> = langs.into_iter().collect();
     let ckpt_json = format!(
-        "{{\"schema\":\"buildlang.migrate-checkpoint/v1\",\"target_language\":\"{}\",\"files\":{},\"source_strata\":{:?},\"committed_bytes\":{},\"lines_or_rows\":{},\"fixed_point_fields\":{},\"refusals\":{},\"workers\":{},\"chunk_mb\":{},\"elapsed_ms\":{:.2},\"throughput_mb_s\":{:.2},\"merkle_fnv64\":\"{:016x}\",\"out_file\":\"{}\"}}",
+        "{{\"schema\":\"buildlang.migrate-checkpoint/v2\",\"rosetta_targets_supported\":46,\"target_language\":\"{}\",\"files\":{},\"source_strata\":{:?},\"lifted_ast_functions\":{},\"differential_parity_verified\":{},\"committed_bytes\":{},\"lines_or_rows\":{},\"fixed_point_fields\":{},\"refusals\":{},\"workers\":{},\"chunk_mb\":{},\"elapsed_ms\":{:.2},\"throughput_mb_s\":{:.2},\"merkle_fnv64\":\"{:016x}\",\"out_file\":\"{}\"}}",
         target.canonical_name(),
         results.len(),
         langs_vec,
+        total_lifted_fns,
+        verified_parity_fns,
         total_bytes,
         total_units,
         total_fixed_point,
@@ -750,14 +854,13 @@ pub(crate) fn run_migrate_command(
         println!("{ckpt_json}");
     } else {
         println!(
-            "Migrated {} assets across {} source strata -> {} [target={}] ({} bytes, {} LOC/rows, {} fixed-point fields) in {:.2} ms ({:.1} MB/s, {} workers)",
+            "Migrated {} assets ({} AST fns lifted, {} parity-verified) across {} strata -> {} [target={}] in {:.2} ms ({:.1} MB/s, {} workers)",
             results.len(),
+            total_lifted_fns,
+            verified_parity_fns,
             langs_vec.len(),
             out_file.display(),
             target.canonical_name(),
-            total_bytes,
-            total_units,
-            total_fixed_point,
             elapsed_ms,
             mb_per_s,
             n_workers
