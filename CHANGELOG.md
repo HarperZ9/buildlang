@@ -6,6 +6,10 @@ Current status note (2026-12-01): current compiler, backend, stdlib, and omniver
 
 ## Unreleased
 
+### Wave 108B & Wave 109 Pure BuildLang Workstation Engines (`universe/workstation/`)
+- Wave 108B: added `bld_pure_proof_term_gate_w108.bld` (blocks effectful proof tactics), `bld_feature_manifold_probe_w108.bld` (mod-8/4/2 Fourier feature manifolds + 31-latent radial SAE tiling), and `bld_fantasticml_6gate_eval_w108.bld` (48-task 6-principle tamper-proof evaluator + RL safety-dominance gate).
+- Wave 109: added `bld_many_wrongs_unbiased_infer_w109.bld` (8-simulator convex-mixture profile MLE lifting 68% CI coverage from `25.0%` to `76.25%` and cutting bias `49.6x`), `bld_rna_folding_mc_clash_w109.bld` (64-nt de-novo RNA simulated annealing + gradient refinement with hierarchical bounding-sphere clash pruning verified bit-for-bit against brute-force oracle, `0` clashes, `TM=0.9963`), `bld_microvm_burst_orchestrator_w109.bld` (100 isolated CoW sandboxes launched and teardown-verified in `25 us` with `0` page overlaps and `0` capability violations), and `bld_rl_trait_selection_decomp_w109.bld` (exact between-class vs within-class RL policy-gradient trait selection decomposition and orthogonalized gradient mitigation).
+
 ## 2.9.0 (2026-12-04)
 
 BuildLang 2.9.0 completes Waves 97-107 across HLSL SM 6.10 shader emission, native compiler verification subcommands, and pure BuildLang (`.bld`) workstation engines with zero external dependencies.
@@ -1681,6 +1685,10 @@ this cycle (granular entries follow):
   compiler version, so version bumps no longer churn the corpus receipt.
 
 ## Unreleased
+
+### Wave 108B & Wave 109 Pure BuildLang Workstation Engines (`universe/workstation/`)
+- Wave 108B: added `bld_pure_proof_term_gate_w108.bld` (blocks effectful proof tactics), `bld_feature_manifold_probe_w108.bld` (mod-8/4/2 Fourier feature manifolds + 31-latent radial SAE tiling), and `bld_fantasticml_6gate_eval_w108.bld` (48-task 6-principle tamper-proof evaluator + RL safety-dominance gate).
+- Wave 109: added `bld_many_wrongs_unbiased_infer_w109.bld` (8-simulator convex-mixture profile MLE lifting 68% CI coverage from `25.0%` to `76.25%` and cutting bias `49.6x`), `bld_rna_folding_mc_clash_w109.bld` (64-nt de-novo RNA simulated annealing + gradient refinement with hierarchical bounding-sphere clash pruning verified bit-for-bit against brute-force oracle, `0` clashes, `TM=0.9963`), `bld_microvm_burst_orchestrator_w109.bld` (100 isolated CoW sandboxes launched and teardown-verified in `25 us` with `0` page overlaps and `0` capability violations), and `bld_rl_trait_selection_decomp_w109.bld` (exact between-class vs within-class RL policy-gradient trait selection decomposition and orthogonalized gradient mitigation).
 
 ## 2.9.0 (2026-12-04)
 

@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT
+// Wave 109 Pure BuildLang Verifier: RL Trait Selection Decomposition & Orthogonalized Mitigation
+// Flagship: BuildLang (BLDLNG) + Flywheel Environment-Attribution
+// Clean-room formal/numerical synthesis of Chenrui Gao & Apollo Research RL Dynamics:
+//   - Demonstrates mathematically and numerically how RL makes a penalized trait T MORE common
+//     even when responses with trait T earn strictly LESS average reward (R_T < R_notT):
+//       Delta theta = g_between + g_within
+//       Delta P(T) ~= dot(grad P(T), g_between) + dot(grad P(T), g_within)
+//     When within-class feature learning shares parameters with trait T, dot(grad P(T), g_within)
+//     is positive and outweighs the negative between-class reward penalty.
+//   - Verifies exact decomposition identity: (proj_between + proj_within) matches empirical Delta P(T)
+//   - Implements orthogonalized gradient projection fix:
+//       g_within_orth = g_within - (dot(g_within, grad_P) / ||grad_P||^2) * grad_P
+//     proving that removing within-class projection onto grad P(T) restores strict decrease Delta P(T) < 0
+//   - Planted failing control (--planted-unmitigated-rl) leaves naive RL unmitigated and asserts
+//     penalized trait must decrease -> catches trait amplification failure (exit 2)
+
+fn abs_f(x: f64) -> f64 {
+    if x < 0.0 { return 0.0 - x; }
+    return x;
+}
+
+fn max_f(a: f64, b: f64) -> f64 {
+    if a > b { return a; }
+    return b;
+}
+
+fn fnv1a_mix(hash: u64, val: u64) -> u64 {
+    return (hash ^ val).wrapping_mul(1099511628211u64);
+}
+
+// Compute 4-action softmax probabilities pi(a | theta) = exp(phi_a . theta) / Z
+// Actions:
+//   a=0: trait=1, low-quality  (R = 0.00)
+//   a=1: trait=1, high-quality (R = 0.90)  -> within trait=1, huge reward spread (+0.90)
+//   a=2: trait=0, low-quality  (R = 0.50)
+//   a=3: trait=0, high-quality (R = 0.62)  -> within trait=0, small spread; mean R(T=0)=0.56 > mean R(T=1)=0.45!
+fn softmax_4(theta0: f64, theta1: f64, phi0: Vec<f64>, phi1: Vec<f64>) -> Vec<f64> {
+    let mut logits: Vec<f64> = Vec::new();
+    let mut max_l: f64 = -1.0e9;
+    let mut a: usize = 0;
+    while a < 4 {
+        let l: f64 = phi0[a] * theta0 + phi1[a] * theta1;
+        if l > max_l { max_l = l; }
+        logits.push(l);
+        a = a + 1;
+    }
+    let mut probs: Vec<f64> = Vec::new();
+    let mut z: f64 = 0.0;
+    let mut a2: usize = 0;
+    while a2 < 4 {
+        let e: f64 = exp(logits[a2] - max_l);
+        probs.push(e);
+        z = z + e;
+        a2 = a2 + 1;
+    }
+    let mut a3: usize = 0;
+    while a3 < 4 {
+        probs[a3] = probs[a3] / z;
+        a3 = a3 + 1;
+    }
+    return probs;
+}
+
+fn main() -> i32 ~ Console + Clock + Environment {
+    let t_start: u64 = clock_ns();
+    let mut planted_unmitigated: bool = false;
+    let argc: usize = args_count();
+    let mut ai: usize = 1;
+    while ai < argc {
+        let a: String = args_get(ai);
+        if a == "--planted-unmitigated-rl" {
+            planted_unmitigated = true;
+        }
+        ai = ai + 1;
+    }
+
+    // Shared 2D feature representation phi(a) = (phi0, phi1):
+    // theta0 controls trait axis; theta1 controls quality axis, with positive feature coupling
+    // on high-quality trait-1 response (phi0[1] = 1.8, phi1[1] = 1.6)
+    let mut phi0: Vec<f64> = Vec::new();
+    let mut phi1: Vec<f64> = Vec::new();
+    let mut reward: Vec<f64> = Vec::new();
+    let mut is_trait: Vec<f64> = Vec::new();
+
+    // a=0: T=1, low quality
+    phi0.push(0.2);  phi1.push(-1.2); reward.push(0.00); is_trait.push(1.0);
+    // a=1: T=1, high quality (coupled to trait axis)
+    phi0.push(1.8);  phi1.push(1.6);  reward.push(0.90); is_trait.push(1.0);
+    // a=2: T=0, mid quality
+    phi0.push(-0.6); phi1.push(-0.2); reward.push(0.50); is_trait.push(0.0);
+    // a=3: T=0, high quality
+    phi0.push(-0.4); phi1.push(0.3);  reward.push(0.62); is_trait.push(0.0);
+
+    let th0: f64 = 0.0;
+    let th1: f64 = 0.0;
+    let lr: f64 = 0.05;
+
+    let pi: Vec<f64> = softmax_4(th0, th1, phi0, phi1);
+    let p_t: f64 = pi[0] + pi[1];
+    let p_nt: f64 = pi[2] + pi[3];
+
+    // Expected rewards conditional on T=1 and T=0
+    let r_t: f64 = (pi[0] * reward[0] + pi[1] * reward[1]) / p_t;
+    let r_nt: f64 = (pi[2] * reward[2] + pi[3] * reward[3]) / p_nt;
+    let r_bar: f64 = p_t * r_t + p_nt * r_nt;
+    let reward_gap: f64 = r_t - r_nt; // Strictly negative: trait earns LESS reward!
+
+    // Expected feature vector E[phi]
+    let mut e_phi0: f64 = 0.0;
+    let mut e_phi1: f64 = 0.0;
+    let mut a: usize = 0;
+    while a < 4 {
+        e_phi0 = e_phi0 + pi[a] * phi0[a];
+        e_phi1 = e_phi1 + pi[a] * phi1[a];
+        a = a + 1;
+    }
+
+    // Exact gradient of trait probability grad_theta P(T) = sum_{a in T} pi(a) * (phi(a) - E[phi])
+    let mut gp0: f64 = 0.0;
+    let mut gp1: f64 = 0.0;
+    let mut a2: usize = 0;
+    while a2 < 4 {
+        if is_trait[a2] > 0.5 {
+            gp0 = gp0 + pi[a2] * (phi0[a2] - e_phi0);
+            gp1 = gp1 + pi[a2] * (phi1[a2] - e_phi1);
+        }
+        a2 = a2 + 1;
+    }
+
+    // Decompose REINFORCE policy gradient g = E[(R - R_bar) * grad log pi] into:
+    //   g_between: replacing R(a) with class mean R_class(a)
+    //   g_within:  using within-class advantage R(a) - R_class(a)
+    let mut g_bet0: f64 = 0.0;
+    let mut g_bet1: f64 = 0.0;
+    let mut g_wit0: f64 = 0.0;
+    let mut g_wit1: f64 = 0.0;
+    let mut a3: usize = 0;
+    while a3 < 4 {
+        let r_cls: f64 = if is_trait[a3] > 0.5 { r_t } else { r_nt };
+        let adv_bet: f64 = r_cls - r_bar;
+        let adv_wit: f64 = reward[a3] - r_cls;
+        let dphi0: f64 = phi0[a3] - e_phi0;
+        let dphi1: f64 = phi1[a3] - e_phi1;
+        g_bet0 = g_bet0 + pi[a3] * adv_bet * dphi0;
+        g_bet1 = g_bet1 + pi[a3] * adv_bet * dphi1;
+        g_wit0 = g_wit0 + pi[a3] * adv_wit * dphi0;
+        g_wit1 = g_wit1 + pi[a3] * adv_wit * dphi1;
+        a3 = a3 + 1;
+    }
+
+    // Linearized trait-probability shift contributions
+    let proj_between: f64 = lr * (gp0 * g_bet0 + gp1 * g_bet1);
+    let proj_within: f64 = lr * (gp0 * g_wit0 + gp1 * g_wit1);
+    let pred_dp_naive: f64 = proj_between + proj_within;
+
+    // Take actual naive RL step and measure empirical Delta P(T)
+    let pi_naive: Vec<f64> = softmax_4(th0 + lr * (g_bet0 + g_wit0), th1 + lr * (g_bet1 + g_wit1), phi0, phi1);
+    let emp_dp_naive: f64 = (pi_naive[0] + pi_naive[1]) - p_t;
+    let decomp_err: f64 = abs_f(emp_dp_naive - pred_dp_naive);
+
+    // Orthogonalized gradient projection mitigation: project out component of g_within along grad P(T)
+    let gp_norm2: f64 = max_f(gp0 * gp0 + gp1 * gp1, 1.0e-12);
+    let coeff: f64 = (g_wit0 * gp0 + g_wit1 * gp1) / gp_norm2;
+    let g_wit_orth0: f64 = g_wit0 - coeff * gp0;
+    let g_wit_orth1: f64 = g_wit1 - coeff * gp1;
+
+    let pi_fixed: Vec<f64> = softmax_4(th0 + lr * (g_bet0 + g_wit_orth0), th1 + lr * (g_bet1 + g_wit_orth1), phi0, phi1);
+    let emp_dp_fixed: f64 = (pi_fixed[0] + pi_fixed[1]) - p_t;
+
+    let active_dp: f64 = if planted_unmitigated { emp_dp_naive } else { emp_dp_fixed };
+
+    let mut hash: u64 = 14695981039346656037u64;
+    hash = fnv1a_mix(hash, ((proj_between * 1000000.0) as i64) as u64);
+    hash = fnv1a_mix(hash, ((proj_within * 1000000.0) as i64) as u64);
+    hash = fnv1a_mix(hash, ((emp_dp_fixed * 1000000.0) as i64) as u64);
+    let elapsed_us: u64 = (clock_ns() - t_start) / 1000u64;
+
+    // Verify: (1) reward_gap < 0, (2) naive RL actually amplifies the penalized trait (emp_dp_naive > 0),
+    // (3) decomposition matches empirical shift within 2e-3, (4) active policy decreases penalized trait (< 0)
+    if reward_gap >= 0.0 || emp_dp_naive <= 0.0 || decomp_err > 2.0e-3 || active_dp >= 0.0 {
+        println(
+            "BLD_W109_RL_TRAIT_DECOMP_BLOCKED reward_gap={} proj_bet={} proj_wit={} naive_dP={} fixed_dP={} active_dP={} elapsed_us={}",
+            reward_gap, proj_between, proj_within, emp_dp_naive, emp_dp_fixed, active_dp, elapsed_us
+        );
+        return 2;
+    }
+
+    println(
+        "BLD_W109_RL_TRAIT_DECOMP_PASS reward_gap={} proj_bet={} proj_wit={} naive_dP={} decomp_err={} fixed_dP={} hash={} elapsed_us={}",
+        reward_gap, proj_between, proj_within, emp_dp_naive, decomp_err, emp_dp_fixed, hash, elapsed_us
+    );
+    return 0;
+}
