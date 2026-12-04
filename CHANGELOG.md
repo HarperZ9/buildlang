@@ -6,6 +6,19 @@ Current status note (2026-12-01): current compiler, backend, stdlib, and omniver
 
 ## Unreleased
 
+## 2.9.0 (2026-12-04)
+
+BuildLang 2.9.0 completes Waves 97-107 across HLSL SM 6.10 shader emission, native compiler verification subcommands, and pure BuildLang (`.bld`) workstation engines with zero external dependencies.
+
+### Compiler & Native CLI (`buildc 2.5.0` through `2.9.0`)
+- Expanded HLSL backend (`compiler/src/codegen/backend/hlsl.rs`) and codegen orchestration (`compiler/src/codegen/mod.rs`) for SM 6.6/6.9/6.10 compute shaders, relief/DAS shader emission, and package adoption (`adopt_cli.rs`, `pkg_cli.rs`).
+- Added deterministic GPU simulation, model inference planning (`print-engine` with `qwen4-35b-a3b` and `deepseek-v4.1-flash` 1.75-bit 8-layer LoopCD adapter), ISA certification (`certify-isa`), merge verification (`merge-pipe`), declarative CAD/AECO/GLB synthesis (`forma`), append-only event-log checking (`event-log`), virtual memory planning (`vmm-plan`), and constant-time silicon synthesis (`silicon-forge`).
+- Added `vstack-gate` (with comment stripping), `pocket-swarm`, `scope-expand` (with UTF-8 BOM stripping), `rea-forge` (dual-base PE relocation + PE32+ DataDirectory[14] CLR verification), `ptx-prove`, `nacra-ledger`, and `world-forge`.
+
+### Pure BuildLang (`.bld`) Native Suite (`universe/workstation/`, `universe/gpu-ai-rlvr/`, `suite/build-engine/bld/`)
+- Added `buildtorch_cpu_dma_accelerator_w99.bld`, `buildtorch_jfc3p_metal_gpu_w99.bld` (with SPIR-V & GPU certs), `w100_math_physics_crypto_moat.bld`, and `suite/build-engine/bld/` Wave 97 relief/DAS shaders and algorithms.
+- Added seven 100% pure BuildLang `.bld` zero-dependency engines in `universe/workstation/`: `pybot_swarm_trace_explorer.bld` (CRC32C + FNV-1a trace explorer), `qualsbench_autoresearch_harness.bld` (160-task benchmark harness with planted hack detection), `hybrid_hierarchical_memory.bld` (trigram + semantic retrieval across 256 shards), `openverify_decision_engine.bld` (multi-domain verifier blocking unsafe hallucinations), `iterpo_batch_online_rl.bld` (batch-online policy iteration with KL drift valve), `grid9_latent_world_eval.bld` (exact BFS 6-world latent evaluator), and `tiled_cpu_nanokernel.bld` (48x48x48 tiled GEMM nanokernel with 0-bit error).
+
 ## 2.1.0 (2026-12-01)
 
 BuildLang 2.1.0 completes zero open feature gaps (`tests/features/GAPS.txt = 0`), ships path-sensitive Polonius CFG plus Austral linear ownership (`--strict-ownership`), delivers the `N106` Unified 5-Backend Host-GPU Shader IR and `3.88M` inv/s bounded-fuel VM, expands the 7-domain `0`-ULP standard library (`stdlib/domains/`) with verified speedups ahead of `gcc -O3`, `rustc -O3`, SQLite3, and Python, and graduates `N93`/`N95` `Debuild`, `N97` fused GPU Ozaki-II RNS-CRT, `N100` multi-ring defensive anti-cheat, `N101` (`465,147`-record multimodal code ontology), and `N104` CPU-only `HyperSym-SDM Pass 4`.
@@ -1668,6 +1681,19 @@ this cycle (granular entries follow):
   compiler version, so version bumps no longer churn the corpus receipt.
 
 ## Unreleased
+
+## 2.9.0 (2026-12-04)
+
+BuildLang 2.9.0 completes Waves 97-107 across HLSL SM 6.10 shader emission, native compiler verification subcommands, and pure BuildLang (`.bld`) workstation engines with zero external dependencies.
+
+### Compiler & Native CLI (`buildc 2.5.0` through `2.9.0`)
+- Expanded HLSL backend (`compiler/src/codegen/backend/hlsl.rs`) and codegen orchestration (`compiler/src/codegen/mod.rs`) for SM 6.6/6.9/6.10 compute shaders, relief/DAS shader emission, and package adoption (`adopt_cli.rs`, `pkg_cli.rs`).
+- Added deterministic GPU simulation, model inference planning (`print-engine` with `qwen4-35b-a3b` and `deepseek-v4.1-flash` 1.75-bit 8-layer LoopCD adapter), ISA certification (`certify-isa`), merge verification (`merge-pipe`), declarative CAD/AECO/GLB synthesis (`forma`), append-only event-log checking (`event-log`), virtual memory planning (`vmm-plan`), and constant-time silicon synthesis (`silicon-forge`).
+- Added `vstack-gate` (with comment stripping), `pocket-swarm`, `scope-expand` (with UTF-8 BOM stripping), `rea-forge` (dual-base PE relocation + PE32+ DataDirectory[14] CLR verification), `ptx-prove`, `nacra-ledger`, and `world-forge`.
+
+### Pure BuildLang (`.bld`) Native Suite (`universe/workstation/`, `universe/gpu-ai-rlvr/`, `suite/build-engine/bld/`)
+- Added `buildtorch_cpu_dma_accelerator_w99.bld`, `buildtorch_jfc3p_metal_gpu_w99.bld` (with SPIR-V & GPU certs), `w100_math_physics_crypto_moat.bld`, and `suite/build-engine/bld/` Wave 97 relief/DAS shaders and algorithms.
+- Added seven 100% pure BuildLang `.bld` zero-dependency engines in `universe/workstation/`: `pybot_swarm_trace_explorer.bld` (CRC32C + FNV-1a trace explorer), `qualsbench_autoresearch_harness.bld` (160-task benchmark harness with planted hack detection), `hybrid_hierarchical_memory.bld` (trigram + semantic retrieval across 256 shards), `openverify_decision_engine.bld` (multi-domain verifier blocking unsafe hallucinations), `iterpo_batch_online_rl.bld` (batch-online policy iteration with KL drift valve), `grid9_latent_world_eval.bld` (exact BFS 6-world latent evaluator), and `tiled_cpu_nanokernel.bld` (48x48x48 tiled GEMM nanokernel with 0-bit error).
 
 - Type system (linear types / no-cloning): an opt-in `#[linear]` attribute on a
   struct or enum marks its values as a tracked resource that may be moved /

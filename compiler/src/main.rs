@@ -9,10 +9,16 @@
 //!
 //! This is the main entry point for the BuildLang compiler command-line tool.
 
+mod adopt_cli;
 mod analyze_cli;
 mod bench_cli;
 mod bql_cli;
 mod doctor_cli;
+mod print_engine_cli;
+mod w102_frontier_cli;
+mod w103_silicon_vmm_cli;
+mod w104_vstack_pocket_rea_cli;
+mod w105_tensorlean_nacra_world_cli;
 #[cfg(feature = "gpu")]
 mod gpu;
 // GPU cross-check receipt (Layer C): emit + verify. Verification is pure JSON +
@@ -50,7 +56,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use buildlang::ast::{self, ItemKind, Module, Visibility};
-use buildlang::codegen::{CodeGenerator, StdioMode, Target};
+use buildlang::codegen::{CodeGenerator, HlslShaderModel, StdioMode, Target};
 use buildlang::diagnostics::check::{
     codegen_error_as_type_error, has_gpu_entry_point, spec_errors,
 };
@@ -184,6 +190,10 @@ struct Cli {
     /// file with several `#[compute]` (or vertex/fragment) functions
     #[arg(long, value_name = "NAME")]
     entry: Option<String>,
+
+    /// HLSL Shader Model profile (`5.0`, `5.1`, `6.0` .. `6.10`) for `--target hlsl`
+    #[arg(long = "shader-model", value_name = "SM", default_value = "6.6")]
+    shader_model: String,
 
     /// Generated-program stdio behavior: native, portable-lf. portable-lf is C-backend only.
     #[arg(long, default_value_t = StdioMode::Native)]
@@ -342,6 +352,522 @@ enum Commands {
         fail_list: Option<PathBuf>,
     },
 
+    /// Unified single-pass petabyte-scale streaming migration, binary memory/crypto audit, homology analysis, and editable BuildLang adoption
+    Adopt {
+        /// Target file or directory (all 46 languages, shaders, scripts, or PE/ELF/Mach-O/WASM/DEX/LLVM binaries)
+        target: PathBuf,
+
+        /// Output editable BuildLang workspace directory (originals remain untouched)
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Immediately compile adopted_program.bld into a superoptimized native executable
+        #[arg(long)]
+        compile: bool,
+
+        /// Execute the compiled adopted binary to verify R/W/X/E runtime parity (implies --compile)
+        #[arg(long)]
+        run: bool,
+
+        /// Emit machine-readable buildlang.adopt-report/v2 JSON summary to stdout
+        #[arg(long)]
+        json: bool,
+
+        /// Maximum files to scan (0 = unbounded petabyte-scale traversal)
+        #[arg(long, default_value_t = 0)]
+        max_files: usize,
+
+        /// Worker threads (0 = auto all hardware cores)
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+
+        /// Maximum lifted parity functions embedded into adopted_program.bld (0 = unbounded)
+        #[arg(long, default_value_t = 4096)]
+        max_lifted: usize,
+
+        /// Resume idempotently from existing adopt_checkpoint.tsv in output workspace
+        #[arg(long)]
+        resume: bool,
+    },
+
+    /// Virtual Hardware GPU Simulator with Symbolic Folding (predict warp occupancy, roofline latency & tile schedules without a GPU)
+    VgpuSim {
+        /// Optional BuildLang `.bld` kernel/shader file to inspect for static loops and ALU ops
+        file: Option<PathBuf>,
+
+        /// Hardware architecture profile (rtx4090, rtx3090, h100, b200, mi300x, rx7900xtx, m4max, all)
+        #[arg(long, default_value = "rtx4090")]
+        arch: String,
+
+        /// Matrix / workload M dimension
+        #[arg(long, default_value_t = 4096)]
+        m: u64,
+
+        /// Matrix / workload N dimension
+        #[arg(long, default_value_t = 4096)]
+        n: u64,
+
+        /// Matrix / workload K dimension
+        #[arg(long, default_value_t = 4096)]
+        k: u64,
+
+        /// Numeric precision (fp32, fp16, bf16, fp8, int8, q8_0, nvfp4)
+        #[arg(long, default_value = "fp16")]
+        dtype: String,
+
+        /// Optional output canonical BDF0 receipt path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Emit machine-readable buildlang.vgpu-sim/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Print a zero-allocation, shape-specialized BuildLang inference engine per model using Grab-Drop-Glue taped categories
+    PrintEngine {
+        /// Model preset (qwen3-0.6b, qwen3-35b, qwen4-35b-a3b, jfc3p-titan, llama3-8b, recurloop-1.3b, custom)
+        #[arg(long, default_value = "qwen3-35b")]
+        preset: String,
+
+        /// Output directory for printed `.bld` engine and `engine_blueprint.bdf`
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Target hardware profile for virtual GPU forecast (rtx4090, rtx3090, v100_2x, h100, b200, mi300x, rx7900xtx, m4max)
+        #[arg(long, default_value = "rtx4090")]
+        arch: String,
+
+        /// Quantization format (nvfp4, q8_0, int8, fp8, fp16)
+        #[arg(long, default_value = "nvfp4")]
+        quant: String,
+
+        /// Override layer count
+        #[arg(long)]
+        layers: Option<u64>,
+
+        /// Override hidden dimension
+        #[arg(long)]
+        dim: Option<u64>,
+
+        /// Override attention head count
+        #[arg(long)]
+        heads: Option<u64>,
+
+        /// Override KV head count (GQA)
+        #[arg(long)]
+        kv_heads: Option<u64>,
+
+        /// Override FFN intermediate dimension
+        #[arg(long)]
+        ffn: Option<u64>,
+
+        /// Override vocabulary size
+        #[arg(long)]
+        vocab: Option<u64>,
+
+        /// Static KV-cache ring context length
+        #[arg(long, default_value_t = 4096)]
+        seq_len: u64,
+
+        /// Emit ForgeMegakernel (`arXiv:2609.12379`) single-kernel fused decode with 10 milestones + mid-state oracle
+        #[arg(long)]
+        megakernel: bool,
+
+        /// Multi-Token Prediction (MTP) speculative draft depth (0..=4; auto-enabled at 3 for `qwen4-35b-a3b`)
+        #[arg(long, default_value_t = 0)]
+        mtp_depth: u64,
+
+        /// Middle-layer loop adapter count (loops N middle layers twice; auto-enabled at 8 for `deepseek-v4.1-flash`)
+        #[arg(long, default_value_t = 0)]
+        loop_adapter: u64,
+
+        /// Enable LoopCD (`arXiv:2610.02185`) contrastive decoding rescue for 1.75-bit / ultra-low-bit quantization
+        #[arg(long)]
+        loop_cd: bool,
+
+        /// Immediately compile the printed `.bld` inference engine into a native superoptimized binary
+        #[arg(long)]
+        compile: bool,
+
+        /// Compile and execute the printed inference engine to verify deterministic output and tape invariants
+        #[arg(long)]
+        run: bool,
+
+        /// Emit machine-readable buildlang.printed-engine/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Bitvector overflow/bounds elision + counterexample witness, Zero-Knowledge R1CS emission, ISA fault-injection hardening (RISC-V/x86/ARM64), and finite-precision translation validation
+    CertifyIsa {
+        /// Source file to certify (.bld or Rosetta-supported source)
+        file: PathBuf,
+
+        /// Optional reference spec `.bld` for finite-precision differential translation validation (closing Lemma's R-vs-IEEE gap)
+        #[arg(long, value_name = "REF_BLD")]
+        tv_against: Option<PathBuf>,
+
+        /// Emit deterministic Zero-Knowledge R1CS/AIR arithmetic circuit JSON (Goldilocks field)
+        #[arg(long, value_name = "FILE")]
+        emit_zk: Option<PathBuf>,
+
+        /// Optional canonical BDF0 receipt output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Target hardware ISA for fault-injection/glitch audit (riscv64, x86_64, arm64)
+        #[arg(long, default_value = "riscv64")]
+        target_isa: String,
+
+        /// Enable dual-rail redundant CFI + constant-time cmov/select ISA hardening
+        #[arg(long)]
+        isa_harden: bool,
+
+        /// Emit machine-readable buildlang.certify-isa/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// I/O-budget-aware compositional parameter-space algebra & model merging (`arXiv:2612.04074` MergePipe + `arXiv:2611.17314` additive analogies)
+    MergePipe {
+        /// Compositional merge algebra mode (`analogy`, `ties`, `negate`)
+        #[arg(long, default_value = "analogy")]
+        mode: String,
+
+        /// Number of expert parameter checkpoints in catalog
+        #[arg(long, default_value_t = 4)]
+        experts: usize,
+
+        /// Number of transformer layers in catalog
+        #[arg(long, default_value_t = 32)]
+        layers: usize,
+
+        /// Parameter block dimension
+        #[arg(long, default_value_t = 4096)]
+        block_dim: usize,
+
+        /// I/O budget ratio in (0.05..=1.0], e.g. 0.25 for 75%+ read reduction
+        #[arg(long, default_value_t = 0.25)]
+        io_budget: f64,
+
+        /// Optional canonical BDF0 replayable lineage manifest output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Emit machine-readable buildlang.merge-pipe/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Headless pure-native 3D B-Rep CAD pipe engine with semantic selectors, Euler-Poincare manifold check, pure-CPU zero-GPU software preview (< 0.1 ms), and OBJ/STL/SVG/BLD export
+    Forma {
+        /// Declarative Forma-Pipe expression (e.g. `box(10,10,4) | bevel(top_rim, 0.5) | shell(0.4) | cut(cyl(2,5), center)`)
+        #[arg(long, default_value = "box(10,10,4) | bevel(top_rim, 0.5) | shell(0.4) | cut(cyl(2,5), center)")]
+        pipe: String,
+
+        /// Output directory for `.glb`, `.obj`, `.stl`, `.svg`, `.bld`, and `forma_manifest.bdf`
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Pascal AECO disjoint multi-opening wall batch count (0..=64; guarantees 0 T-junctions)
+        #[arg(long, default_value_t = 0)]
+        building_openings: usize,
+
+        /// Enable batched solid roof recipe (eliminates coplanar grazing thin-shell CSG area regressions)
+        #[arg(long)]
+        roof_solid_batch: bool,
+
+        /// Compile the emitted `.bld` Playground geometry kernel
+        #[arg(long)]
+        compile: bool,
+
+        /// Compile and execute the emitted `.bld` Playground geometry kernel
+        #[arg(long)]
+        run: bool,
+
+        /// Emit machine-readable buildlang.forma-brep/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Immutable append-only agent event log with query-time derived views (zero lossy dreaming) and white-box activation-probe behavioral cross-check auditing
+    EventLog {
+        /// Path to the immutable JSONL event log
+        #[arg(long, value_name = "FILE")]
+        log: PathBuf,
+
+        /// Optional query-time filter terms (epistemic-foraging salience ranking)
+        #[arg(long)]
+        query: Option<String>,
+
+        /// Optional new immutable event payload to append to the hash chain
+        #[arg(long)]
+        append: Option<String>,
+
+        /// Optional white-box activation probe score in [0.0, 1.0] (treated as untrusted readout)
+        #[arg(long)]
+        probe_score: Option<f64>,
+
+        /// Optional observed behavioral verdict (`nominal`, `fail`, `rejected`) to cross-check against probe
+        #[arg(long)]
+        observed_verdict: Option<String>,
+
+        /// Optional SIM (arXiv:2611.18856) root-cause tag for continual harness evolution commits
+        #[arg(long)]
+        sim_root_cause: Option<String>,
+
+        /// Optional target model generation tag for SIM scaffolding-debt tracking (e.g. `gemini-4-argon`)
+        #[arg(long)]
+        sim_model_gen: Option<String>,
+
+        /// Observed trigger count of this harness rule on the target model (0 = candidate for debt pruning)
+        #[arg(long)]
+        sim_triggers: Option<u64>,
+
+        /// Automatically prune stale defensive scaffolding rules whose trigger count fell to 0 on newer models
+        #[arg(long)]
+        sim_prune: bool,
+
+        /// Optional canonical BDF0 derived-view snapshot output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Emit machine-readable buildlang.event-log-view/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// GPU Virtual Memory Management (`cuMemAddressReserve/Create/Map`) fragmentation solver proving zero OOM and exact page conservation
+    VmmPlan {
+        /// Comma-separated physical VRAM layout in GB (`o`=occupied, `f`=free), e.g. `6o,2f,6o,2f,6o,2f`
+        #[arg(long, default_value = "6o,2f,6o,2f,6o,2f")]
+        layout: String,
+
+        /// Requested contiguous virtual tensor size in GB
+        #[arg(long, default_value_t = 4.0)]
+        request_gb: f64,
+
+        /// Physical VMM allocation granularity in MiB
+        #[arg(long, default_value_t = 2)]
+        page_mb: u64,
+
+        /// Optional canonical BDF0 page-table plan output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Emit machine-readable buildlang.vmm-plan/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Direct raw ARM64/RV64GC Zicond machine-word emitter, deterministic Ozaki FP64-via-INT8 verifier, mmRISC-3-class OoO SystemVerilog RTL, and Unkernel WASM host-shim isolation certifier
+    SiliconForge {
+        /// Output directory for SystemVerilog RTL and `silicon_forge_cert.bdf`
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Number of INT8 mantissa slices for Ozaki FP64 emulation (4..=10)
+        #[arg(long, default_value_t = 8)]
+        ozaki_slices: usize,
+
+        /// Out-of-order issue width for RV64GC Zicond core RTL (2..=8)
+        #[arg(long, default_value_t = 6)]
+        ooo_issue_width: usize,
+
+        /// Guest Unkernel WASM Linux RAM budget in MiB
+        #[arg(long, default_value_t = 64)]
+        wasm_guest_ram_mb: u64,
+
+        /// Emit machine-readable buildlang.silicon-forge/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Mechanical anti-cheat formal verification gate (`hao-ai-lab/vstack`) + bounded BFS RL-infra state-machine verifier (5 THUDM/Slime bug classes)
+    VstackGate {
+        /// Optional baseline spec/source file for anti-cheat regression comparison
+        #[arg(long, value_name = "FILE")]
+        baseline: Option<PathBuf>,
+
+        /// Optional candidate patch file audited for weakened invariants, dropped timeout branches, or `assume`/`sorry` cheats
+        #[arg(long, value_name = "FILE")]
+        candidate: Option<PathBuf>,
+
+        /// Async RL-infra state-machine mode (`verified` or `buggy` planted failing control)
+        #[arg(long, default_value = "verified")]
+        rl_mode: String,
+
+        /// Optional canonical BDF0 certificate output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Exit non-zero if any anti-cheat finding or RL-infra invariant violation occurs
+        #[arg(long)]
+        strict: bool,
+
+        /// Emit machine-readable buildlang.vstack-gate/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Cooperative fuel-metered WASM micro-sandbox fork/rewind tree & SIG-175 fail-closed escape prover (`undrgrnd-labs/pocket`)
+    PocketSwarm {
+        /// Host RAM budget in GB for density modeling (e.g. 16.0 for Raspberry Pi 5)
+        #[arg(long, default_value_t = 16.0)]
+        host_ram_gb: f64,
+
+        /// Target concurrent micro-sandbox agents
+        #[arg(long, default_value_t = 15000)]
+        target_agents: usize,
+
+        /// Deterministic instruction fuel budget per cooperative slice
+        #[arg(long, default_value_t = 1024)]
+        fuel_limit: u64,
+
+        /// Optional canonical BDF0 manifest output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Emit machine-readable buildlang.pocket-swarm/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// First-class compile-time `Scope` hygiene expander (`#scope_caller`, `#scope_parent`, `#expand`, strict declaration-before-use)
+    ScopeExpand {
+        /// Input source file containing `#scope_caller` / `#scope_parent` / `#expand` macros
+        input: PathBuf,
+
+        /// Output expanded BuildLang `.bld` file path
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+
+        /// Optional canonical BDF0 resolution certificate path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Compile the expanded `.bld` output into a native executable
+        #[arg(long)]
+        compile: bool,
+
+        /// Compile and execute the expanded `.bld` output
+        #[arg(long)]
+        run: bool,
+
+        /// Emit machine-readable buildlang.scope-expand/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Zero-dependency native BuildLang reverse-engineering suite (PE/ELF/Mach-O/WASM/APK/DEX/CLR dissector, ReloX dual-base rebaser, RF/IQ demodulator, symbolic path check & `harrington-tri-channel/1` clean-room `.bld` oracle)
+    ReaForge {
+        /// Optional real binary/firmware/APK/WASM/EXE target on disk to dissect natively with zero external tools
+        #[arg(long, value_name = "FILE")]
+        input: Option<PathBuf>,
+
+        /// Output directory for `rea_cleanroom_decoder.bld` and `rea_forge_cert.bdf`
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// First base address for ReloX dual-dump differential scan
+        #[arg(long, default_value_t = 0x140000000)]
+        base_a: u64,
+
+        /// Second base address for ReloX dual-dump differential scan
+        #[arg(long, default_value_t = 0x180000000)]
+        base_b: u64,
+
+        /// RF carrier frequency in MHz for baseband IQ OOK demodulator
+        #[arg(long, default_value_t = 433.92)]
+        carrier_mhz: f64,
+
+        /// Compile the clean-room `.bld` oracle into a native executable
+        #[arg(long)]
+        compile: bool,
+
+        /// Compile and execute the clean-room `.bld` oracle
+        #[arg(long)]
+        run: bool,
+
+        /// Emit machine-readable buildlang.rea-forge/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Zero-dependency GPU kernel formal verifier (`TensorLean` arXiv:2612.05654 surpass: happens-before data-race, warp-uniform barrier divergence, OOB bounds, inductive FP error & zero-sorry Lean 4 emitter)
+    PtxProve {
+        /// Input GPU kernel file (PTX, HLSL, or BuildLang GPU kernel)
+        #[arg(long, value_name = "FILE")]
+        kernel: PathBuf,
+
+        /// Optional output path for zero-sorry, zero-axiom Lean 4 proof module (`lean --trust=0` compatible)
+        #[arg(long, value_name = "FILE")]
+        emit_lean: Option<PathBuf>,
+
+        /// Optional canonical BDF0 proof certificate output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Exit non-zero if any GPU data race, barrier divergence, or OOB bug is detected
+        #[arg(long)]
+        strict: bool,
+
+        /// Emit machine-readable buildlang.ptx-prove/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Zero-dependency fenced-lease RL rollout control plane (`mendotaAI/nacra` surpass: kill-9 fenced epochs, infra/model/reward-hack isolation, credential firewall & >16.4x structural delta compression)
+    NacraLedger {
+        /// Number of simulated RL rollout trials (16..=4096)
+        #[arg(long, default_value_t = 128)]
+        trials: usize,
+
+        /// Output directory for `nacra_rollouts.bin` and `clean_rl_trajectories.jsonl`
+        #[arg(short, long, value_name = "DIR")]
+        out_dir: Option<PathBuf>,
+
+        /// Optional canonical BDF0 ledger certificate output path
+        #[arg(long, value_name = "FILE")]
+        out_bdf: Option<PathBuf>,
+
+        /// Emit machine-readable buildlang.nacra-ledger/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Zero-dependency procedural physics-first 3D asset & scene compiler (`Hyper3D`/`Meshy`/`Tripo` surpass + `@aurimasgasiulis` O(1) infinite-resolution Bezier curve textures on 3D surfaces)
+    WorldForge {
+        /// Scene/asset preset (`oak-tree` or `street-scene`)
+        #[arg(long, default_value = "oak-tree")]
+        preset: String,
+
+        /// Hard triangle budget ceiling (default 10000 for game-ready oak tree)
+        #[arg(long, default_value_t = 10000)]
+        max_tris: usize,
+
+        /// Embed O(1) random-access quadratic Bezier curve-on-3D-surface UV descriptor (>1000x VRAM savings vs 4K bitmap)
+        #[arg(long)]
+        curve_svg_tex: bool,
+
+        /// Output directory for `.glb`, `.obj`, `preview_iso.svg`, `world_scene.bld`, and `world_forge_cert.bdf`
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Compile the emitted Playground `.bld` scene kernel into a native executable
+        #[arg(long)]
+        compile: bool,
+
+        /// Compile and execute the emitted Playground `.bld` scene kernel
+        #[arg(long)]
+        run: bool,
+
+        /// Emit machine-readable buildlang.world-forge/v1 JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Migrate a polyglot codebase, COBOL/mainframe asset, binary IP, or exabyte dataset to any target language
     Migrate {
         /// Input directory, source file, COBOL/Fortran module, binary IP, or streaming dataset
@@ -429,6 +955,10 @@ enum Commands {
         /// Code generation target: c, llvm, x86-64, arm64, wasm, spirv, hlsl, glsl, rust
         #[arg(long, default_value = "c")]
         target: String,
+
+        /// HLSL Shader Model profile (`5.0`, `5.1`, `6.0` .. `6.10`) for `--target hlsl`
+        #[arg(long = "shader-model", value_name = "SM", default_value = "6.6")]
+        shader_model: String,
 
         /// Generated-program stdio behavior: native, portable-lf. portable-lf is C-backend only.
         #[arg(long, default_value_t = StdioMode::Native)]
@@ -1101,6 +1631,511 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             json,
             fail_list,
         }) => check_dir_cli::cmd_check_dir(&dir, jobs, json, fail_list.as_deref()),
+        Some(Commands::Adopt {
+            target,
+            output,
+            compile,
+            run,
+            json,
+            max_files,
+            threads,
+            max_lifted,
+            resume,
+        }) => {
+            let opts = adopt_cli::AdoptOptions {
+                max_files,
+                threads,
+                resume,
+                max_lifted,
+            };
+            let (bld_src, _report) =
+                adopt_cli::run_adopt_command(&target, output.as_deref(), json, &opts)?;
+            if compile || run {
+                let exe_out = bld_src.with_extension("exe");
+                cmd_compile(
+                    &bld_src,
+                    Some(&exe_out),
+                    3,
+                    false,
+                    None,
+                    None,
+                    "6.6",
+                    StdioMode::Native,
+                    false,
+                    None,
+                    None,
+                    true,
+                    true,
+                    false,
+                )?;
+                if run {
+                    let status = std::process::Command::new(&exe_out).status().map_err(|e| {
+                        eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                        1
+                    })?;
+                    if !status.success() {
+                        return Err(status.code().unwrap_or(1));
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::VgpuSim {
+            file,
+            arch,
+            m,
+            n,
+            k,
+            dtype,
+            out_bdf,
+            json,
+        }) => {
+            let opts = print_engine_cli::VgpuSimOptions {
+                source_bld: file,
+                arch,
+                m,
+                n,
+                k,
+                dtype,
+                out_bdf,
+                json,
+            };
+            print_engine_cli::run_vgpu_sim_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::PrintEngine {
+            preset,
+            output,
+            arch,
+            quant,
+            layers,
+            dim,
+            heads,
+            kv_heads,
+            ffn,
+            vocab,
+            seq_len,
+            megakernel,
+            mtp_depth,
+            loop_adapter,
+            loop_cd,
+            compile,
+            run,
+            json,
+        }) => {
+            let opts = print_engine_cli::PrintEngineOptions {
+                preset,
+                output_dir: output,
+                arch,
+                quant,
+                layers,
+                dim,
+                heads,
+                kv_heads,
+                ffn,
+                vocab,
+                seq_len,
+                megakernel,
+                mtp_depth,
+                loop_adapter,
+                loop_cd,
+                json,
+            };
+            let (bld_src, _report) = print_engine_cli::run_print_engine_command(&opts)?;
+            if compile || run {
+                let exe_out = bld_src.with_extension("exe");
+                cmd_compile(
+                    &bld_src,
+                    Some(&exe_out),
+                    3,
+                    false,
+                    None,
+                    None,
+                    "6.6",
+                    StdioMode::Native,
+                    false,
+                    None,
+                    None,
+                    true,
+                    true,
+                    false,
+                )?;
+                if run {
+                    let status = std::process::Command::new(&exe_out).status().map_err(|e| {
+                        eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                        1
+                    })?;
+                    if !status.success() {
+                        return Err(status.code().unwrap_or(1));
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::CertifyIsa {
+            file,
+            tv_against,
+            emit_zk,
+            out_bdf,
+            target_isa,
+            isa_harden,
+            json,
+        }) => {
+            let opts = w102_frontier_cli::CertifyIsaOptions {
+                file,
+                tv_against,
+                emit_zk,
+                out_bdf,
+                target_isa,
+                isa_harden,
+                json,
+            };
+            w102_frontier_cli::run_certify_isa_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::MergePipe {
+            mode,
+            experts,
+            layers,
+            block_dim,
+            io_budget,
+            out_bdf,
+            json,
+        }) => {
+            let opts = w102_frontier_cli::MergePipeOptions {
+                mode,
+                experts,
+                layers,
+                block_dim,
+                io_budget,
+                out_bdf,
+                json,
+            };
+            w102_frontier_cli::run_merge_pipe_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::Forma {
+            pipe,
+            output,
+            building_openings,
+            roof_solid_batch,
+            compile,
+            run,
+            json,
+        }) => {
+            let opts = w102_frontier_cli::FormaOptions {
+                pipe,
+                output_dir: output,
+                building_openings,
+                roof_solid_batch,
+                json,
+            };
+            let (bld_src, _report) = w102_frontier_cli::run_forma_command(&opts)?;
+            if compile || run {
+                let exe_out = bld_src.with_extension("exe");
+                cmd_compile(
+                    &bld_src,
+                    Some(&exe_out),
+                    3,
+                    false,
+                    None,
+                    None,
+                    "6.6",
+                    StdioMode::Native,
+                    false,
+                    None,
+                    None,
+                    true,
+                    true,
+                    false,
+                )?;
+                if run {
+                    let status = std::process::Command::new(&exe_out).status().map_err(|e| {
+                        eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                        1
+                    })?;
+                    if !status.success() {
+                        return Err(status.code().unwrap_or(1));
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::EventLog {
+            log,
+            query,
+            append,
+            probe_score,
+            observed_verdict,
+            sim_root_cause,
+            sim_model_gen,
+            sim_triggers,
+            sim_prune,
+            out_bdf,
+            json,
+        }) => {
+            let opts = w102_frontier_cli::EventLogOptions {
+                log_path: log,
+                query,
+                append_event: append,
+                probe_score,
+                observed_verdict,
+                sim_root_cause,
+                sim_model_gen,
+                sim_triggers,
+                sim_prune,
+                out_bdf,
+                json,
+            };
+            w102_frontier_cli::run_event_log_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::VmmPlan {
+            layout,
+            request_gb,
+            page_mb,
+            out_bdf,
+            json,
+        }) => {
+            let opts = w103_silicon_vmm_cli::VmmPlanOptions {
+                layout,
+                request_gb,
+                page_mb,
+                out_bdf,
+                json,
+            };
+            w103_silicon_vmm_cli::run_vmm_plan_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::SiliconForge {
+            output,
+            ozaki_slices,
+            ooo_issue_width,
+            wasm_guest_ram_mb,
+            json,
+        }) => {
+            let opts = w103_silicon_vmm_cli::SiliconForgeOptions {
+                output_dir: output,
+                ozaki_slices,
+                ooo_issue_width,
+                wasm_guest_ram_mb,
+                json,
+            };
+            w103_silicon_vmm_cli::run_silicon_forge_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::VstackGate {
+            baseline,
+            candidate,
+            rl_mode,
+            out_bdf,
+            strict,
+            json,
+        }) => {
+            let opts = w104_vstack_pocket_rea_cli::VstackGateOptions {
+                baseline,
+                candidate,
+                rl_mode,
+                out_bdf,
+                strict,
+                json,
+            };
+            w104_vstack_pocket_rea_cli::run_vstack_gate_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::PocketSwarm {
+            host_ram_gb,
+            target_agents,
+            fuel_limit,
+            out_bdf,
+            json,
+        }) => {
+            let opts = w104_vstack_pocket_rea_cli::PocketSwarmOptions {
+                host_ram_gb,
+                target_agents,
+                fuel_limit,
+                out_bdf,
+                json,
+            };
+            w104_vstack_pocket_rea_cli::run_pocket_swarm_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::ScopeExpand {
+            input,
+            output,
+            out_bdf,
+            compile,
+            run,
+            json,
+        }) => {
+            let opts = w104_vstack_pocket_rea_cli::ScopeExpandOptions {
+                input,
+                output_bld: output,
+                out_bdf,
+                json,
+            };
+            let (maybe_bld, _report) =
+                w104_vstack_pocket_rea_cli::run_scope_expand_command(&opts)?;
+            if compile || run {
+                if let Some(bld_src) = maybe_bld {
+                    let exe_out = bld_src.with_extension("exe");
+                    cmd_compile(
+                        &bld_src,
+                        Some(&exe_out),
+                        3,
+                        false,
+                        None,
+                        None,
+                        "6.6",
+                        StdioMode::Native,
+                        false,
+                        None,
+                        None,
+                        true,
+                        true,
+                        false,
+                    )?;
+                    if run {
+                        let status = std::process::Command::new(&exe_out).status().map_err(|e| {
+                            eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                            1
+                        })?;
+                        if !status.success() {
+                            return Err(status.code().unwrap_or(1));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::ReaForge {
+            input,
+            output,
+            base_a,
+            base_b,
+            carrier_mhz,
+            compile,
+            run,
+            json,
+        }) => {
+            let opts = w104_vstack_pocket_rea_cli::ReaForgeOptions {
+                input,
+                output_dir: output,
+                base_a,
+                base_b,
+                carrier_mhz,
+                json,
+            };
+            let (bld_src, _report) = w104_vstack_pocket_rea_cli::run_rea_forge_command(&opts)?;
+            if compile || run {
+                let exe_out = bld_src.with_extension("exe");
+                cmd_compile(
+                    &bld_src,
+                    Some(&exe_out),
+                    3,
+                    false,
+                    None,
+                    None,
+                    "6.6",
+                    StdioMode::Native,
+                    false,
+                    None,
+                    None,
+                    true,
+                    true,
+                    false,
+                )?;
+                if run {
+                    let status = std::process::Command::new(&exe_out).status().map_err(|e| {
+                        eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                        1
+                    })?;
+                    if !status.success() {
+                        return Err(status.code().unwrap_or(1));
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Commands::PtxProve {
+            kernel,
+            emit_lean,
+            out_bdf,
+            strict,
+            json,
+        }) => {
+            let opts = w105_tensorlean_nacra_world_cli::PtxProveOptions {
+                kernel,
+                emit_lean,
+                out_bdf,
+                strict,
+                json,
+            };
+            w105_tensorlean_nacra_world_cli::run_ptx_prove_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::NacraLedger {
+            trials,
+            out_dir,
+            out_bdf,
+            json,
+        }) => {
+            let opts = w105_tensorlean_nacra_world_cli::NacraLedgerOptions {
+                trials,
+                out_dir,
+                out_bdf,
+                json,
+            };
+            w105_tensorlean_nacra_world_cli::run_nacra_ledger_command(&opts)?;
+            Ok(())
+        }
+        Some(Commands::WorldForge {
+            preset,
+            max_tris,
+            curve_svg_tex,
+            output,
+            compile,
+            run,
+            json,
+        }) => {
+            let opts = w105_tensorlean_nacra_world_cli::WorldForgeOptions {
+                preset,
+                max_tris,
+                curve_svg_tex,
+                output_dir: output,
+                json,
+            };
+            let (bld_src, _report) = w105_tensorlean_nacra_world_cli::run_world_forge_command(&opts)?;
+            if compile || run {
+                let exe_out = bld_src.with_extension("exe");
+                cmd_compile(
+                    &bld_src,
+                    Some(&exe_out),
+                    3,
+                    false,
+                    None,
+                    None,
+                    "6.6",
+                    StdioMode::Native,
+                    false,
+                    None,
+                    None,
+                    true,
+                    true,
+                    false,
+                )?;
+                if run {
+                    let status = std::process::Command::new(&exe_out).status().map_err(|e| {
+                        eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                        1
+                    })?;
+                    if !status.success() {
+                        return Err(status.code().unwrap_or(1));
+                    }
+                }
+            }
+            Ok(())
+        }
         Some(Commands::Migrate {
             input,
             to,
@@ -1128,6 +2163,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                         false,
                         None,
                         None,
+                        "6.6",
                         StdioMode::Native,
                         false,
                         None,
@@ -1156,6 +2192,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             emit,
             keep_c,
             target,
+            shader_model,
             stdio_mode,
             superopt,
             emit_cert,
@@ -1168,6 +2205,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
             &emit,
             keep_c,
             &target,
+            &shader_model,
             stdio_mode,
             superopt || emit_cert.is_some() || emit_gpu_cert.is_some(),
             emit_cert.as_deref(),
@@ -1322,6 +2360,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                     cli.debug,
                     cli.target.as_deref(),
                     cli.entry.as_deref(),
+                    &cli.shader_model,
                     cli.stdio_mode,
                     cli.superopt || cli.emit_cert.is_some() || cli.emit_gpu_cert.is_some(),
                     cli.emit_cert.as_deref(),
@@ -8145,6 +9184,7 @@ fn cmd_build(
     emit: &str,
     keep_c: bool,
     target_str: &str,
+    shader_model_str: &str,
     stdio_mode: StdioMode,
     superopt: bool,
     emit_cert: Option<&Path>,
@@ -8278,7 +9318,12 @@ fn cmd_build(
     println!("[3/{}] Type checking... OK", total_steps);
 
     // Code generation - pass source for macro string extraction
+    let hlsl_sm = HlslShaderModel::parse(shader_model_str).map_err(|err| {
+        eprintln!("Error: {err}");
+        1
+    })?;
     let mut codegen = CodeGenerator::with_source(&ctx, target, Arc::from(source_file.source()));
+    codegen.hlsl_shader_model = hlsl_sm;
     codegen.set_stdio_mode(stdio_mode);
     codegen.opt_level = if release { 3 } else { 0 };
     codegen.superopt = superopt;
@@ -12121,6 +13166,7 @@ fn cmd_compile(
     debug: bool,
     target_override: Option<&str>,
     entry: Option<&str>,
+    shader_model_str: &str,
     stdio_mode: StdioMode,
     superopt: bool,
     emit_cert: Option<&Path>,
@@ -12282,7 +13328,12 @@ fn cmd_compile(
         .unwrap_or_else(|| input.with_extension(target.extension()));
 
     // Code generation (pass source for macro expansion)
+    let hlsl_sm = HlslShaderModel::parse(shader_model_str).map_err(|err| {
+        eprintln!("Error: {err}");
+        1
+    })?;
     let mut codegen = CodeGenerator::with_source(&ctx, target, source_file.source().into());
+    codegen.hlsl_shader_model = hlsl_sm;
     codegen.wasm_text = wants_wat;
     codegen.entry = entry.map(str::to_string);
     codegen.set_stdio_mode(stdio_mode);

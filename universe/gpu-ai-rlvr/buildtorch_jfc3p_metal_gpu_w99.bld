@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+//
+// Wave 99 BuildTorch Metal GPU Compute Kernels (JFC3P-Titan-Sovereign):
+//   1. jfc3p_deltanet_engram_fused: Fused Gated DeltaNet associative overwrite +
+//      Engram conditional N-gram memory gate + LoopCD anchor damping in registers.
+//   2. jfc3p_mhc_sinkhorn_4stream: Fused 4-stream Birkhoff doubly-stochastic
+//      Sinkhorn-Knopp residual mixer guaranteeing spectral norm <= 1.0.
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn jfc3p_deltanet_engram_fused(
+    alpha: f32,
+    beta: f32,
+    omega: f32,
+    s_prev_buf: &[f32],
+    k_buf: &[f32],
+    v_buf: &[f32],
+    q_buf: &[f32],
+    engram_buf: &[f32],
+    engram_gate_buf: &[f32],
+    anchor_buf: &[f32],
+    s_out: &mut [f32],
+    y_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let s_old: f32 = s_prev_buf[i];
+    let k: f32 = k_buf[i];
+    let v: f32 = v_buf[i];
+    let q: f32 = q_buf[i];
+
+    // Gated DeltaNet associative erase-and-write: S_t = alpha * S_{t-1} * (1 - beta*k^2) + beta*k*v
+    let erase: f32 = 1.0 - beta * k * k;
+    let s_new: f32 = alpha * s_old * erase + beta * k * v;
+
+    // Query readout + Engram conditional memory fusion (bounded rational sigmoid)
+    let raw_read: f32 = s_new * q;
+    let g_in: f32 = engram_gate_buf[i];
+    let g_sig: f32 = 0.5 + (0.5 * g_in) / (1.0 + g_in * g_in);
+    let fused: f32 = raw_read + g_sig * engram_buf[i];
+
+    // LoopCD zero-drift anchor damping: y = (1 - omega) * fused + omega * anchor
+    let y: f32 = (1.0 - omega) * fused + omega * anchor_buf[i];
+    s_out[i] = s_new;
+    y_out[i] = y;
+}
+
+#[compute(workgroup_size = [64, 1, 1])]
+fn jfc3p_mhc_sinkhorn_4stream(
+    w00: f32, w01: f32, w02: f32, w03: f32,
+    w10: f32, w11: f32, w12: f32, w13: f32,
+    w20: f32, w21: f32, w22: f32, w23: f32,
+    w30: f32, w31: f32, w32: f32, w33: f32,
+    x0_buf: &[f32],
+    x1_buf: &[f32],
+    x2_buf: &[f32],
+    x3_buf: &[f32],
+    y0_out: &mut [f32],
+    y1_out: &mut [f32],
+    y2_out: &mut [f32],
+    y3_out: &mut [f32],
+) ~ Gpu {
+    let i = gl_GlobalInvocationID.x;
+    let mut m00: f32 = w00; let mut m01: f32 = w01; let mut m02: f32 = w02; let mut m03: f32 = w03;
+    let mut m10: f32 = w10; let mut m11: f32 = w11; let mut m12: f32 = w12; let mut m13: f32 = w13;
+    let mut m20: f32 = w20; let mut m21: f32 = w21; let mut m22: f32 = w22; let mut m23: f32 = w23;
+    let mut m30: f32 = w30; let mut m31: f32 = w31; let mut m32: f32 = w32; let mut m33: f32 = w33;
+
+    // 4 Sinkhorn-Knopp doubly-stochastic row/col normalization iterations in registers
+    let mut it: i32 = 0;
+    while it < 4 {
+        let r0: f32 = 1.0 / (m00 + m01 + m02 + m03 + 0.000001);
+        m00 = m00 * r0; m01 = m01 * r0; m02 = m02 * r0; m03 = m03 * r0;
+        let r1: f32 = 1.0 / (m10 + m11 + m12 + m13 + 0.000001);
+        m10 = m10 * r1; m11 = m11 * r1; m12 = m12 * r1; m13 = m13 * r1;
+        let r2: f32 = 1.0 / (m20 + m21 + m22 + m23 + 0.000001);
+        m20 = m20 * r2; m21 = m21 * r2; m22 = m22 * r2; m23 = m23 * r2;
+        let r3: f32 = 1.0 / (m30 + m31 + m32 + m33 + 0.000001);
+        m30 = m30 * r3; m31 = m31 * r3; m32 = m32 * r3; m33 = m33 * r3;
+
+        let c0: f32 = 1.0 / (m00 + m10 + m20 + m30 + 0.000001);
+        m00 = m00 * c0; m10 = m10 * c0; m20 = m20 * c0; m30 = m30 * c0;
+        let c1: f32 = 1.0 / (m01 + m11 + m21 + m31 + 0.000001);
+        m01 = m01 * c1; m11 = m11 * c1; m21 = m21 * c1; m31 = m31 * c1;
+        let c2: f32 = 1.0 / (m02 + m12 + m22 + m32 + 0.000001);
+        m02 = m02 * c2; m12 = m12 * c2; m22 = m22 * c2; m32 = m32 * c2;
+        let c3: f32 = 1.0 / (m03 + m13 + m23 + m33 + 0.000001);
+        m03 = m03 * c3; m13 = m13 * c3; m23 = m23 * c3; m33 = m33 * c3;
+        it = it + 1;
+    }
+
+    let x0: f32 = x0_buf[i];
+    let x1: f32 = x1_buf[i];
+    let x2: f32 = x2_buf[i];
+    let x3: f32 = x3_buf[i];
+
+    y0_out[i] = m00 * x0 + m01 * x1 + m02 * x2 + m03 * x3;
+    y1_out[i] = m10 * x0 + m11 * x1 + m12 * x2 + m13 * x3;
+    y2_out[i] = m20 * x0 + m21 * x1 + m22 * x2 + m23 * x3;
+    y3_out[i] = m30 * x0 + m31 * x1 + m32 * x2 + m33 * x3;
+}

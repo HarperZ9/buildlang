@@ -1,0 +1,16 @@
+{
+  "schema": "buildlang.formal-proof-cert/v1",
+  "verdict": "PROVED",
+  "scanned_files": 1,
+  "proved_functions": 0,
+  "synthesized_invariants": [],
+  "counterexamples": [],
+  "capabilities": [
+    "Pure"
+  ],
+  "functions": [],
+  "source_sha256": "a2805bc8621318ebcb69ba9e9fa3327dc237575f0296ff293e09c202e5e3bb1d",
+  "emitted_lean_sha256": "46c783e91563922ed55a0a27355e31d6b4bdc76033f67cabd65dfcb3318739c2",
+  "elapsed_ms": 0.4543,
+  "cert_sha256": "8f2be4481e4459a18966bd6a24a593ecee47cac956dcdc5f34755f4fb7e2d8bb"
+}

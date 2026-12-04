@@ -90,6 +90,7 @@ pub use analysis::wcet_stack_audit::{
     WcetViolation, WcetViolationKind, DEFAULT_STATIC_LOOP_BOUND, WCET_MANIFEST_SCHEMA,
 };
 
+pub use backend::hlsl::HlslShaderModel;
 pub use backend::{Backend, CodegenError, CodegenResult, StdioMode, Target};
 pub use builder::*;
 pub use gpu_polyhedral::{
@@ -122,6 +123,8 @@ pub struct CodeGenerator<'ctx> {
     source: Option<Arc<str>>,
     /// Generate ReShade .fx boilerplate for HLSL target.
     pub reshade: bool,
+    /// DirectX HLSL Shader Model target (SM 5.0 through SM 6.10).
+    pub hlsl_shader_model: HlslShaderModel,
     /// Emit WebAssembly text (WAT) instead of a binary module for the wasm target.
     pub wasm_text: bool,
     /// `--entry NAME`: keep only this shader entry point; the others stop
@@ -168,6 +171,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             mir: None,
             source: None,
             reshade: false,
+            hlsl_shader_model: HlslShaderModel::default(),
             wasm_text: false,
             entry: None,
             opt_level: 0,
@@ -190,6 +194,7 @@ impl<'ctx> CodeGenerator<'ctx> {
             mir: None,
             source: Some(source),
             reshade: false,
+            hlsl_shader_model: HlslShaderModel::default(),
             wasm_text: false,
             entry: None,
             opt_level: 0,
@@ -471,7 +476,8 @@ impl<'ctx> CodeGenerator<'ctx> {
                 backend.generate(mir)?
             }
             Target::Hlsl => {
-                let mut backend = backend::hlsl::HlslBackend::new();
+                let mut backend =
+                    backend::hlsl::HlslBackend::with_shader_model(self.hlsl_shader_model);
                 let hlsl_code = if self.reshade {
                     backend.generate_reshade(mir)?
                 } else {

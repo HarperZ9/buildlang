@@ -1,0 +1,30 @@
+// Wave 97 BuildLang 2.9.0 Shader Kernel: Relief Forge 2.7.1 Surpass + Diffusion-as-Shader Point-Track Coherence
+// Shared across buildlang/suite/build-engine/bld, superframe/native/bld, and raw/bld
+
+pub fn w97_relief_forge_ao(height_center: f32, height_avg_ring: f32, strength: f32) -> f32 {
+    let cavity: f32 = height_avg_ring - height_center;
+    let mut occ: f32 = 1.0 - cavity * strength;
+    if occ < 0.25 {
+        occ = 0.25;
+    }
+    if occ > 1.0 {
+        occ = 1.0;
+    }
+    return occ;
+}
+
+pub fn w97_das_point_track_weight(reproj_err_px: f32, depth_delta_m: f32) -> f32 {
+    let denom: f32 = 1.0 + reproj_err_px * reproj_err_px * 0.65 + depth_delta_m * depth_delta_m * 4.0;
+    let w: f32 = 1.0 / denom;
+    if w < 0.05 {
+        return 0.05;
+    }
+    return w;
+}
+
+pub fn w97_multigeom_step_decay(step_t: f32, base_dist: f32) -> f32 {
+    let mut t: f32 = step_t;
+    if t < 0.0 { t = 0.0; }
+    if t > 1.0 { t = 1.0; }
+    return base_dist * (1.0 - 0.85 * t);
+}
