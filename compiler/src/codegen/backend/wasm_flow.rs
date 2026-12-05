@@ -34,15 +34,136 @@ pub(super) struct FlowState {
     pool: Vec<u8>,
     str_offsets: Vec<u32>,
     string_locals: HashMap<LocalId, usize>,
+    /// Declared type of every module global, for typed reads.
+    pub(super) global_tys: HashMap<String, MirType>,
 }
 
 fn unsupported<T>(msg: String) -> CodegenResult<T> {
     Err(CodegenError::Unsupported(msg))
 }
 
+/// The prelude function (`wasm_detmath.bld`) that implements a math builtin.
+pub(super) fn detmath_target(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "sin" => "bld_u___bl_dm_sin",
+        "cos" => "bld_u___bl_dm_cos",
+        "tan" => "bld_u___bl_dm_tan",
+        "exp" => "bld_u___bl_dm_exp",
+        "log" | "ln" => "bld_u___bl_dm_log",
+        "pow" | "powf" | "powi" => "bld_u___bl_dm_pow",
+        "atan" => "bld_u___bl_dm_atan",
+        "atan2" => "bld_u___bl_dm_atan2",
+        "asin" => "bld_u___bl_dm_asin",
+        "acos" => "bld_u___bl_dm_acos",
+        "hypot" => "bld_u___bl_dm_hypot",
+        "exp2" => "bld_u___bl_dm_exp2",
+        "log2" => "bld_u___bl_dm_log2",
+        "log10" => "bld_u___bl_dm_log10",
+        "round" => "bld_u___bl_dm_round",
+        "fmod" => "bld_u___bl_dm_fmod",
+        "build_det_log_base" => "bld_u___bl_dm_log_base",
+        _ => return None,
+    })
+}
+
+/// A math builtin that is one WebAssembly instruction: (instruction, result).
+/// `arg` is the type of the first argument; `None` when the name is not one.
+fn inline_math(name: &str, arg: &MirType) -> Option<(&'static str, MirType)> {
+    let f32_arg = matches!(arg, MirType::Float(FloatSize::F32));
+    let float_arg = matches!(arg, MirType::Float(_));
+    let pick = |a: &'static str, b: &'static str| if f32_arg { b } else { a };
+    let op = match name {
+        "build_f64_to_bits" => return Some(("i64.reinterpret_f64", MirType::u64())),
+        "build_f64_from_bits" => return Some(("f64.reinterpret_i64", MirType::f64())),
+        "build_f32_to_bits" => return Some(("i32.reinterpret_f32", MirType::u32())),
+        "build_f32_from_bits" => {
+            return Some(("f32.reinterpret_i32", MirType::Float(FloatSize::F32)))
+        }
+        "build_min_f64" | "fmin" => "f64.min",
+        "build_max_f64" | "fmax" => "f64.max",
+        "build_min_f32" | "fminf" => "f32.min",
+        "build_max_f32" | "fmaxf" => "f32.max",
+        _ if !float_arg => return None,
+        "sqrt" => pick("f64.sqrt", "f32.sqrt"),
+        "fabs" | "abs" => pick("f64.abs", "f32.abs"),
+        "floor" => pick("f64.floor", "f32.floor"),
+        "ceil" => pick("f64.ceil", "f32.ceil"),
+        "trunc" => pick("f64.trunc", "f32.trunc"),
+        "copysign" => pick("f64.copysign", "f32.copysign"),
+        _ => return None,
+    };
+    let ret = if op.starts_with("f32") {
+        MirType::Float(FloatSize::F32)
+    } else {
+        MirType::f64()
+    };
+    Some((op, ret))
+}
+
+/// The program without prelude functions it never reaches, or `None` when
+/// nothing is removed. Reachability follows calls (with math builtins mapped
+/// to their prelude names) and float `%` and `**`, which lower to prelude
+/// calls.
+fn strip_dead_prelude(mir: &MirModule) -> Option<MirModule> {
+    let prefix = super::DETMATH_PREFIX;
+    if !mir.functions.iter().any(|f| f.name.starts_with(prefix)) {
+        return None;
+    }
+    let by_name: HashMap<&str, &MirFunction> =
+        mir.functions.iter().map(|f| (f.name.as_ref(), f)).collect();
+    let mut live: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<&MirFunction> = mir
+        .functions
+        .iter()
+        .filter(|f| !f.name.starts_with(prefix))
+        .collect();
+    while let Some(f) = stack.pop() {
+        let mut reached: Vec<String> = Vec::new();
+        for block in f.blocks.iter().flatten() {
+            if let Some(MirTerminator::Call {
+                func: MirValue::Function(n) | MirValue::Global(n),
+                ..
+            }) = &block.terminator
+            {
+                reached.push(detmath_target(n).map(str::to_string).unwrap_or_else(|| n.to_string()));
+            }
+            for stmt in &block.stmts {
+                if let MirStmtKind::Assign {
+                    value: MirRValue::BinaryOp { op, .. },
+                    ..
+                } = &stmt.kind
+                {
+                    match op {
+                        BinOp::Rem => reached.push("bld_u___bl_dm_fmod".to_string()),
+                        BinOp::Pow => reached.push("bld_u___bl_dm_pow".to_string()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for name in reached {
+            if name.starts_with(prefix) && live.insert(name.clone()) {
+                if let Some(callee) = by_name.get(name.as_str()) {
+                    stack.push(callee);
+                }
+            }
+        }
+    }
+    let mut out = mir.clone();
+    out.functions
+        .retain(|f| !f.name.starts_with(prefix) || live.contains(f.name.as_ref()));
+    if live.is_empty() {
+        out.globals.retain(|g| !g.name.starts_with("__BL_DM_"));
+    }
+    Some(out)
+}
+
 impl WasmBackend {
     fn prepare_module(&mut self, mir: &MirModule) {
         self.fl = FlowState::default();
+        for g in &mir.globals {
+            self.fl.global_tys.insert(g.name.to_string(), g.ty.clone());
+        }
         for (n, r) in self.plan_runtime(mir) {
             self.fl.fn_rets.insert(n, r);
         }
@@ -109,6 +230,79 @@ impl WasmBackend {
         let off = POOL_BASE + self.fl.pool.len() as u32;
         self.fl.pool.extend_from_slice(bytes);
         off
+    }
+
+    /// (value type, initial bits) of a module global: the integer for i32 and
+    /// i64 globals, the IEEE 754 bit pattern for f32 and f64 globals, a string
+    /// header handle for a `&str` literal, and 0 for a `Vec` (set by the start
+    /// function). Other types and non-constant initializers are refused by name.
+    pub(super) fn global_init_value(
+        &mut self,
+        g: &MirGlobal,
+    ) -> CodegenResult<(&'static str, i64)> {
+        let vt = self.emit_type(&g.ty);
+        let refuse = |what: &str| -> CodegenResult<(&'static str, i64)> {
+            unsupported(format!(
+                "module global `{}` ({}) with {} initializer is not supported in WASM",
+                g.name, g.ty, what
+            ))
+        };
+        match &g.ty {
+            MirType::Vec(_) => return Ok(("i32", 0)),
+            MirType::Struct(n) if n.as_ref() == "BuildString" => {
+                return match &g.init {
+                    None | Some(MirConst::Zeroed(_)) => Ok(("i32", 0)),
+                    Some(MirConst::Str(i)) => {
+                        let bytes = self
+                            .fl
+                            .strings
+                            .get(*i as usize)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_bytes();
+                        Ok(("i32", self.lit_string(&bytes) as i64))
+                    }
+                    _ => refuse("a non-literal"),
+                };
+            }
+            MirType::Int(..) | MirType::Bool | MirType::Float(_) => {}
+            _ => {
+                return unsupported(format!(
+                    "module global `{}` of type {} is not supported in WASM yet",
+                    g.name, g.ty
+                ))
+            }
+        }
+        let init = g.init.clone().unwrap_or(MirConst::Zeroed(g.ty.clone()));
+        let as_f64 = |c: &MirConst| -> Option<f64> {
+            match c {
+                MirConst::Float(v, _) => Some(*v),
+                MirConst::Int(v, _) => Some(*v as f64),
+                MirConst::Uint(v, _) => Some(*v as f64),
+                MirConst::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+                MirConst::Zeroed(_) | MirConst::Undef(_) => Some(0.0),
+                _ => None,
+            }
+        };
+        let as_int = |c: &MirConst| -> Option<i128> {
+            match c {
+                MirConst::Int(v, _) => Some(*v),
+                MirConst::Uint(v, _) => Some(*v as i128),
+                MirConst::Bool(b) => Some(*b as i128),
+                MirConst::Zeroed(_) | MirConst::Undef(_) => Some(0),
+                _ => None,
+            }
+        };
+        let bits = match vt {
+            "f64" => as_f64(&init).map(|v| v.to_bits() as i64),
+            "f32" => as_f64(&init).map(|v| (v as f32).to_bits() as i64),
+            "i64" => as_int(&init).map(|v| v as i64),
+            _ => as_int(&init).map(|v| v as i32 as i64),
+        };
+        match bits {
+            Some(b) => Ok((vt, b)),
+            None => refuse("a non-constant"),
+        }
     }
 
     /// (stack limit, initial stack pointer and heap base, memory pages).
@@ -367,7 +561,24 @@ impl WasmBackend {
             MirValue::Function(n) | MirValue::Global(n) => n.to_string(),
             _ => return unsupported("indirect calls in the WASM backend".into()),
         };
-        let name = super::rt::runtime_target(&name).unwrap_or(name);
+        let name = super::rt::runtime_target(&name)
+            .or_else(|| detmath_target(&name).map(str::to_string))
+            .unwrap_or(name);
+        if let Some(first) = args.first() {
+            let arg_ty = self.infer_value_type(first, func)?;
+            if let Some((op, ret)) = inline_math(&name, &arg_ty) {
+                for arg in args {
+                    self.gen_value(arg, func)?;
+                }
+                self.emit_line(op);
+                match dest {
+                    Some(d) => self.set_dest(d)?,
+                    None => self.emit_line("drop"),
+                }
+                let _ = ret;
+                return Ok(());
+            }
+        }
         let ret = match name.as_str() {
             "build_string_new" => {
                 let idx = match args.first() {
@@ -407,6 +618,12 @@ impl WasmBackend {
             _ => {
                 let ret = match self.fl.fn_rets.get(&name) {
                     Some(r) => r.clone(),
+                    None if name.starts_with(super::DETMATH_PREFIX) => {
+                        return unsupported(format!(
+                            "math function `{}` needs the WebAssembly math prelude; compile with `buildc --target wasm`, which appends it",
+                            name.trim_start_matches(super::DETMATH_PREFIX)
+                        ))
+                    }
                     None => return unsupported(format!("no WASM runtime for `{}`", name)),
                 };
                 self.gen_call_args(&name, args, func)?;
@@ -581,6 +798,8 @@ impl WasmBackend {
 
     /// WebAssembly text, from the same instruction selection as the binary.
     pub fn generate_wat(&mut self, mir: &MirModule) -> CodegenResult<GeneratedCode> {
+        let stripped = strip_dead_prelude(mir);
+        let mir = stripped.as_ref().unwrap_or(mir);
         self.output.clear();
         self.indent = 0;
         self.prepare_module(mir);
@@ -591,7 +810,7 @@ impl WasmBackend {
         }
         self.gen_memory();
         self.gen_types(mir);
-        self.gen_globals(mir);
+        self.gen_globals(mir)?;
         self.gen_table(mir);
         if self.wasi {
             self.gen_wasi_helpers();
@@ -627,16 +846,34 @@ impl WasmBackend {
 
     /// Binary WebAssembly module (imports `env.print_*` for output).
     pub fn generate_binary(&mut self, mir: &MirModule) -> CodegenResult<Vec<u8>> {
+        let stripped = strip_dead_prelude(mir);
+        let mir = stripped.as_ref().unwrap_or(mir);
         self.prepare_module(mir);
         let mut spec = ModuleSpec {
             memory_pages: self.memory_pages.max(1),
             ..Default::default()
         };
-        let global_index: HashMap<String, u32> =
+        let mut global_index: HashMap<String, u32> =
             [("$__sp", 0), ("$__heap", 1), ("$__stack_limit", 2)]
                 .iter()
                 .map(|(n, i)| (n.to_string(), *i))
                 .collect();
+        // Module globals follow the three runtime globals, in declaration order.
+        let mut user_globals: Vec<(u8, bool, i64)> = Vec::new();
+        let mut vec_globals: Vec<String> = Vec::new();
+        for g in mir.globals.iter().filter(|g| !g.is_extern_decl) {
+            let (vt, bits) = self.global_init_value(g)?;
+            let is_vec = matches!(g.ty, MirType::Vec(_));
+            global_index.insert(format!("${}", g.name), 3 + user_globals.len() as u32);
+            user_globals.push((
+                wasm_bin::valtype(vt).map_err(CodegenError::Internal)?,
+                g.is_mut || is_vec,
+                bits,
+            ));
+            if is_vec {
+                vec_globals.push(g.name.to_string());
+            }
+        }
         let mut func_index: HashMap<String, u32> = HashMap::new();
         for (field, params) in PRINT_IMPORTS {
             let p = params
@@ -713,6 +950,20 @@ impl WasmBackend {
             spec.funcs.push(spec.types.len() as u32 - 1);
             spec.bodies.push(body);
         }
+        // A `Vec` global starts as an empty vector: a start function sets each
+        // one before any export runs (a zero handle would alias address 0).
+        if !vec_globals.is_empty() {
+            let mut text = String::new();
+            for name in &vec_globals {
+                text.push_str(&format!("call $__vec_new\nglobal.set ${}\n", name));
+            }
+            let body = wasm_bin::assemble_body(&text, &[], &HashMap::new(), &func_index, &global_index)
+                .map_err(|e| CodegenError::Internal(format!("global initializer: {}", e)))?;
+            spec.types.push((vec![], vec![]));
+            spec.funcs.push(spec.types.len() as u32 - 1);
+            spec.start = Some((spec.imports.len() + spec.bodies.len()) as u32);
+            spec.bodies.push(body);
+        }
         for n in ["__alloc", "__str_new"] {
             if let Some(i) = func_index.get(n) {
                 spec.exports.push((n.to_string(), *i));
@@ -723,6 +974,7 @@ impl WasmBackend {
         spec.globals.push((0x7f, true, sp as i64));
         spec.globals.push((0x7f, true, sp as i64));
         spec.globals.push((0x7f, false, limit as i64));
+        spec.globals.extend(user_globals);
         if !self.fl.pool.is_empty() {
             spec.data.push((POOL_BASE, self.fl.pool.clone()));
         }

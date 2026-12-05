@@ -9256,6 +9256,7 @@ fn cmd_build(
     // Expand `include!("path")` directives
     let inc_base = main_path.parent().unwrap_or(Path::new("."));
     let source = preprocess_includes(&source, inc_base)?;
+    let source = if use_wasm { with_wasm_detmath(source) } else { source };
 
     let source_file = SourceFile::new(main_path.to_string_lossy(), source);
 
@@ -13158,6 +13159,17 @@ fn rewrite_imported_calls(
     });
 }
 
+/// Append the WebAssembly math prelude (`wasm_detmath.bld`): BuildLang ports
+/// of the portable transcendentals, so `sin`, `pow`, `atan2` and the rest
+/// compile for the browser. The backend drops every prelude function the
+/// program never reaches.
+fn with_wasm_detmath(source: String) -> String {
+    format!(
+        "{source}\n\n{}",
+        buildlang::codegen::backend::wasm::DETMATH_PRELUDE
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_compile(
     input: &PathBuf,
@@ -13187,6 +13199,18 @@ fn cmd_compile(
     // Expand `include!("path")` directives
     let base_dir = input.parent().unwrap_or(Path::new("."));
     let source = preprocess_includes(&source, base_dir)?;
+
+    // `--target wasm` (or a `.wasm`/`.wat` output) appends the BuildLang math
+    // prelude, so math builtins have a WebAssembly implementation.
+    let wasm_requested = match target_override {
+        Some(t) => parse_codegen_target(t).map(|t| t == Target::Wasm).unwrap_or(false),
+        None => output
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .and_then(target_from_extension)
+            == Some(Target::Wasm),
+    };
+    let source = if wasm_requested { with_wasm_detmath(source) } else { source };
 
     let source_file = SourceFile::new(input.to_string_lossy(), source);
 

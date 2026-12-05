@@ -1,0 +1,1258 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2022-2026 Zain Dana Harper.
+//
+// BuildLang portable transcendentals for the WebAssembly target.
+//
+// The C backend calls `build_det_exp`, `build_det_log`, `build_det_pow`,
+// `build_det_sin` and `build_det_cos` from its runtime (fdlibm 5.3 algorithms
+// written with exact word access). WebAssembly has no libm, so `buildc
+// --target wasm` appends this file to the program and maps each math builtin
+// to the `__bl_dm_*` function of the same name. These are line-for-line
+// ports of the C runtime, so a wasm build and a native build give the same
+// bits for exp, log, pow, sin and cos. The rest (tan, atan, atan2, asin,
+// acos, hypot, exp2, log2, log10) are fdlibm algorithms or exact compositions
+// of the functions above; the native build takes those from the platform C
+// library, so they agree to a few units in the last place rather than bit
+// for bit. fmod and round are exact.
+//
+// Unused functions are removed before code generation, so a program that
+// calls no math pays nothing for this file.
+//
+// Algorithms and constants from fdlibm (http://www.netlib.org/fdlibm):
+// ====================================================
+// Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
+//
+// Developed at SunSoft, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+// ====================================================
+
+static mut __BL_DM_Y0: f64 = 0.0;
+static mut __BL_DM_Y1: f64 = 0.0;
+
+fn __bl_dm_hi(x: f64) -> i32 {
+    ((x.to_bits() >> 32) as u32) as i32
+}
+
+fn __bl_dm_lo(x: f64) -> u32 {
+    (x.to_bits() & 4294967295_u64) as u32
+}
+
+fn __bl_dm_words(hi: u32, lo: u32) -> f64 {
+    f64::from_bits(((hi as u64) << 32) | (lo as u64))
+}
+
+fn __bl_dm_set_hi(x: f64, hi: u32) -> f64 {
+    __bl_dm_words(hi, __bl_dm_lo(x))
+}
+
+fn __bl_dm_set_lo(x: f64, lo: u32) -> f64 {
+    __bl_dm_words(__bl_dm_hi(x) as u32, lo)
+}
+
+fn __bl_dm_zero() -> f64 {
+    0.0
+}
+
+// fdlibm scalbn: x * 2^n with one rounding.
+fn __bl_dm_scalbn(x0: f64, n: i32) -> f64 {
+    let two54: f64 = 1.80143985094819840000e+16;
+    let twom54: f64 = 5.55111512312578270212e-17;
+    let huge: f64 = 1.0e+300;
+    let tiny: f64 = 1.0e-300;
+    let mut x: f64 = x0;
+    let mut hx: i32 = __bl_dm_hi(x);
+    let lx: u32 = __bl_dm_lo(x);
+    let mut k: i32 = (hx & 0x7ff00000) >> 20;
+    if k == 0 {
+        if (lx | ((hx & 0x7fffffff) as u32)) == 0_u32 {
+            return x;
+        }
+        x = x * two54;
+        hx = __bl_dm_hi(x);
+        k = ((hx & 0x7ff00000) >> 20) - 54;
+        if n < -50000 {
+            return tiny * x;
+        }
+    }
+    if k == 0x7ff {
+        return x + x;
+    }
+    k = k + n;
+    if k > 0x7fe {
+        return huge * huge.copysign(x);
+    }
+    if k > 0 {
+        return __bl_dm_set_hi(x, ((hx as u32) & 0x800fffff_u32) | ((k as u32) << 20));
+    }
+    if k <= -54 {
+        if n > 50000 {
+            return huge * huge.copysign(x);
+        }
+        return tiny * tiny.copysign(x);
+    }
+    k = k + 54;
+    x = __bl_dm_set_hi(x, ((hx as u32) & 0x800fffff_u32) | ((k as u32) << 20));
+    x * twom54
+}
+
+fn __bl_dm_exp(x0: f64) -> f64 {
+    let one: f64 = 1.0;
+    let huge: f64 = 1.0e+300;
+    let twom1000: f64 = 9.33263618503218878990e-302;
+    let o_threshold: f64 = 7.09782712893383973096e+02;
+    let u_threshold: f64 = -7.45133219101941108420e+02;
+    let ln2hi: f64 = 6.93147180369123816490e-01;
+    let ln2lo: f64 = 1.90821492927058770002e-10;
+    let invln2: f64 = 1.44269504088896338700e+00;
+    let p1: f64 = 1.66666666666666019037e-01;
+    let p2: f64 = -2.77777777770155933842e-03;
+    let p3: f64 = 6.61375632143793436117e-05;
+    let p4: f64 = -1.65339022054652515390e-06;
+    let p5: f64 = 4.13813679705723846039e-08;
+    let mut x: f64 = x0;
+    let mut hi: f64 = 0.0;
+    let mut lo: f64 = 0.0;
+    let mut k: i32 = 0;
+    if x == 1.0 {
+        return 2.718281828459045;
+    }
+    let mut hx: u32 = __bl_dm_hi(x) as u32;
+    let xsb: i32 = ((hx >> 31) & 1_u32) as i32;
+    hx = hx & 0x7fffffff_u32;
+    if hx >= 0x40862E42_u32 {
+        if hx >= 0x7ff00000_u32 {
+            if ((hx & 0xfffff_u32) | __bl_dm_lo(x)) != 0_u32 {
+                return x + x;
+            }
+            if xsb == 0 {
+                return x;
+            }
+            return 0.0;
+        }
+        if x > o_threshold {
+            return huge * huge;
+        }
+        if x < u_threshold {
+            return twom1000 * twom1000;
+        }
+    }
+    if hx > 0x3fd62e42_u32 {
+        if hx < 0x3FF0A2B2_u32 {
+            if xsb == 0 {
+                hi = x - ln2hi;
+                lo = ln2lo;
+            } else {
+                hi = x + ln2hi;
+                lo = -ln2lo;
+            }
+            k = 1 - xsb - xsb;
+        } else {
+            let half: f64 = if xsb == 0 { 0.5 } else { -0.5 };
+            k = (invln2 * x + half) as i32;
+            let t: f64 = k as f64;
+            hi = x - t * ln2hi;
+            lo = t * ln2lo;
+        }
+        x = hi - lo;
+    } else if hx < 0x3e300000_u32 {
+        if huge + x > one {
+            return one + x;
+        }
+    } else {
+        k = 0;
+    }
+    let t: f64 = x * x;
+    let c: f64 = x - t * (p1 + t * (p2 + t * (p3 + t * (p4 + t * p5))));
+    if k == 0 {
+        return one - ((x * c) / (c - 2.0) - x);
+    }
+    let y: f64 = one - ((lo - (x * c) / (2.0 - c)) - hi);
+    if k >= -1021 {
+        return __bl_dm_set_hi(y, (__bl_dm_hi(y) as u32).wrapping_add((k as u32) << 20));
+    }
+    let y2: f64 = __bl_dm_set_hi(y, (__bl_dm_hi(y) as u32).wrapping_add(((k + 1000) as u32) << 20));
+    y2 * twom1000
+}
+
+fn __bl_dm_log(x0: f64) -> f64 {
+    let ln2_hi: f64 = 6.93147180369123816490e-01;
+    let ln2_lo: f64 = 1.90821492927058770002e-10;
+    let two54: f64 = 1.80143985094819840000e+16;
+    let lg1: f64 = 6.666666666666735130e-01;
+    let lg2: f64 = 3.999999999940941908e-01;
+    let lg3: f64 = 2.857142874366239149e-01;
+    let lg4: f64 = 2.222219843214978396e-01;
+    let lg5: f64 = 1.818357216161805012e-01;
+    let lg6: f64 = 1.531383769920937332e-01;
+    let lg7: f64 = 1.479819860511658591e-01;
+    let zero: f64 = __bl_dm_zero();
+    let mut x: f64 = x0;
+    let mut k: i32 = 0;
+    let mut hx: i32 = __bl_dm_hi(x);
+    let lx: u32 = __bl_dm_lo(x);
+    if hx < 0x00100000 {
+        if (((hx & 0x7fffffff) as u32) | lx) == 0_u32 {
+            return -two54 / zero;
+        }
+        if hx < 0 {
+            return (x - x) / zero;
+        }
+        k = k - 54;
+        x = x * two54;
+        hx = __bl_dm_hi(x);
+    }
+    if hx >= 0x7ff00000 {
+        return x + x;
+    }
+    k = k + ((hx >> 20) - 1023);
+    hx = hx & 0x000fffff;
+    let mut i: i32 = (hx + 0x95f64) & 0x100000;
+    x = __bl_dm_set_hi(x, (hx | (i ^ 0x3ff00000)) as u32);
+    k = k + (i >> 20);
+    let f: f64 = x - 1.0;
+    if (0x000fffff & (2 + hx)) < 3 {
+        if f == 0.0 {
+            if k == 0 {
+                return 0.0;
+            }
+            let dk0: f64 = k as f64;
+            return dk0 * ln2_hi + dk0 * ln2_lo;
+        }
+        let r0: f64 = f * f * (0.5 - 0.33333333333333333 * f);
+        if k == 0 {
+            return f - r0;
+        }
+        let dk1: f64 = k as f64;
+        return dk1 * ln2_hi - ((r0 - dk1 * ln2_lo) - f);
+    }
+    let s: f64 = f / (2.0 + f);
+    let dk: f64 = k as f64;
+    let z: f64 = s * s;
+    i = hx - 0x6147a;
+    let w: f64 = z * z;
+    let j: i32 = 0x6b851 - hx;
+    let t1: f64 = w * (lg2 + w * (lg4 + w * lg6));
+    let t2: f64 = z * (lg1 + w * (lg3 + w * (lg5 + w * lg7)));
+    i = i | j;
+    let r: f64 = t2 + t1;
+    if i > 0 {
+        let hfsq: f64 = 0.5 * f * f;
+        if k == 0 {
+            return f - (hfsq - s * (hfsq + r));
+        }
+        return dk * ln2_hi - ((hfsq - (s * (hfsq + r) + dk * ln2_lo)) - f);
+    }
+    if k == 0 {
+        return f - s * (f - r);
+    }
+    dk * ln2_hi - ((s * (f - r) - dk * ln2_lo) - f)
+}
+
+fn __bl_dm_pow(x: f64, y: f64) -> f64 {
+    let one: f64 = 1.0;
+    let two: f64 = 2.0;
+    let two53: f64 = 9007199254740992.0;
+    let huge: f64 = 1.0e300;
+    let tiny: f64 = 1.0e-300;
+    let l1: f64 = 5.99999999999994648725e-01;
+    let l2: f64 = 4.28571428578550184252e-01;
+    let l3: f64 = 3.33333329818377432918e-01;
+    let l4: f64 = 2.72728123808534006489e-01;
+    let l5: f64 = 2.30660745775561754067e-01;
+    let l6: f64 = 2.06975017800338417784e-01;
+    let p1: f64 = 1.66666666666666019037e-01;
+    let p2: f64 = -2.77777777770155933842e-03;
+    let p3: f64 = 6.61375632143793436117e-05;
+    let p4: f64 = -1.65339022054652515390e-06;
+    let p5: f64 = 4.13813679705723846039e-08;
+    let lg2: f64 = 6.93147180559945286227e-01;
+    let lg2_h: f64 = 6.93147182464599609375e-01;
+    let lg2_l: f64 = -1.90465429995776804525e-09;
+    let ovt: f64 = 8.0085662595372944372e-17;
+    let cp: f64 = 9.61796693925975554329e-01;
+    let cp_h: f64 = 9.61796700954437255859e-01;
+    let cp_l: f64 = -7.02846165095275826516e-09;
+    let ivln2: f64 = 1.44269504088896338700e+00;
+    let ivln2_h: f64 = 1.44269502162933349609e+00;
+    let ivln2_l: f64 = 1.92596299112661746887e-08;
+
+    let hx: i32 = __bl_dm_hi(x);
+    let lx: u32 = __bl_dm_lo(x);
+    let hy: i32 = __bl_dm_hi(y);
+    let ly: u32 = __bl_dm_lo(y);
+    let mut ix: i32 = hx & 0x7fffffff;
+    let iy: i32 = hy & 0x7fffffff;
+
+    if ((iy as u32) | ly) == 0_u32 {
+        return one;
+    }
+    if ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0_u32) || iy > 0x7ff00000 || (iy == 0x7ff00000 && ly != 0_u32) {
+        return x + y;
+    }
+
+    let mut yisint: i32 = 0;
+    if hx < 0 {
+        if iy >= 0x43400000 {
+            yisint = 2;
+        } else if iy >= 0x3ff00000 {
+            let k0: i32 = (iy >> 20) - 0x3ff;
+            if k0 > 20 {
+                let jj: u32 = ly >> ((52 - k0) as u32);
+                if (jj << ((52 - k0) as u32)) == ly {
+                    yisint = 2 - ((jj & 1_u32) as i32);
+                }
+            } else if ly == 0_u32 {
+                let j0: i32 = iy >> (20 - k0);
+                if (j0 << (20 - k0)) == iy {
+                    yisint = 2 - (j0 & 1);
+                }
+            }
+        }
+    }
+
+    if ly == 0_u32 {
+        if iy == 0x7ff00000 {
+            if ((ix - 0x3ff00000) | (lx as i32)) == 0 {
+                return y - y;
+            } else if ix >= 0x3ff00000 {
+                if hy >= 0 {
+                    return y;
+                }
+                return 0.0;
+            } else {
+                if hy < 0 {
+                    return -y;
+                }
+                return 0.0;
+            }
+        }
+        if iy == 0x3ff00000 {
+            if hy < 0 {
+                return one / x;
+            }
+            return x;
+        }
+        if hy == 0x40000000 {
+            return x * x;
+        }
+        if hy == 0x3fe00000 {
+            if hx >= 0 {
+                return x.sqrt();
+            }
+        }
+    }
+
+    let mut ax: f64 = x.abs();
+    if lx == 0_u32 {
+        if ix == 0x7ff00000 || ix == 0 || ix == 0x3ff00000 {
+            let mut z0: f64 = ax;
+            if hy < 0 {
+                z0 = one / z0;
+            }
+            if hx < 0 {
+                if ((ix - 0x3ff00000) | yisint) == 0 {
+                    z0 = (z0 - z0) / (z0 - z0);
+                } else if yisint == 1 {
+                    z0 = -z0;
+                }
+            }
+            return z0;
+        }
+    }
+
+    let mut n: i32 = if hx < 0 { 0 } else { 1 };
+    if (n | yisint) == 0 {
+        return (x - x) / (x - x);
+    }
+
+    let mut s: f64 = one;
+    if (n | (yisint - 1)) == 0 {
+        s = -one;
+    }
+
+    let mut t1: f64 = 0.0;
+    let mut t2: f64 = 0.0;
+    if iy > 0x41e00000 {
+        if iy > 0x43f00000 {
+            if ix <= 0x3fefffff {
+                if hy < 0 {
+                    return huge * huge;
+                }
+                return tiny * tiny;
+            }
+            if ix >= 0x3ff00000 {
+                if hy > 0 {
+                    return huge * huge;
+                }
+                return tiny * tiny;
+            }
+        }
+        if ix < 0x3fefffff {
+            if hy < 0 {
+                return s * huge * huge;
+            }
+            return s * tiny * tiny;
+        }
+        if ix > 0x3ff00000 {
+            if hy > 0 {
+                return s * huge * huge;
+            }
+            return s * tiny * tiny;
+        }
+        let t: f64 = ax - one;
+        let w: f64 = (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25));
+        let u: f64 = ivln2_h * t;
+        let v: f64 = t * ivln2_l - w * ivln2;
+        t1 = __bl_dm_set_lo(u + v, 0_u32);
+        t2 = v - (t1 - u);
+    } else {
+        n = 0;
+        if ix < 0x00100000 {
+            ax = ax * two53;
+            n = n - 53;
+            ix = __bl_dm_hi(ax);
+        }
+        n = n + ((ix >> 20) - 0x3ff);
+        let j: i32 = ix & 0x000fffff;
+        ix = j | 0x3ff00000;
+        let mut k: i32 = 0;
+        if j <= 0x3988E {
+            k = 0;
+        } else if j < 0xBB67A {
+            k = 1;
+        } else {
+            k = 0;
+            n = n + 1;
+            ix = ix - 0x00100000;
+        }
+        ax = __bl_dm_set_hi(ax, ix as u32);
+        let bpk: f64 = if k == 0 { 1.0 } else { 1.5 };
+        let dp_hk: f64 = if k == 0 { 0.0 } else { 5.84962487220764160156e-01 };
+        let dp_lk: f64 = if k == 0 { 0.0 } else { 1.35003920212974897128e-08 };
+
+        let u: f64 = ax - bpk;
+        let v: f64 = one / (ax + bpk);
+        let ss: f64 = u * v;
+        let s_h: f64 = __bl_dm_set_lo(ss, 0_u32);
+        let mut t_h: f64 = __bl_dm_words(((((ix >> 1) | 0x20000000) + 0x00080000) + (k << 18)) as u32, 0_u32);
+        let mut t_l: f64 = ax - (t_h - bpk);
+        let s_l: f64 = v * ((u - s_h * t_h) - s_h * t_l);
+        let mut s2: f64 = ss * ss;
+        let mut r: f64 = s2 * s2 * (l1 + s2 * (l2 + s2 * (l3 + s2 * (l4 + s2 * (l5 + s2 * l6)))));
+        r = r + s_l * (s_h + ss);
+        s2 = s_h * s_h;
+        t_h = __bl_dm_set_lo(3.0 + s2 + r, 0_u32);
+        t_l = r - ((t_h - 3.0) - s2);
+        let u2: f64 = s_h * t_h;
+        let v2: f64 = s_l * t_h + t_l * ss;
+        let p_h0: f64 = __bl_dm_set_lo(u2 + v2, 0_u32);
+        let p_l0: f64 = v2 - (p_h0 - u2);
+        let z_h: f64 = cp_h * p_h0;
+        let z_l: f64 = cp_l * p_h0 + p_l0 * cp + dp_lk;
+        let tn: f64 = n as f64;
+        t1 = __bl_dm_set_lo(((z_h + z_l) + dp_hk) + tn, 0_u32);
+        t2 = z_l - (((t1 - tn) - dp_hk) - z_h);
+    }
+
+    let y1: f64 = __bl_dm_set_lo(y, 0_u32);
+    let mut p_l: f64 = (y - y1) * t1 + y * t2;
+    let mut p_h: f64 = y1 * t1;
+    let mut z: f64 = p_l + p_h;
+    let mut j: i32 = __bl_dm_hi(z);
+    let mut i: i32 = __bl_dm_lo(z) as i32;
+    if j >= 0x40900000 {
+        if ((j - 0x40900000) | i) != 0 {
+            return s * huge * huge;
+        }
+        if p_l + ovt > z - p_h {
+            return s * huge * huge;
+        }
+    } else if (j & 0x7fffffff) >= 0x4090cc00 {
+        if (((j as u32).wrapping_sub(0xc090cc00_u32)) | (i as u32)) != 0_u32 {
+            return s * tiny * tiny;
+        }
+        if p_l <= z - p_h {
+            return s * tiny * tiny;
+        }
+    }
+
+    i = j & 0x7fffffff;
+    let mut k2: i32 = (i >> 20) - 0x3ff;
+    n = 0;
+    if i > 0x3fe00000 {
+        n = j + (0x00100000 >> (k2 + 1));
+        k2 = ((n & 0x7fffffff) >> 20) - 0x3ff;
+        let t0: f64 = __bl_dm_words(((n as u32) & !((0x000fffff_u32) >> (k2 as u32))), 0_u32);
+        n = ((n & 0x000fffff) | 0x00100000) >> (20 - k2);
+        if j < 0 {
+            n = -n;
+        }
+        p_h = p_h - t0;
+    }
+    let mut t: f64 = __bl_dm_set_lo(p_l + p_h, 0_u32);
+    let u: f64 = t * lg2_h;
+    let v: f64 = (p_l - (t - p_h)) * lg2 + t * lg2_l;
+    z = u + v;
+    let w: f64 = v - (z - u);
+    t = z * z;
+    let t1b: f64 = z - t * (p1 + t * (p2 + t * (p3 + t * (p4 + t * p5))));
+    let r: f64 = (z * t1b) / (t1b - two) - (w + z * w);
+    z = one - (r - z);
+    j = __bl_dm_hi(z);
+    j = ((j as u32).wrapping_add((n as u32) << 20)) as i32;
+    if (j >> 20) <= 0 {
+        z = __bl_dm_scalbn(z, n);
+    } else {
+        z = __bl_dm_set_hi(z, (__bl_dm_hi(z) as u32).wrapping_add((n as u32) << 20));
+    }
+    s * z
+}
+
+fn __bl_dm_ksin(x: f64, y: f64, iy: i32) -> f64 {
+    let half: f64 = 5.00000000000000000000e-01;
+    let s1: f64 = -1.66666666666666324348e-01;
+    let s2: f64 = 8.33333333332248946124e-03;
+    let s3: f64 = -1.98412698298579493134e-04;
+    let s4: f64 = 2.75573137070700676789e-06;
+    let s5: f64 = -2.50507602534068634195e-08;
+    let s6: f64 = 1.58969099521155010221e-10;
+    let ix: i32 = __bl_dm_hi(x) & 0x7fffffff;
+    if ix < 0x3e400000 {
+        if (x as i32) == 0 {
+            return x;
+        }
+    }
+    let z: f64 = x * x;
+    let v: f64 = z * x;
+    let r: f64 = s2 + z * (s3 + z * (s4 + z * (s5 + z * s6)));
+    if iy == 0 {
+        return x + v * (s1 + z * r);
+    }
+    x - ((z * (half * y - v * r) - y) - v * s1)
+}
+
+fn __bl_dm_kcos(x: f64, y: f64) -> f64 {
+    let one: f64 = 1.0;
+    let c1: f64 = 4.16666666666666019037e-02;
+    let c2: f64 = -1.38888888888741095749e-03;
+    let c3: f64 = 2.48015872894767294178e-05;
+    let c4: f64 = -2.75573143513906633035e-07;
+    let c5: f64 = 2.08757232129817482790e-09;
+    let c6: f64 = -1.13596475577881948265e-11;
+    let ix: i32 = __bl_dm_hi(x) & 0x7fffffff;
+    if ix < 0x3e400000 {
+        if (x as i32) == 0 {
+            return one;
+        }
+    }
+    let z: f64 = x * x;
+    let r: f64 = z * (c1 + z * (c2 + z * (c3 + z * (c4 + z * (c5 + z * c6)))));
+    if ix < 0x3FD33333 {
+        return one - (0.5 * z - (z * r - x * y));
+    }
+    let qx: f64 = if ix > 0x3fe90000 {
+        0.28125
+    } else {
+        __bl_dm_words((ix - 0x00200000) as u32, 0_u32)
+    };
+    let hz: f64 = 0.5 * z - qx;
+    let a: f64 = one - qx;
+    a - (hz - (z * r - x * y))
+}
+
+// Payne-Hanek: tx0..tx2 are 24-bit chunks of |x| scaled by 2^-e0; prec 2.
+// Writes the reduced argument to __BL_DM_Y0 and __BL_DM_Y1.
+fn __bl_dm_krem_pio2(tx0: f64, tx1: f64, tx2: f64, e0: i32, nx: i32) -> i32 {
+    let ipio2: [i32; 66] = [
+        0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62,
+        0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A,
+        0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+        0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41,
+        0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8,
+        0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+        0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5,
+        0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08,
+        0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3,
+        0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880,
+        0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B,
+    ];
+    let pio2t: [f64; 8] = [
+        1.57079625129699707031e+00, 7.54978941586159635335e-08,
+        5.39030252995776476554e-15, 3.28200341580791294123e-22,
+        1.27065575308067607349e-29, 1.22933308981111328932e-36,
+        2.73370053816464559624e-44, 2.16741683877804819444e-51,
+    ];
+    let two24: f64 = 1.67772160000000000000e+07;
+    let twon24: f64 = 5.96046447753906250000e-08;
+    let x: [f64; 3] = [tx0, tx1, tx2];
+    let mut f: [f64; 20] = [0.0; 20];
+    let mut q: [f64; 20] = [0.0; 20];
+    let mut fq: [f64; 20] = [0.0; 20];
+    let mut iq: [i32; 20] = [0; 20];
+    let jk: i32 = 4;
+    let jp: i32 = jk;
+    let jx: i32 = nx - 1;
+    let mut jv: i32 = (e0 - 3) / 24;
+    if jv < 0 {
+        jv = 0;
+    }
+    let mut q0: i32 = e0 - 24 * (jv + 1);
+
+    let mut j: i32 = jv - jx;
+    let m: i32 = jx + jk;
+    let mut i: i32 = 0;
+    while i <= m {
+        if j < 0 {
+            f[i as usize] = 0.0;
+        } else {
+            f[i as usize] = ipio2[j as usize] as f64;
+        }
+        i = i + 1;
+        j = j + 1;
+    }
+    i = 0;
+    while i <= jk {
+        let mut fw0: f64 = 0.0;
+        j = 0;
+        while j <= jx {
+            fw0 = fw0 + x[j as usize] * f[(jx + i - j) as usize];
+            j = j + 1;
+        }
+        q[i as usize] = fw0;
+        i = i + 1;
+    }
+
+    let mut jz: i32 = jk;
+    let mut z: f64 = 0.0;
+    let mut n: i32 = 0;
+    let mut ih: i32 = 0;
+    let mut again: bool = true;
+    while again {
+        again = false;
+        i = 0;
+        j = jz;
+        z = q[jz as usize];
+        while j > 0 {
+            let fwd: f64 = ((twon24 * z) as i32) as f64;
+            iq[i as usize] = (z - two24 * fwd) as i32;
+            z = q[(j - 1) as usize] + fwd;
+            i = i + 1;
+            j = j - 1;
+        }
+        z = __bl_dm_scalbn(z, q0);
+        z = z - 8.0 * (z * 0.125).floor();
+        n = z as i32;
+        z = z - (n as f64);
+        ih = 0;
+        if q0 > 0 {
+            i = iq[(jz - 1) as usize] >> (24 - q0);
+            n = n + i;
+            iq[(jz - 1) as usize] = iq[(jz - 1) as usize] - (i << (24 - q0));
+            ih = iq[(jz - 1) as usize] >> (23 - q0);
+        } else if q0 == 0 {
+            ih = iq[(jz - 1) as usize] >> 23;
+        } else if z >= 0.5 {
+            ih = 2;
+        }
+        if ih > 0 {
+            n = n + 1;
+            let mut carry: i32 = 0;
+            i = 0;
+            while i < jz {
+                j = iq[i as usize];
+                if carry == 0 {
+                    if j != 0 {
+                        carry = 1;
+                        iq[i as usize] = 0x1000000 - j;
+                    }
+                } else {
+                    iq[i as usize] = 0xffffff - j;
+                }
+                i = i + 1;
+            }
+            if q0 > 0 {
+                if q0 == 1 {
+                    iq[(jz - 1) as usize] = iq[(jz - 1) as usize] & 0x7fffff;
+                } else if q0 == 2 {
+                    iq[(jz - 1) as usize] = iq[(jz - 1) as usize] & 0x3fffff;
+                }
+            }
+            if ih == 2 {
+                z = 1.0 - z;
+                if carry != 0 {
+                    z = z - __bl_dm_scalbn(1.0, q0);
+                }
+            }
+        }
+        if z == 0.0 {
+            j = 0;
+            i = jz - 1;
+            while i >= jk {
+                j = j | iq[i as usize];
+                i = i - 1;
+            }
+            if j == 0 {
+                let mut k: i32 = 1;
+                while iq[(jk - k) as usize] == 0 {
+                    k = k + 1;
+                }
+                i = jz + 1;
+                while i <= jz + k {
+                    f[(jx + i) as usize] = ipio2[(jv + i) as usize] as f64;
+                    let mut fw1: f64 = 0.0;
+                    j = 0;
+                    while j <= jx {
+                        fw1 = fw1 + x[j as usize] * f[(jx + i - j) as usize];
+                        j = j + 1;
+                    }
+                    q[i as usize] = fw1;
+                    i = i + 1;
+                }
+                jz = jz + k;
+                again = true;
+            }
+        }
+    }
+
+    if z == 0.0 {
+        jz = jz - 1;
+        q0 = q0 - 24;
+        while iq[jz as usize] == 0 {
+            jz = jz - 1;
+            q0 = q0 - 24;
+        }
+    } else {
+        z = __bl_dm_scalbn(z, -q0);
+        if z >= two24 {
+            let fwz: f64 = ((twon24 * z) as i32) as f64;
+            iq[jz as usize] = (z - two24 * fwz) as i32;
+            jz = jz + 1;
+            q0 = q0 + 24;
+            iq[jz as usize] = fwz as i32;
+        } else {
+            iq[jz as usize] = z as i32;
+        }
+    }
+
+    let mut fw: f64 = __bl_dm_scalbn(1.0, q0);
+    i = jz;
+    while i >= 0 {
+        q[i as usize] = fw * (iq[i as usize] as f64);
+        fw = fw * twon24;
+        i = i - 1;
+    }
+    i = jz;
+    while i >= 0 {
+        fw = 0.0;
+        let mut k2: i32 = 0;
+        while k2 <= jp && k2 <= jz - i {
+            fw = fw + pio2t[k2 as usize] * q[(i + k2) as usize];
+            k2 = k2 + 1;
+        }
+        fq[(jz - i) as usize] = fw;
+        i = i - 1;
+    }
+    fw = 0.0;
+    i = jz;
+    while i >= 0 {
+        fw = fw + fq[i as usize];
+        i = i - 1;
+    }
+    if ih == 0 {
+        __BL_DM_Y0 = fw;
+    } else {
+        __BL_DM_Y0 = -fw;
+    }
+    fw = fq[0] - fw;
+    i = 1;
+    while i <= jz {
+        fw = fw + fq[i as usize];
+        i = i + 1;
+    }
+    if ih == 0 {
+        __BL_DM_Y1 = fw;
+    } else {
+        __BL_DM_Y1 = -fw;
+    }
+    n & 7
+}
+
+// Reduces x by pi/2: returns n and leaves y0 + y1 = x - n * pi/2 in
+// __BL_DM_Y0 and __BL_DM_Y1.
+fn __bl_dm_rem_pio2(x: f64) -> i32 {
+    let npio2_hw: [i32; 32] = [
+        0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C,
+        0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C,
+        0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A,
+        0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C,
+        0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB,
+        0x404858EB, 0x404921FB,
+    ];
+    let half: f64 = 0.5;
+    let two24: f64 = 1.67772160000000000000e+07;
+    let invpio2: f64 = 6.36619772367581382433e-01;
+    let pio2_1: f64 = 1.57079632673412561417e+00;
+    let pio2_1t: f64 = 6.07710050650619224932e-11;
+    let pio2_2: f64 = 6.07710050630396597660e-11;
+    let pio2_2t: f64 = 2.02226624879595063154e-21;
+    let pio2_3: f64 = 2.02226624871116645580e-21;
+    let pio2_3t: f64 = 8.47842766036889956997e-32;
+
+    let hx: i32 = __bl_dm_hi(x);
+    let ix: i32 = hx & 0x7fffffff;
+    if ix <= 0x3fe921fb {
+        __BL_DM_Y0 = x;
+        __BL_DM_Y1 = 0.0;
+        return 0;
+    }
+    if ix < 0x4002d97c {
+        if hx > 0 {
+            let mut z: f64 = x - pio2_1;
+            if ix != 0x3ff921fb {
+                let a0: f64 = z - pio2_1t;
+                __BL_DM_Y0 = a0;
+                __BL_DM_Y1 = (z - a0) - pio2_1t;
+            } else {
+                z = z - pio2_2;
+                let a1: f64 = z - pio2_2t;
+                __BL_DM_Y0 = a1;
+                __BL_DM_Y1 = (z - a1) - pio2_2t;
+            }
+            return 1;
+        }
+        let mut z2: f64 = x + pio2_1;
+        if ix != 0x3ff921fb {
+            let b0: f64 = z2 + pio2_1t;
+            __BL_DM_Y0 = b0;
+            __BL_DM_Y1 = (z2 - b0) + pio2_1t;
+        } else {
+            z2 = z2 + pio2_2;
+            let b1: f64 = z2 + pio2_2t;
+            __BL_DM_Y0 = b1;
+            __BL_DM_Y1 = (z2 - b1) + pio2_2t;
+        }
+        return -1;
+    }
+    if ix <= 0x413921fb {
+        let t0: f64 = x.abs();
+        let n: i32 = (t0 * invpio2 + half) as i32;
+        let fnn: f64 = n as f64;
+        let mut r: f64 = t0 - fnn * pio2_1;
+        let mut w: f64 = fnn * pio2_1t;
+        let mut simple: bool = false;
+        if n < 32 {
+            if ix != npio2_hw[(n - 1) as usize] {
+                simple = true;
+            }
+        }
+        let mut y0: f64 = r - w;
+        if !simple {
+            let j: i32 = ix >> 20;
+            let mut i: i32 = j - ((__bl_dm_hi(y0) >> 20) & 0x7ff);
+            if i > 16 {
+                let mut t: f64 = r;
+                w = fnn * pio2_2;
+                r = t - w;
+                w = fnn * pio2_2t - ((t - r) - w);
+                y0 = r - w;
+                i = j - ((__bl_dm_hi(y0) >> 20) & 0x7ff);
+                if i > 49 {
+                    t = r;
+                    w = fnn * pio2_3;
+                    r = t - w;
+                    w = fnn * pio2_3t - ((t - r) - w);
+                    y0 = r - w;
+                }
+            }
+        }
+        let y1: f64 = (r - y0) - w;
+        if hx < 0 {
+            __BL_DM_Y0 = -y0;
+            __BL_DM_Y1 = -y1;
+            return -n;
+        }
+        __BL_DM_Y0 = y0;
+        __BL_DM_Y1 = y1;
+        return n;
+    }
+    if ix >= 0x7ff00000 {
+        let nan: f64 = x - x;
+        __BL_DM_Y0 = nan;
+        __BL_DM_Y1 = nan;
+        return 0;
+    }
+    let e0: i32 = (ix >> 20) - 1046;
+    let mut z3: f64 = __bl_dm_words((ix as u32).wrapping_sub((e0 as u32) << 20), __bl_dm_lo(x));
+    let tx0: f64 = ((z3 as i32) as f64);
+    z3 = (z3 - tx0) * two24;
+    let tx1: f64 = ((z3 as i32) as f64);
+    z3 = (z3 - tx1) * two24;
+    let tx2: f64 = z3;
+    let mut nx: i32 = 3;
+    if tx2 == 0.0 {
+        nx = 2;
+        if tx1 == 0.0 {
+            nx = 1;
+        }
+    }
+    let n2: i32 = __bl_dm_krem_pio2(tx0, tx1, tx2, e0, nx);
+    if hx < 0 {
+        __BL_DM_Y0 = -__BL_DM_Y0;
+        __BL_DM_Y1 = -__BL_DM_Y1;
+        return -n2;
+    }
+    n2
+}
+
+fn __bl_dm_sin(x: f64) -> f64 {
+    let ix: i32 = __bl_dm_hi(x) & 0x7fffffff;
+    if ix <= 0x3fe921fb {
+        return __bl_dm_ksin(x, 0.0, 0);
+    }
+    if ix >= 0x7ff00000 {
+        return x - x;
+    }
+    let n: i32 = __bl_dm_rem_pio2(x) & 3;
+    let y0: f64 = __BL_DM_Y0;
+    let y1: f64 = __BL_DM_Y1;
+    if n == 0 {
+        return __bl_dm_ksin(y0, y1, 1);
+    }
+    if n == 1 {
+        return __bl_dm_kcos(y0, y1);
+    }
+    if n == 2 {
+        return -__bl_dm_ksin(y0, y1, 1);
+    }
+    -__bl_dm_kcos(y0, y1)
+}
+
+fn __bl_dm_cos(x: f64) -> f64 {
+    let ix: i32 = __bl_dm_hi(x) & 0x7fffffff;
+    if ix <= 0x3fe921fb {
+        return __bl_dm_kcos(x, 0.0);
+    }
+    if ix >= 0x7ff00000 {
+        return x - x;
+    }
+    let n: i32 = __bl_dm_rem_pio2(x) & 3;
+    let y0: f64 = __BL_DM_Y0;
+    let y1: f64 = __BL_DM_Y1;
+    if n == 0 {
+        return __bl_dm_kcos(y0, y1);
+    }
+    if n == 1 {
+        return -__bl_dm_ksin(y0, y1, 1);
+    }
+    if n == 2 {
+        return -__bl_dm_kcos(y0, y1);
+    }
+    __bl_dm_ksin(y0, y1, 1)
+}
+
+// tan as the quotient of the sine and cosine kernels on one reduction.
+fn __bl_dm_tan(x: f64) -> f64 {
+    let ix: i32 = __bl_dm_hi(x) & 0x7fffffff;
+    if ix <= 0x3fe921fb {
+        return __bl_dm_ksin(x, 0.0, 0) / __bl_dm_kcos(x, 0.0);
+    }
+    if ix >= 0x7ff00000 {
+        return x - x;
+    }
+    let n: i32 = __bl_dm_rem_pio2(x) & 1;
+    let y0: f64 = __BL_DM_Y0;
+    let y1: f64 = __BL_DM_Y1;
+    let s: f64 = __bl_dm_ksin(y0, y1, 1);
+    let c: f64 = __bl_dm_kcos(y0, y1);
+    if n == 0 {
+        return s / c;
+    }
+    -c / s
+}
+
+// fdlibm atan.
+fn __bl_dm_atan(x0: f64) -> f64 {
+    let at0: f64 = 3.33333333333329318027e-01;
+    let at1: f64 = -1.99999999998764832476e-01;
+    let at2: f64 = 1.42857142725034663711e-01;
+    let at3: f64 = -1.11111104054623557880e-01;
+    let at4: f64 = 9.09088713343650656196e-02;
+    let at5: f64 = -7.69187620504482999495e-02;
+    let at6: f64 = 6.66107313738753120669e-02;
+    let at7: f64 = -5.83357013379057348645e-02;
+    let at8: f64 = 4.97687799461593236017e-02;
+    let at9: f64 = -3.65315727442169155270e-02;
+    let at10: f64 = 1.62858201153657823623e-02;
+    let mut x: f64 = x0;
+    let hx: i32 = __bl_dm_hi(x);
+    let ix: i32 = hx & 0x7fffffff;
+    if ix >= 0x44100000 {
+        if ix > 0x7ff00000 || (ix == 0x7ff00000 && __bl_dm_lo(x) != 0_u32) {
+            return x + x;
+        }
+        if hx > 0 {
+            return 1.57079632679489655800e+00 + 6.12323399573676603587e-17;
+        }
+        return -1.57079632679489655800e+00 - 6.12323399573676603587e-17;
+    }
+    let mut id: i32 = -1;
+    if ix < 0x3fdc0000 {
+        if ix < 0x3e200000 {
+            return x;
+        }
+    } else {
+        x = x.abs();
+        if ix < 0x3ff30000 {
+            if ix < 0x3fe60000 {
+                id = 0;
+                x = (2.0 * x - 1.0) / (2.0 + x);
+            } else {
+                id = 1;
+                x = (x - 1.0) / (x + 1.0);
+            }
+        } else if ix < 0x40038000 {
+            id = 2;
+            x = (x - 1.5) / (1.0 + 1.5 * x);
+        } else {
+            id = 3;
+            x = -1.0 / x;
+        }
+    }
+    let z: f64 = x * x;
+    let w: f64 = z * z;
+    let s1: f64 = z * (at0 + w * (at2 + w * (at4 + w * (at6 + w * (at8 + w * at10)))));
+    let s2: f64 = w * (at1 + w * (at3 + w * (at5 + w * (at7 + w * at9))));
+    if id < 0 {
+        return x - x * (s1 + s2);
+    }
+    let mut hi: f64 = 1.57079632679489655800e+00;
+    let mut lo: f64 = 6.12323399573676603587e-17;
+    if id == 0 {
+        hi = 4.63647609000806093515e-01;
+        lo = 2.26987774529616870924e-17;
+    } else if id == 1 {
+        hi = 7.85398163397448278999e-01;
+        lo = 3.06161699786838301793e-17;
+    } else if id == 2 {
+        hi = 9.82793723247329054082e-01;
+        lo = 1.39033110312309984516e-17;
+    }
+    let r: f64 = hi - ((x * (s1 + s2) - lo) - x);
+    if hx < 0 {
+        return -r;
+    }
+    r
+}
+
+// fdlibm atan2.
+fn __bl_dm_atan2(y: f64, x: f64) -> f64 {
+    let pi_o_4: f64 = 7.8539816339744827900e-01;
+    let pi_o_2: f64 = 1.5707963267948965580e+00;
+    let pi: f64 = 3.1415926535897931160e+00;
+    let pi_lo: f64 = 1.2246467991473531772e-16;
+    let hx: i32 = __bl_dm_hi(x);
+    let ix: i32 = hx & 0x7fffffff;
+    let lx: u32 = __bl_dm_lo(x);
+    let hy: i32 = __bl_dm_hi(y);
+    let iy: i32 = hy & 0x7fffffff;
+    let ly: u32 = __bl_dm_lo(y);
+    if (ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0_u32)) || (iy > 0x7ff00000 || (iy == 0x7ff00000 && ly != 0_u32)) {
+        return x + y;
+    }
+    if hx == 0x3ff00000 && lx == 0_u32 {
+        return __bl_dm_atan(y);
+    }
+    // m = 2 * sign(x) + sign(y)
+    let m: i32 = ((hy >> 31) & 1) | ((hx >> 30) & 2);
+    if ((iy as u32) | ly) == 0_u32 {
+        if m <= 1 {
+            return y;
+        }
+        if m == 2 {
+            return pi + 1.0e-300;
+        }
+        return -pi - 1.0e-300;
+    }
+    if ((ix as u32) | lx) == 0_u32 {
+        if hy < 0 {
+            return -pi_o_2 - 1.0e-300;
+        }
+        return pi_o_2 + 1.0e-300;
+    }
+    if ix == 0x7ff00000 {
+        if iy == 0x7ff00000 {
+            if m == 0 {
+                return pi_o_4 + 1.0e-300;
+            }
+            if m == 1 {
+                return -pi_o_4 - 1.0e-300;
+            }
+            if m == 2 {
+                return 3.0 * pi_o_4 + 1.0e-300;
+            }
+            return -3.0 * pi_o_4 - 1.0e-300;
+        }
+        if m == 0 {
+            return 0.0;
+        }
+        if m == 1 {
+            return -0.0;
+        }
+        if m == 2 {
+            return pi + 1.0e-300;
+        }
+        return -pi - 1.0e-300;
+    }
+    if iy == 0x7ff00000 {
+        if hy < 0 {
+            return -pi_o_2 - 1.0e-300;
+        }
+        return pi_o_2 + 1.0e-300;
+    }
+    let k: i32 = (iy - ix) >> 20;
+    let mut z: f64 = 0.0;
+    if k > 60 {
+        z = pi_o_2 + 0.5 * pi_lo;
+    } else if hx < 0 && k < -60 {
+        z = 0.0;
+    } else {
+        z = __bl_dm_atan((y / x).abs());
+    }
+    if m == 0 {
+        return z;
+    }
+    if m == 1 {
+        return -z;
+    }
+    if m == 2 {
+        return pi - (z - pi_lo);
+    }
+    (z - pi_lo) - pi
+}
+
+fn __bl_dm_asin(x: f64) -> f64 {
+    if x.abs() > 1.0 {
+        return (x - x) / (x - x);
+    }
+    __bl_dm_atan2(x, ((1.0 - x) * (1.0 + x)).sqrt())
+}
+
+fn __bl_dm_acos(x: f64) -> f64 {
+    if x.abs() > 1.0 {
+        return (x - x) / (x - x);
+    }
+    __bl_dm_atan2(((1.0 - x) * (1.0 + x)).sqrt(), x)
+}
+
+fn __bl_dm_hypot(x: f64, y: f64) -> f64 {
+    let mut a: f64 = x.abs();
+    let mut b: f64 = y.abs();
+    if a < b {
+        let t: f64 = a;
+        a = b;
+        b = t;
+    }
+    if a == 0.0 || b != b || a != a || a - a != 0.0 {
+        return a + b;
+    }
+    let r: f64 = b / a;
+    a * (1.0 + r * r).sqrt()
+}
+
+fn __bl_dm_exp2(x: f64) -> f64 {
+    __bl_dm_pow(2.0, x)
+}
+
+fn __bl_dm_log2(x: f64) -> f64 {
+    __bl_dm_log(x) * 1.44269504088896338700e+00
+}
+
+fn __bl_dm_log10(x: f64) -> f64 {
+    __bl_dm_log(x) * 4.34294481903251816668e-01
+}
+
+// `x.log(base)`: ln(x) / ln(base), as build_det_log_base in the C runtime.
+fn __bl_dm_log_base(x: f64, base: f64) -> f64 {
+    __bl_dm_log(x) / __bl_dm_log(base)
+}
+
+// Round half away from zero, as C round. Exact: x - trunc(x) is exact.
+fn __bl_dm_round(x: f64) -> f64 {
+    let t: f64 = x.trunc();
+    if (x - t).abs() >= 0.5 {
+        return t + 1.0_f64.copysign(x);
+    }
+    t
+}
+
+// Exact floating remainder with the sign of x, as C fmod (musl algorithm).
+fn __bl_dm_fmod(x: f64, y: f64) -> f64 {
+    let mut ux: u64 = x.to_bits();
+    let mut uy: u64 = y.to_bits();
+    let mut ex: i64 = ((ux >> 52) & 2047_u64) as i64;
+    let mut ey: i64 = ((uy >> 52) & 2047_u64) as i64;
+    let sx: u64 = ux >> 63;
+    if (uy << 1) == 0_u64 || y != y || ex == 2047 {
+        return (x * y) / (x * y);
+    }
+    if (ux << 1) <= (uy << 1) {
+        if (ux << 1) == (uy << 1) {
+            return 0.0 * x;
+        }
+        return x;
+    }
+    if ex == 0 {
+        let mut i: u64 = ux << 12;
+        while (i >> 63) == 0_u64 {
+            ex = ex - 1;
+            i = i << 1;
+        }
+        ux = ux << ((1 - ex) as u64);
+    } else {
+        ux = ux & 4503599627370495_u64;
+        ux = ux | 4503599627370496_u64;
+    }
+    if ey == 0 {
+        let mut i2: u64 = uy << 12;
+        while (i2 >> 63) == 0_u64 {
+            ey = ey - 1;
+            i2 = i2 << 1;
+        }
+        uy = uy << ((1 - ey) as u64);
+    } else {
+        uy = uy & 4503599627370495_u64;
+        uy = uy | 4503599627370496_u64;
+    }
+    while ex > ey {
+        let d: u64 = ux.wrapping_sub(uy);
+        if (d >> 63) == 0_u64 {
+            if d == 0_u64 {
+                return 0.0 * x;
+            }
+            ux = d;
+        }
+        ux = ux << 1;
+        ex = ex - 1;
+    }
+    let d2: u64 = ux.wrapping_sub(uy);
+    if (d2 >> 63) == 0_u64 {
+        if d2 == 0_u64 {
+            return 0.0 * x;
+        }
+        ux = d2;
+    }
+    while (ux >> 52) == 0_u64 {
+        ux = ux << 1;
+        ex = ex - 1;
+    }
+    if ex > 0 {
+        ux = ux - 4503599627370496_u64;
+        ux = ux | ((ex as u64) << 52);
+    } else {
+        ux = ux >> ((1 - ex) as u64);
+    }
+    ux = ux | (sx << 63);
+    f64::from_bits(ux)
+}

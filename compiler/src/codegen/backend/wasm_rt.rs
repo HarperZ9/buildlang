@@ -220,6 +220,14 @@ impl WasmBackend {
         let mut names = BTreeSet::new();
         // Every module exports an allocator and a string constructor for its host.
         names.insert("__str_new".to_string());
+        // A `Vec` global is created by the start function.
+        if mir
+            .globals
+            .iter()
+            .any(|g| !g.is_extern_decl && matches!(g.ty, MirType::Vec(_)))
+        {
+            names.insert("__vec_new".to_string());
+        }
         for func in &mir.functions {
             for block in func.blocks.iter().flatten() {
                 if let Some(MirTerminator::Call {
@@ -247,11 +255,31 @@ impl WasmBackend {
                     MirStmtKind::IndexStore { base, elem_ty, .. } => ("set", base, elem_ty),
                     _ => continue,
                 };
-                let is_str = matches!(base, MirValue::Local(id) if func.locals.iter().any(|l| l.id == *id && is_build_string(&l.ty)));
+                let is_str = match base {
+                    MirValue::Local(id) => func
+                        .locals
+                        .iter()
+                        .any(|l| l.id == *id && is_build_string(&l.ty)),
+                    MirValue::Global(name) => mir
+                        .globals
+                        .iter()
+                        .any(|g| g.name.as_ref() == name.as_ref() && is_build_string(&g.ty)),
+                    _ => false,
+                };
                 if is_str && op == "get" {
                     names.insert("__str_byte_at".to_string());
                 }
-                let is_vec = matches!(base, MirValue::Local(id) if func.locals.iter().any(|l| l.id == *id && matches!(l.ty, MirType::Vec(_))));
+                let is_vec = match base {
+                    MirValue::Local(id) => func
+                        .locals
+                        .iter()
+                        .any(|l| l.id == *id && matches!(l.ty, MirType::Vec(_))),
+                    MirValue::Global(name) => mir
+                        .globals
+                        .iter()
+                        .any(|g| g.name.as_ref() == name.as_ref() && matches!(g.ty, MirType::Vec(_))),
+                    _ => false,
+                };
                 if let (true, Some(sfx)) = (is_vec, vec_elem_suffix(elem)) {
                     names.insert(format!("__vec_{op}_{sfx}"));
                 }

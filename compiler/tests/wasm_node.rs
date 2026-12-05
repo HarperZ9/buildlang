@@ -566,3 +566,218 @@ load(fs.readFileSync(process.argv[2]), {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Module globals, the math prelude, and the C backend's global printing.
+// Each check below has a planted variant that must fail, so a pass is never
+// vacuous.
+// ---------------------------------------------------------------------------
+
+/// The WebAssembly math prelude appended by `buildc --target wasm`.
+const DETMATH_PRELUDE: &str = include_str!("../src/codegen/backend/wasm_detmath.bld");
+
+/// The parity harness: digests of exp, log, pow, sin, cos, fmod and round.
+const DETMATH_PARITY: &str = include_str!("fixtures/wasm_detmath_parity.bld");
+
+fn build_wasm(src: &Path, wasm: &Path) {
+    let build = Command::new(env!("CARGO_BIN_EXE_buildc"))
+        .arg(src)
+        .args(["--target", "wasm", "-O", "2", "-o"])
+        .arg(wasm)
+        .output()
+        .expect("run buildc");
+    assert!(
+        build.status.success(),
+        "buildc --target wasm failed for {}: {}{}",
+        src.display(),
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+}
+
+/// A program whose module globals carry state between exported calls, the
+/// way a viewport keeps its camera between animation frames.
+const GLOBALS_PROGRAM: &str = r#"static mut FRAMES: i64 = 0;
+static mut YAW: f64 = 0.5;
+static mut ARMED: bool = false;
+static mut TRAIL: Vec<f64> = Vec::new();
+static LIMIT: i64 = 3;
+
+pub fn on_frame(dt: f64) -> i64 {
+    FRAMES = FRAMES + 1;
+    YAW = YAW + dt * 0.25;
+    if FRAMES >= LIMIT {
+        ARMED = true;
+    }
+    TRAIL.push(YAW);
+    FRAMES
+}
+
+pub fn trail_len() -> i64 {
+    TRAIL.len() as i64
+}
+
+fn main() ~ Console {
+    let a: i64 = on_frame(2.0);
+    let b: i64 = on_frame(2.0);
+    let c: i64 = on_frame(4.0);
+    println("frames {} {} {} total {}", a, b, c, FRAMES);
+    println("yaw {} armed {} trail {}", YAW, ARMED, TRAIL.len());
+}
+"#;
+
+const GLOBALS_EXPECTED: &str = "frames 1 2 3 total 3\nyaw 2.5 armed true trail 3\n";
+
+/// Host that runs `main`, then two more frames through the exports, and reads
+/// the state back: the second half only passes if the globals persisted.
+const GLOBALS_HOST: &str = r#"
+const { load } = require(process.argv[1]);
+const fs = require('fs');
+let out = '';
+load(fs.readFileSync(process.argv[2]), { write: (s) => { out += s; } })
+  .then((m) => {
+    m.main();
+    const f4 = m.exports.on_frame(1.0);
+    const f5 = m.exports.on_frame(1.0);
+    process.stdout.write(out + 'host ' + f4 + ' ' + f5 + ' trail ' + m.exports.trail_len() + '\n');
+  })
+  .catch((e) => { console.error(String(e)); process.exit(1); });
+"#;
+
+#[test]
+fn wasm_module_globals_persist_across_exported_calls() {
+    if !node_available() {
+        eprintln!("SKIP wasm_node: `node` is not on PATH; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bl-wasm-globals-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create dir");
+    let src = dir.join("globals.bld");
+    let wasm = dir.join("globals.wasm");
+    fs::write(&src, GLOBALS_PROGRAM).expect("write source");
+    build_wasm(&src, &wasm);
+
+    let out = Command::new("node")
+        .arg("-e")
+        .arg(GLOBALS_HOST)
+        .arg(LOADER)
+        .arg(&wasm)
+        .output()
+        .expect("spawn node");
+    assert!(out.status.success(), "node failed: {}", String::from_utf8_lossy(&out.stderr));
+    let got = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let expected = format!("{GLOBALS_EXPECTED}host 4 5 trail 5\n");
+    assert_eq!(got, expected, "wasm globals");
+
+    // The C backend prints the same lines (this was an access violation:
+    // a global passed to println was formatted with %s).
+    if let Some(c_out) = run_c(&src) {
+        assert_eq!(c_out, GLOBALS_EXPECTED, "C backend globals");
+    }
+
+    // Planted control: the same program with the frame counter kept in a
+    // local must not reproduce the persisted values.
+    let planted = GLOBALS_PROGRAM.replace(
+        "    FRAMES = FRAMES + 1;\n",
+        "    let FRAMES_LOCAL: i64 = 0;\n    FRAMES = FRAMES_LOCAL + 1;\n",
+    );
+    assert_ne!(planted, GLOBALS_PROGRAM, "planted edit did not apply");
+    let psrc = dir.join("globals_planted.bld");
+    let pwasm = dir.join("globals_planted.wasm");
+    fs::write(&psrc, &planted).expect("write planted");
+    build_wasm(&psrc, &pwasm);
+    let pout = Command::new("node")
+        .arg("-e")
+        .arg(GLOBALS_HOST)
+        .arg(LOADER)
+        .arg(&pwasm)
+        .output()
+        .expect("spawn node");
+    let pgot = String::from_utf8_lossy(&pout.stdout).replace("\r\n", "\n");
+    assert_ne!(pgot, expected, "planted control passed: the check is vacuous");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasm_math_prelude_matches_c_runtime_bit_for_bit() {
+    if !node_available() {
+        eprintln!("SKIP wasm_node: `node` is not on PATH; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bl-wasm-detmath-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create dir");
+
+    // WebAssembly: buildc appends the prelude and the builtins call it.
+    let src = dir.join("parity.bld");
+    let wasm = dir.join("parity.wasm");
+    fs::write(&src, DETMATH_PARITY).expect("write harness");
+    build_wasm(&src, &wasm);
+    let wasm_out = run_wasm(&wasm);
+    assert!(
+        wasm_out.contains("DETMATH_PARITY_OK samples 4000"),
+        "wasm harness did not finish cleanly:\n{wasm_out}"
+    );
+
+    // Native: the builtins call the C runtime's build_det_*; the appended
+    // prelude is compared against them inside the harness.
+    let native_src = dir.join("parity_native.bld");
+    fs::write(&native_src, format!("{DETMATH_PARITY}\n\n{DETMATH_PRELUDE}")).expect("write native");
+    let Some(native_out) = run_c(&native_src) else {
+        eprintln!("SKIP native half: no C toolchain here; the wasm half ran");
+        return;
+    };
+    assert!(
+        native_out.contains("DETMATH_PARITY_OK samples 4000"),
+        "native harness found a prelude mismatch:\n{native_out}"
+    );
+    let digests = |s: &str| -> Vec<String> {
+        s.lines().filter(|l| l.starts_with("digest ")).map(str::to_string).collect()
+    };
+    let (w, n) = (digests(&wasm_out), digests(&native_out));
+    assert_eq!(w.len(), 7, "expected 7 digest lines, got:\n{wasm_out}");
+    assert_eq!(w, n, "wasm and native math results differ");
+
+    // Planted control: one flipped bit in the wasm sin digest must break it.
+    let planted = DETMATH_PARITY.replace("let planted: bool = false;", "let planted: bool = true;");
+    assert_ne!(planted, DETMATH_PARITY, "planted edit did not apply");
+    let psrc = dir.join("parity_planted.bld");
+    let pwasm = dir.join("parity_planted.wasm");
+    fs::write(&psrc, planted).expect("write planted");
+    build_wasm(&psrc, &pwasm);
+    let p = digests(&run_wasm(&pwasm));
+    assert_ne!(p, n, "planted control passed: the digest check is vacuous");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasm_program_without_math_carries_no_prelude() {
+    if !node_available() {
+        eprintln!("SKIP wasm_node: `node` is not on PATH; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("bl-wasm-noprelude-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create dir");
+    let plain = dir.join("plain.bld");
+    let plain_wasm = dir.join("plain.wasm");
+    fs::write(&plain, PROGRAMS[0].1).expect("write");
+    build_wasm(&plain, &plain_wasm);
+    let trig = dir.join("trig.bld");
+    let trig_wasm = dir.join("trig.wasm");
+    fs::write(
+        &trig,
+        "fn main() ~ Console {\n    let x: f64 = 0.5;\n    println(\"{}\", x.sin());\n}\n",
+    )
+    .expect("write");
+    build_wasm(&trig, &trig_wasm);
+    let plain_len = fs::metadata(&plain_wasm).unwrap().len();
+    let trig_len = fs::metadata(&trig_wasm).unwrap().len();
+    // Unreached prelude functions are dropped: the plain module stays small,
+    // and the one that calls sin grows by the sine path only.
+    assert!(plain_len < 4096, "plain module carries dead prelude code: {plain_len} bytes");
+    assert!(trig_len > plain_len, "sin did not pull in its prelude path");
+    assert_eq!(run_wasm(&trig_wasm), "0.479425538604203\n", "sin(0.5) in wasm");
+    let _ = fs::remove_dir_all(&dir);
+}

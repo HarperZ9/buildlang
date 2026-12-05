@@ -29,8 +29,13 @@ pub struct ModuleSpec {
     /// (export name, function index)
     pub exports: Vec<(String, u32)>,
     pub memory_pages: u32,
-    /// (value type, mutable, i32 initial value) globals.
+    /// (value type, mutable, initial value) globals. The initial value is the
+    /// integer for i32 and i64 globals and the IEEE 754 bit pattern for f32
+    /// and f64 globals.
     pub globals: Vec<(u8, bool, i64)>,
+    /// Function run once when the module is instantiated (the start section),
+    /// used to set globals whose value is not a constant, such as a `Vec`.
+    pub start: Option<u32>,
     /// (offset, bytes) active data segments in memory 0.
     pub data: Vec<(u32, Vec<u8>)>,
     /// Encoded code-section entries, one per defined function.
@@ -119,8 +124,24 @@ pub fn encode_module(m: &ModuleSpec) -> Vec<u8> {
     for (ty, mutable, init) in &m.globals {
         b.push(*ty);
         b.push(*mutable as u8);
-        b.push(0x41);
-        sleb(&mut b, *init);
+        match *ty {
+            0x7e => {
+                b.push(0x42);
+                sleb(&mut b, *init);
+            }
+            0x7d => {
+                b.push(0x43);
+                b.extend((*init as u32).to_le_bytes());
+            }
+            0x7c => {
+                b.push(0x44);
+                b.extend((*init as u64).to_le_bytes());
+            }
+            _ => {
+                b.push(0x41);
+                sleb(&mut b, *init);
+            }
+        }
         b.push(0x0b);
     }
     section(&mut out, 6, b);
@@ -134,6 +155,11 @@ pub fn encode_module(m: &ModuleSpec) -> Vec<u8> {
         uleb(&mut b, *idx as u64);
     }
     section(&mut out, 7, b);
+    if let Some(start) = m.start {
+        let mut b = Vec::new();
+        uleb(&mut b, start as u64);
+        section(&mut out, 8, b);
+    }
     let mut b = Vec::new();
     uleb(&mut b, m.bodies.len() as u64);
     for body in &m.bodies {
@@ -172,18 +198,32 @@ fn plain_opcode(op: &str) -> Option<u8> {
         "i32.extend16_s" => Some(0xc1),
         "f32.abs" => Some(0x8b),
         "f32.neg" => Some(0x8c),
+        "f32.ceil" => Some(0x8d),
+        "f32.floor" => Some(0x8e),
+        "f32.trunc" => Some(0x8f),
+        "f32.nearest" => Some(0x90),
         "f32.sqrt" => Some(0x91),
         "f32.add" => Some(0x92),
         "f32.sub" => Some(0x93),
         "f32.mul" => Some(0x94),
         "f32.div" => Some(0x95),
+        "f32.min" => Some(0x96),
+        "f32.max" => Some(0x97),
+        "f32.copysign" => Some(0x98),
         "f64.abs" => Some(0x99),
         "f64.neg" => Some(0x9a),
+        "f64.ceil" => Some(0x9b),
+        "f64.floor" => Some(0x9c),
+        "f64.trunc" => Some(0x9d),
+        "f64.nearest" => Some(0x9e),
         "f64.sqrt" => Some(0x9f),
         "f64.add" => Some(0xa0),
         "f64.sub" => Some(0xa1),
         "f64.mul" => Some(0xa2),
         "f64.div" => Some(0xa3),
+        "f64.min" => Some(0xa4),
+        "f64.max" => Some(0xa5),
+        "f64.copysign" => Some(0xa6),
         "f32.eq" => Some(0x5b),
         "f32.ne" => Some(0x5c),
         "f32.lt" => Some(0x5d),

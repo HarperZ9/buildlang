@@ -313,6 +313,7 @@ impl WasmBackend {
             },
             MirStmtKind::IndexStore { .. }
             | MirStmtKind::FieldAssign { .. }
+            | MirStmtKind::GlobalStore { .. }
             | MirStmtKind::StorageLive(_)
             | MirStmtKind::StorageDead(_)
             | MirStmtKind::Nop => true,
