@@ -1,0 +1,151 @@
+// Parity harness for the WebAssembly math prelude (wasm_detmath.bld).
+//
+// Native build (C backend): the prelude text is appended by the test, the
+// builtins (`x.sin()`, `x.exp()`, ...) call the C runtime's build_det_*, and
+// the harness counts bit mismatches between the two. The digest lines hash
+// the builtin results.
+//
+// WebAssembly build: `buildc --target wasm` appends the prelude itself and
+// the builtins call it. Equal digest lines between the two builds show that
+// a wasm program and a native program print the same bits.
+//
+// The test replaces `let planted: bool = false;` with `true`, which flips one result bit in the sin digest, and requires the comparison to fail.
+
+fn fnv_mix(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(1099511628211_u64)
+}
+
+fn next_state(s: u64) -> u64 {
+    s.wrapping_mul(6364136223846793005_u64).wrapping_add(1442695040888963407_u64)
+}
+
+fn unit(s: u64) -> f64 {
+    ((s >> 11) as f64) / 9007199254740992.0
+}
+
+// Distance in units in the last place, capped at 1000000.
+fn ulps(a: f64, b: f64) -> i64 {
+    if a.to_bits() == b.to_bits() {
+        return 0;
+    }
+    if a != a && b != b {
+        return 0;
+    }
+    if a == b {
+        return 0;
+    }
+    let ia: i64 = (a.to_bits() & 9223372036854775807_u64) as i64;
+    let ib: i64 = (b.to_bits() & 9223372036854775807_u64) as i64;
+    let sa: bool = (a.to_bits() >> 63) == 1_u64;
+    let sb: bool = (b.to_bits() >> 63) == 1_u64;
+    if sa != sb {
+        return 1000000;
+    }
+    let d: i64 = if ia > ib { ia - ib } else { ib - ia };
+    if d > 1000000 { 1000000 } else { d }
+}
+
+fn main() ~ Console {
+    let planted: bool = false;
+    let n: i64 = 4000;
+    let mut s: u64 = 20261204_u64;
+    let mut h_sin: u64 = 14695981039346656037_u64;
+    let mut h_cos: u64 = 14695981039346656037_u64;
+    let mut h_exp: u64 = 14695981039346656037_u64;
+    let mut h_log: u64 = 14695981039346656037_u64;
+    let mut h_pow: u64 = 14695981039346656037_u64;
+    let mut h_fmod: u64 = 14695981039346656037_u64;
+    let mut h_round: u64 = 14695981039346656037_u64;
+    let mut max_tan: i64 = 0;
+    let mut max_atan2: i64 = 0;
+    let mut max_asin: i64 = 0;
+    let mut max_acos: i64 = 0;
+    let mut failed: bool = false;
+    let mut i: i64 = 0;
+    while i < n {
+        s = next_state(s);
+        let a: f64 = unit(s) * 20.0 - 10.0;
+        s = next_state(s);
+        let b: f64 = unit(s) * 2.0e6 - 1.0e6;
+        s = next_state(s);
+        let c: f64 = unit(s) * 1.0e22 - 5.0e21;
+        s = next_state(s);
+        let e: f64 = unit(s) * 1460.0 - 750.0;
+        s = next_state(s);
+        let p: f64 = unit(s) * 40.0;
+        s = next_state(s);
+        let q: f64 = unit(s) * 40.0 - 20.0;
+        s = next_state(s);
+        let r: f64 = unit(s) * 2.0 - 1.0;
+
+        h_sin = fnv_mix(h_sin, a.sin().to_bits());
+        h_sin = fnv_mix(h_sin, b.sin().to_bits());
+        h_sin = fnv_mix(h_sin, c.sin().to_bits());
+        h_cos = fnv_mix(h_cos, a.cos().to_bits());
+        h_cos = fnv_mix(h_cos, b.cos().to_bits());
+        h_cos = fnv_mix(h_cos, c.cos().to_bits());
+        h_exp = fnv_mix(h_exp, e.exp().to_bits());
+        h_log = fnv_mix(h_log, (p + 1.0e-300).ln().to_bits());
+        h_log = fnv_mix(h_log, c.abs().ln().to_bits());
+        h_pow = fnv_mix(h_pow, p.powf(q).to_bits());
+        h_pow = fnv_mix(h_pow, (-p).powf(q.trunc()).to_bits());
+        h_fmod = fnv_mix(h_fmod, (c % (a + 10.5)).to_bits());
+        h_fmod = fnv_mix(h_fmod, (b % (q + 0.25)).to_bits());
+        h_round = fnv_mix(h_round, (a * 3.0).round().to_bits());
+
+        let ut: i64 = ulps(a.tan(), __bl_dm_tan(a));
+        if ut > max_tan { max_tan = ut; }
+        let ua: i64 = ulps(a.atan2(q), __bl_dm_atan2(a, q));
+        if ua > max_atan2 { max_atan2 = ua; }
+        let us: i64 = ulps(r.asin(), __bl_dm_asin(r));
+        if us > max_asin { max_asin = us; }
+        let uc: i64 = ulps(r.acos(), __bl_dm_acos(r));
+        if uc > max_acos { max_acos = uc; }
+
+        if __bl_dm_sin(a).to_bits() != a.sin().to_bits() || __bl_dm_sin(b).to_bits() != b.sin().to_bits() || __bl_dm_sin(c).to_bits() != c.sin().to_bits() {
+            println("MISMATCH sin at {}", i);
+            failed = true;
+        }
+        if __bl_dm_cos(a).to_bits() != a.cos().to_bits() || __bl_dm_cos(b).to_bits() != b.cos().to_bits() || __bl_dm_cos(c).to_bits() != c.cos().to_bits() {
+            println("MISMATCH cos at {}", i);
+            failed = true;
+        }
+        if __bl_dm_exp(e).to_bits() != e.exp().to_bits() {
+            println("MISMATCH exp at {}", i);
+            failed = true;
+        }
+        if __bl_dm_log(c.abs()).to_bits() != c.abs().ln().to_bits() {
+            println("MISMATCH log at {}", i);
+            failed = true;
+        }
+        if __bl_dm_pow(p, q).to_bits() != p.powf(q).to_bits() || __bl_dm_pow(-p, q.trunc()).to_bits() != (-p).powf(q.trunc()).to_bits() {
+            println("MISMATCH pow at {}", i);
+            failed = true;
+        }
+        if __bl_dm_fmod(c, a + 10.5).to_bits() != (c % (a + 10.5)).to_bits() {
+            println("MISMATCH fmod at {}", i);
+            failed = true;
+        }
+        if __bl_dm_round(a * 3.0).to_bits() != (a * 3.0).round().to_bits() {
+            println("MISMATCH round at {}", i);
+            failed = true;
+        }
+        i = i + 1;
+    }
+    if planted {
+        h_sin = h_sin ^ 1_u64;
+    }
+    println("digest sin {}", h_sin);
+    println("digest cos {}", h_cos);
+    println("digest exp {}", h_exp);
+    println("digest log {}", h_log);
+    println("digest pow {}", h_pow);
+    println("digest fmod {}", h_fmod);
+    println("digest round {}", h_round);
+    println("ulps tan {} atan2 {} asin {} acos {}", max_tan, max_atan2, max_asin, max_acos);
+    if failed {
+        println("DETMATH_PARITY_FAIL samples {}", n);
+    } else {
+        println("DETMATH_PARITY_OK samples {}", n);
+    }
+}

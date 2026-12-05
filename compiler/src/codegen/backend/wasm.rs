@@ -35,6 +35,15 @@ mod rt;
 #[path = "wasm_struct.rs"]
 mod structs;
 
+/// BuildLang source of the portable math functions (`__bl_dm_*`) that the
+/// WebAssembly target appends to every program. See `wasm_detmath.bld`.
+pub const DETMATH_PRELUDE: &str = include_str!("wasm_detmath.bld");
+
+/// MIR name prefix of the prelude functions (the lowering gives a user
+/// function whose name starts with `__` the `bld_u_` prefix); unused ones are dropped before
+/// code generation.
+pub const DETMATH_PREFIX: &str = "bld_u___bl_dm_";
+
 // =============================================================================
 // WASI SYSCALL DEFINITIONS
 // =============================================================================
@@ -526,37 +535,58 @@ impl WasmBackend {
     }
 
     /// Generate global variables.
-    fn gen_globals(&mut self, module: &MirModule) {
-        if module.globals.is_empty() {
-            return;
+    fn gen_globals(&mut self, module: &MirModule) -> CodegenResult<()> {
+        let globals: Vec<&MirGlobal> = module.globals.iter().filter(|g| !g.is_extern_decl).collect();
+        if globals.is_empty() {
+            return Ok(());
         }
 
         self.emit_line(";; =======================================================");
         self.emit_line(";; Globals");
         self.emit_line(";; =======================================================");
 
-        for global in &module.globals {
-            let wasm_type = self.emit_type(&global.ty);
-            let default_val = match &global.ty {
-                MirType::Float(FloatSize::F32) => "f32.const 0.0",
-                MirType::Float(FloatSize::F64) => "f64.const 0.0",
-                MirType::Int(IntSize::I64, _) | MirType::Int(IntSize::I128, _) => "i64.const 0",
-                _ => "i32.const 0",
+        let mut vec_globals = Vec::new();
+        for global in globals {
+            let (wasm_type, bits) = self.global_init_value(global)?;
+            let init = match wasm_type {
+                "f64" => format!("f64.const {}", Self::wat_float(f64::from_bits(bits as u64))),
+                "f32" => format!(
+                    "f32.const {}",
+                    Self::wat_float(f32::from_bits(bits as u32) as f64)
+                ),
+                other => format!("{}.const {}", other, bits),
             };
-
-            if global.is_mut {
-                self.emit_line(&format!(
-                    "(global ${} (mut {}) ({}))",
-                    global.name, wasm_type, default_val
-                ));
+            if matches!(global.ty, MirType::Vec(_)) {
+                vec_globals.push(global.name.to_string());
+            }
+            if global.is_mut || matches!(global.ty, MirType::Vec(_)) {
+                self.emit_line(&format!("(global ${} (mut {}) ({}))", global.name, wasm_type, init));
             } else {
-                self.emit_line(&format!(
-                    "(global ${} {} ({}))",
-                    global.name, wasm_type, default_val
-                ));
+                self.emit_line(&format!("(global ${} {} ({}))", global.name, wasm_type, init));
             }
         }
+        if !vec_globals.is_empty() {
+            self.emit_line("(func $__init_globals");
+            for name in &vec_globals {
+                self.emit_line("  call $__vec_new");
+                self.emit_line(&format!("  global.set ${}", name));
+            }
+            self.emit_line(")");
+            self.emit_line("(start $__init_globals)");
+        }
         self.output.push('\n');
+        Ok(())
+    }
+
+    /// A float as a WAT literal (`nan`, `inf` and `-inf` spelled the WAT way).
+    fn wat_float(v: f64) -> String {
+        if v.is_nan() {
+            "nan".to_string()
+        } else if v.is_infinite() {
+            if v > 0.0 { "inf".to_string() } else { "-inf".to_string() }
+        } else {
+            format!("{:?}", v)
+        }
     }
 
     /// Generate table for indirect calls.
@@ -690,10 +720,9 @@ impl WasmBackend {
             return Ok(());
         }
         match &stmt.kind {
-            MirStmtKind::GlobalStore { .. } => {
-                return Err(CodegenError::Unsupported(
-                    "store to a module global is not yet supported in the WASM backend".to_string(),
-                ));
+            MirStmtKind::GlobalStore { name, value } => {
+                self.gen_rvalue(value, func)?;
+                self.emit_line(&format!("global.set ${}", name));
             }
             MirStmtKind::IndexStore { .. } => {
                 return Err(CodegenError::Unsupported(
@@ -1174,8 +1203,12 @@ impl WasmBackend {
             }
             BinOp::Rem => {
                 if is_float {
-                    // WASM doesn't have float rem, need runtime
-                    format!(";; TODO: {}.rem", wasm_ty)
+                    // WebAssembly has no float remainder; the prelude's exact fmod.
+                    if wasm_ty == "f64" {
+                        "call $bld_u___bl_dm_fmod".to_string()
+                    } else {
+                        "call $bld_u___bl_dm_fmodf".to_string()
+                    }
                 } else if is_signed {
                     format!("{}.rem_s", wasm_ty)
                 } else {
@@ -1253,10 +1286,14 @@ impl WasmBackend {
                 format!("{}.mul", wasm_ty)
             }
             BinOp::Pow => {
-                // WASM doesn't have a native power instruction
-                // For floats, could use wasm-intrinsics when available
-                // For integers, call the runtime power function
-                format!("call $__build_pow_{}", wasm_ty)
+                // WebAssembly has no power instruction: floats use the
+                // prelude's fdlibm pow; an integer power has no runtime yet
+                // and fails at assembly with the callee named.
+                if is_float && wasm_ty == "f64" {
+                    "call $bld_u___bl_dm_pow".to_string()
+                } else {
+                    format!("call $__build_pow_{}", wasm_ty)
+                }
             }
         }
     }
@@ -1288,7 +1325,12 @@ impl WasmBackend {
                     Ok(MirType::Array(Box::new(elem.clone()), vals.len() as u64))
                 }
             },
-            MirValue::Global(_) => Ok(MirType::i32()),
+            MirValue::Global(name) => Ok(self
+                .fl
+                .global_tys
+                .get(name.as_ref())
+                .cloned()
+                .unwrap_or_else(MirType::i32)),
             MirValue::Function(_) => Ok(MirType::i32()),
         }
     }

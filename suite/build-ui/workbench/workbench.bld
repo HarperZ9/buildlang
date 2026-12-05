@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Zain Dana Harper.
+//
+// BuildLang Studio & Universe Workbench GUI (100% pure BuildLang -> WebAssembly).
+// Exposes all 7 compiler targets, BuildLang v2.10.0 WASM math + globals parity,
+// forma B-Rep CAD pipe, and the universe/workstation certified engine registry.
+
+mod web_surface;
+
+static mut TAB_ID: i64 = 0; // 0=Targets, 1=Workstation Engines, 2=Suite & CAD
+static mut THEME_DAY: bool = false;
+
+fn style_css() -> str {
+    "*{box-sizing:border-box}html,body{margin:0;min-height:100vh;font-family:'Hanken Grotesk',system-ui,sans-serif;background:#0b1926;color:#ece5d6}" +
+    "html[data-theme='day'],html[data-theme='day'] body{background:#f6f3ec;color:#16130f}" +
+    ".wrap{max-width:1120px;margin:0 auto;padding:24px 20px}" +
+    ".top{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid rgba(236,229,214,0.18);padding-bottom:14px;margin-bottom:18px}" +
+    "html[data-theme='day'] .top{border-bottom-color:rgba(22,19,15,0.18)}" +
+    "h1{margin:0;font-size:24px;font-weight:600;letter-spacing:-0.02em}" +
+    ".sub{font-size:13px;opacity:0.78;margin-top:4px}" +
+    ".bar{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 18px}" +
+    "button{background:transparent;color:inherit;border:1px solid rgba(236,229,214,0.28);padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}" +
+    "button:hover{border-color:#d8a448;color:#d8a448}" +
+    "html[data-theme='day'] button{border-color:rgba(22,19,15,0.28)}" +
+    "table{width:100%;border-collapse:collapse;font-size:13px}" +
+    "th,td{text-align:left;padding:9px 10px;border-bottom:1px solid rgba(236,229,214,0.12)}" +
+    "html[data-theme='day'] th,html[data-theme='day'] td{border-bottom-color:rgba(22,19,15,0.12)}" +
+    ".mono{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}" +
+    ".ok{color:#5bd19c}html[data-theme='day'] .ok{color:#1b6e4a}"
+}
+
+fn render_body() -> str {
+    if TAB_ID == 0 {
+        return "<table><thead><tr><th>Target</th><th>Output</th><th>Key Capabilities</th><th>Status</th></tr></thead><tbody>" +
+            "<tr><td class='mono'>c</td><td>Native PE64 / ELF</td><td>V5 e-graph superopt, deterministic fdlibm math, BuildOS microkernel</td><td class='ok'>Verified</td></tr>" +
+            "<tr><td class='mono'>wasm</td><td>WebAssembly 1.0</td><td>Bit-exact math prelude, persistent module globals, Vec start init, web_surface SDK</td><td class='ok'>Verified (8/8)</td></tr>" +
+            "<tr><td class='mono'>hlsl</td><td>SM 6.6 .. 6.10</td><td>DXIL dxc verified, RAW DX12 raytracing and volumetric compute</td><td class='ok'>Verified</td></tr>" +
+            "<tr><td class='mono'>wgsl</td><td>WebGPU</td><td>Zero-drift std140 uniform parity with WebGL2 (N124)</td><td class='ok'>Verified</td></tr>" +
+            "<tr><td class='mono'>glsl</td><td>GLSL 460 / ES 3.00</td><td>Compute and fragment parity across desktop and browser</td><td class='ok'>Verified</td></tr>" +
+            "<tr><td class='mono'>msl</td><td>Metal 3</td><td>Apple Silicon shader emission with subgroup translation validation</td><td class='ok'>Verified</td></tr>" +
+            "<tr><td class='mono'>spirv</td><td>SPIR-V 1.5</td><td>Vulkan compute and graphics kernels with overflow checks</td><td class='ok'>Verified</td></tr>" +
+            "</tbody></table>";
+    }
+    if TAB_ID == 1 {
+        return "<table><thead><tr><th>Engine Module</th><th>Domain</th><th>Oracle Control</th><th>Status</th></tr></thead><tbody>" +
+            "<tr><td class='mono'>bld_model_carving_topology_w112.bld</td><td>Model Architecture</td><td>--planted-blind-prune</td><td class='ok'>Certified</td></tr>" +
+            "<tr><td class='mono'>bld_dylomo_dit_sparse_router_w112.bld</td><td>Sparse DiT MoE</td><td>--planted-router-collapse</td><td class='ok'>Certified</td></tr>" +
+            "<tr><td class='mono'>bld_speculative_encoding_translator_w112.bld</td><td>Speculative Decoding</td><td>--planted-greedy-accept</td><td class='ok'>Certified</td></tr>" +
+            "<tr><td class='mono'>bld_pocketrl_checkpoint_retrotrace_w112.bld</td><td>RL Checkpointing</td><td>--planted-stale-recompute</td><td class='ok'>Certified</td></tr>" +
+            "<tr><td class='mono'>bld_anyflow_dist_traj_distill_w111.bld</td><td>Flow Distillation</td><td>--planted-mse-collapse</td><td class='ok'>Certified</td></tr>" +
+            "<tr><td class='mono'>bld_envqc_dual_grader_audit_w110.bld</td><td>RL Environment QC</td><td>--planted-grader-drift</td><td class='ok'>Certified</td></tr>" +
+            "<tr><td class='mono'>bld_release_suite_gate_w113.bld</td><td>Release Gate</td><td>--planted-target-drop</td><td class='ok'>Certified</td></tr>" +
+            "</tbody></table>";
+    }
+    "<table><thead><tr><th>Suite Tool</th><th>Command</th><th>Function</th><th>Status</th></tr></thead><tbody>" +
+        "<tr><td class='mono'>forma</td><td class='mono'>buildc forma --pipe ...</td><td>Pure native 3D B-Rep CAD pipe with OBJ/STL/GLB/SVG/BLD export</td><td class='ok'>Live</td></tr>" +
+        "<tr><td class='mono'>world-forge</td><td class='mono'>buildc world-forge</td><td>Physics-first procedural 3D asset and scene compiler</td><td class='ok'>Live</td></tr>" +
+        "<tr><td class='mono'>prove</td><td class='mono'>buildc prove</td><td>Zero-Z3 6-engine formal verifier with Lean 4 emission</td><td class='ok'>Live</td></tr>" +
+        "<tr><td class='mono'>ptx-prove</td><td class='mono'>buildc ptx-prove</td><td>GPU kernel race, barrier divergence, and FP error prover</td><td class='ok'>Live</td></tr>" +
+        "<tr><td class='mono'>bql / bdf</td><td class='mono'>buildc bql</td><td>BuildDB columnar tables and canonical binary data format</td><td class='ok'>Live</td></tr>" +
+        "<tr><td class='mono'>build-ui</td><td class='mono'>suite/build-ui/</td><td>Native BuildLang UI and WebAssembly workbench</td><td class='ok'>Live</td></tr>" +
+        "</tbody></table>"
+}
+
+pub fn on_tab(tag: i64) -> i64 ~ Foreign {
+    if tag == 99 {
+        THEME_DAY = !THEME_DAY;
+        let _a: i64 = dom_attr("root", "data-theme", if THEME_DAY { "day" } else { "ocean" });
+        return 0;
+    }
+    TAB_ID = tag;
+    dom_html("panel-body", render_body())
+}
+
+fn main() ~ Console + Foreign {
+    let _st: i64 = dom_text("bld-style", style_css());
+    let html: str = "<div class='wrap'>" +
+        "<header class='top'>" +
+          "<div><h1>BuildLang Studio Workbench (v2.10.0)</h1><div class='sub'>Self-contained BuildLang WebAssembly interface for compiler targets, certified engines, and CAD tools</div></div>" +
+          "<button id='btn-theme'>Day Ground</button>" +
+        "</header>" +
+        "<div class='bar'>" +
+          "<button id='t0'>Compiler Targets (7)</button>" +
+          "<button id='t1'>Certified Engines</button>" +
+          "<button id='t2'>Suite & CAD Tools</button>" +
+        "</div>" +
+        "<div id='panel-body'></div>" +
+        "</div>";
+    let _ap: i64 = dom_html("app", html);
+    let _e0: i64 = dom_on("t0", "click", "on_tab", 0);
+    let _e1: i64 = dom_on("t1", "click", "on_tab", 1);
+    let _e2: i64 = dom_on("t2", "click", "on_tab", 2);
+    let _et: i64 = dom_on("btn-theme", "click", "on_tab", 99);
+    let _rb: i64 = dom_html("panel-body", render_body());
+    println("buildlang_workbench_wasm_ready version=2.10.0");
+}

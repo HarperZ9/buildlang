@@ -6574,12 +6574,17 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
     }
 
     fn value_mir_type<'a>(
-        &self,
+        &'a self,
         value: &'a MirValue,
         locals: &'a [MirLocal],
     ) -> Option<&'a MirType> {
         match value {
             MirValue::Local(id) => locals.get(id.0 as usize).map(|local| &local.ty),
+            // A module global read inline (`println!("{}", G)`) carries its
+            // declared type. Without this a `static` i64 or f64 passed to a
+            // print fell through to `%s` and printf read it as a pointer
+            // (an access violation at run time).
+            MirValue::Global(name) => self.global_types.get(name.as_ref()),
             MirValue::Const(MirConst::Bool(_)) => Some(&MirType::Bool),
             MirValue::Const(MirConst::Int(_, ty))
             | MirValue::Const(MirConst::Uint(_, ty))
@@ -6792,6 +6797,29 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
         }
     }
 
+    /// printf conversion for a `{:spec}` hole: integer radix forms with an
+    /// optional zero-padded width; any other spec falls back to `{}`.
+    fn printf_spec_with_format(&self, value: &MirValue, locals: &[MirLocal], spec: &str) -> String {
+        let conv = spec.chars().last();
+        let int_ty = match self.value_mir_type(value, locals) {
+            Some(MirType::Int(size, _)) if *size != IntSize::I128 => Some(*size),
+            _ => None,
+        };
+        match (conv, int_ty) {
+            (Some(c @ ('x' | 'X' | 'o')), Some(size)) => {
+                let digits = &spec[..spec.len() - 1];
+                let (zero, width) = match digits.strip_prefix('0') {
+                    Some(w) => ("0", w),
+                    None => ("", digits),
+                };
+                let width = if width.chars().all(|d| d.is_ascii_digit()) { width } else { "" };
+                let len = if matches!(size, IntSize::I64 | IntSize::ISize) { "ll" } else { "" };
+                format!("%{zero}{width}{len}{c}")
+            }
+            _ => self.printf_specifier_for_value(value, locals).to_string(),
+        }
+    }
+
     fn build_format_to_c_printf(
         &self,
         format: &str,
@@ -6817,6 +6845,26 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                     Some('{') => {
                         chars.next();
                         out.push('{');
+                    }
+                    // `{:x}`, `{:08X}`, `{:o}`: radix forms of an integer.
+                    // Any other spec prints as `{}` does. Either way the
+                    // argument is consumed (it used to be dropped, leaving
+                    // `{:x}` in the output and the value unprinted).
+                    Some(':') => {
+                        chars.next();
+                        let mut spec = String::new();
+                        for c in chars.by_ref() {
+                            if c == '}' {
+                                break;
+                            }
+                            spec.push(c);
+                        }
+                        if let Some(arg) = args.get(arg_index) {
+                            out.push_str(&self.printf_spec_with_format(arg, locals, &spec));
+                        } else {
+                            out.push_str(&format!("{{:{spec}}}"));
+                        }
+                        arg_index += 1;
                     }
                     _ => out.push(ch),
                 }
