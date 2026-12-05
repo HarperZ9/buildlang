@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Zain Dana Harper
+// SPDX-License-Identifier: MIT
+// Pure BuildLang Standalone Windows Desktop Application for BuildLang v2.10.0 Studio Workbench.
+// Zero Node.js, zero Python.
+// Compile: buildc workbench_desktop_app.bld -O 3 -o BuildLang-Workbench.exe
+
+extern "C" source "C:/dev/tools/interop/bld/bl_desktop_app_host.c" {
+    fn bl_run_desktop_app(root_dir: String, default_file: String, port: i64, auto_open: i64) -> i64;
+}
+
+fn main() ~ Console + Environment + Process + Foreign {
+    let mut auto_open: i64 = 1;
+    let mut port: i64 = 8746;
+    if args_count() > 1 && args_get(1) == "--headless" {
+        auto_open = 0;
+    }
+    if args_count() > 2 && args_get(2) == "--probe" {
+        println("BUILDLANG_WORKBENCH_APP_BLD ready port={} root=C:/dev/buildlang/suite/build-ui/workbench", port);
+        process_exit(0);
+    }
+    println("Starting BuildLang Studio Workbench (Pure BuildLang Native App) on http://127.0.0.1:{}/", port);
+    let rc: i64 = bl_run_desktop_app("C:/dev/buildlang/suite/build-ui/workbench".to_string(), "index.html".to_string(), port, auto_open);
+    process_exit(rc);
+}
