@@ -116,6 +116,6 @@ jobs:
 
       - name: Attest Lean 4 proof digests with GitHub OIDC
         if: github.event_name != 'pull_request'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "proofs/out/lean4_proof_hashes.sha256"
