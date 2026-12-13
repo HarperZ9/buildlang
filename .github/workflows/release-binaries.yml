@@ -164,7 +164,7 @@ jobs:
           ls -lh "$DIST/$ASSET"
 
       - name: Upload target archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-archive-${{ matrix.target }}
           path: ${{ runner.temp }}/dist-${{ matrix.target }}/buildlang-*
