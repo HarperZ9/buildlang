@@ -1253,7 +1253,7 @@ pub(crate) fn run_rea_forge_command(
             let bit = (byte >> bit_idx) & 1;
             let amp = if bit == 1 { 1.0 } else { 0.05 };
             for s in 0..samples_per_bit {
-                let phase = (s as f64) * 0.39269908; // pi/8 carrier phase
+                let phase = (s as f64) * std::f64::consts::FRAC_PI_8; // pi/8 carrier phase
                 iq_samples.push((amp * phase.cos(), amp * phase.sin()));
             }
         }
