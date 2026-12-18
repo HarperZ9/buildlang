@@ -1061,7 +1061,7 @@ fn load_checkpoint(path: &Path) -> HashSet<(String, u64, u64)> {
     let Ok(f) = File::open(path) else {
         return set;
     };
-    for line in BufReader::new(f).lines().flatten() {
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
         let mut parts = line.split('\t');
         if let (Some(rel), Some(sz), Some(mt)) = (parts.next(), parts.next(), parts.next()) {
             if let (Ok(sz_u), Ok(mt_u)) = (sz.parse::<u64>(), mt.parse::<u64>()) {
