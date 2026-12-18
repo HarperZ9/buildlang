@@ -361,7 +361,7 @@ fn verify_ozaki_fp64_via_int8(slices: usize) -> OzakiVerificationResult {
     for i in 0..n {
         let fi = (i as f64) + 1.0;
         a.push((fi * 0.6180339887498949).sin() * 1.5);
-        b.push((fi * 1.4142135623730951).cos() * 1.25);
+        b.push((fi * std::f64::consts::SQRT_2).cos() * 1.25);
     }
 
     let fp64_ref: f64 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
