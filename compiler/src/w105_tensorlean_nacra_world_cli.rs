@@ -166,7 +166,7 @@ fn run_inductive_fp_attention_oracle() -> PtxFpErrorOracle {
     PtxFpErrorOracle {
         spec_name: "online_flash_attention_vs_fp64_softmax_ref",
         domain_cardinality: cases.len(),
-        non_vacuity_verified: !cases.is_empty(),
+        non_vacuity_verified: cases.len() == 8,
         max_abs_err: (max_abs_err * 1e9).round() / 1e9,
         bound_eps,
         nan_or_inf_count: nan_or_inf,
