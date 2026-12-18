@@ -6812,8 +6812,16 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                     Some(w) => ("0", w),
                     None => ("", digits),
                 };
-                let width = if width.chars().all(|d| d.is_ascii_digit()) { width } else { "" };
-                let len = if matches!(size, IntSize::I64 | IntSize::ISize) { "ll" } else { "" };
+                let width = if width.chars().all(|d| d.is_ascii_digit()) {
+                    width
+                } else {
+                    ""
+                };
+                let len = if matches!(size, IntSize::I64 | IntSize::ISize) {
+                    "ll"
+                } else {
+                    ""
+                };
                 format!("%{zero}{width}{len}{c}")
             }
             _ => self.printf_specifier_for_value(value, locals).to_string(),

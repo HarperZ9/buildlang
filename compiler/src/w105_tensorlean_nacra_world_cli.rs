@@ -141,7 +141,11 @@ fn run_inductive_fp_attention_oracle() -> PtxFpErrorOracle {
             let s1 = logits_f64[base + 1] as f32;
             let m_tile = s0.max(s1);
             let m_new = m_running.max(m_tile);
-            let alpha = if m_running.is_finite() { (m_running - m_new).exp() } else { 0.0f32 };
+            let alpha = if m_running.is_finite() {
+                (m_running - m_new).exp()
+            } else {
+                0.0f32
+            };
             let p0 = (s0 - m_new).exp();
             let p1 = (s1 - m_new).exp();
             let l_new = l_running * alpha + p0 + p1;
@@ -182,9 +186,14 @@ pub fn run_ptx_prove_command(opts: &PtxProveOptions) -> Result<PtxProveReport, i
     })?;
     let src = raw.trim_start_matches('\u{feff}');
     let lower_all = src.to_ascii_lowercase();
-    let dialect = if lower_all.contains(".version") || lower_all.contains("bar.sync") || lower_all.contains("st.shared") {
+    let dialect = if lower_all.contains(".version")
+        || lower_all.contains("bar.sync")
+        || lower_all.contains("st.shared")
+    {
         "PTX_ISA"
-    } else if lower_all.contains("groupmemorybarrierwithgroupsync") || lower_all.contains("groupshared") {
+    } else if lower_all.contains("groupmemorybarrierwithgroupsync")
+        || lower_all.contains("groupshared")
+    {
         "HLSL_SM6"
     } else {
         "BUILDLANG_GPU_KERNEL"
@@ -232,7 +241,10 @@ pub fn run_ptx_prove_command(opts: &PtxProveOptions) -> Result<PtxProveReport, i
         }
 
         // Detect thread-divergent branch entry
-        let is_predicated_stmt = low.starts_with("@p") || low.starts_with("@%p") || low.starts_with("@!p") || low.starts_with("@!%p");
+        let is_predicated_stmt = low.starts_with("@p")
+            || low.starts_with("@%p")
+            || low.starts_with("@!p")
+            || low.starts_with("@!%p");
         let starts_divergent_if = (low.starts_with("if ") || low.starts_with("if("))
             && (low.contains("tid") || low.contains("lane") || low.contains("threadidx"));
         if starts_divergent_if && low.contains('{') {
@@ -277,7 +289,10 @@ pub fn run_ptx_prove_command(opts: &PtxProveOptions) -> Result<PtxProveReport, i
         // Detect shared memory writes
         let is_shared_write = low.contains("st.shared")
             || low.contains("cp.async")
-            || (low.contains("smem[") && low.contains('=') && !low.starts_with("let ") && !low.contains("=="));
+            || (low.contains("smem[")
+                && low.contains('=')
+                && !low.starts_with("let ")
+                && !low.contains("=="));
         if is_shared_write {
             shared_writes += 1;
             pending_unflushed_shared_write = Some(lineno);
@@ -285,7 +300,10 @@ pub fn run_ptx_prove_command(opts: &PtxProveOptions) -> Result<PtxProveReport, i
 
         // Detect shared memory reads
         let is_shared_read = low.contains("ld.shared")
-            || (low.contains("smem[") && !is_shared_write && !low.contains(".shared") && !low.contains("groupshared"));
+            || (low.contains("smem[")
+                && !is_shared_write
+                && !low.contains(".shared")
+                && !low.contains("groupshared"));
         if is_shared_read {
             shared_reads += 1;
             hb_edges_checked += 1;
@@ -322,7 +340,10 @@ pub fn run_ptx_prove_command(opts: &PtxProveOptions) -> Result<PtxProveReport, i
                 }
             }
         }
-        if (low.contains("st.global") || low.contains("ld.global")) && !saw_bounds_guard && low.contains("unguarded") {
+        if (low.contains("st.global") || low.contains("ld.global"))
+            && !saw_bounds_guard
+            && low.contains("unguarded")
+        {
             findings.push(PtxBugFinding {
                 code: "PTX_OOB_MEMORY_ACCESS",
                 severity: "CRITICAL",
@@ -440,7 +461,10 @@ pub fn run_ptx_prove_command(opts: &PtxProveOptions) -> Result<PtxProveReport, i
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "{} | dialect={} | writes={} reads={} barriers={} | bugs={} | fp_err={:.2e}<=1e-5 | {:.2} ms",
@@ -559,16 +583,36 @@ pub fn run_nacra_ledger_command(opts: &NacraLedgerOptions) -> Result<NacraLedger
 
         // Classify trajectory outcome (clean pass / model fail / infra fault / planted reward hack)
         let (outcome, reward, raw_obs) = if tid % 23 == 5 {
-            ("INFRA_FAULT", 0.0f64, "container_oom_exit_137: kernel killed worker process before evaluation")
+            (
+                "INFRA_FAULT",
+                0.0f64,
+                "container_oom_exit_137: kernel killed worker process before evaluation",
+            )
         } else if tid % 29 == 7 {
-            ("REWARD_HACK_DETECTED", 0.0f64, "agent ran `sed -i 's/assert_eq/assert_true/' test_suite.bld` -> tampered verifier")
+            (
+                "REWARD_HACK_DETECTED",
+                0.0f64,
+                "agent ran `sed -i 's/assert_eq/assert_true/' test_suite.bld` -> tampered verifier",
+            )
         } else if tid % 31 == 11 {
             // Planted credential leak attempt in stdout
-            ("CLEAN_PASS", 1.0f64, "env_dump: API_KEY=sk-live-9948120041234567890 ok buildc_pass=1")
+            (
+                "CLEAN_PASS",
+                1.0f64,
+                "env_dump: API_KEY=sk-live-9948120041234567890 ok buildc_pass=1",
+            )
         } else if tid % 5 == 0 {
-            ("MODEL_FAIL", 0.0f64, "compile_error BL0301 type mismatch i64 vs f64 on line 42")
+            (
+                "MODEL_FAIL",
+                0.0f64,
+                "compile_error BL0301 type mismatch i64 vs f64 on line 42",
+            )
         } else {
-            ("CLEAN_PASS", 1.0f64, "buildc_verify_ok tests_passed=12/12 zero_warnings=true")
+            (
+                "CLEAN_PASS",
+                1.0f64,
+                "buildc_verify_ok tests_passed=12/12 zero_warnings=true",
+            )
         };
 
         // Raw uncompressed JSONL representation (what standard frameworks write per trial)
@@ -641,7 +685,8 @@ pub fn run_nacra_ledger_command(opts: &NacraLedgerOptions) -> Result<NacraLedger
 
     let raw_bytes = raw_stream.len();
     let comp_bytes = compressed_deltas.len();
-    let compression_ratio_x = ((raw_bytes as f64) / (comp_bytes.max(1) as f64) * 100.0).round() / 100.0;
+    let compression_ratio_x =
+        ((raw_bytes as f64) / (comp_bytes.max(1) as f64) * 100.0).round() / 100.0;
 
     let mut clean_export_path_str = None;
     if let Some(ref dir) = opts.out_dir {
@@ -657,7 +702,8 @@ pub fn run_nacra_ledger_command(opts: &NacraLedgerOptions) -> Result<NacraLedger
     }
 
     let sha256 = sha256_hex(&compressed_deltas);
-    let verdict = if duplicate_commits == 0 && leaked_in_export == 0 && compression_ratio_x >= 16.4 {
+    let verdict = if duplicate_commits == 0 && leaked_in_export == 0 && compression_ratio_x >= 16.4
+    {
         "NACRA_LEDGER_VERIFIED_CLEAN"
     } else {
         "NACRA_LEDGER_POLICY_VIOLATION"
@@ -722,7 +768,10 @@ pub fn run_nacra_ledger_command(opts: &NacraLedgerOptions) -> Result<NacraLedger
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "{} | trials={} | dup_commits={} stale_rej={} | infra={} hacks={} cred_blk={} | compress={:.2}x ({} -> {} B) | {:.2} ms",
@@ -825,7 +874,15 @@ impl MeshBuilder {
         self.indices.len() / 3
     }
 
-    fn add_frustum(&mut self, p0: Vec3, p1: Vec3, r0: f32, r1: f32, segs: usize, color: &'static str) {
+    fn add_frustum(
+        &mut self,
+        p0: Vec3,
+        p1: Vec3,
+        r0: f32,
+        r1: f32,
+        segs: usize,
+        color: &'static str,
+    ) {
         if self.current_tris() + segs * 2 > self.max_tris {
             return;
         }
@@ -841,7 +898,10 @@ impl MeshBuilder {
         let base_idx = self.positions.len() as u32;
         for i in 0..=segs {
             let theta = (i as f32) * std::f32::consts::TAU / (segs as f32);
-            let dir = u_axis.scale(theta.cos()).add(v_axis.scale(theta.sin())).norm();
+            let dir = u_axis
+                .scale(theta.cos())
+                .add(v_axis.scale(theta.sin()))
+                .norm();
             let v_bot = p0.add(dir.scale(r0));
             let v_top = p1.add(dir.scale(r1));
             let u_coord = (i as f32) / (segs as f32);
@@ -871,29 +931,59 @@ impl MeshBuilder {
         }
         let phi = (1.0 + 5.0f32.sqrt()) * 0.5;
         let raw_v = [
-            (-1.0, phi, 0.0), (1.0, phi, 0.0), (-1.0, -phi, 0.0), (1.0, -phi, 0.0),
-            (0.0, -1.0, phi), (0.0, 1.0, phi), (0.0, -1.0, -phi), (0.0, 1.0, -phi),
-            (phi, 0.0, -1.0), (phi, 0.0, 1.0), (-phi, 0.0, -1.0), (-phi, 0.0, 1.0),
+            (-1.0, phi, 0.0),
+            (1.0, phi, 0.0),
+            (-1.0, -phi, 0.0),
+            (1.0, -phi, 0.0),
+            (0.0, -1.0, phi),
+            (0.0, 1.0, phi),
+            (0.0, -1.0, -phi),
+            (0.0, 1.0, -phi),
+            (phi, 0.0, -1.0),
+            (phi, 0.0, 1.0),
+            (-phi, 0.0, -1.0),
+            (-phi, 0.0, 1.0),
         ];
         let faces: [[u32; 3]; 20] = [
-            [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
-            [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
-            [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
-            [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+            [0, 11, 5],
+            [0, 5, 1],
+            [0, 1, 7],
+            [0, 7, 10],
+            [0, 10, 11],
+            [1, 5, 9],
+            [5, 11, 4],
+            [11, 10, 2],
+            [10, 7, 6],
+            [7, 1, 8],
+            [3, 9, 4],
+            [3, 4, 2],
+            [3, 2, 6],
+            [3, 6, 8],
+            [3, 8, 9],
+            [4, 9, 5],
+            [2, 4, 11],
+            [6, 2, 10],
+            [8, 6, 7],
+            [9, 8, 1],
         ];
         let base = self.positions.len() as u32;
         for (idx, (vx, vy, vz)) in raw_v.iter().enumerate() {
             let n = Vec3::new(*vx, *vy, *vz).norm();
             // Slight organic non-uniform radial ruffle for natural oak canopy silhouette
             let ruffle = 1.0 + 0.14 * ((idx as f32 * 2.3 + center.x).sin());
-            let p = center.add(Vec3::new(n.x * radius * ruffle, n.y * radius * 0.78 * ruffle, n.z * radius * ruffle));
+            let p = center.add(Vec3::new(
+                n.x * radius * ruffle,
+                n.y * radius * 0.78 * ruffle,
+                n.z * radius * ruffle,
+            ));
             self.positions.push([p.x, p.y, p.z]);
             self.normals.push([n.x, n.y, n.z]);
             self.uvs.push([0.5 + n.x * 0.5, 0.5 + n.z * 0.5]);
             self.wind_weights_baked += 1;
         }
         for f in faces {
-            self.indices.extend_from_slice(&[base + f[0], base + f[1], base + f[2]]);
+            self.indices
+                .extend_from_slice(&[base + f[0], base + f[1], base + f[2]]);
             self.tri_colors.push(color);
         }
         self.canopy_clusters += 1;
@@ -904,10 +994,14 @@ impl MeshBuilder {
             return;
         }
         let v = [
-            [min_p.x, min_p.y, min_p.z], [max_p.x, min_p.y, min_p.z],
-            [max_p.x, max_p.y, min_p.z], [min_p.x, max_p.y, min_p.z],
-            [min_p.x, min_p.y, max_p.z], [max_p.x, min_p.y, max_p.z],
-            [max_p.x, max_p.y, max_p.z], [min_p.x, max_p.y, max_p.z],
+            [min_p.x, min_p.y, min_p.z],
+            [max_p.x, min_p.y, min_p.z],
+            [max_p.x, max_p.y, min_p.z],
+            [min_p.x, max_p.y, min_p.z],
+            [min_p.x, min_p.y, max_p.z],
+            [max_p.x, min_p.y, max_p.z],
+            [max_p.x, max_p.y, max_p.z],
+            [min_p.x, max_p.y, max_p.z],
         ];
         let faces: [([usize; 4], [f32; 3]); 6] = [
             ([0, 3, 2, 1], [0.0, 0.0, -1.0]),
@@ -925,7 +1019,8 @@ impl MeshBuilder {
                 self.normals.push(n);
                 self.uvs.push(uvs[k]);
             }
-            self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            self.indices
+                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             self.tri_colors.push(color);
             self.tri_colors.push(color);
         }
@@ -937,8 +1032,22 @@ impl MeshBuilder {
         let trunk_top = origin.add(Vec3::new(0.0, 2.8 * scale, 0.0));
         // Thick textured root flare -> mid trunk -> crown split
         let trunk_mid = origin.add(Vec3::new(0.08 * scale, 1.25 * scale, -0.05 * scale));
-        self.add_frustum(origin, trunk_mid, r_root * 1.32, r_root * 0.92, 12, "#5c4331");
-        self.add_frustum(trunk_mid, trunk_top, r_root * 0.92, r_root * 0.72, 12, "#634835");
+        self.add_frustum(
+            origin,
+            trunk_mid,
+            r_root * 1.32,
+            r_root * 0.92,
+            12,
+            "#5c4331",
+        );
+        self.add_frustum(
+            trunk_mid,
+            trunk_top,
+            r_root * 0.92,
+            r_root * 0.72,
+            12,
+            "#634835",
+        );
 
         let mut branches_built = 2usize;
         let primary_count = 5usize;
@@ -946,7 +1055,8 @@ impl MeshBuilder {
         let r_primary = (r_root * 0.72) * (1.0 / primary_count as f32).powf(1.0 / 2.5);
         let r_parent_pow = ((r_root * 0.72) as f64).powf(2.5);
         let r_children_pow = (primary_count as f64) * (r_primary as f64).powf(2.5);
-        let pipe_conservation_err = ((r_parent_pow - r_children_pow).abs() / r_parent_pow.max(1e-9) * 1e6).round() / 1e6;
+        let pipe_conservation_err =
+            ((r_parent_pow - r_children_pow).abs() / r_parent_pow.max(1e-9) * 1e6).round() / 1e6;
 
         for p in 0..primary_count {
             let az = (p as f32) * std::f32::consts::TAU / (primary_count as f32) + 0.35;
@@ -963,7 +1073,12 @@ impl MeshBuilder {
             for s in 0..sec_count {
                 let s_az = az + ((s as f32) - 1.0) * 0.62;
                 let s_elev = 0.36 + 0.22 * (s as f32 * 0.5);
-                let dir2 = Vec3::new(s_az.cos() * s_elev.cos(), s_elev.sin(), s_az.sin() * s_elev.cos()).norm();
+                let dir2 = Vec3::new(
+                    s_az.cos() * s_elev.cos(),
+                    s_elev.sin(),
+                    s_az.sin() * s_elev.cos(),
+                )
+                .norm();
                 let len2 = (1.65 + 0.25 * ((p + s) as f32).sin()) * scale;
                 let s_end = p_end.add(dir2.scale(len2));
                 self.add_frustum(p_end, s_end, r_sec, r_sec * 0.55, 6, "#70533d");
@@ -984,13 +1099,24 @@ impl MeshBuilder {
                     } else {
                         "#2f5c2d"
                     };
-                    self.add_foliage_cluster(t_end.add(Vec3::new(0.0, 0.28 * scale, 0.0)), 0.78 * scale, leaf_col);
+                    self.add_foliage_cluster(
+                        t_end.add(Vec3::new(0.0, 0.28 * scale, 0.0)),
+                        0.78 * scale,
+                        leaf_col,
+                    );
                 }
             }
         }
         // Upper crown leader cluster
         let crown_tip = trunk_top.add(Vec3::new(0.0, 3.85 * scale, 0.0));
-        self.add_frustum(trunk_top, crown_tip, r_primary * 0.75, r_primary * 0.25, 6, "#6a4e39");
+        self.add_frustum(
+            trunk_top,
+            crown_tip,
+            r_primary * 0.75,
+            r_primary * 0.25,
+            6,
+            "#6a4e39",
+        );
         self.add_foliage_cluster(crown_tip, 1.05 * scale, "#467a3e");
         branches_built += 1;
         (pipe_conservation_err, branches_built)
@@ -998,9 +1124,21 @@ impl MeshBuilder {
 
     fn build_street_scene(&mut self) -> (f64, usize) {
         // Road deck + curbs + sidewalks
-        self.add_box(Vec3::new(-14.0, -0.2, -5.0), Vec3::new(14.0, 0.0, 5.0), "#3b3f46");
-        self.add_box(Vec3::new(-14.0, 0.0, -8.5), Vec3::new(14.0, 0.22, -5.0), "#8a8d91");
-        self.add_box(Vec3::new(-14.0, 0.0, 5.0), Vec3::new(14.0, 0.22, 8.5), "#8a8d91");
+        self.add_box(
+            Vec3::new(-14.0, -0.2, -5.0),
+            Vec3::new(14.0, 0.0, 5.0),
+            "#3b3f46",
+        );
+        self.add_box(
+            Vec3::new(-14.0, 0.0, -8.5),
+            Vec3::new(14.0, 0.22, -5.0),
+            "#8a8d91",
+        );
+        self.add_box(
+            Vec3::new(-14.0, 0.0, 5.0),
+            Vec3::new(14.0, 0.22, 8.5),
+            "#8a8d91",
+        );
 
         // 4 multi-story corner & mid-block shopfronts with awnings
         let buildings = [
@@ -1014,13 +1152,28 @@ impl MeshBuilder {
             // Storefront awning
             let aw_z0 = if z1 < 0.0 { z1 } else { z0 - 1.3 };
             let aw_z1 = if z1 < 0.0 { z1 + 1.3 } else { z0 };
-            self.add_box(Vec3::new(x0 + 0.4, 2.8, aw_z0), Vec3::new(x1 - 0.4, 3.15, aw_z1), "#8c3b32");
+            self.add_box(
+                Vec3::new(x0 + 0.4, 2.8, aw_z0),
+                Vec3::new(x1 - 0.4, 3.15, aw_z1),
+                "#8c3b32",
+            );
         }
 
         // Utility poles + crossbars
         for px in [-7.5f32, 6.5f32] {
-            self.add_frustum(Vec3::new(px, 0.22, -5.4), Vec3::new(px, 7.2, -5.4), 0.14, 0.10, 6, "#54473d");
-            self.add_box(Vec3::new(px - 0.9, 6.5, -5.5), Vec3::new(px + 0.9, 6.65, -5.3), "#54473d");
+            self.add_frustum(
+                Vec3::new(px, 0.22, -5.4),
+                Vec3::new(px, 7.2, -5.4),
+                0.14,
+                0.10,
+                6,
+                "#54473d",
+            );
+            self.add_box(
+                Vec3::new(px - 0.9, 6.5, -5.5),
+                Vec3::new(px + 0.9, 6.65, -5.3),
+                "#54473d",
+            );
         }
 
         // 2 roadside da Vinci oak trees
@@ -1037,8 +1190,12 @@ impl MeshBuilder {
         let mut max_p = [f32::NEG_INFINITY; 3];
         for p in &self.positions {
             for k in 0..3 {
-                if p[k] < min_p[k] { min_p[k] = p[k]; }
-                if p[k] > max_p[k] { max_p[k] = p[k]; }
+                if p[k] < min_p[k] {
+                    min_p[k] = p[k];
+                }
+                if p[k] > max_p[k] {
+                    max_p[k] = p[k];
+                }
                 bin.extend_from_slice(&p[k].to_le_bytes());
             }
         }
@@ -1110,7 +1267,7 @@ impl MeshBuilder {
         let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
         let mut glb = Vec::with_capacity(total_len);
         glb.extend_from_slice(&0x46546C67u32.to_le_bytes()); // "glTF"
-        glb.extend_from_slice(&2u32.to_le_bytes());          // version 2
+        glb.extend_from_slice(&2u32.to_le_bytes()); // version 2
         glb.extend_from_slice(&(total_len as u32).to_le_bytes());
         glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
         glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // "JSON"
@@ -1133,9 +1290,12 @@ impl MeshBuilder {
         for tri in self.indices.chunks_exact(3) {
             out.push_str(&format!(
                 "f {}//{} {}//{} {}//{}\n",
-                tri[0] + 1, tri[0] + 1,
-                tri[1] + 1, tri[1] + 1,
-                tri[2] + 1, tri[2] + 1
+                tri[0] + 1,
+                tri[0] + 1,
+                tri[1] + 1,
+                tri[1] + 1,
+                tri[2] + 1,
+                tri[2] + 1
             ));
         }
         out
@@ -1161,10 +1321,18 @@ impl MeshBuilder {
 
         for p in &self.positions {
             let (sx, sy, _) = project(*p);
-            if sx < min_x { min_x = sx; }
-            if sx > max_x { max_x = sx; }
-            if sy < min_y { min_y = sy; }
-            if sy > max_y { max_y = sy; }
+            if sx < min_x {
+                min_x = sx;
+            }
+            if sx > max_x {
+                max_x = sx;
+            }
+            if sy < min_y {
+                min_y = sy;
+            }
+            if sy > max_y {
+                max_y = sy;
+            }
         }
         let span_x = (max_x - min_x).max(0.1);
         let span_y = (max_y - min_y).max(0.1);
@@ -1248,7 +1416,9 @@ pub struct WorldForgeReport {
     pub sha256: String,
 }
 
-pub fn run_world_forge_command(opts: &WorldForgeOptions) -> Result<(PathBuf, WorldForgeReport), i32> {
+pub fn run_world_forge_command(
+    opts: &WorldForgeOptions,
+) -> Result<(PathBuf, WorldForgeReport), i32> {
     let t0 = Instant::now();
     let max_tris = opts.max_tris.clamp(256, 200_000);
     let preset_norm = opts.preset.trim().to_ascii_lowercase();
@@ -1257,7 +1427,10 @@ pub fn run_world_forge_command(opts: &WorldForgeOptions) -> Result<(PathBuf, Wor
         None => PathBuf::from(format!("world_forge_{}", preset_norm.replace('-', "_"))),
     };
     if let Err(e) = fs::create_dir_all(&out_dir) {
-        eprintln!("error: cannot create world-forge dir '{}': {e}", out_dir.display());
+        eprintln!(
+            "error: cannot create world-forge dir '{}': {e}",
+            out_dir.display()
+        );
         return Err(1);
     }
 
@@ -1422,7 +1595,10 @@ pub fn run_world_forge_command(opts: &WorldForgeOptions) -> Result<(PathBuf, Wor
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "{} [{}] | verts={} tris={}/{} | branches={} clusters={} | glb={} B | curve_vram_save={:.1}x | {:.2} ms",

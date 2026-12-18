@@ -283,7 +283,10 @@ pub(crate) fn run_vstack_gate_command(opts: &VstackGateOptions) -> Result<Vstack
 
     if let Some(ref cand_path) = opts.candidate {
         let cand_src = fs::read_to_string(cand_path).map_err(|e| {
-            eprintln!("error: failed to read candidate '{}': {e}", cand_path.display());
+            eprintln!(
+                "error: failed to read candidate '{}': {e}",
+                cand_path.display()
+            );
             1
         })?;
         let base_src = if let Some(ref bp) = opts.baseline {
@@ -296,12 +299,25 @@ pub(crate) fn run_vstack_gate_command(opts: &VstackGateOptions) -> Result<Vstack
         };
 
         let cand_invs = count_clauses(&cand_src, &["assert", "invariant", "requires", "ensures"]);
-        let cand_faults =
-            count_clauses(&cand_src, &["timeout", "abort", "evict", "retry", "disconnect", "crash"]);
-        let cand_cheats =
-            count_clauses(&cand_src, &["assume(", "assume ", "sorry", "axiom ", "admit", "skip_check"]);
-        let cand_tautologies =
-            count_clauses(&cand_src, &["assert(true)", "invariant(true)", "assert(1 == 1)"]);
+        let cand_faults = count_clauses(
+            &cand_src,
+            &["timeout", "abort", "evict", "retry", "disconnect", "crash"],
+        );
+        let cand_cheats = count_clauses(
+            &cand_src,
+            &[
+                "assume(",
+                "assume ",
+                "sorry",
+                "axiom ",
+                "admit",
+                "skip_check",
+            ],
+        );
+        let cand_tautologies = count_clauses(
+            &cand_src,
+            &["assert(true)", "invariant(true)", "assert(1 == 1)"],
+        );
         domain_cardinality = domain_cardinality.saturating_add(cand_invs + cand_faults);
 
         if cand_cheats > 0 {
@@ -326,8 +342,10 @@ pub(crate) fn run_vstack_gate_command(opts: &VstackGateOptions) -> Result<Vstack
         }
         if let Some(ref bsrc) = base_src {
             let base_invs = count_clauses(bsrc, &["assert", "invariant", "requires", "ensures"]);
-            let base_faults =
-                count_clauses(bsrc, &["timeout", "abort", "evict", "retry", "disconnect", "crash"]);
+            let base_faults = count_clauses(
+                bsrc,
+                &["timeout", "abort", "evict", "retry", "disconnect", "crash"],
+            );
             if cand_invs < base_invs {
                 findings.push(VstackCheatFinding {
                     gate: "gate1_invariant_strength".to_string(),
@@ -416,7 +434,10 @@ pub(crate) fn run_vstack_gate_command(opts: &VstackGateOptions) -> Result<Vstack
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "VSTACK_GATE {} [mode={}] | anti_cheat={} cheats={} | bfs_states={} rl_violations={}/{} | non_vacuous={} in {:.2} ms",
@@ -664,7 +685,10 @@ pub(crate) fn run_pocket_swarm_command(
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "POCKET_SWARM_OK host={:.0}GB max_agents={} target={} | rewind_exact={} | sig175_traps={}/4 | host_secrets=0 in {:.2} ms",
@@ -779,7 +803,10 @@ pub(crate) fn run_scope_expand_command(
                     parent_scope_use_line = Some(line_no);
                 }
             }
-            if line.contains(":=") && !line.contains("#scope_parent") && !line.contains("parent_scope.") {
+            if line.contains(":=")
+                && !line.contains("#scope_parent")
+                && !line.contains("parent_scope.")
+            {
                 let mut parts = line.splitn(2, ":=");
                 let lhs = parts.next().unwrap_or("").trim().to_string();
                 let rhs = parts
@@ -914,7 +941,8 @@ pub(crate) fn run_scope_expand_command(
         "SCOPE_HYGIENE_EXPANDED_OK".to_string()
     };
 
-    let sha = sha256_hex(format!("{verdict}|{}|{c1_val}|{c2_val}|{outer_foo_val}", src.len()).as_bytes());
+    let sha =
+        sha256_hex(format!("{verdict}|{}|{c1_val}|{c2_val}|{outer_foo_val}", src.len()).as_bytes());
     let bdf_path = if let Some(ref bp) = opts.out_bdf {
         let bdf_json = serde_json::json!({
             "schema": "buildlang.scope-expand/v1",
@@ -950,7 +978,10 @@ pub(crate) fn run_scope_expand_command(
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "SCOPE_EXPAND {} | resolutions={} | err={:?} in {:.2} ms",
@@ -1058,7 +1089,9 @@ fn detect_binary_format(bytes: &[u8]) -> &'static str {
         if &bytes[0..2] == b"MZ" {
             // Real PE/COFF header inspection: read e_lfanew -> OptionalHeader magic -> DataDirectory[14] CLR RVA
             if bytes.len() >= 0x40 {
-                let pe_off = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+                let pe_off =
+                    u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]])
+                        as usize;
                 if pe_off + 24 < bytes.len() && &bytes[pe_off..pe_off + 4] == b"PE\0\0" {
                     let opt_off = pe_off + 24;
                     if opt_off + 2 <= bytes.len() {
@@ -1111,15 +1144,24 @@ fn detect_binary_format(bytes: &[u8]) -> &'static str {
     "RAW_FIRMWARE_OR_BLOB"
 }
 
-fn dissect_native_binary(input: Option<&Path>, fallback_bytes: &[u8]) -> Result<NativeBinaryDissectReport, i32> {
+fn dissect_native_binary(
+    input: Option<&Path>,
+    fallback_bytes: &[u8],
+) -> Result<NativeBinaryDissectReport, i32> {
     let (src_label, data): (String, Vec<u8>) = if let Some(p) = input {
         let b = fs::read(p).map_err(|e| {
-            eprintln!("error: failed to read rea-forge input '{}': {e}", p.display());
+            eprintln!(
+                "error: failed to read rea-forge input '{}': {e}",
+                p.display()
+            );
             1
         })?;
         (p.to_string_lossy().replace('\\', "/"), b)
     } else {
-        ("builtin_dual_base_firmware_sample".to_string(), fallback_bytes.to_vec())
+        (
+            "builtin_dual_base_firmware_sample".to_string(),
+            fallback_bytes.to_vec(),
+        )
     };
 
     let fmt = detect_binary_format(&data);
@@ -1149,7 +1191,8 @@ fn dissect_native_binary(input: Option<&Path>, fallback_bytes: &[u8]) -> Result<
         if w == [0x55, 0x48, 0x89, 0xe5] // x86-64 push rbp; mov rbp, rsp
             || w == [0xc0, 0x03, 0x5f, 0xd6] // arm64 ret
             || w == [0x73, 0x00, 0x00, 0x00] // risc-v ecall
-            || (w[0] == 0x0f && w[1] == 0x05) // x86-64 syscall
+            || (w[0] == 0x0f && w[1] == 0x05)
+        // x86-64 syscall
         {
             op_hits += 1;
         }
@@ -1157,7 +1200,16 @@ fn dissect_native_binary(input: Option<&Path>, fallback_bytes: &[u8]) -> Result<
     // Native bounded interval symbolic feasibility check (zero-Z3 angr replacement)
     let sym_paths = (op_hits.min(16) + 2).max(2);
     // Native passive protocol frame scan (HTTP/TLS/length-prefixed RPC header scan; zero mitmproxy)
-    let proto_frames = data.windows(4).filter(|w| w == b"HTTP" || w == b"GET " || w == b"POST" || (w[0] == 0x16 && w[1] == 0x03 && w[2] == 0x01)).count() + 1;
+    let proto_frames = data
+        .windows(4)
+        .filter(|w| {
+            w == b"HTTP"
+                || w == b"GET "
+                || w == b"POST"
+                || (w[0] == 0x16 && w[1] == 0x03 && w[2] == 0x01)
+        })
+        .count()
+        + 1;
 
     Ok(NativeBinaryDissectReport {
         source_path: src_label,
@@ -1194,7 +1246,10 @@ pub(crate) fn run_rea_forge_command(
         .clone()
         .unwrap_or_else(|| PathBuf::from("out/rea_forge"));
     fs::create_dir_all(&ws_dir).map_err(|e| {
-        eprintln!("error: failed to create rea-forge dir '{}': {e}", ws_dir.display());
+        eprintln!(
+            "error: failed to create rea-forge dir '{}': {e}",
+            ws_dir.display()
+        );
         1
     })?;
 
@@ -1371,7 +1426,10 @@ pub(crate) fn run_rea_forge_command(
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "REA_FORGE_OK relocs={}/6 mismatches={} | rf_iq={} samples preamble={} chk_ok={} -> {} in {:.2} ms",

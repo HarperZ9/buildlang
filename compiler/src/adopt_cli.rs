@@ -232,7 +232,8 @@ fn classify_code_lang(ext: &str) -> Option<&'static str> {
         "move" => Some("move"),
         "wgsl" => Some("wgsl"),
         "hlsl" | "hlsli" | "fx" | "fxh" | "psh" | "vsh" => Some("hlsl"),
-        "glsl" | "comp" | "vert" | "frag" | "geom" | "tesc" | "tese" | "rgen" | "rchit" | "rmiss" => Some("glsl"),
+        "glsl" | "comp" | "vert" | "frag" | "geom" | "tesc" | "tese" | "rgen" | "rchit"
+        | "rmiss" => Some("glsl"),
         "metal" => Some("msl"),
         "cu" | "cuh" | "hip" | "slang" => Some("cuda"),
         "sql" | "bql" => Some("sql"),
@@ -251,18 +252,63 @@ fn classify_code_lang(ext: &str) -> Option<&'static str> {
 fn is_shader_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "wgsl" | "hlsl" | "hlsli" | "fx" | "fxh" | "psh" | "vsh"
-            | "glsl" | "comp" | "vert" | "frag" | "geom" | "tesc" | "tese" | "rgen" | "rchit" | "rmiss"
-            | "metal" | "cu" | "cuh" | "hip" | "slang"
+        "wgsl"
+            | "hlsl"
+            | "hlsli"
+            | "fx"
+            | "fxh"
+            | "psh"
+            | "vsh"
+            | "glsl"
+            | "comp"
+            | "vert"
+            | "frag"
+            | "geom"
+            | "tesc"
+            | "tese"
+            | "rgen"
+            | "rchit"
+            | "rmiss"
+            | "metal"
+            | "cu"
+            | "cuh"
+            | "hip"
+            | "slang"
     )
 }
 
 fn is_binary_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "exe" | "dll" | "sys" | "ocx" | "scr" | "cpl" | "so" | "dylib" | "elf" | "wasm"
-            | "o" | "obj" | "a" | "lib" | "bin" | "dxil" | "spv" | "class" | "dex"
-            | "bc" | "bsa" | "ba2" | "pak" | "pck" | "esp" | "esm" | "esl" | "bdf" | "bldz"
+        "exe"
+            | "dll"
+            | "sys"
+            | "ocx"
+            | "scr"
+            | "cpl"
+            | "so"
+            | "dylib"
+            | "elf"
+            | "wasm"
+            | "o"
+            | "obj"
+            | "a"
+            | "lib"
+            | "bin"
+            | "dxil"
+            | "spv"
+            | "class"
+            | "dex"
+            | "bc"
+            | "bsa"
+            | "ba2"
+            | "pak"
+            | "pck"
+            | "esp"
+            | "esm"
+            | "esl"
+            | "bdf"
+            | "bldz"
     )
 }
 
@@ -371,10 +417,12 @@ struct StreamingCryptoState {
 
 impl StreamingCryptoState {
     fn scan_window(&mut self, bytes: &[u8]) {
-        if !self.aes_fwd && contains_bytes(bytes, &[0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5]) {
+        if !self.aes_fwd && contains_bytes(bytes, &[0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5])
+        {
             self.aes_fwd = true;
         }
-        if !self.aes_inv && contains_bytes(bytes, &[0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38]) {
+        if !self.aes_inv && contains_bytes(bytes, &[0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38])
+        {
             self.aes_inv = true;
         }
         if !self.sha256
@@ -395,7 +443,9 @@ impl StreamingCryptoState {
         if !self.crc32 && contains_bytes(bytes, &[0x20, 0x83, 0xb8, 0xed]) {
             self.crc32 = true;
         }
-        if !self.md5_sha1 && contains_bytes(bytes, &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]) {
+        if !self.md5_sha1
+            && contains_bytes(bytes, &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef])
+        {
             self.md5_sha1 = true;
         }
         if !self.aes_ni_enc && contains_bytes(bytes, &[0x66, 0x0f, 0x38, 0xdc]) {
@@ -411,8 +461,7 @@ impl StreamingCryptoState {
             self.kyber_mlkem = true;
         }
         // Curve25519 / Ed25519 constant `d` low bytes (-121665/121666 mod p)
-        if !self.ed25519
-            && contains_bytes(bytes, &[0xa3, 0x78, 0x59, 0x13, 0xca, 0x4d, 0xeb, 0x75])
+        if !self.ed25519 && contains_bytes(bytes, &[0xa3, 0x78, 0x59, 0x13, 0xca, 0x4d, 0xeb, 0x75])
         {
             self.ed25519 = true;
         }
@@ -420,16 +469,36 @@ impl StreamingCryptoState {
 
     fn finish(self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.aes_fwd { out.push("AES_SBOX_FWD".to_string()); }
-        if self.aes_inv { out.push("AES_SBOX_INV".to_string()); }
-        if self.sha256 { out.push("SHA256_OR_BLAKE3_IV".to_string()); }
-        if self.sha512 { out.push("SHA512_IV".to_string()); }
-        if self.chacha { out.push("CHACHA20_SALSA20_SIGMA".to_string()); }
-        if self.crc32 { out.push("CRC32_IEEE_POLY".to_string()); }
-        if self.md5_sha1 { out.push("MD5_OR_SHA1_LEGACY_IV_AUDIT".to_string()); }
-        if self.aes_ni_enc && self.aes_ni_dec { out.push("X86_AES_NI_HW".to_string()); }
-        if self.kyber_mlkem { out.push("ML_KEM_KYBER_Q3329".to_string()); }
-        if self.ed25519 { out.push("ED25519_CURVE25519_D".to_string()); }
+        if self.aes_fwd {
+            out.push("AES_SBOX_FWD".to_string());
+        }
+        if self.aes_inv {
+            out.push("AES_SBOX_INV".to_string());
+        }
+        if self.sha256 {
+            out.push("SHA256_OR_BLAKE3_IV".to_string());
+        }
+        if self.sha512 {
+            out.push("SHA512_IV".to_string());
+        }
+        if self.chacha {
+            out.push("CHACHA20_SALSA20_SIGMA".to_string());
+        }
+        if self.crc32 {
+            out.push("CRC32_IEEE_POLY".to_string());
+        }
+        if self.md5_sha1 {
+            out.push("MD5_OR_SHA1_LEGACY_IV_AUDIT".to_string());
+        }
+        if self.aes_ni_enc && self.aes_ni_dec {
+            out.push("X86_AES_NI_HW".to_string());
+        }
+        if self.kyber_mlkem {
+            out.push("ML_KEM_KYBER_Q3329".to_string());
+        }
+        if self.ed25519 {
+            out.push("ED25519_CURVE25519_D".to_string());
+        }
         out
     }
 }
@@ -446,7 +515,9 @@ fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
 
 fn read_u64_le(b: &[u8], off: usize) -> Option<u64> {
     let s = b.get(off..off + 8)?;
-    Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    Some(u64::from_le_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
 }
 
 fn read_u32_be(b: &[u8], off: usize) -> Option<u32> {
@@ -590,7 +661,11 @@ fn audit_binary_streaming(path: &Path, rel_path: String) -> BinaryAudit {
                 let opt_size = read_u16_le(&pe_hdr, 20).unwrap_or(0) as usize;
                 let opt_hdr = read_range_at(&mut f, pe_off + 24, opt_size.min(512));
                 let magic = read_u16_le(&opt_hdr, 0).unwrap_or(0);
-                format = if magic == 0x20b { "PE64".to_string() } else { "PE32".to_string() };
+                format = if magic == 0x20b {
+                    "PE64".to_string()
+                } else {
+                    "PE32".to_string()
+                };
                 arch = match machine {
                     0x8664 => "x86_64".to_string(),
                     0x014c => "x86".to_string(),
@@ -642,7 +717,11 @@ fn audit_binary_streaming(path: &Path, rel_path: String) -> BinaryAudit {
         }
     } else if header_buf.len() >= 64 && &header_buf[0..4] == b"\x7fELF" {
         let is_64 = header_buf[4] == 2;
-        format = if is_64 { "ELF64".to_string() } else { "ELF32".to_string() };
+        format = if is_64 {
+            "ELF64".to_string()
+        } else {
+            "ELF32".to_string()
+        };
         let machine = read_u16_le(&header_buf, 18).unwrap_or(0);
         arch = match machine {
             62 => "x86_64".to_string(),
@@ -667,7 +746,9 @@ fn audit_binary_streaming(path: &Path, rel_path: String) -> BinaryAudit {
                 let strtab = if shstrndx < shnum && (shstrndx + 1) * shentsize <= sh_table.len() {
                     let base = shstrndx * shentsize;
                     let str_off = read_u64_le(&sh_table, base + 24).unwrap_or(0);
-                    let str_sz = read_u64_le(&sh_table, base + 32).unwrap_or(0).min(1024 * 1024) as usize;
+                    let str_sz = read_u64_le(&sh_table, base + 32)
+                        .unwrap_or(0)
+                        .min(1024 * 1024) as usize;
                     read_range_at(&mut f, str_off, str_sz)
                 } else {
                     Vec::new()
@@ -700,7 +781,11 @@ fn audit_binary_streaming(path: &Path, rel_path: String) -> BinaryAudit {
                     let readable = (sh_flags & 0x2) != 0;
                     let executable = (sh_flags & 0x4) != 0;
                     let sec_ent = if sh_type != 8 && sh_offset < size_bytes && sh_size > 0 {
-                        streaming_range_entropy(&mut f, sh_offset, sh_size.min(size_bytes - sh_offset))
+                        streaming_range_entropy(
+                            &mut f,
+                            sh_offset,
+                            sh_size.min(size_bytes - sh_offset),
+                        )
                     } else {
                         0.0
                     };
@@ -723,7 +808,11 @@ fn audit_binary_streaming(path: &Path, rel_path: String) -> BinaryAudit {
         let m_be = read_u32_be(&header_buf, 0).unwrap_or(0);
         if m_le == 0xfeed_facf || m_le == 0xfeed_face {
             let is_64 = m_le == 0xfeed_facf;
-            format = if is_64 { "MACHO64".to_string() } else { "MACHO32".to_string() };
+            format = if is_64 {
+                "MACHO64".to_string()
+            } else {
+                "MACHO32".to_string()
+            };
             let cputype = read_u32_le(&header_buf, 4).unwrap_or(0);
             arch = match cputype {
                 0x0100_0007 => "x86_64".to_string(),
@@ -802,7 +891,8 @@ fn extract_dep_stems(text: &str) -> Vec<String> {
     for line in text.lines().take(256) {
         let t = line.trim();
         let candidate = if let Some(rest) = t.strip_prefix("#include") {
-            rest.trim().trim_matches(|c| c == '"' || c == '<' || c == '>')
+            rest.trim()
+                .trim_matches(|c| c == '"' || c == '<' || c == '>')
         } else if let Some(rest) = t.strip_prefix("import ") {
             rest.split_whitespace().next().unwrap_or("")
         } else if let Some(rest) = t.strip_prefix("from ") {
@@ -1089,14 +1179,23 @@ pub fn run_adopt_command(
         .and_then(|s| s.to_str())
         .unwrap_or("adopted_target")
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect::<String>();
     let ws_dir = match output_dir {
         Some(p) => p.to_path_buf(),
         None => PathBuf::from(format!("adopted_{stem}")),
     };
     if let Err(e) = fs::create_dir_all(&ws_dir) {
-        eprintln!("error: cannot create adopt workspace '{}': {e}", ws_dir.display());
+        eprintln!(
+            "error: cannot create adopt workspace '{}': {e}",
+            ws_dir.display()
+        );
         return Err(1);
     }
 
@@ -1249,7 +1348,11 @@ pub fn run_adopt_command(
         merkle_stream.update(r.sha256.as_bytes());
 
         if let Some(ref mut cw) = ckpt_writer {
-            let _ = writeln!(cw, "{}\t{}\t{}\t{}", r.rel_path, r.size_bytes, r.mtime_sec, r.sha256);
+            let _ = writeln!(
+                cw,
+                "{}\t{}\t{}\t{}",
+                r.rel_path, r.size_bytes, r.mtime_sec, r.sha256
+            );
         }
 
         if r.is_binary {
@@ -1337,7 +1440,8 @@ pub fn run_adopt_command(
     } else {
         1.0
     };
-    let homology = compute_simplicial_homology(&stems_for_homology, &deps_for_homology, parity_ratio);
+    let homology =
+        compute_simplicial_homology(&stems_for_homology, &deps_for_homology, parity_ratio);
 
     let overall_policy = if drm_or_packed_binaries > 0 {
         "REFUSED_FAIL_CLOSED_READONLY_AUDIT".to_string()
@@ -1359,10 +1463,18 @@ pub fn run_adopt_command(
 
     // Emit editable, compilable, executable BuildLang workspace source (`adopted_program.bld`)
     let mut bld = String::with_capacity(4096 + lifted_fns_code.len());
-    bld.push_str("// ============================================================================\n");
+    bld.push_str(
+        "// ============================================================================\n",
+    );
     bld.push_str("// BuildLang Unified Petabyte-Scale Adoption Workspace (`buildc adopt`)\n");
-    bld.push_str(&format!("// Source Target: {}\n", target.to_string_lossy().replace('\\', "/")));
-    bld.push_str(&format!("// Policy: {} (originals strictly untouched)\n", overall_policy));
+    bld.push_str(&format!(
+        "// Source Target: {}\n",
+        target.to_string_lossy().replace('\\', "/")
+    ));
+    bld.push_str(&format!(
+        "// Policy: {} (originals strictly untouched)\n",
+        overall_policy
+    ));
     bld.push_str(&format!(
         "// Simplicial Homology: V={} E={} b0={} b1={} chi={} (Euler-Poincare={})\n",
         homology.vertices_v,
@@ -1373,7 +1485,9 @@ pub fn run_adopt_command(
         homology.euler_poincare_verified
     ));
     bld.push_str("// Edit any lifted function or clean-room runtime hook below and recompile.\n");
-    bld.push_str("// ============================================================================\n\n");
+    bld.push_str(
+        "// ============================================================================\n\n",
+    );
 
     if !lifted_fns_code.is_empty() {
         bld.push_str("// --- Functorially Lifted & Parity-Verified Rosetta AST Functions ---\n");
@@ -1383,14 +1497,31 @@ pub fn run_adopt_command(
 
     // Memory map, homology & security invariant summary constants
     bld.push_str("// --- Static Binary Memory Layout, W^X & Simplicial Homology Constants ---\n");
-    bld.push_str(&format!("pub fn adopt_audited_binaries() -> i64 {{ return {}; }}\n", binary_files));
-    bld.push_str(&format!("pub fn adopt_wx_violations() -> i64 {{ return {}; }}\n", total_wx_violations));
-    bld.push_str(&format!("pub fn adopt_drm_packed_count() -> i64 {{ return {}; }}\n", drm_or_packed_binaries));
-    bld.push_str(&format!("pub fn adopt_homology_b0() -> i64 {{ return {}; }}\n", homology.betti_0_components));
-    bld.push_str(&format!("pub fn adopt_homology_b1() -> i64 {{ return {}; }}\n\n", homology.betti_1_cycles));
+    bld.push_str(&format!(
+        "pub fn adopt_audited_binaries() -> i64 {{ return {}; }}\n",
+        binary_files
+    ));
+    bld.push_str(&format!(
+        "pub fn adopt_wx_violations() -> i64 {{ return {}; }}\n",
+        total_wx_violations
+    ));
+    bld.push_str(&format!(
+        "pub fn adopt_drm_packed_count() -> i64 {{ return {}; }}\n",
+        drm_or_packed_binaries
+    ));
+    bld.push_str(&format!(
+        "pub fn adopt_homology_b0() -> i64 {{ return {}; }}\n",
+        homology.betti_0_components
+    ));
+    bld.push_str(&format!(
+        "pub fn adopt_homology_b1() -> i64 {{ return {}; }}\n\n",
+        homology.betti_1_cycles
+    ));
 
     // Clean-room deterministic runtime adapters (editable R/W/X/E core)
-    bld.push_str("// --- Clean-Room Runtime Adapters (Physics, Script VM, Save-State, Shader) ---\n");
+    bld.push_str(
+        "// --- Clean-Room Runtime Adapters (Physics, Script VM, Save-State, Shader) ---\n",
+    );
     bld.push_str("pub fn step_physics_fixed_dt(pos_mm: i64, vel_mm_s: i64, acc_mm_s2: i64, dt_ms: i64) -> i64 {\n");
     bld.push_str("    let new_vel: i64 = vel_mm_s + (acc_mm_s2 * dt_ms) / 1000;\n");
     bld.push_str("    return pos_mm + (new_vel * dt_ms) / 1000;\n");
@@ -1452,7 +1583,10 @@ pub fn run_adopt_command(
 
     let adopted_bld_path = ws_dir.join("adopted_program.bld");
     if let Err(e) = fs::write(&adopted_bld_path, &bld) {
-        eprintln!("error: failed to write '{}': {e}", adopted_bld_path.display());
+        eprintln!(
+            "error: failed to write '{}': {e}",
+            adopted_bld_path.display()
+        );
         return Err(1);
     }
 
@@ -1473,10 +1607,14 @@ pub fn run_adopt_command(
         topology_homology: homology.clone(),
         binaries: summary_binaries,
     };
-    let audit_json_str = serde_json::to_string_pretty(&audit_obj).unwrap_or_else(|_| "{}".to_string());
+    let audit_json_str =
+        serde_json::to_string_pretty(&audit_obj).unwrap_or_else(|_| "{}".to_string());
     let audit_json_path = ws_dir.join("memory_and_crypto_audit.json");
     if let Err(e) = fs::write(&audit_json_path, &audit_json_str) {
-        eprintln!("error: failed to write '{}': {e}", audit_json_path.display());
+        eprintln!(
+            "error: failed to write '{}': {e}",
+            audit_json_path.display()
+        );
         return Err(1);
     }
 
@@ -1515,7 +1653,10 @@ pub fn run_adopt_command(
         }
     };
     if let Err(e) = fs::write(&manifest_bdf_path, &bdf_bytes) {
-        eprintln!("error: failed to write '{}': {e}", manifest_bdf_path.display());
+        eprintln!(
+            "error: failed to write '{}': {e}",
+            manifest_bdf_path.display()
+        );
         return Err(1);
     }
 
@@ -1560,7 +1701,10 @@ pub fn run_adopt_command(
     };
 
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "Adopted {} assets ({:.2} MB @ {:.2} MB/s, {} threads | {} src, {} shaders, {} bins, {} langs | {} parity fns | H0={} H1={}) -> {} [policy={}] in {:.2} ms",

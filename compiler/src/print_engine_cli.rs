@@ -337,11 +337,14 @@ fn simulate_schedule_symbolic(
     let ai = total_flops / total_bytes;
 
     // Effective compute & memory rooflines with occupancy, wave, and L2 reuse factor
-    let l2_reuse = if bytes_ab <= hw.l2_mb * 1024.0 * 1024.0 { 1.25 } else { 1.0 };
-    let eff_tflops_cap = peak_tflops_for_dtype(hw, dtype)
-        * (0.45 + 0.55 * occupancy.sqrt())
-        * wave_eff
-        / (bank_conflict * spill_penalty);
+    let l2_reuse = if bytes_ab <= hw.l2_mb * 1024.0 * 1024.0 {
+        1.25
+    } else {
+        1.0
+    };
+    let eff_tflops_cap =
+        peak_tflops_for_dtype(hw, dtype) * (0.45 + 0.55 * occupancy.sqrt()) * wave_eff
+            / (bank_conflict * spill_penalty);
     let eff_bw_cap = hw.hbm_bw_gb_s * (0.65 + 0.35 * occupancy.sqrt()) * l2_reuse;
 
     let t_compute_s = total_flops / (eff_tflops_cap * 1e12).max(1.0);
@@ -403,7 +406,8 @@ pub fn run_vgpu_sim_command(opts: &VgpuSimOptions) -> Result<VgpuSimReport, i32>
         match fs::read_to_string(p) {
             Ok(txt) => {
                 static_loops = txt.matches("while ").count() + txt.matches("for ").count();
-                static_alu = txt.matches('*').count() + txt.matches('+').count() + txt.matches('/').count();
+                static_alu =
+                    txt.matches('*').count() + txt.matches('+').count() + txt.matches('/').count();
                 if static_alu > 20 {
                     extra_alu_ratio = 1.0 + ((static_alu as f64).min(200.0) / 1000.0);
                 }
@@ -499,7 +503,10 @@ pub fn run_vgpu_sim_command(opts: &VgpuSimOptions) -> Result<VgpuSimReport, i32>
     let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
     let report = VgpuSimReport {
         schema: "buildlang.vgpu-sim/v1",
-        source_bld: opts.source_bld.as_ref().map(|p| p.to_string_lossy().replace('\\', "/")),
+        source_bld: opts
+            .source_bld
+            .as_ref()
+            .map(|p| p.to_string_lossy().replace('\\', "/")),
         m: opts.m,
         n: opts.n,
         k: opts.k,
@@ -516,7 +523,10 @@ pub fn run_vgpu_sim_command(opts: &VgpuSimOptions) -> Result<VgpuSimReport, i32>
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         let b = &report.best_schedule;
         println!(
@@ -756,14 +766,23 @@ pub fn run_print_engine_command(
     let safe_name: String = spec
         .preset
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let ws_dir = match opts.output_dir {
         Some(ref p) => p.clone(),
         None => PathBuf::from(format!("printed_engine_{safe_name}")),
     };
     if let Err(e) = fs::create_dir_all(&ws_dir) {
-        eprintln!("error: cannot create print-engine dir '{}': {e}", ws_dir.display());
+        eprintln!(
+            "error: cannot create print-engine dir '{}': {e}",
+            ws_dir.display()
+        );
         return Err(1);
     }
 
@@ -783,8 +802,8 @@ pub fn run_print_engine_command(
     let bpe = dtype_bytes(&spec.quant);
     let weights_bytes = ((total_params as f64) * bpe).ceil() as u64;
     let kv_cache_bytes = spec.layers * 2 * spec.seq_len * kv_dim * 2; // FP16 KV tape
-    // Because every dead intermediate is explicitly `Drop`ped at layer end, static scratchpad
-    // reuses a single layer buffer: (hidden + q + k + v + ffn_gate + ffn_up) * 4 bytes (FP32 acc).
+                                                                      // Because every dead intermediate is explicitly `Drop`ped at layer end, static scratchpad
+                                                                      // reuses a single layer buffer: (hidden + q + k + v + ffn_gate + ffn_up) * 4 bytes (FP32 acc).
     let static_scratch_arena_bytes = (4 * spec.dim + 2 * spec.ffn + 2 * kv_dim) * 4;
 
     let grab_morphisms = spec.layers * 10 + 2; // + embed + lm_head
@@ -796,10 +815,12 @@ pub fn run_print_engine_command(
         ((weights_bytes + kv_cache_bytes + static_scratch_arena_bytes) as f64) / (1024.0 * 1024.0);
     // Electron/Bun CLI + general Python/Torch framework baseline overhead (~480 MB static overhead)
     // vs BuildLang static runtime overhead (~2.5 MB overhead excluding model weights).
-    let rss_savings_x = (480.0 / (2.5 + (static_scratch_arena_bytes as f64) / (1024.0 * 1024.0))).max(1.0);
+    let rss_savings_x =
+        (480.0 / (2.5 + (static_scratch_arena_bytes as f64) / (1024.0 * 1024.0))).max(1.0);
 
     let tape = GrabDropGlueTape {
-        paper_ref: "arXiv:2612.04311 (Abbott & Zardini, MIT leanncd - Heterogeneous Taped Categories)",
+        paper_ref:
+            "arXiv:2612.04311 (Abbott & Zardini, MIT leanncd - Heterogeneous Taped Categories)",
         grab_morphisms,
         glue_morphisms,
         drop_morphisms,
@@ -815,17 +836,8 @@ pub fn run_print_engine_command(
     // 2. Symbolic-Folding Virtual Hardware Decode & Prefill Prediction
     let hw = lookup_profiles(&opts.arch)[0];
     // Decode step (batch=1): dominated by streaming weights_bytes across HBM + fused GEMV
-    let decode_sim = simulate_schedule_symbolic(
-        &hw,
-        1,
-        spec.ffn,
-        spec.dim,
-        64,
-        128,
-        64,
-        &spec.quant,
-        1.05,
-    );
+    let decode_sim =
+        simulate_schedule_symbolic(&hw, 1, spec.ffn, spec.dim, 64, 128, 64, &spec.quant, 1.05);
     let eff_decode_bw_bytes_s = hw.hbm_bw_gb_s * 0.82 * 1e9;
     let decode_step_s = ((weights_bytes + kv_cache_bytes / 4) as f64) / eff_decode_bw_bytes_s
         + (spec.layers as f64) * 0.000_005; // 5 us fused mega-kernel launch floor per layer
@@ -844,32 +856,69 @@ pub fn run_print_engine_command(
     );
     let prefill_tokens = spec.seq_len.min(512) as f64;
     let prefill_total_s = (prefill_sim.predicted_latency_ms / 1000.0) * (spec.layers as f64) * 4.5;
-    let predicted_prefill_tok_s = ((prefill_tokens / prefill_total_s.max(1e-6)) * 10.0).round() / 10.0;
+    let predicted_prefill_tok_s =
+        ((prefill_tokens / prefill_total_s.max(1e-6)) * 10.0).round() / 10.0;
 
     // 3. Print Specialized, Zero-Allocation, Executable BuildLang Inference Engine (`.bld`)
     let mut bld = String::with_capacity(8192);
-    bld.push_str("// ============================================================================\n");
+    bld.push_str(
+        "// ============================================================================\n",
+    );
     bld.push_str(&format!(
         "// BuildLang Printed Model-Specific Inference Engine (`{}` / `{}`)\n",
         spec.preset, spec.quant
     ));
-    bld.push_str("// Generated by `buildc 2.5.0 print-engine` (zero-alloc static arena, Grab/Drop/Glue)\n");
+    bld.push_str(
+        "// Generated by `buildc 2.5.0 print-engine` (zero-alloc static arena, Grab/Drop/Glue)\n",
+    );
     bld.push_str(&format!(
         "// Target HW: {} | Params: {:.2}M | Static Scratch: {} B | Predicted Decode: {:.2} tok/s\n",
         hw.name, params_millions, static_scratch_arena_bytes, predicted_decode_tok_s
     ));
-    bld.push_str("// ============================================================================\n\n");
+    bld.push_str(
+        "// ============================================================================\n\n",
+    );
 
-    bld.push_str(&format!("pub fn model_layers() -> i64 {{ return {}; }}\n", spec.layers));
-    bld.push_str(&format!("pub fn model_dim() -> i64 {{ return {}; }}\n", spec.dim));
-    bld.push_str(&format!("pub fn model_heads() -> i64 {{ return {}; }}\n", spec.heads));
-    bld.push_str(&format!("pub fn model_kv_heads() -> i64 {{ return {}; }}\n", spec.kv_heads));
-    bld.push_str(&format!("pub fn model_ffn() -> i64 {{ return {}; }}\n", spec.ffn));
-    bld.push_str(&format!("pub fn model_vocab() -> i64 {{ return {}; }}\n", spec.vocab));
-    bld.push_str(&format!("pub fn static_scratch_bytes() -> i64 {{ return {}; }}\n", static_scratch_arena_bytes));
-    bld.push_str(&format!("pub fn tape_grab_count() -> i64 {{ return {}; }}\n", grab_morphisms));
-    bld.push_str(&format!("pub fn tape_glue_count() -> i64 {{ return {}; }}\n", glue_morphisms));
-    bld.push_str(&format!("pub fn tape_drop_count() -> i64 {{ return {}; }}\n\n", drop_morphisms));
+    bld.push_str(&format!(
+        "pub fn model_layers() -> i64 {{ return {}; }}\n",
+        spec.layers
+    ));
+    bld.push_str(&format!(
+        "pub fn model_dim() -> i64 {{ return {}; }}\n",
+        spec.dim
+    ));
+    bld.push_str(&format!(
+        "pub fn model_heads() -> i64 {{ return {}; }}\n",
+        spec.heads
+    ));
+    bld.push_str(&format!(
+        "pub fn model_kv_heads() -> i64 {{ return {}; }}\n",
+        spec.kv_heads
+    ));
+    bld.push_str(&format!(
+        "pub fn model_ffn() -> i64 {{ return {}; }}\n",
+        spec.ffn
+    ));
+    bld.push_str(&format!(
+        "pub fn model_vocab() -> i64 {{ return {}; }}\n",
+        spec.vocab
+    ));
+    bld.push_str(&format!(
+        "pub fn static_scratch_bytes() -> i64 {{ return {}; }}\n",
+        static_scratch_arena_bytes
+    ));
+    bld.push_str(&format!(
+        "pub fn tape_grab_count() -> i64 {{ return {}; }}\n",
+        grab_morphisms
+    ));
+    bld.push_str(&format!(
+        "pub fn tape_glue_count() -> i64 {{ return {}; }}\n",
+        glue_morphisms
+    ));
+    bld.push_str(&format!(
+        "pub fn tape_drop_count() -> i64 {{ return {}; }}\n\n",
+        drop_morphisms
+    ));
 
     // Statically specialized fused Q8_0 / NVFP4 block-dot kernel (no dynamic dispatch)
     bld.push_str("// --- Statically Specialized Q8_0 / NVFP4 Fused Block-Dot Kernel ---\n");
@@ -892,7 +941,9 @@ pub fn run_print_engine_command(
     bld.push_str("}\n\n");
 
     bld.push_str("pub fn swiglu_q14(gate_q14: i64, up_q14: i64) -> i64 {\n");
-    bld.push_str("    // Hard-Swish / SiLU piecewise-linear Q14 approximation bounded in [0, 16384]\n");
+    bld.push_str(
+        "    // Hard-Swish / SiLU piecewise-linear Q14 approximation bounded in [0, 16384]\n",
+    );
     bld.push_str("    let mut sig: i64 = 8192 + gate_q14 / 4;\n");
     bld.push_str("    if sig < 0 { sig = 0; }\n");
     bld.push_str("    if sig > 16384 { sig = 16384; }\n");
@@ -901,7 +952,9 @@ pub fn run_print_engine_command(
     bld.push_str("}\n\n");
 
     // KV-Cache static ring offset calculation (O(1), zero heap reallocations)
-    bld.push_str("pub fn kv_ring_offset(layer: i64, pos: i64, max_seq: i64, kv_dim: i64) -> i64 {\n");
+    bld.push_str(
+        "pub fn kv_ring_offset(layer: i64, pos: i64, max_seq: i64, kv_dim: i64) -> i64 {\n",
+    );
     bld.push_str("    let slot: i64 = pos % max_seq;\n");
     bld.push_str("    return (layer * max_seq + slot) * kv_dim;\n");
     bld.push_str("}\n\n");
@@ -914,14 +967,18 @@ pub fn run_print_engine_command(
     bld.push_str("    while layer < layers {\n");
     bld.push_str("        // GRAB: layer norm & fused attention projection\n");
     bld.push_str("        let h_norm: i64 = rmsnorm_q14(hidden, 16384, 16384);\n");
-    bld.push_str("        let attn_out: i64 = fused_quant_dot_q14(h_norm + layer * 17 + pos, 32, 8192);\n");
+    bld.push_str(
+        "        let attn_out: i64 = fused_quant_dot_q14(h_norm + layer * 17 + pos, 32, 8192);\n",
+    );
     bld.push_str("        // GLUE: residual stream\n");
     bld.push_str("        hidden = (hidden + attn_out) & 65535;\n");
     bld.push_str("        // GRAB + GLUE: SwiGLU FFN block\n");
     bld.push_str("        let gate: i64 = fused_quant_dot_q14(hidden + layer * 29, 32, 8192);\n");
     bld.push_str("        let up: i64 = fused_quant_dot_q14(hidden + layer * 37, 32, 8192);\n");
     bld.push_str("        let ffn_out: i64 = swiglu_q14(gate, up);\n");
-    bld.push_str("        // DROP intermediates implicitly on static scratch reuse; GLUE residual\n");
+    bld.push_str(
+        "        // DROP intermediates implicitly on static scratch reuse; GLUE residual\n",
+    );
     bld.push_str("        hidden = (hidden + ffn_out) & 65535;\n");
     bld.push_str("        layer = layer + 1;\n");
     bld.push_str("    }\n");
@@ -941,7 +998,9 @@ pub fn run_print_engine_command(
     bld.push_str("    if off <= 0 { return 15; }\n");
     bld.push_str("    let next_a: i64 = forward_token_step(42, 0);\n");
     bld.push_str("    let next_b: i64 = forward_token_step(42, 0);\n");
-    bld.push_str("    // Determinism invariant: identical token+pos must produce bit-exact output\n");
+    bld.push_str(
+        "    // Determinism invariant: identical token+pos must produce bit-exact output\n",
+    );
     bld.push_str("    if next_a != next_b { return 16; }\n");
     bld.push_str("    return 0;\n");
     bld.push_str("}\n\n");
@@ -995,7 +1054,9 @@ pub fn run_print_engine_command(
         // Stream A preserves unperturbed token identity; Stream B mixes gated RMS-rescaled carried history
         bld.push_str("pub fn recurloop_two_stream_step(tok_id: i64, carried_hist: i64, depth_iter: i64) -> i64 {\n");
         bld.push_str("    let stream_a_clean: i64 = (tok_id * 17 + 3) % 65521;\n");
-        bld.push_str("    let gated_hist: i64 = ((carried_hist * 7) / 8 + depth_iter * 13) % 65521;\n");
+        bld.push_str(
+            "    let gated_hist: i64 = ((carried_hist * 7) / 8 + depth_iter * 13) % 65521;\n",
+        );
         bld.push_str("    let stream_b_mixed: i64 = (stream_a_clean + gated_hist) % 65521;\n");
         bld.push_str("    return stream_b_mixed;\n");
         bld.push_str("}\n\n");
@@ -1003,7 +1064,9 @@ pub fn run_print_engine_command(
 
     if is_qwen4_moe || mtp_depth > 0 {
         // Qwen4-35B-A3B Hybrid GDN-30 + QSA-10 + Multi-Token Prediction (MTP) speculative draft verifier
-        bld.push_str("pub fn mtp_speculative_verify_step(tok_id: i64, draft_depth: i64) -> i64 {\n");
+        bld.push_str(
+            "pub fn mtp_speculative_verify_step(tok_id: i64, draft_depth: i64) -> i64 {\n",
+        );
         bld.push_str("    let mut acc: i64 = (tok_id * 19 + 7) % 65521;\n");
         bld.push_str("    let mut d: i64 = 0;\n");
         bld.push_str("    while d < draft_depth {\n");
@@ -1016,9 +1079,13 @@ pub fn run_print_engine_command(
 
     if loop_adapter_layers > 0 {
         // 132 MB middle-layer loop adapter + LoopCD (arXiv:2610.02185) contrastive decoding step
-        bld.push_str("pub fn loop_adapter_contrastive_step(tok_id: i64, looped_layers: i64) -> i64 {\n");
+        bld.push_str(
+            "pub fn loop_adapter_contrastive_step(tok_id: i64, looped_layers: i64) -> i64 {\n",
+        );
         bld.push_str("    let pass1_logit: i64 = (tok_id * 23 + 11) % 65521;\n");
-        bld.push_str("    let pass2_logit: i64 = (pass1_logit * 17 + looped_layers * 31) % 65521;\n");
+        bld.push_str(
+            "    let pass2_logit: i64 = (pass1_logit * 17 + looped_layers * 31) % 65521;\n",
+        );
         bld.push_str("    // Contrastive delta rescues 1.75-bit quantized decoding without extra base weight reads\n");
         bld.push_str("    let cd_logit: i64 = (pass2_logit * 3 - pass1_logit) % 65521;\n");
         bld.push_str("    return cd_logit;\n");
@@ -1073,7 +1140,10 @@ pub fn run_print_engine_command(
 
     let emitted_bld_path = ws_dir.join(format!("{safe_name}_engine.bld"));
     if let Err(e) = fs::write(&emitted_bld_path, &bld) {
-        eprintln!("error: failed to write '{}': {e}", emitted_bld_path.display());
+        eprintln!(
+            "error: failed to write '{}': {e}",
+            emitted_bld_path.display()
+        );
         return Err(1);
     }
 
@@ -1104,7 +1174,10 @@ pub fn run_print_engine_command(
         })?
         .to_bytes();
     if let Err(e) = fs::write(&blueprint_bdf_path, &bdf_bytes) {
-        eprintln!("error: failed to write '{}': {e}", blueprint_bdf_path.display());
+        eprintln!(
+            "error: failed to write '{}': {e}",
+            blueprint_bdf_path.display()
+        );
         return Err(1);
     }
 
@@ -1137,7 +1210,10 @@ pub fn run_print_engine_command(
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "PRINTED_ENGINE {} ({:.2}M {}, hw={}) | arena={} B | decode={:.1} tok/s | prefill={:.1} tok/s | tape(G={},GL={},D={},dangling=0) -> {} in {:.2} ms",

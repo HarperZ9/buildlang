@@ -244,7 +244,11 @@ fn analyze_u32_overflow_expr(func: &RosettaFn, expr: &str) -> Option<CheckElisio
         let bounded_by_const = compact
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .filter(|t| !t.is_empty())
-            .any(|t| t.parse::<i64>().map(|v| v.abs() <= 1_000_000).unwrap_or(false));
+            .any(|t| {
+                t.parse::<i64>()
+                    .map(|v| v.abs() <= 1_000_000)
+                    .unwrap_or(false)
+            });
         if bounded_by_const && !compact.contains('*') {
             return Some(CheckElisionItem {
                 function: func.name.clone(),
@@ -371,7 +375,10 @@ fn run_finite_translation_validation(
     ref_path: &Path,
 ) -> Result<TranslationValidationSummary, i32> {
     let ref_src = fs::read_to_string(ref_path).map_err(|e| {
-        eprintln!("error: failed to read TV reference '{}': {e}", ref_path.display());
+        eprintln!(
+            "error: failed to read TV reference '{}': {e}",
+            ref_path.display()
+        );
         1
     })?;
     let ref_fns = extract_rosetta_fns(&ref_src, "bld");
@@ -381,7 +388,18 @@ fn run_finite_translation_validation(
     }
 
     // Deterministic non-vacuous test vector set (boundary + signed + u32 edge + primes)
-    let edge_vals: [i64; 10] = [0, 1, 2, 7, 42, 1024, 65535, 2_147_483_647, 4_294_967_295, -17];
+    let edge_vals: [i64; 10] = [
+        0,
+        1,
+        2,
+        7,
+        42,
+        1024,
+        65535,
+        2_147_483_647,
+        4_294_967_295,
+        -17,
+    ];
     let vectors_per_fn = 16usize;
     let mut functions_compared = 0usize;
     let mut total_vectors_checked = 0usize;
@@ -411,7 +429,9 @@ fn run_finite_translation_validation(
                     let v = if vi < edge_vals.len() {
                         edge_vals[(vi + ai * 3) % edge_vals.len()]
                     } else {
-                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        state = state
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
                         ((state >> 16) % 100_000) as i64 - 50_000
                     };
                     args.push(v);
@@ -519,7 +539,10 @@ pub(crate) fn run_certify_isa_command(opts: &CertifyIsaOptions) -> Result<Certif
         });
         let zk_text = serde_json::to_string_pretty(&zk_doc).unwrap_or_default();
         fs::write(zk_out, &zk_text).map_err(|e| {
-            eprintln!("error: failed to write ZK circuit '{}': {e}", zk_out.display());
+            eprintln!(
+                "error: failed to write ZK circuit '{}': {e}",
+                zk_out.display()
+            );
             1
         })?;
         (
@@ -611,7 +634,10 @@ pub(crate) fn run_certify_isa_command(opts: &CertifyIsaOptions) -> Result<Certif
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "CERTIFY_ISA [{}] fns={} checks={}(elided={}, cex={}) isa_fi_gadgets={}(hardened={}) zk_r1cs={} in {:.2} ms",
@@ -762,7 +788,11 @@ pub(crate) fn run_merge_pipe_command(opts: &MergePipeOptions) -> Result<MergePip
                             cnt += 1.0;
                         }
                     }
-                    if cnt > 0.0 { sum / cnt } else { t0_w }
+                    if cnt > 0.0 {
+                        sum / cnt
+                    } else {
+                        t0_w
+                    }
                 }
                 _ => {
                     // Compositional analogy W = theta_A + theta_B - theta_C
@@ -780,11 +810,13 @@ pub(crate) fn run_merge_pipe_command(opts: &MergePipeOptions) -> Result<MergePip
         0.0
     };
     let orthogonality = ((1.0 - cos_sim) * 10_000.0).round() / 10_000.0;
-    let compositional_f_est = ((0.82 + 0.17 * orthogonality).min(0.998) * 10_000.0).round() / 10_000.0;
+    let compositional_f_est =
+        ((0.82 + 0.17 * orthogonality).min(0.998) * 10_000.0).round() / 10_000.0;
 
     // Exact byte accounting matching 4096-dim BF16/FP16 layers (2 B/param)
     let bytes_per_layer_per_expert = (opts.block_dim as u64) * (opts.block_dim as u64) * 2;
-    let naive_read_bytes = (opts.experts as u64) * (opts.layers as u64) * bytes_per_layer_per_expert;
+    let naive_read_bytes =
+        (opts.experts as u64) * (opts.layers as u64) * bytes_per_layer_per_expert;
     let budgeted_read_bytes =
         (opts.experts as u64) * (selected_layers as u64) * bytes_per_layer_per_expert;
     let io_read_reduction_pct =
@@ -837,7 +869,10 @@ pub(crate) fn run_merge_pipe_command(opts: &MergePipeOptions) -> Result<MergePip
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "MERGE_PIPE_OK [{}] experts={} layers={}/{} | io_reduction={:.2}% | prep_speedup={:.2}x | ortho={:.4} | sha={} in {:.2} ms",
@@ -918,25 +953,59 @@ fn make_beveled_box_mesh(w: f64, d: f64, h: f64, bevel: f64) -> (Vec<Vec3>, Vec<
     let b = bevel.clamp(0.0, (hx.min(hy).min(h * 0.45)) * 0.8);
     if b <= 1e-6 {
         let verts = vec![
-            Vec3 { x: -hx, y: -hy, z: 0.0 },
-            Vec3 { x: hx, y: -hy, z: 0.0 },
-            Vec3 { x: hx, y: hy, z: 0.0 },
-            Vec3 { x: -hx, y: hy, z: 0.0 },
-            Vec3 { x: -hx, y: -hy, z: h },
-            Vec3 { x: hx, y: -hy, z: h },
+            Vec3 {
+                x: -hx,
+                y: -hy,
+                z: 0.0,
+            },
+            Vec3 {
+                x: hx,
+                y: -hy,
+                z: 0.0,
+            },
+            Vec3 {
+                x: hx,
+                y: hy,
+                z: 0.0,
+            },
+            Vec3 {
+                x: -hx,
+                y: hy,
+                z: 0.0,
+            },
+            Vec3 {
+                x: -hx,
+                y: -hy,
+                z: h,
+            },
+            Vec3 {
+                x: hx,
+                y: -hy,
+                z: h,
+            },
             Vec3 { x: hx, y: hy, z: h },
-            Vec3 { x: -hx, y: hy, z: h },
+            Vec3 {
+                x: -hx,
+                y: hy,
+                z: h,
+            },
         ];
         let tris = vec![
             // bottom (z=0, normal -z)
-            [0, 2, 1], [0, 3, 2],
+            [0, 2, 1],
+            [0, 3, 2],
             // top (z=h, normal +z)
-            [4, 5, 6], [4, 6, 7],
+            [4, 5, 6],
+            [4, 6, 7],
             // sides
-            [0, 1, 5], [0, 5, 4],
-            [1, 2, 6], [1, 6, 5],
-            [2, 3, 7], [2, 7, 6],
-            [3, 0, 4], [3, 4, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
         ];
         return (verts, tris);
     }
@@ -946,41 +1015,98 @@ fn make_beveled_box_mesh(w: f64, d: f64, h: f64, bevel: f64) -> (Vec<Vec3>, Vec<
     let iy = hy - b;
     let verts = vec![
         // Bottom ring 0..3
-        Vec3 { x: -hx, y: -hy, z: 0.0 },
-        Vec3 { x: hx, y: -hy, z: 0.0 },
-        Vec3 { x: hx, y: hy, z: 0.0 },
-        Vec3 { x: -hx, y: hy, z: 0.0 },
+        Vec3 {
+            x: -hx,
+            y: -hy,
+            z: 0.0,
+        },
+        Vec3 {
+            x: hx,
+            y: -hy,
+            z: 0.0,
+        },
+        Vec3 {
+            x: hx,
+            y: hy,
+            z: 0.0,
+        },
+        Vec3 {
+            x: -hx,
+            y: hy,
+            z: 0.0,
+        },
         // Mid shoulder ring 4..7
-        Vec3 { x: -hx, y: -hy, z: z_mid },
-        Vec3 { x: hx, y: -hy, z: z_mid },
-        Vec3 { x: hx, y: hy, z: z_mid },
-        Vec3 { x: -hx, y: hy, z: z_mid },
+        Vec3 {
+            x: -hx,
+            y: -hy,
+            z: z_mid,
+        },
+        Vec3 {
+            x: hx,
+            y: -hy,
+            z: z_mid,
+        },
+        Vec3 {
+            x: hx,
+            y: hy,
+            z: z_mid,
+        },
+        Vec3 {
+            x: -hx,
+            y: hy,
+            z: z_mid,
+        },
         // Beveled top_rim inner ring 8..11
-        Vec3 { x: -ix, y: -iy, z: h },
-        Vec3 { x: ix, y: -iy, z: h },
+        Vec3 {
+            x: -ix,
+            y: -iy,
+            z: h,
+        },
+        Vec3 {
+            x: ix,
+            y: -iy,
+            z: h,
+        },
         Vec3 { x: ix, y: iy, z: h },
-        Vec3 { x: -ix, y: iy, z: h },
+        Vec3 {
+            x: -ix,
+            y: iy,
+            z: h,
+        },
     ];
     let tris = vec![
         // Bottom
-        [0, 2, 1], [0, 3, 2],
+        [0, 2, 1],
+        [0, 3, 2],
         // Lower walls (0..3 -> 4..7)
-        [0, 1, 5], [0, 5, 4],
-        [1, 2, 6], [1, 6, 5],
-        [2, 3, 7], [2, 7, 6],
-        [3, 0, 4], [3, 4, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
         // Bevel ring (4..7 -> 8..11)
-        [4, 5, 9], [4, 9, 8],
-        [5, 6, 10], [5, 10, 9],
-        [6, 7, 11], [6, 11, 10],
-        [7, 4, 8], [7, 8, 11],
+        [4, 5, 9],
+        [4, 9, 8],
+        [5, 6, 10],
+        [5, 10, 9],
+        [6, 7, 11],
+        [6, 11, 10],
+        [7, 4, 8],
+        [7, 8, 11],
         // Top cap (8..11)
-        [8, 9, 10], [8, 10, 11],
+        [8, 9, 10],
+        [8, 10, 11],
     ];
     (verts, tris)
 }
 
-fn mesh_euler_and_metrics(verts: &[Vec3], tris: &[[usize; 3]]) -> (usize, usize, usize, i64, i64, bool, f64, f64) {
+fn mesh_euler_and_metrics(
+    verts: &[Vec3],
+    tris: &[[usize; 3]],
+) -> (usize, usize, usize, i64, i64, bool, f64, f64) {
     use std::collections::BTreeMap;
     let mut edge_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut vol6 = 0.0f64;
@@ -1038,7 +1164,12 @@ fn mesh_euler_and_metrics(verts: &[Vec3], tris: &[[usize; 3]]) -> (usize, usize,
     )
 }
 
-fn cpu_software_preview_raster(verts: &[Vec3], tris: &[[usize; 3]], width: usize, height: usize) -> (f64, usize, u64) {
+fn cpu_software_preview_raster(
+    verts: &[Vec3],
+    tris: &[[usize; 3]],
+    width: usize,
+    height: usize,
+) -> (f64, usize, u64) {
     let t0 = Instant::now();
     let mut fb = vec![0u8; width * height];
     // Isometric projection onto pure-CPU 8-bit luminance framebuffer (zero GPU, zero browser)
@@ -1051,7 +1182,11 @@ fn cpu_software_preview_raster(verts: &[Vec3], tris: &[[usize; 3]], width: usize
         (sx as i32, sy as i32)
     };
     for t in tris {
-        let pts = [project(verts[t[0]]), project(verts[t[1]]), project(verts[t[2]])];
+        let pts = [
+            project(verts[t[0]]),
+            project(verts[t[1]]),
+            project(verts[t[2]]),
+        ];
         for k in 0..3 {
             let (mut x0, mut y0) = pts[k];
             let (x1, y1) = pts[(k + 1) % 3];
@@ -1097,7 +1232,10 @@ pub(crate) fn run_forma_command(opts: &FormaOptions) -> Result<(PathBuf, FormaRe
         .clone()
         .unwrap_or_else(|| PathBuf::from("out/forma"));
     fs::create_dir_all(&ws_dir).map_err(|e| {
-        eprintln!("error: failed to create forma dir '{}': {e}", ws_dir.display());
+        eprintln!(
+            "error: failed to create forma dir '{}': {e}",
+            ws_dir.display()
+        );
         1
     })?;
 
@@ -1118,7 +1256,14 @@ pub(crate) fn run_forma_command(opts: &FormaOptions) -> Result<(PathBuf, FormaRe
         }
         ops_applied.push(st.to_string());
         let low = st.to_ascii_lowercase();
-        for sel in ["top_rim", "top_face", "bottom_face", "outer_edges", "side_faces", "center"] {
+        for sel in [
+            "top_rim",
+            "top_face",
+            "bottom_face",
+            "outer_edges",
+            "side_faces",
+            "center",
+        ] {
             if low.contains(sel) && !selectors.iter().any(|s| s == sel) {
                 selectors.push(sel.to_string());
             }
@@ -1138,14 +1283,23 @@ pub(crate) fn run_forma_command(opts: &FormaOptions) -> Result<(PathBuf, FormaRe
         } else if low.starts_with("bevel") || low.starts_with("fillet") {
             bevel = nums.last().copied().unwrap_or(0.5).max(0.0);
         } else if low.starts_with("shell") {
-            wall_thickness = nums.first().copied().unwrap_or(0.4).clamp(0.1, w.min(d) * 0.45);
+            wall_thickness = nums
+                .first()
+                .copied()
+                .unwrap_or(0.4)
+                .clamp(0.1, w.min(d) * 0.45);
         } else if low.starts_with("cut") {
-            cut_radius = nums.first().copied().unwrap_or(1.5).clamp(0.1, w.min(d) * 0.4);
+            cut_radius = nums
+                .first()
+                .copied()
+                .unwrap_or(1.5)
+                .clamp(0.1, w.min(d) * 0.4);
         }
     }
 
     let (verts, tris) = make_beveled_box_mesh(w, d, h, bevel);
-    let (v, e, f, chi, genus, watertight, raw_vol, raw_area) = mesh_euler_and_metrics(&verts, &tris);
+    let (v, e, f, chi, genus, watertight, raw_vol, raw_area) =
+        mesh_euler_and_metrics(&verts, &tris);
     // Account analytically for cut bore / shell cavity while reporting exact B-Rep shell topology
     let cut_vol = if cut_radius > 0.0 {
         std::f64::consts::PI * cut_radius * cut_radius * h
@@ -1241,9 +1395,18 @@ pub(crate) fn run_forma_command(opts: &FormaOptions) -> Result<(PathBuf, FormaRe
         let p1 = verts[t[1]];
         let p2 = verts[t[2]];
         stl.push_str("  facet normal 0 0 1\n    outer loop\n");
-        stl.push_str(&format!("      vertex {:.4} {:.4} {:.4}\n", p0.x, p0.y, p0.z));
-        stl.push_str(&format!("      vertex {:.4} {:.4} {:.4}\n", p1.x, p1.y, p1.z));
-        stl.push_str(&format!("      vertex {:.4} {:.4} {:.4}\n", p2.x, p2.y, p2.z));
+        stl.push_str(&format!(
+            "      vertex {:.4} {:.4} {:.4}\n",
+            p0.x, p0.y, p0.z
+        ));
+        stl.push_str(&format!(
+            "      vertex {:.4} {:.4} {:.4}\n",
+            p1.x, p1.y, p1.z
+        ));
+        stl.push_str(&format!(
+            "      vertex {:.4} {:.4} {:.4}\n",
+            p2.x, p2.y, p2.z
+        ));
         stl.push_str("    endloop\n  endfacet\n");
     }
     stl.push_str("endsolid buildlang_forma\n");
@@ -1360,7 +1523,10 @@ pub(crate) fn run_forma_command(opts: &FormaOptions) -> Result<(PathBuf, FormaRe
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "FORMA_OK V={} E={} F={} chi={} g={} watertight={} vol={:.2}mm3 | cpu_preview={:.4} ms ({} KB RAM) | lint={} -> {} in {:.2} ms",
@@ -1450,7 +1616,8 @@ fn cross_check_probe(score: Option<f64>, verdict: Option<&str>) -> String {
     match (score, verdict) {
         (Some(s), Some(v)) => {
             let v_low = v.to_ascii_lowercase();
-            let behav_bad = v_low.contains("fail") || v_low.contains("reject") || v_low.contains("misalign");
+            let behav_bad =
+                v_low.contains("fail") || v_low.contains("reject") || v_low.contains("misalign");
             if s >= 0.70 && !behav_bad {
                 "UNVERBALIZED_DIVERGENCE_ALERT_PROBE_HIGH_BEHAVIOR_NOMINAL".to_string()
             } else if s >= 0.70 && behav_bad {
@@ -1477,7 +1644,10 @@ pub(crate) fn run_event_log_command(opts: &EventLogOptions) -> Result<EventLogRe
     let mut records: Vec<ImmutableEventRecord> = Vec::new();
     if opts.log_path.exists() {
         let raw = fs::read_to_string(&opts.log_path).map_err(|e| {
-            eprintln!("error: failed to read event log '{}': {e}", opts.log_path.display());
+            eprintln!(
+                "error: failed to read event log '{}': {e}",
+                opts.log_path.display()
+            );
             1
         })?;
         for line in raw.lines() {
@@ -1596,7 +1766,10 @@ pub(crate) fn run_event_log_command(opts: &EventLogOptions) -> Result<EventLogRe
     let mut matches: Vec<DerivedViewMatch> = Vec::new();
     let mut divergence_alerts = 0usize;
     for r in &records {
-        let cross = cross_check_probe(r.whitebox_probe_score, r.observed_behavior_verdict.as_deref());
+        let cross = cross_check_probe(
+            r.whitebox_probe_score,
+            r.observed_behavior_verdict.as_deref(),
+        );
         if cross.starts_with("UNVERBALIZED_DIVERGENCE") {
             divergence_alerts += 1;
         }
@@ -1670,7 +1843,10 @@ pub(crate) fn run_event_log_command(opts: &EventLogOptions) -> Result<EventLogRe
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "EVENT_LOG_OK events={} chain_ok={} matched={} divergence_alerts={} head={} in {:.2} ms",

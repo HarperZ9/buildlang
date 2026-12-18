@@ -274,10 +274,9 @@ impl WasmBackend {
                         .locals
                         .iter()
                         .any(|l| l.id == *id && matches!(l.ty, MirType::Vec(_))),
-                    MirValue::Global(name) => mir
-                        .globals
-                        .iter()
-                        .any(|g| g.name.as_ref() == name.as_ref() && matches!(g.ty, MirType::Vec(_))),
+                    MirValue::Global(name) => mir.globals.iter().any(|g| {
+                        g.name.as_ref() == name.as_ref() && matches!(g.ty, MirType::Vec(_))
+                    }),
                     _ => false,
                 };
                 if let (true, Some(sfx)) = (is_vec, vec_elem_suffix(elem)) {

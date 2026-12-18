@@ -665,7 +665,11 @@ fn wasm_module_globals_persist_across_exported_calls() {
         .arg(&wasm)
         .output()
         .expect("spawn node");
-    assert!(out.status.success(), "node failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let got = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let expected = format!("{GLOBALS_EXPECTED}host 4 5 trail 5\n");
     assert_eq!(got, expected, "wasm globals");
@@ -695,7 +699,10 @@ fn wasm_module_globals_persist_across_exported_calls() {
         .output()
         .expect("spawn node");
     let pgot = String::from_utf8_lossy(&pout.stdout).replace("\r\n", "\n");
-    assert_ne!(pgot, expected, "planted control passed: the check is vacuous");
+    assert_ne!(
+        pgot, expected,
+        "planted control passed: the check is vacuous"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -723,7 +730,11 @@ fn wasm_math_prelude_matches_c_runtime_bit_for_bit() {
     // Native: the builtins call the C runtime's build_det_*; the appended
     // prelude is compared against them inside the harness.
     let native_src = dir.join("parity_native.bld");
-    fs::write(&native_src, format!("{DETMATH_PARITY}\n\n{DETMATH_PRELUDE}")).expect("write native");
+    fs::write(
+        &native_src,
+        format!("{DETMATH_PARITY}\n\n{DETMATH_PRELUDE}"),
+    )
+    .expect("write native");
     let Some(native_out) = run_c(&native_src) else {
         eprintln!("SKIP native half: no C toolchain here; the wasm half ran");
         return;
@@ -733,7 +744,10 @@ fn wasm_math_prelude_matches_c_runtime_bit_for_bit() {
         "native harness found a prelude mismatch:\n{native_out}"
     );
     let digests = |s: &str| -> Vec<String> {
-        s.lines().filter(|l| l.starts_with("digest ")).map(str::to_string).collect()
+        s.lines()
+            .filter(|l| l.starts_with("digest "))
+            .map(str::to_string)
+            .collect()
     };
     let (w, n) = (digests(&wasm_out), digests(&native_out));
     assert_eq!(w.len(), 7, "expected 7 digest lines, got:\n{wasm_out}");
@@ -776,8 +790,15 @@ fn wasm_program_without_math_carries_no_prelude() {
     let trig_len = fs::metadata(&trig_wasm).unwrap().len();
     // Unreached prelude functions are dropped: the plain module stays small,
     // and the one that calls sin grows by the sine path only.
-    assert!(plain_len < 4096, "plain module carries dead prelude code: {plain_len} bytes");
+    assert!(
+        plain_len < 4096,
+        "plain module carries dead prelude code: {plain_len} bytes"
+    );
     assert!(trig_len > plain_len, "sin did not pull in its prelude path");
-    assert_eq!(run_wasm(&trig_wasm), "0.479425538604203\n", "sin(0.5) in wasm");
+    assert_eq!(
+        run_wasm(&trig_wasm),
+        "0.479425538604203\n",
+        "sin(0.5) in wasm"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

@@ -716,50 +716,55 @@ impl HlslBackend {
                     .unwrap_or_else(|| format!("p{}", i));
 
                 // Add shader semantics for entry points (DXC requires semantics on every VS/PS param)
-                let semantic: String = if func.shader_stage.is_some() || func.name.as_ref() == "main" {
-                    match param_name.as_str() {
-                        "vertex_id" | "gl_VertexIndex" => " : SV_VertexID".to_string(),
-                        "instance_id" => " : SV_InstanceID".to_string(),
-                        // Fragment shader: bind screen-space UV / position by type or name
-                        "uv" | "texcoord" | "tex_coord" | "coord" if is_fragment => {
-                            bound_texcoord = true;
-                            let idx = next_texcoord;
-                            next_texcoord += 1;
-                            if idx == 0 { " : TEXCOORD0".to_string() } else { format!(" : TEXCOORD{}", idx) }
-                        }
-                        "pos" | "vpos" | "sv_position" if is_fragment => {
-                            bound_sv_position = true;
-                            " : SV_Position".to_string()
-                        }
-                        _ if is_fragment
-                            && !bound_texcoord
-                            && matches!(ty, MirType::Struct(n) if n.as_ref() == "build_vec2") =>
-                        {
-                            bound_texcoord = true;
-                            let idx = next_texcoord;
-                            next_texcoord += 1;
-                            format!(" : TEXCOORD{}", idx)
-                        }
-                        _ if is_fragment
-                            && !bound_sv_position
-                            && matches!(ty, MirType::Struct(n) if n.as_ref() == "build_vec4") =>
-                        {
-                            bound_sv_position = true;
-                            " : SV_Position".to_string()
-                        }
-                        _ if is_fragment || is_vertex => {
-                            let idx = next_texcoord;
-                            next_texcoord += 1;
-                            if idx == 0 {
+                let semantic: String =
+                    if func.shader_stage.is_some() || func.name.as_ref() == "main" {
+                        match param_name.as_str() {
+                            "vertex_id" | "gl_VertexIndex" => " : SV_VertexID".to_string(),
+                            "instance_id" => " : SV_InstanceID".to_string(),
+                            // Fragment shader: bind screen-space UV / position by type or name
+                            "uv" | "texcoord" | "tex_coord" | "coord" if is_fragment => {
                                 bound_texcoord = true;
+                                let idx = next_texcoord;
+                                next_texcoord += 1;
+                                if idx == 0 {
+                                    " : TEXCOORD0".to_string()
+                                } else {
+                                    format!(" : TEXCOORD{}", idx)
+                                }
                             }
-                            format!(" : TEXCOORD{}", idx)
+                            "pos" | "vpos" | "sv_position" if is_fragment => {
+                                bound_sv_position = true;
+                                " : SV_Position".to_string()
+                            }
+                            _ if is_fragment
+                                && !bound_texcoord
+                                && matches!(ty, MirType::Struct(n) if n.as_ref() == "build_vec2") =>
+                            {
+                                bound_texcoord = true;
+                                let idx = next_texcoord;
+                                next_texcoord += 1;
+                                format!(" : TEXCOORD{}", idx)
+                            }
+                            _ if is_fragment
+                                && !bound_sv_position
+                                && matches!(ty, MirType::Struct(n) if n.as_ref() == "build_vec4") =>
+                            {
+                                bound_sv_position = true;
+                                " : SV_Position".to_string()
+                            }
+                            _ if is_fragment || is_vertex => {
+                                let idx = next_texcoord;
+                                next_texcoord += 1;
+                                if idx == 0 {
+                                    bound_texcoord = true;
+                                }
+                                format!(" : TEXCOORD{}", idx)
+                            }
+                            _ => String::new(),
                         }
-                        _ => String::new(),
-                    }
-                } else {
-                    String::new()
-                };
+                    } else {
+                        String::new()
+                    };
 
                 format!("{} {}{}", self.type_to_hlsl(ty), param_name, semantic)
             })
@@ -2064,7 +2069,14 @@ mod shader_model_tests {
             ("6.6", HlslShaderModel::Sm6_6, 0x66u32, "6_6", true, false),
             ("6.9", HlslShaderModel::Sm6_9, 0x69u32, "6_9", true, false),
             ("6.10", HlslShaderModel::Sm6_10, 0x6Au32, "6_10", true, true),
-            ("sm_6_10", HlslShaderModel::Sm6_10, 0x6Au32, "6_10", true, true),
+            (
+                "sm_6_10",
+                HlslShaderModel::Sm6_10,
+                0x6Au32,
+                "6_10",
+                true,
+                true,
+            ),
         ];
         for (raw, expected, hex, suffix, dp4a, linalg) in cases {
             let parsed = HlslShaderModel::parse(raw).expect("valid SM must parse");

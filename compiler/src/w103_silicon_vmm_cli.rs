@@ -138,7 +138,11 @@ pub(crate) fn run_vmm_plan_command(opts: &VmmPlanOptions) -> Result<VmmPlanRepor
         let size_mb = (gb * 1024.0).round() as u64;
         segments.push(VmmSegment {
             index: idx,
-            state: if is_free { "free".to_string() } else { "occupied".to_string() },
+            state: if is_free {
+                "free".to_string()
+            } else {
+                "occupied".to_string()
+            },
             phys_offset_mb: cursor_mb,
             size_mb,
         });
@@ -272,7 +276,10 @@ pub(crate) fn run_vmm_plan_command(opts: &VmmPlanOptions) -> Result<VmmPlanRepor
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "VMM_PLAN_OK vram={}MB free={}MB(max_contig={}MB) req={}MB | naive={} -> vmm={} chunks={} pages={} conserved={} in {:.2} ms",
@@ -572,7 +579,10 @@ pub(crate) fn run_silicon_forge_command(
     };
 
     if opts.json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!(
             "SILICON_FORGE_OK core={} 4w/{}i | words={} ct=true | ozaki(K={}) err={:.2e} | guest_secrets=0 -> {} in {:.2} ms",

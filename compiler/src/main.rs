@@ -14,13 +14,13 @@ mod analyze_cli;
 mod bench_cli;
 mod bql_cli;
 mod doctor_cli;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod print_engine_cli;
 mod w102_frontier_cli;
 mod w103_silicon_vmm_cli;
 mod w104_vstack_pocket_rea_cli;
 mod w105_tensorlean_nacra_world_cli;
-#[cfg(feature = "gpu")]
-mod gpu;
 // GPU cross-check receipt (Layer C): emit + verify. Verification is pure JSON +
 // SHA-256, so it is ALWAYS compiled (even without the `gpu` feature) so
 // `receipt verify` works on a gpu receipt in the default build.
@@ -563,7 +563,10 @@ enum Commands {
     /// Headless pure-native 3D B-Rep CAD pipe engine with semantic selectors, Euler-Poincare manifold check, pure-CPU zero-GPU software preview (< 0.1 ms), and OBJ/STL/SVG/BLD export
     Forma {
         /// Declarative Forma-Pipe expression (e.g. `box(10,10,4) | bevel(top_rim, 0.5) | shell(0.4) | cut(cyl(2,5), center)`)
-        #[arg(long, default_value = "box(10,10,4) | bevel(top_rim, 0.5) | shell(0.4) | cut(cyl(2,5), center)")]
+        #[arg(
+            long,
+            default_value = "box(10,10,4) | bevel(top_rim, 0.5) | shell(0.4) | cut(cyl(2,5), center)"
+        )]
         pipe: String,
 
         /// Output directory for `.glb`, `.obj`, `.stl`, `.svg`, `.bld`, and `forma_manifest.bdf`
@@ -1974,8 +1977,7 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                 out_bdf,
                 json,
             };
-            let (maybe_bld, _report) =
-                w104_vstack_pocket_rea_cli::run_scope_expand_command(&opts)?;
+            let (maybe_bld, _report) = w104_vstack_pocket_rea_cli::run_scope_expand_command(&opts)?;
             if compile || run {
                 if let Some(bld_src) = maybe_bld {
                     let exe_out = bld_src.with_extension("exe");
@@ -1996,10 +1998,11 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                         false,
                     )?;
                     if run {
-                        let status = std::process::Command::new(&exe_out).status().map_err(|e| {
-                            eprintln!("error: failed to run '{}': {e}", exe_out.display());
-                            1
-                        })?;
+                        let status =
+                            std::process::Command::new(&exe_out).status().map_err(|e| {
+                                eprintln!("error: failed to run '{}': {e}", exe_out.display());
+                                1
+                            })?;
                         if !status.success() {
                             return Err(status.code().unwrap_or(1));
                         }
@@ -2105,7 +2108,8 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                 output_dir: output,
                 json,
             };
-            let (bld_src, _report) = w105_tensorlean_nacra_world_cli::run_world_forge_command(&opts)?;
+            let (bld_src, _report) =
+                w105_tensorlean_nacra_world_cli::run_world_forge_command(&opts)?;
             if compile || run {
                 let exe_out = bld_src.with_extension("exe");
                 cmd_compile(
@@ -9256,7 +9260,11 @@ fn cmd_build(
     // Expand `include!("path")` directives
     let inc_base = main_path.parent().unwrap_or(Path::new("."));
     let source = preprocess_includes(&source, inc_base)?;
-    let source = if use_wasm { with_wasm_detmath(source) } else { source };
+    let source = if use_wasm {
+        with_wasm_detmath(source)
+    } else {
+        source
+    };
 
     let source_file = SourceFile::new(main_path.to_string_lossy(), source);
 
@@ -13203,14 +13211,22 @@ fn cmd_compile(
     // `--target wasm` (or a `.wasm`/`.wat` output) appends the BuildLang math
     // prelude, so math builtins have a WebAssembly implementation.
     let wasm_requested = match target_override {
-        Some(t) => parse_codegen_target(t).map(|t| t == Target::Wasm).unwrap_or(false),
-        None => output
-            .and_then(|p| p.extension())
-            .and_then(|e| e.to_str())
-            .and_then(target_from_extension)
-            == Some(Target::Wasm),
+        Some(t) => parse_codegen_target(t)
+            .map(|t| t == Target::Wasm)
+            .unwrap_or(false),
+        None => {
+            output
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .and_then(target_from_extension)
+                == Some(Target::Wasm)
+        }
     };
-    let source = if wasm_requested { with_wasm_detmath(source) } else { source };
+    let source = if wasm_requested {
+        with_wasm_detmath(source)
+    } else {
+        source
+    };
 
     let source_file = SourceFile::new(input.to_string_lossy(), source);
 

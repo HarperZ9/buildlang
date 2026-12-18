@@ -536,7 +536,11 @@ impl WasmBackend {
 
     /// Generate global variables.
     fn gen_globals(&mut self, module: &MirModule) -> CodegenResult<()> {
-        let globals: Vec<&MirGlobal> = module.globals.iter().filter(|g| !g.is_extern_decl).collect();
+        let globals: Vec<&MirGlobal> = module
+            .globals
+            .iter()
+            .filter(|g| !g.is_extern_decl)
+            .collect();
         if globals.is_empty() {
             return Ok(());
         }
@@ -560,9 +564,15 @@ impl WasmBackend {
                 vec_globals.push(global.name.to_string());
             }
             if global.is_mut || matches!(global.ty, MirType::Vec(_)) {
-                self.emit_line(&format!("(global ${} (mut {}) ({}))", global.name, wasm_type, init));
+                self.emit_line(&format!(
+                    "(global ${} (mut {}) ({}))",
+                    global.name, wasm_type, init
+                ));
             } else {
-                self.emit_line(&format!("(global ${} {} ({}))", global.name, wasm_type, init));
+                self.emit_line(&format!(
+                    "(global ${} {} ({}))",
+                    global.name, wasm_type, init
+                ));
             }
         }
         if !vec_globals.is_empty() {
@@ -583,7 +593,11 @@ impl WasmBackend {
         if v.is_nan() {
             "nan".to_string()
         } else if v.is_infinite() {
-            if v > 0.0 { "inf".to_string() } else { "-inf".to_string() }
+            if v > 0.0 {
+                "inf".to_string()
+            } else {
+                "-inf".to_string()
+            }
         } else {
             format!("{:?}", v)
         }

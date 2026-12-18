@@ -125,7 +125,11 @@ fn strip_dead_prelude(mir: &MirModule) -> Option<MirModule> {
                 ..
             }) = &block.terminator
             {
-                reached.push(detmath_target(n).map(str::to_string).unwrap_or_else(|| n.to_string()));
+                reached.push(
+                    detmath_target(n)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| n.to_string()),
+                );
             }
             for stmt in &block.stmts {
                 if let MirStmtKind::Assign {
@@ -957,8 +961,9 @@ impl WasmBackend {
             for name in &vec_globals {
                 text.push_str(&format!("call $__vec_new\nglobal.set ${}\n", name));
             }
-            let body = wasm_bin::assemble_body(&text, &[], &HashMap::new(), &func_index, &global_index)
-                .map_err(|e| CodegenError::Internal(format!("global initializer: {}", e)))?;
+            let body =
+                wasm_bin::assemble_body(&text, &[], &HashMap::new(), &func_index, &global_index)
+                    .map_err(|e| CodegenError::Internal(format!("global initializer: {}", e)))?;
             spec.types.push((vec![], vec![]));
             spec.funcs.push(spec.types.len() as u32 - 1);
             spec.start = Some((spec.imports.len() + spec.bodies.len()) as u32);
