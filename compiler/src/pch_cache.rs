@@ -131,9 +131,7 @@ pub(crate) fn try_fast_pch_compile(
     let pch_flags: Vec<&str> = compile_flags
         .iter()
         .copied()
-        .filter(|&f| {
-            f != "-flto" && (!is_massive_c || (f != "-fipa-pta" && f != "-funroll-loops"))
-        })
+        .filter(|&f| f != "-flto" && (!is_massive_c || (f != "-fipa-pta" && f != "-funroll-loops")))
         .collect();
     let flags_joined = pch_flags.join(" ");
     let libs_joined = link_libs.join(" ");
