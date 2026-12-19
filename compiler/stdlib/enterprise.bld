@@ -1,0 +1,255 @@
+// BuildLang First-Party Zero-Lock-In Enterprise Wire & Data Lake Standard Library (mod enterprise;)
+// Zero-dependency RESP3 (Redis/Valkey) wire codecs, Apache Arrow 64-byte SIMD buffer alignment
+// & null-validity bitmaps, W3C traceparent OpenTelemetry validation, Jump Consistent Shard
+// Routing, RFC 4648 Base64URL token encoding, and portable ANSI SQL byte quoting.
+
+fn ent_align64(n: usize) -> usize {
+    let rem: usize = n & 63;
+    if rem == 0 {
+        return n;
+    }
+    return n + (64 - rem);
+}
+
+fn ent_bitmap_bytes(rows: usize) -> usize {
+    return (rows + 7) / 8;
+}
+
+fn ent_bitmap_set_valid(bmap: &mut Vec<u8>, row: usize) {
+    let idx: usize = row / 8;
+    let bit: u8 = (1 << (row & 7)) as u8;
+    if idx < bmap.len() {
+        bmap[idx] = bmap[idx] | bit;
+    }
+}
+
+fn ent_bitmap_set_null(bmap: &mut Vec<u8>, row: usize) {
+    let idx: usize = row / 8;
+    let mask: u8 = (255 ^ (1 << (row & 7))) as u8;
+    if idx < bmap.len() {
+        bmap[idx] = bmap[idx] & mask;
+    }
+}
+
+fn ent_bitmap_is_valid(bmap: &Vec<u8>, row: usize) -> bool {
+    let idx: usize = row / 8;
+    if idx >= bmap.len() {
+        return false;
+    }
+    let bit: u8 = (1 << (row & 7)) as u8;
+    return (bmap[idx] & bit) != (0 as u8);
+}
+
+fn ent_bitmap_valid_count(bmap: &Vec<u8>, rows: usize) -> usize {
+    let mut cnt: usize = 0;
+    let mut r: usize = 0;
+    while r < rows {
+        if ent_bitmap_is_valid(bmap, r) {
+            cnt = cnt + 1;
+        }
+        r = r + 1;
+    }
+    return cnt;
+}
+
+fn ent_push_ascii_uint(out: &mut Vec<u8>, val: usize) {
+    if val == 0 {
+        out.push(48 as u8);
+        return;
+    }
+    let mut rev: Vec<u8> = Vec::new();
+    let mut v: usize = val;
+    while v > 0 {
+        rev.push((48 + (v % 10)) as u8);
+        v = v / 10;
+    }
+    let mut k: usize = rev.len();
+    while k > 0 {
+        k = k - 1;
+        out.push(rev[k]);
+    }
+}
+
+fn ent_resp_array_hdr(out: &mut Vec<u8>, count: usize) {
+    out.push(42 as u8);
+    ent_push_ascii_uint(out, count);
+    out.push(13 as u8);
+    out.push(10 as u8);
+}
+
+fn ent_resp_bulk(out: &mut Vec<u8>, payload: &Vec<u8>) {
+    out.push(36 as u8);
+    ent_push_ascii_uint(out, payload.len());
+    out.push(13 as u8);
+    out.push(10 as u8);
+    let mut i: usize = 0;
+    while i < payload.len() {
+        out.push(payload[i]);
+        i = i + 1;
+    }
+    out.push(13 as u8);
+    out.push(10 as u8);
+}
+
+fn ent_resp_int(out: &mut Vec<u8>, val: i64) {
+    out.push(58 as u8);
+    if val < 0 {
+        out.push(45 as u8);
+        ent_push_ascii_uint(out, (0 - val) as usize);
+    } else {
+        ent_push_ascii_uint(out, val as usize);
+    }
+    out.push(13 as u8);
+    out.push(10 as u8);
+}
+
+fn ent_resp_parse_int(buf: &Vec<u8>, at: usize) -> i64 {
+    if at >= buf.len() || buf[at] != (58 as u8) {
+        return 0;
+    }
+    let mut i: usize = at + 1;
+    let mut neg: bool = false;
+    if i < buf.len() && buf[i] == (45 as u8) {
+        neg = true;
+        i = i + 1;
+    }
+    let mut acc: i64 = 0;
+    while i < buf.len() && buf[i] >= (48 as u8) && buf[i] <= (57 as u8) {
+        acc = acc * 10 + ((buf[i] - (48 as u8)) as i64);
+        i = i + 1;
+    }
+    if neg {
+        return 0 - acc;
+    }
+    return acc;
+}
+
+fn ent_is_lower_hex(c: u8) -> bool {
+    if c >= (48 as u8) && c <= (57 as u8) {
+        return true;
+    }
+    if c >= (97 as u8) && c <= (102 as u8) {
+        return true;
+    }
+    return false;
+}
+
+fn ent_traceparent_valid(tp: &Vec<u8>) -> bool {
+    // W3C Trace Context: 00-<32 lower hex>-<16 lower hex>-<2 lower hex> = 55 bytes
+    if tp.len() != 55 {
+        return false;
+    }
+    if tp[0] != (48 as u8) || tp[1] != (48 as u8) || tp[2] != (45 as u8) {
+        return false;
+    }
+    if tp[35] != (45 as u8) || tp[52] != (45 as u8) {
+        return false;
+    }
+    let mut trace_nonzero: bool = false;
+    let mut i: usize = 3;
+    while i < 35 {
+        if !ent_is_lower_hex(tp[i]) {
+            return false;
+        }
+        if tp[i] != (48 as u8) {
+            trace_nonzero = true;
+        }
+        i = i + 1;
+    }
+    let mut span_nonzero: bool = false;
+    i = 36;
+    while i < 52 {
+        if !ent_is_lower_hex(tp[i]) {
+            return false;
+        }
+        if tp[i] != (48 as u8) {
+            span_nonzero = true;
+        }
+        i = i + 1;
+    }
+    if !ent_is_lower_hex(tp[53]) || !ent_is_lower_hex(tp[54]) {
+        return false;
+    }
+    return trace_nonzero && span_nonzero;
+}
+
+fn ent_jump_consistent_hash(key: i64, num_buckets: i64) -> i64 {
+    // Deterministic integer-only Lamping-Veach O(ln N) Jump Consistent Hash (0 FP drift)
+    if num_buckets <= 1 {
+        return 0;
+    }
+    let mask31: i64 = 2147483647;
+    let mut k: i64 = (key ^ 1469598103) & mask31;
+    let mut b: i64 = -1;
+    let mut j: i64 = 0;
+    while j < num_buckets {
+        b = j;
+        k = (k * 1103515245 + 12345) & mask31;
+        let denom: i64 = (k >> 1) + 1;
+        j = ((b + 1) * 1073741824) / denom;
+        if j <= b {
+            j = b + 1;
+        }
+    }
+    return b;
+}
+
+fn ent_b64url_char(sextet: u8) -> u8 {
+    let v: u8 = sextet & (63 as u8);
+    if v < (26 as u8) {
+        return (65 as u8) + v;
+    }
+    if v < (52 as u8) {
+        return (97 as u8) + (v - (26 as u8));
+    }
+    if v < (62 as u8) {
+        return (48 as u8) + (v - (52 as u8));
+    }
+    if v == (62 as u8) {
+        return 45 as u8;
+    }
+    return 95 as u8;
+}
+
+fn ent_base64url_encode(out: &mut Vec<u8>, raw: &Vec<u8>) {
+    let n: usize = raw.len();
+    let mut i: usize = 0;
+    while i + 3 <= n {
+        let b0: u8 = raw[i];
+        let b1: u8 = raw[i + 1];
+        let b2: u8 = raw[i + 2];
+        out.push(ent_b64url_char(b0 >> 2));
+        out.push(ent_b64url_char(((b0 & (3 as u8)) << 4) | (b1 >> 4)));
+        out.push(ent_b64url_char(((b1 & (15 as u8)) << 2) | (b2 >> 6)));
+        out.push(ent_b64url_char(b2 & (63 as u8)));
+        i = i + 3;
+    }
+    let rem: usize = n - i;
+    if rem == 1 {
+        let b0: u8 = raw[i];
+        out.push(ent_b64url_char(b0 >> 2));
+        out.push(ent_b64url_char((b0 & (3 as u8)) << 4));
+    } else if rem == 2 {
+        let b0: u8 = raw[i];
+        let b1: u8 = raw[i + 1];
+        out.push(ent_b64url_char(b0 >> 2));
+        out.push(ent_b64url_char(((b0 & (3 as u8)) << 4) | (b1 >> 4)));
+        out.push(ent_b64url_char((b1 & (15 as u8)) << 2));
+    }
+}
+
+fn ent_sql_quote_bytes(out: &mut Vec<u8>, raw: &Vec<u8>) {
+    out.push(39 as u8);
+    let mut i: usize = 0;
+    while i < raw.len() {
+        let b: u8 = raw[i];
+        if b == (39 as u8) {
+            out.push(39 as u8);
+            out.push(39 as u8);
+        } else {
+            out.push(b);
+        }
+        i = i + 1;
+    }
+    out.push(39 as u8);
+}
