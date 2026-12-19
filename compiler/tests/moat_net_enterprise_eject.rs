@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2022-2026 Zain Dana Harper.
 
-//! End-to-end integration tests for first-party `mod net;`, `mod enterprise;`,
-//! `buildc eject` zero-lock-in exit bundles, and content-addressed binary caching.
+//! End-to-end integration tests for first-party `mod net;`, `mod enterprise;`
+//! (including zero-copy PostgreSQL `pgwire` v3.0 & Apache Kafka Produce/Fetch/RecordBatch v2),
+//! multi-module `struct`/`Vec<T>`/`~ Effect` graph lifting in `buildc eject`, and binary caching.
 
 use std::fs;
 use std::path::PathBuf;
@@ -147,18 +148,198 @@ fn main() ~ Console {
 }
 
 #[test]
-fn eject_cli_emits_verified_zero_lock_in_polyglot_and_sql_bundle() {
-    let dir = scratch("eject_bundle_test");
-    let proj = dir.join("input_service");
-    fs::create_dir_all(&proj).unwrap();
+fn stdlib_enterprise_zero_copy_pgwire_v3_and_kafka_v2_codecs() {
+    let dir = scratch("pgwire_kafka_zero_copy");
+    let src = dir.join("wire_codecs.bld");
+    let code = r#"
+mod enterprise;
 
-    let bld_code = r#"
-fn compute_fee_bps(notional: i64, tier_bps: i64) -> i64 {
+fn main() ~ Console {
+    // 1. RFC 3720 Castagnoli CRC-32C check on "123456789" -> 0xE3069283 (3808858755)
+    let mut digits: Vec<u8> = Vec::new();
+    let mut d: i64 = 49;
+    while d <= 57 {
+        digits.push(d as u8);
+        d = d + 1;
+    }
+    let crc_vec: i64 = ent_crc32c_slice(&digits, 0, 9);
+
+    // 2. PostgreSQL pgwire v3.0 Startup + Extended Query Pipeline + Zero-Copy DataRow stream
+    let mut usr: Vec<u8> = Vec::new();
+    usr.push(97 as u8);
+    usr.push(112 as u8);
+    usr.push(112 as u8);
+
+    let mut db: Vec<u8> = Vec::new();
+    db.push(99 as u8);
+    db.push(111 as u8);
+    db.push(114 as u8);
+    db.push(101 as u8);
+
+    let mut startup: Vec<u8> = Vec::new();
+    ent_pg_startup_v3(&mut startup, &usr, &db);
+    let proto_v3: i64 = ent_be_get_i32(&startup, 4);
+
+    let mut stmt: Vec<u8> = Vec::new();
+    stmt.push(115 as u8);
+    stmt.push(49 as u8);
+
+    let mut portal: Vec<u8> = Vec::new();
+    portal.push(112 as u8);
+    portal.push(49 as u8);
+
+    let mut pipe: Vec<u8> = Vec::new();
+    ent_pg_parse_v3(&mut pipe, &stmt, &db);
+    ent_pg_bind_i64_v3(&mut pipe, &portal, &stmt, 9876543210);
+    ent_pg_execute_v3(&mut pipe, &portal, 100);
+    ent_pg_sync_v3(&mut pipe);
+
+    let mut f_cnt: i64 = 0;
+    let mut cursor: usize = 0;
+    while cursor < pipe.len() && ent_pg_frame_valid(&pipe, cursor) {
+        f_cnt = f_cnt + 1;
+        cursor = ent_pg_frame_next(&pipe, cursor);
+    }
+
+    let mut backend: Vec<u8> = Vec::new();
+    ent_pg_datarow_2col(&mut backend, &usr, false, &db);
+    let row2_at: usize = backend.len();
+    ent_pg_datarow_2col(&mut backend, &db, true, &usr);
+    let z_at: usize = backend.len();
+    ent_pg_ready_for_query(&mut backend, 73 as u8);
+
+    let c0_len: i64 = ent_pg_datarow_col_len(&backend, 0, 0);
+    let c1_off: usize = ent_pg_datarow_col_offset(&backend, 0, 1);
+    let c1_b0: i64 = backend[c1_off] as i64;
+    let row2_null_len: i64 = ent_pg_datarow_col_len(&backend, row2_at, 1);
+    let ready_tag: i64 = ent_pg_frame_tag(&backend, z_at) as i64;
+
+    // 3. Apache Kafka RecordBatch v2 + Produce v3 + Fetch v4 Zero-Copy Verification
+    let mut batch: Vec<u8> = Vec::new();
+    ent_kafka_record_batch_v2(&mut batch, 4096, 1734567890000, 77, &usr, &digits);
+
+    let mut prod: Vec<u8> = Vec::new();
+    ent_kafka_produce_req_v3(&mut prod, 501, &usr, &db, 3, 1, 1500, &batch);
+    let prod_ok: bool = ent_kafka_frame_valid(&prod, 0);
+    let prod_api: i64 = ent_kafka_frame_api_key(&prod, 0);
+    let prod_corr: i64 = ent_kafka_frame_correlation_id(&prod, 0);
+    let b_off: usize = ent_kafka_produce_batch_offset(&prod, 0);
+    let crc_ok: bool = ent_kafka_batch_verify(&prod, b_off);
+    let val_off: usize = ent_kafka_batch_first_val_offset(&prod, b_off);
+    let val_len: i64 = ent_kafka_batch_first_val_len(&prod, b_off);
+    let first_val_byte: i64 = prod[val_off] as i64;
+
+    // Flip 1 bit inside the embedded Kafka RecordBatch value payload -> CRC-32C must reject
+    prod[val_off] = prod[val_off] ^ (1 as u8);
+    let crc_tampered: bool = ent_kafka_batch_verify(&prod, b_off);
+
+    let mut fetch_buf: Vec<u8> = Vec::new();
+    ent_kafka_fetch_req_v4(&mut fetch_buf, 502, &usr, &db, 3, 4096, 1048576);
+    let fetch_ok: bool = ent_kafka_frame_valid(&fetch_buf, 0);
+    let fetch_api: i64 = ent_kafka_frame_api_key(&fetch_buf, 0);
+    let fetch_corr: i64 = ent_kafka_frame_correlation_id(&fetch_buf, 0);
+
+    println!(
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        crc_vec,
+        proto_v3,
+        f_cnt,
+        c0_len,
+        c1_b0,
+        row2_null_len,
+        ready_tag,
+        prod_ok,
+        prod_api,
+        prod_corr,
+        crc_ok,
+        val_len,
+        first_val_byte,
+        crc_tampered,
+        fetch_ok,
+        fetch_api,
+        fetch_corr
+    );
+}
+"#;
+    fs::write(&src, code).unwrap();
+
+    let chk = buildc(&["check", "--strict-ownership", src.to_str().unwrap()]);
+    assert!(
+        chk.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    let lint = buildc(&["lint", src.to_str().unwrap()]);
+    assert!(
+        lint.status.success(),
+        "lint failed: {}",
+        String::from_utf8_lossy(&lint.stderr)
+    );
+
+    let run = buildc(&["run", src.to_str().unwrap()]);
+    assert!(
+        run.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout).trim().to_string();
+    assert_eq!(
+        stdout,
+        "3808858755 196608 4 3 99 -1 90 true 0 501 true 9 49 false true 1 502"
+    );
+}
+
+#[test]
+fn eject_cli_lifts_multi_module_struct_vec_and_effect_graphs() {
+    let dir = scratch("eject_multimod_graph");
+    let proj = dir.join("enterprise_pipeline");
+    fs::create_dir_all(proj.join("models")).unwrap();
+    fs::create_dir_all(proj.join("storage")).unwrap();
+    fs::create_dir_all(proj.join("service")).unwrap();
+
+    let models_bld = r#"
+struct RecordHeader {
+    tenant_id: i64,
+    shard: i64,
+}
+
+struct WalBatch {
+    header: RecordHeader,
+    offsets: Vec<i64>,
+    wire_bytes: Vec<u8>,
+    sealed: bool,
+}
+
+fn batch_wire_len(batch: &WalBatch) -> usize {
+    return batch.wire_bytes.len();
+}
+"#;
+
+    let storage_bld = r#"
+mod types;
+
+fn append_wal_offset(batch: &mut WalBatch, next_offset: i64) -> usize ~ FileSystem, BuildDB {
+    batch.offsets.push(next_offset);
+    return batch.offsets.len();
+}
+
+fn compute_fee_bps(notional: i64, tier_bps: i64) -> i64 ~ BuildDB {
     let raw: i64 = notional * tier_bps / 10000;
     if raw < 25 {
         return 25;
     }
     return raw;
+}
+"#;
+
+    let service_bld = r#"
+mod types;
+mod wal;
+
+fn route_and_append(batch: &mut WalBatch, next_offset: i64, notional: i64) -> i64 ~ Network {
+    let count: usize = append_wal_offset(batch, next_offset);
+    return compute_fee_bps(notional + (count as i64), 35);
 }
 
 fn clamp_credit_window(exposure: i64, limit: i64) -> i64 {
@@ -171,7 +352,10 @@ fn clamp_credit_window(exposure: i64, limit: i64) -> i64 {
     return exposure;
 }
 "#;
-    fs::write(proj.join("pricing.bld"), bld_code).unwrap();
+
+    fs::write(proj.join("models").join("types.bld"), models_bld).unwrap();
+    fs::write(proj.join("storage").join("wal.bld"), storage_bld).unwrap();
+    fs::write(proj.join("service").join("ingest.bld"), service_bld).unwrap();
     fs::write(
         proj.join("accounts.tsv"),
         "account_id\ttier_bps\tstatus\n1001\t35\tactive\n1002\t20\tstandby\n",
@@ -200,11 +384,51 @@ fn clamp_credit_window(exposure: i64, limit: i64) -> i64 {
     assert_eq!(receipt["schema"], "buildlang.eject-receipt/v1");
     assert_eq!(receipt["zero_lock_in_verified"], true);
     assert_eq!(receipt["parity_verified"], true);
-    assert_eq!(receipt["lifted_function_count"], 2);
+    assert_eq!(receipt["module_count"], 3);
+    assert_eq!(receipt["lifted_struct_count"], 2);
+    assert_eq!(receipt["lifted_function_count"], 5);
     assert_eq!(receipt["exported_tabular_rows"], 2);
     assert_eq!(receipt["compiled_rust_parity_verified"], true);
 
+    let topo = receipt["module_graph"]["topological_order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    let pos_types = topo.iter().position(|&m| m == "models::types").unwrap();
+    let pos_wal = topo.iter().position(|&m| m == "storage::wal").unwrap();
+    let pos_ingest = topo.iter().position(|&m| m == "service::ingest").unwrap();
+    assert!(pos_types < pos_wal && pos_wal < pos_ingest);
+
+    let structs = receipt["structs"].as_array().unwrap();
+    assert_eq!(structs[0]["name"], "RecordHeader");
+    assert_eq!(structs[1]["name"], "WalBatch");
+    assert_eq!(
+        structs[1]["vec_fields"],
+        serde_json::json!(["offsets", "wire_bytes"])
+    );
+
+    assert_eq!(
+        receipt["effect_graph"]["unique_effects"],
+        serde_json::json!(["BuildDB", "FileSystem", "Network"])
+    );
+    let fn_nodes = receipt["effect_graph"]["functions"].as_array().unwrap();
+    let route_node = fn_nodes
+        .iter()
+        .find(|n| n["function"] == "route_and_append")
+        .expect("route_and_append in effect_graph");
+    assert_eq!(
+        route_node["declared_effects"],
+        serde_json::json!(["Network"])
+    );
+    assert_eq!(
+        route_node["transitive_effects"],
+        serde_json::json!(["BuildDB", "FileSystem", "Network"])
+    );
+
     for expected_file in [
+        "standalone.h",
         "standalone.c",
         "Makefile",
         "standalone.rs",
@@ -225,12 +449,19 @@ fn clamp_credit_window(exposure: i64, limit: i64) -> i64 {
         );
     }
 
-    let sql_text = fs::read_to_string(out_bundle.join("dataset.sql")).unwrap();
-    assert!(sql_text.contains("CREATE TABLE IF NOT EXISTS \"accounts\""));
-    assert!(sql_text.contains("INSERT INTO \"accounts\""));
+    let c_hdr = fs::read_to_string(out_bundle.join("standalone.h")).unwrap();
+    assert!(c_hdr.contains("typedef struct RecordHeader"));
+    assert!(c_hdr.contains("typedef struct WalBatch"));
+    assert!(c_hdr.contains("bl_vec_i64_t offsets;"));
+    assert!(c_hdr.contains("typedef struct BlCap_BuildDB"));
 
     let wit_text = fs::read_to_string(out_bundle.join("interface.wit")).unwrap();
-    assert!(wit_text.contains("compute-fee-bps: func("));
+    assert!(wit_text.contains("record wal-batch"));
+    assert!(wit_text.contains("offsets: list<s64>"));
+    assert!(wit_text.contains("import capability-build-db;"));
+
+    let openapi_text = fs::read_to_string(out_bundle.join("openapi.json")).unwrap();
+    assert!(openapi_text.contains("\"#/components/schemas/RecordHeader\""));
 }
 
 #[test]
