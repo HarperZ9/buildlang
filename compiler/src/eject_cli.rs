@@ -12,11 +12,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::rosetta_ast::{
-    EmitLang, RosettaFn, emit_rosetta_fn, eval_rosetta_fn_sample, extract_rosetta_fns,
+    emit_rosetta_fn, eval_rosetta_fn_sample, extract_rosetta_fns, EmitLang, RosettaFn,
 };
 
 fn sha256_bytes(data: &[u8]) -> String {
