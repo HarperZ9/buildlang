@@ -366,7 +366,8 @@ fn main() ~ Console + FileSystem + Environment + Clock + Foreign + Process {
         "lane12_ozaki_rns_linalg".to_string(),
         "lane13_tropical_graph".to_string(),
         "lane14_hybrid_voxel_ray".to_string(),
-        "lane15_vsa_sdm_ml".to_string()
+        "lane15_vsa_sdm_ml".to_string(),
+        "lane16_netcode_wire".to_string()
     ];
 
     let mut tsv = "lane\tparity\tsha256\tbld_ms\tgcc_ms\trustc_ms\t".to_string();
@@ -380,5 +381,5 @@ fn main() ~ Console + FileSystem + Environment + Clock + Foreign + Process {
     }
     let out_tsv = dup(&build_dir) + "/categorical_receipt.tsv";
     let _ = fs_write_text(&out_tsv, tsv);
-    println("DONE: 14/14 lanes + Lane 7 cert/build-hash verified -> {}", dup(&out_tsv));
+    println("DONE: 15/15 lanes + Lane 7 cert/build-hash verified -> {}", dup(&out_tsv));
 }
