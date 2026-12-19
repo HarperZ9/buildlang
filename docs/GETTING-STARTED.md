@@ -130,8 +130,13 @@ What each flag guarantees at compile time:
 To compile a standalone optimized native executable tuned for your host CPU while preserving strict `0`-ULP floating-point determinism (`DETMATH`: `-ffp-contract=off -fno-fast-math`, preventing rogue FMA contractions from altering results across x86-64 and ARM64):
 
 ```bash
-# Recommended release build (emits a freestanding zero-libc static ELF64 on Linux x86-64 for pure integer/slice/CLI modules)
+# Recommended release build: emits a freestanding zero-libc executable for pure integer/slice/CLI modules
+# across Linux x86-64 (static ELF64), Linux ARM64 (static ELF64), Windows x64 (KERNEL32-only PE64), and macOS ARM64
 buildc ledger_transfer.bld -O 3 -o ledger_transfer
+
+# Optional cross-target freestanding builds via BUILDC_CC (for example ARM64 ELF64 or Windows PE64):
+# BUILDC_CC=aarch64-linux-gnu-gcc buildc ledger_transfer.bld -O 3 -o ledger_transfer_arm64
+# BUILDC_CC=x86_64-w64-mingw32-gcc buildc ledger_transfer.bld -O 3 -o ledger_transfer_win64.exe
 
 # Compile at -O 3 with host SIMD/ISA tuning and emit an e-graph superoptimizer proof certificate
 buildc ledger_transfer.bld -O 3 --native-cpu --emit-cert ledger_transfer.superopt.cert.json -o ledger_transfer

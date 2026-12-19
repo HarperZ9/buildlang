@@ -8871,6 +8871,100 @@ fn invoke_c_compiler(
     invoke_c_compiler_with(compiler, c_file, exe_file, opt_level, false, user_libs)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FreestandingTarget {
+    LinuxX86_64,
+    LinuxAarch64,
+    WindowsX86_64Gnu,
+    WindowsX86_64Msvc,
+    MacosAarch64,
+}
+
+fn detect_freestanding_target(compiler: &str, is_msvc: bool) -> Option<(FreestandingTarget, bool)> {
+    if is_msvc {
+        if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            return Some((FreestandingTarget::WindowsX86_64Msvc, false));
+        }
+        return None;
+    }
+    let machine = std::process::Command::new(compiler)
+        .arg("-dumpmachine")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    let host_arch = std::env::consts::ARCH;
+    let host_os = std::env::consts::OS;
+    if !machine.is_empty() {
+        let is_x64 = machine.starts_with("x86_64") || machine.starts_with("amd64");
+        let is_arm64 = machine.starts_with("aarch64") || machine.starts_with("arm64");
+        if is_x64 && machine.contains("linux") {
+            let is_cross = !(host_os == "linux" && host_arch == "x86_64");
+            return Some((FreestandingTarget::LinuxX86_64, is_cross));
+        }
+        if is_arm64 && machine.contains("linux") {
+            let is_cross = !(host_os == "linux" && host_arch == "aarch64");
+            return Some((FreestandingTarget::LinuxAarch64, is_cross));
+        }
+        if is_x64
+            && (machine.contains("mingw") || machine.contains("windows") || machine.contains("w64"))
+        {
+            let is_cross = !(host_os == "windows" && host_arch == "x86_64");
+            return Some((FreestandingTarget::WindowsX86_64Gnu, is_cross));
+        }
+        if is_arm64 && (machine.contains("apple") || machine.contains("darwin")) {
+            let is_cross = !(host_os == "macos" && host_arch == "aarch64");
+            return Some((FreestandingTarget::MacosAarch64, is_cross));
+        }
+        return None;
+    }
+    match (host_os, host_arch) {
+        ("linux", "x86_64") => Some((FreestandingTarget::LinuxX86_64, false)),
+        ("linux", "aarch64") => Some((FreestandingTarget::LinuxAarch64, false)),
+        ("windows", "x86_64") => Some((FreestandingTarget::WindowsX86_64Gnu, false)),
+        ("macos", "aarch64") => Some((FreestandingTarget::MacosAarch64, false)),
+        _ => None,
+    }
+}
+
+fn c_file_supports_freestanding(c_file: &std::path::Path) -> bool {
+    let Ok(c_src) = std::fs::read_to_string(c_file) else {
+        return false;
+    };
+    let Some(user_body) = c_src.split("#endif /* BL_FREESTANDING */").nth(1) else {
+        return false;
+    };
+    ![
+        "build_vec_",
+        "build_hvec_",
+        "map_",
+        "build_read_",
+        "build_string_concat",
+        "build_string_replace",
+        "build_string_repeat",
+        "build_string_to_upper",
+        "build_string_to_lower",
+        "build_string_sha256",
+        "build_string_split",
+        "build_string_lines",
+        "build_format_",
+        "fopen(",
+        "pthread_",
+        "malloc(",
+        "realloc(",
+        "calloc(",
+        "double ",
+        "float ",
+    ]
+    .iter()
+    .any(|sym| user_body.contains(sym))
+}
+
 fn invoke_c_compiler_with(
     compiler: &str,
     c_file: &std::path::Path,
@@ -8886,6 +8980,63 @@ fn invoke_c_compiler_with(
     let mut cmd = std::process::Command::new(compiler);
 
     if is_msvc {
+        if opt_level >= 3
+            && user_libs.is_empty()
+            && detect_freestanding_target(compiler, true)
+                == Some((FreestandingTarget::WindowsX86_64Msvc, false))
+            && c_file_supports_freestanding(c_file)
+        {
+            let c_path = c_file.to_string_lossy().replace('/', "\\");
+            let exe_path = exe_file.to_string_lossy().replace('/', "\\");
+            let fs_ok = if let (Ok(inc), Ok(lib), Ok(bin)) = (
+                std::env::var("BUILDLANG_MSVC_INCLUDE"),
+                std::env::var("BUILDLANG_MSVC_LIB"),
+                std::env::var("BUILDLANG_MSVC_BIN"),
+            ) {
+                let bat_path = c_file.with_extension("fs.bat");
+                let bat_content = format!(
+                    "set \"INCLUDE={}\"\r\nset \"LIB={}\"\r\nset \"PATH={};%PATH%\"\r\ncl.exe /nologo /W0 /std:c11 /fp:precise /O2 /GS- /Gs1048576 /Zl /Gy /DBL_FREESTANDING_WINDOWS_X86_64=1 \"{}\" /Fe\"{}\" /link /NODEFAULTLIB /SUBSYSTEM:CONSOLE /ENTRY:__bl_pe64_start /OPT:REF /OPT:ICF kernel32.lib 1>&2\r\n",
+                    inc, lib, bin, c_path, exe_path
+                );
+                std::fs::write(&bat_path, &bat_content).is_ok()
+                    && std::process::Command::new("cmd.exe")
+                        .args(["/C", &bat_path.to_string_lossy().replace('/', "\\")])
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                    && exe_file.exists()
+            } else {
+                std::process::Command::new(compiler)
+                    .args([
+                        "/nologo",
+                        "/W0",
+                        "/std:c11",
+                        "/fp:precise",
+                        "/O2",
+                        "/GS-",
+                        "/Gs1048576",
+                        "/Zl",
+                        "/Gy",
+                        "/DBL_FREESTANDING_WINDOWS_X86_64=1",
+                    ])
+                    .arg(c_file)
+                    .arg(format!("/Fe:{}", exe_file.display()))
+                    .args([
+                        "/link",
+                        "/NODEFAULTLIB",
+                        "/SUBSYSTEM:CONSOLE",
+                        "/ENTRY:__bl_pe64_start",
+                        "/OPT:REF",
+                        "/OPT:ICF",
+                        "kernel32.lib",
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+                    && exe_file.exists()
+            };
+            if fs_ok {
+                return Ok(());
+            }
+        }
         // On Windows, write a temporary .bat file that sets the MSVC
         // environment and calls cl.exe. This avoids quoting issues
         // with PowerShell and cmd.exe invocations.
@@ -8974,52 +9125,103 @@ fn invoke_c_compiler_with(
             .collect();
         all_link_libs.extend(user_link_flags(user_libs, false));
 
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if opt_level >= 3 && user_libs.is_empty() {
-            if let Ok(c_src) = std::fs::read_to_string(c_file) {
-                let user_body = c_src
-                    .split("#endif /* BL_FREESTANDING_LINUX_X86_64 */")
-                    .nth(1)
-                    .unwrap_or("");
-                let uses_hosted = [
-                    "build_vec_",
-                    "build_hvec_",
-                    "map_",
-                    "build_read_",
-                    "build_string_concat",
-                    "fopen(",
-                    "pthread_",
-                    "malloc(",
-                    "realloc(",
-                    "double ",
-                    "float ",
-                ]
-                .iter()
-                .any(|sym| user_body.contains(sym));
-                if !uses_hosted {
-                    let mut fs_cmd = std::process::Command::new(compiler);
-                    fs_cmd.args([
-                        "-pipe",
-                        "-DBL_FREESTANDING_LINUX_X86_64=1",
-                        "-nostdlib",
-                        "-static",
-                        "-fno-pie",
-                        "-no-pie",
-                        "-fno-stack-protector",
-                        "-fno-unwind-tables",
-                        "-fno-asynchronous-unwind-tables",
-                        "-ffunction-sections",
-                        "-fdata-sections",
-                        "-Wl,--gc-sections",
-                        "-Wl,--build-id=none",
-                        "-s",
-                    ]);
-                    fs_cmd.arg(c_file);
-                    fs_cmd.arg("-o");
-                    fs_cmd.arg(exe_file);
-                    fs_cmd.args(&c_flags);
-                    if let Ok(fs_out) = fs_cmd.output() {
-                        if fs_out.status.success() && exe_file.exists() {
+        if opt_level >= 3 && user_libs.is_empty() && c_file_supports_freestanding(c_file) {
+            if let Some((fs_target, is_cross)) = detect_freestanding_target(compiler, false) {
+                let mut fs_cmd = std::process::Command::new(compiler);
+                fs_cmd.arg("-pipe");
+                match fs_target {
+                    FreestandingTarget::LinuxX86_64 => {
+                        fs_cmd.args([
+                            "-DBL_FREESTANDING_LINUX_X86_64=1",
+                            "-nostdlib",
+                            "-static",
+                            "-fno-pie",
+                            "-no-pie",
+                            "-fno-stack-protector",
+                            "-fno-unwind-tables",
+                            "-fno-asynchronous-unwind-tables",
+                            "-ffunction-sections",
+                            "-fdata-sections",
+                            "-Wl,--gc-sections",
+                            "-Wl,--build-id=none",
+                            "-s",
+                        ]);
+                    }
+                    FreestandingTarget::LinuxAarch64 => {
+                        fs_cmd.args([
+                            "-DBL_FREESTANDING_LINUX_AARCH64=1",
+                            "-nostdlib",
+                            "-static",
+                            "-fno-pie",
+                            "-no-pie",
+                            "-fno-stack-protector",
+                            "-fno-unwind-tables",
+                            "-fno-asynchronous-unwind-tables",
+                            "-ffunction-sections",
+                            "-fdata-sections",
+                            "-Wl,--gc-sections",
+                            "-Wl,--build-id=none",
+                            "-s",
+                        ]);
+                    }
+                    FreestandingTarget::WindowsX86_64Gnu => {
+                        // Omit `-fdata-sections` on COFF/PE64 so `.bss` remains virtual on disk (~8 KiB `.exe`).
+                        fs_cmd.args([
+                            "-DBL_FREESTANDING_WINDOWS_X86_64=1",
+                            "-nostdlib",
+                            "-fno-ident",
+                            "-fno-stack-protector",
+                            "-fno-unwind-tables",
+                            "-fno-asynchronous-unwind-tables",
+                            "-ffunction-sections",
+                            "-Wl,--gc-sections",
+                            "-Wl,-e,__bl_pe64_start",
+                            "-Wl,--subsystem,console",
+                            "-s",
+                        ]);
+                    }
+                    FreestandingTarget::MacosAarch64 => {
+                        fs_cmd.args([
+                            "-DBL_FREESTANDING_MACOS_AARCH64=1",
+                            "-fno-stack-protector",
+                            "-fno-unwind-tables",
+                            "-fno-asynchronous-unwind-tables",
+                            "-ffunction-sections",
+                            "-fdata-sections",
+                            "-Wl,-dead_strip",
+                            "-Wl,-S",
+                        ]);
+                    }
+                    FreestandingTarget::WindowsX86_64Msvc => {}
+                }
+                fs_cmd.arg(c_file);
+                fs_cmd.arg("-o");
+                fs_cmd.arg(exe_file);
+                for &flag in &c_flags {
+                    if is_cross
+                        && (flag.starts_with("-march=native")
+                            || flag.starts_with("-mcpu=native")
+                            || flag.starts_with("-Wa,-muse-unaligned-vector-move"))
+                    {
+                        continue;
+                    }
+                    fs_cmd.arg(flag);
+                }
+                match fs_target {
+                    FreestandingTarget::WindowsX86_64Gnu => {
+                        fs_cmd.arg("-lkernel32");
+                    }
+                    FreestandingTarget::MacosAarch64 => {
+                        fs_cmd.arg("-lSystem");
+                    }
+                    _ => {}
+                }
+                if let Ok(fs_out) = fs_cmd.output() {
+                    if fs_out.status.success() {
+                        if !exe_file.exists() && exe_file.with_extension("exe").exists() {
+                            let _ = std::fs::rename(exe_file.with_extension("exe"), exe_file);
+                        }
+                        if exe_file.exists() {
                             return Ok(());
                         }
                     }

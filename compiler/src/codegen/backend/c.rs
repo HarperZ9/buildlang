@@ -1230,10 +1230,10 @@ impl CBackend {
         self.output.push_str("// Do not edit manually\n\n");
 
         if self.opt_level >= 3 {
-            self.output
-                .push_str("#ifdef BL_FREESTANDING_LINUX_X86_64\n");
-            self.output
-                .push_str(runtime::freestanding_linux_x86_64_header());
+            self.output.push_str(
+                "#if defined(BL_FREESTANDING) || defined(BL_FREESTANDING_LINUX_X86_64) || defined(BL_FREESTANDING_LINUX_AARCH64) || defined(BL_FREESTANDING_WINDOWS_X86_64) || defined(BL_FREESTANDING_MACOS_AARCH64)\n",
+            );
+            self.output.push_str(runtime::freestanding_header());
             self.output.push_str("\n#else\n");
         }
 
@@ -1397,8 +1397,7 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
             self.output.push('\n');
         }
         if self.opt_level >= 3 {
-            self.output
-                .push_str("#endif /* BL_FREESTANDING_LINUX_X86_64 */\n");
+            self.output.push_str("#endif /* BL_FREESTANDING */\n");
         }
 
         // Forward-declare every referenced `dyn_<Trait>` type before struct/tuple
@@ -6951,8 +6950,7 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                 write!(self.output, "fprintf(stderr, \"{}\"", escaped_format).unwrap();
             } else {
                 if self.opt_level >= 3 && escaped_format == "%lld\\n" && rendered_args.len() == 1 {
-                    self.output
-                        .push_str("#ifdef BL_FREESTANDING_LINUX_X86_64\n");
+                    self.output.push_str("#ifdef BL_FREESTANDING\n");
                     self.write_indent();
                     write!(
                         self.output,

@@ -19,10 +19,18 @@
 /// - `BuildVec` dynamic array type with push, get, and free operations
 /// - Type-specific print helpers for formatted output
 /// - Math built-in wrappers (`build_min`, `build_max`)
-/// Self-contained zero-libc freestanding Linux x86-64 runtime header used at `-O 3`
-/// for pure integer / byte-slice / CLI-argument / buffered-stdout executables.
-pub fn freestanding_linux_x86_64_header() -> &'static str {
+/// Self-contained zero-libc freestanding runtime header used at `-O 3` across
+/// Linux x86-64 (ELF64 raw `syscall`), Linux ARM64 (ELF64 raw `svc #0`),
+/// Windows x64 (PE64 `KERNEL32.dll`-only, zero `msvcrt`/`ucrt`), and
+/// macOS ARM64 (Mach-O zero-stdio/zero-malloc direct `write`/`_exit` via `libSystem`).
+pub fn freestanding_header() -> &'static str {
     r#"
+#if defined(BL_FREESTANDING_LINUX_X86_64) || defined(BL_FREESTANDING_LINUX_AARCH64) || defined(BL_FREESTANDING_WINDOWS_X86_64) || defined(BL_FREESTANDING_MACOS_AARCH64)
+#ifndef BL_FREESTANDING
+#define BL_FREESTANDING 1
+#endif
+#endif
+
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -39,18 +47,35 @@ pub fn freestanding_linux_x86_64_header() -> &'static str {
 #define BL_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define BL_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define BL_NORETURN    __attribute__((noreturn, cold))
+#define BL_USED        __attribute__((used))
 #define BL_ATTR(...)   __attribute__((__VA_ARGS__))
 #define BL_FORCEINLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define BL_LIKELY(x)   (x)
+#define BL_UNLIKELY(x) (x)
+#define BL_NORETURN    __declspec(noreturn)
+#define BL_USED
+#define BL_ATTR(...)
+#define BL_FORCEINLINE static __forceinline
 #else
 #define BL_LIKELY(x)   (x)
 #define BL_UNLIKELY(x) (x)
 #define BL_NORETURN
+#define BL_USED
 #define BL_ATTR(...)
 #define BL_FORCEINLINE static inline
 #endif
 
-#define stdout 1
-#define stderr 2
+typedef struct __bl_file {
+    int fd;
+} BL_FILE;
+
+static BL_FILE __bl_stdout_obj = { 1 };
+static BL_FILE __bl_stderr_obj = { 2 };
+#define stdout (&__bl_stdout_obj)
+#define stderr (&__bl_stderr_obj)
+
+#if defined(BL_FREESTANDING_LINUX_X86_64)
 
 static inline long bl_sys_write(int fd, const void* buf, size_t count) {
     long ret;
@@ -73,6 +98,95 @@ BL_NORETURN static void bl_sys_exit_group(int code) {
     __builtin_unreachable();
 }
 
+#elif defined(BL_FREESTANDING_LINUX_AARCH64)
+
+static inline long bl_sys_write(int fd, const void* buf, size_t count) {
+    register long x0 __asm__("x0") = (long)fd;
+    register const void* x1 __asm__("x1") = buf;
+    register size_t x2 __asm__("x2") = count;
+    register long x8 __asm__("x8") = 64L;
+    __asm__ volatile (
+        "svc #0"
+        : "+r"(x0)
+        : "r"(x1), "r"(x2), "r"(x8)
+        : "memory", "cc"
+    );
+    return x0;
+}
+
+BL_NORETURN static void bl_sys_exit_group(int code) {
+    register long x0 __asm__("x0") = (long)code;
+    register long x8 __asm__("x8") = 94L;
+    __asm__ volatile (
+        "svc #0"
+        : "+r"(x0)
+        : "r"(x8)
+        : "memory", "cc"
+    );
+    __builtin_unreachable();
+}
+
+#elif defined(BL_FREESTANDING_WINDOWS_X86_64)
+
+#if defined(_MSC_VER)
+#define BL_WINIMPORT __declspec(dllimport)
+#define BL_STDCALL   __stdcall
+int _fltused = 0;
+#else
+#define BL_WINIMPORT __attribute__((dllimport))
+#define BL_STDCALL   __stdcall
+#endif
+
+BL_WINIMPORT void* BL_STDCALL GetStdHandle(uint32_t nStdHandle);
+BL_WINIMPORT int BL_STDCALL WriteFile(void* hFile, const void* lpBuffer, uint32_t nBytes, uint32_t* lpWritten, void* lpOverlapped);
+BL_WINIMPORT const uint16_t* BL_STDCALL GetCommandLineW(void);
+BL_WINIMPORT BL_NORETURN void BL_STDCALL ExitProcess(uint32_t uExitCode);
+
+static inline long bl_sys_write(int fd, const void* buf, size_t count) {
+    static void* h_out = NULL;
+    static void* h_err = NULL;
+    void* h;
+    if (fd == 2) {
+        if (!h_err) h_err = GetStdHandle((uint32_t)-12);
+        h = h_err;
+    } else {
+        if (!h_out) h_out = GetStdHandle((uint32_t)-11);
+        h = h_out;
+    }
+    if (!h || h == (void*)(intptr_t)-1) return -1;
+    const unsigned char* p = (const unsigned char*)buf;
+    size_t total = 0;
+    while (total < count) {
+        size_t rem = count - total;
+        uint32_t chunk = (rem > 0x7fffffffULL) ? 0x7fffffffU : (uint32_t)rem;
+        uint32_t written = 0;
+        if (!WriteFile(h, p + total, chunk, &written, NULL) || written == 0) {
+            break;
+        }
+        total += (size_t)written;
+    }
+    return (long)total;
+}
+
+BL_NORETURN static void bl_sys_exit_group(int code) {
+    ExitProcess((uint32_t)code);
+}
+
+#elif defined(BL_FREESTANDING_MACOS_AARCH64)
+
+extern long write(int fd, const void* buf, size_t count);
+extern BL_NORETURN void _exit(int status);
+
+static inline long bl_sys_write(int fd, const void* buf, size_t count) {
+    return write(fd, buf, count);
+}
+
+BL_NORETURN static void bl_sys_exit_group(int code) {
+    _exit(code);
+}
+
+#endif
+
 static char bl_out_buf[8192];
 static size_t bl_out_len = 0;
 
@@ -88,8 +202,9 @@ static inline void bl_flush_stdout(void) {
     }
 }
 
-static inline int fflush(int stream) {
-    if (stream == 1) bl_flush_stdout();
+static inline int fflush(void* stream) {
+    int fd = stream ? ((const BL_FILE*)stream)->fd : 1;
+    if (fd == 1) bl_flush_stdout();
     return 0;
 }
 
@@ -103,18 +218,36 @@ BL_NORETURN static void abort(void) {
     bl_sys_exit_group(134);
 }
 
+#if defined(_MSC_VER)
+#pragma function(memset, memcpy, memcmp, strlen, strcmp)
+#endif
+
 void* memset(void* s, int c, size_t n) {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
     unsigned char* p = (unsigned char*)s;
     unsigned char v = (unsigned char)c;
     __asm__ volatile ("rep stosb" : "+D"(p), "+c"(n) : "a"(v) : "memory");
     return s;
+#else
+    volatile unsigned char* p = (volatile unsigned char*)s;
+    unsigned char v = (unsigned char)c;
+    for (size_t i = 0; i < n; i++) p[i] = v;
+    return s;
+#endif
 }
 
 void* memcpy(void* dst, const void* src, size_t n) {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
     void* d = dst;
     const void* s = src;
     __asm__ volatile ("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
     return dst;
+#else
+    unsigned char* d = (unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return dst;
+#endif
 }
 
 int memcmp(const void* s1, const void* s2, size_t n) {
@@ -151,8 +284,40 @@ static inline void bl_out_write(int fd, const char* data, size_t n) {
     if (bl_out_len + n > sizeof(bl_out_buf)) {
         bl_flush_stdout();
     }
-    __builtin_memcpy(bl_out_buf + bl_out_len, data, n);
+    memcpy(bl_out_buf + bl_out_len, data, n);
     bl_out_len += n;
+}
+
+static inline int putchar(int c) {
+    char ch = (char)c;
+    bl_out_write(1, &ch, 1);
+    return (unsigned char)ch;
+}
+
+static inline int puts(const char* s) {
+    if (s) bl_out_write(1, s, strlen(s));
+    bl_out_write(1, "\n", 1);
+    return 0;
+}
+
+static inline int fputc(int c, void* stream) {
+    int fd = stream ? ((const BL_FILE*)stream)->fd : 1;
+    char ch = (char)c;
+    bl_out_write(fd, &ch, 1);
+    return (unsigned char)ch;
+}
+
+static inline int fputs(const char* s, void* stream) {
+    int fd = stream ? ((const BL_FILE*)stream)->fd : 1;
+    if (s) bl_out_write(fd, s, strlen(s));
+    return 0;
+}
+
+static inline size_t fwrite(const void* ptr, size_t size, size_t nmemb, void* stream) {
+    int fd = stream ? ((const BL_FILE*)stream)->fd : 1;
+    size_t total = size * nmemb;
+    if (total > 0 && ptr) bl_out_write(fd, (const char*)ptr, total);
+    return nmemb;
 }
 
 static inline void bl_out_u64(int fd, uint64_t v, bool neg) {
@@ -243,7 +408,8 @@ static int printf(const char* fmt, ...) {
     return r;
 }
 
-static int fprintf(int fd, const char* fmt, ...) {
+static int fprintf(void* stream, const char* fmt, ...) {
+    int fd = stream ? ((const BL_FILE*)stream)->fd : 2;
     va_list ap;
     va_start(ap, fmt);
     int r = bl_vformat(fd, fmt, ap);
@@ -290,12 +456,86 @@ static inline BuildString build_string_new(const char* s) {
     return bs;
 }
 
+static inline BuildString build_string_from_cstr(const char* s) {
+    return build_string_new(s);
+}
+
 static inline size_t build_string_len(BuildString s) {
     return s.len;
 }
 
 static inline void build_string_free(BuildString s) {
     (void)s;
+}
+
+static inline bool build_string_eq(BuildString a, BuildString b) {
+    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);
+}
+
+static inline int32_t build_string_cmp(BuildString a, BuildString b) {
+    size_t m = a.len < b.len ? a.len : b.len;
+    int c = m > 0 ? memcmp(a.ptr, b.ptr, m) : 0;
+    if (c != 0) return c < 0 ? -1 : 1;
+    return a.len < b.len ? -1 : (a.len > b.len ? 1 : 0);
+}
+
+static inline int64_t build_string_compare(BuildString a, BuildString b) {
+    return (int64_t)build_string_cmp(a, b);
+}
+
+static inline int32_t build_string_byte_at(BuildString s, size_t i) {
+    return i < s.len ? (int32_t)(unsigned char)s.ptr[i] : -1;
+}
+
+static inline BuildString build_bool_to_string(bool v) {
+    return build_string_new(v ? "true" : "false");
+}
+
+static inline bool build_string_is_empty(BuildString s) {
+    return s.len == 0;
+}
+
+static inline bool build_string_starts_with(BuildString s, BuildString prefix) {
+    return prefix.len <= s.len && (prefix.len == 0 || memcmp(s.ptr, prefix.ptr, prefix.len) == 0);
+}
+
+static inline bool build_string_ends_with(BuildString s, BuildString suffix) {
+    return suffix.len <= s.len && (suffix.len == 0 || memcmp(s.ptr + (s.len - suffix.len), suffix.ptr, suffix.len) == 0);
+}
+
+static inline int64_t build_string_index_of(BuildString s, BuildString substr) {
+    if (substr.len == 0) return 0;
+    if (substr.len > s.len) return -1;
+    size_t lim = s.len - substr.len;
+    for (size_t i = 0; i <= lim; i++) {
+        if (memcmp(s.ptr + i, substr.ptr, substr.len) == 0) return (int64_t)i;
+    }
+    return -1;
+}
+
+static inline bool build_string_contains(BuildString s, BuildString substr) {
+    return build_string_index_of(s, substr) >= 0;
+}
+
+static inline BuildString build_string_trim(BuildString s) {
+    size_t a = 0;
+    size_t b = s.len;
+    while (a < b && (s.ptr[a] == ' ' || s.ptr[a] == '\t' || s.ptr[a] == '\n' || s.ptr[a] == '\r')) a++;
+    while (b > a && (s.ptr[b - 1] == ' ' || s.ptr[b - 1] == '\t' || s.ptr[b - 1] == '\n' || s.ptr[b - 1] == '\r')) b--;
+    BuildString r = { s.ptr + a, b - a, 0 };
+    return r;
+}
+
+static inline BuildString build_string_substring(BuildString s, int64_t start, int64_t slen) {
+    if (start < 0 || slen <= 0 || (size_t)start >= s.len) {
+        BuildString empty = { "", 0, 0 };
+        return empty;
+    }
+    size_t st = (size_t)start;
+    size_t ln = (size_t)slen;
+    if (st + ln > s.len) ln = s.len - st;
+    BuildString r = { s.ptr + st, ln, 0 };
+    return r;
 }
 
 static inline int64_t build_string_parse_int(BuildString s) {
@@ -347,7 +587,7 @@ BL_NORETURN static void bl_panic_msg(const char* msg) {
 }
 
 BL_NORETURN static void bl_index_oob(long long index, size_t len) {
-    fprintf(2, "index out of bounds: the len is %llu but the index is %lld\n",
+    fprintf(stderr, "index out of bounds: the len is %llu but the index is %lld\n",
             (unsigned long long)len, index);
     exit(101);
 }
@@ -359,84 +599,91 @@ BL_FORCEINLINE size_t bl_idx_chk(long long index, size_t len) {
     return (size_t)index;
 }
 
-#define BL_DEF_CHECKED_SIGNED(BITS, CT, MINV) \
-BL_FORCEINLINE CT bl_iadd_i##BITS(CT a, CT b) { \
-    CT r; if (BL_UNLIKELY(__builtin_add_overflow(a, b, &r))) bl_panic_msg("attempt to add with overflow\n"); return r; \
-} \
-BL_FORCEINLINE CT bl_isub_i##BITS(CT a, CT b) { \
-    CT r; if (BL_UNLIKELY(__builtin_sub_overflow(a, b, &r))) bl_panic_msg("attempt to subtract with overflow\n"); return r; \
-} \
-BL_FORCEINLINE CT bl_imul_i##BITS(CT a, CT b) { \
-    CT r; if (BL_UNLIKELY(__builtin_mul_overflow(a, b, &r))) bl_panic_msg("attempt to multiply with overflow\n"); return r; \
-} \
-BL_FORCEINLINE CT bl_idiv_i##BITS(CT a, CT b) { \
-    if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to divide by zero\n"); \
-    if (BL_UNLIKELY(a == (MINV) && b == -1)) bl_panic_msg("attempt to divide with overflow\n"); \
-    return a / b; \
-} \
-BL_FORCEINLINE CT bl_irem_i##BITS(CT a, CT b) { \
-    if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to calculate the remainder with a divisor of zero\n"); \
-    if (BL_UNLIKELY(a == (MINV) && b == -1)) bl_panic_msg("attempt to calculate the remainder with overflow\n"); \
-    return a % b; \
-} \
-BL_FORCEINLINE CT bl_ineg_i##BITS(CT a) { \
-    if (BL_UNLIKELY(a == (MINV))) bl_panic_msg("attempt to negate with overflow\n"); \
-    return -a; \
-}
-
-BL_DEF_CHECKED_SIGNED(8,  int8_t,  INT8_MIN)
-BL_DEF_CHECKED_SIGNED(16, int16_t, INT16_MIN)
-BL_DEF_CHECKED_SIGNED(32, int32_t, INT32_MIN)
-BL_DEF_CHECKED_SIGNED(64, int64_t, INT64_MIN)
-BL_FORCEINLINE intptr_t bl_iadd_isize(intptr_t a, intptr_t b) { intptr_t r; if (BL_UNLIKELY(__builtin_add_overflow(a, b, &r))) bl_panic_msg("attempt to add with overflow\n"); return r; }
-BL_FORCEINLINE intptr_t bl_isub_isize(intptr_t a, intptr_t b) { intptr_t r; if (BL_UNLIKELY(__builtin_sub_overflow(a, b, &r))) bl_panic_msg("attempt to subtract with overflow\n"); return r; }
-BL_FORCEINLINE intptr_t bl_imul_isize(intptr_t a, intptr_t b) { intptr_t r; if (BL_UNLIKELY(__builtin_mul_overflow(a, b, &r))) bl_panic_msg("attempt to multiply with overflow\n"); return r; }
-BL_FORCEINLINE intptr_t bl_idiv_isize(intptr_t a, intptr_t b) { if (BL_UNLIKELY(b == 0 || (a == INTPTR_MIN && b == -1))) bl_panic_msg("attempt to divide with overflow\n"); return a / b; }
-BL_FORCEINLINE intptr_t bl_irem_isize(intptr_t a, intptr_t b) { if (BL_UNLIKELY(b == 0 || (a == INTPTR_MIN && b == -1))) bl_panic_msg("attempt to calculate the remainder with overflow\n"); return a % b; }
-BL_FORCEINLINE intptr_t bl_ineg_isize(intptr_t a) { if (BL_UNLIKELY(a == INTPTR_MIN)) bl_panic_msg("attempt to negate with overflow\n"); return -a; }
-
-#define BL_DEF_CHECKED_UNSIGNED(SUFFIX, CT) \
-BL_FORCEINLINE CT bl_uadd_##SUFFIX(CT a, CT b) { CT r; if (BL_UNLIKELY(__builtin_add_overflow(a, b, &r))) bl_panic_msg("attempt to add with overflow\n"); return r; } \
-BL_FORCEINLINE CT bl_usub_##SUFFIX(CT a, CT b) { CT r; if (BL_UNLIKELY(__builtin_sub_overflow(a, b, &r))) bl_panic_msg("attempt to subtract with overflow\n"); return r; } \
-BL_FORCEINLINE CT bl_umul_##SUFFIX(CT a, CT b) { CT r; if (BL_UNLIKELY(__builtin_mul_overflow(a, b, &r))) bl_panic_msg("attempt to multiply with overflow\n"); return r; } \
+#if defined(__GNUC__) || defined(__clang__)
+#define BL_ADD_OVF(a, b, r) __builtin_add_overflow((a), (b), (r))
+#define BL_SUB_OVF(a, b, r) __builtin_sub_overflow((a), (b), (r))
+#define BL_MUL_OVF(a, b, r) __builtin_mul_overflow((a), (b), (r))
+#define BL_DEF_CHECKED_SIGNED(BITS, CT, MINV, MAXV, UT) \
+BL_FORCEINLINE CT bl_iadd_i##BITS(CT a, CT b) { CT r; if (BL_UNLIKELY(BL_ADD_OVF(a, b, &r))) bl_panic_msg("attempt to add with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_isub_i##BITS(CT a, CT b) { CT r; if (BL_UNLIKELY(BL_SUB_OVF(a, b, &r))) bl_panic_msg("attempt to subtract with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_imul_i##BITS(CT a, CT b) { CT r; if (BL_UNLIKELY(BL_MUL_OVF(a, b, &r))) bl_panic_msg("attempt to multiply with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_idiv_i##BITS(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to divide by zero\n"); if (BL_UNLIKELY(a == (MINV) && b == -1)) bl_panic_msg("attempt to divide with overflow\n"); return a / b; } \
+BL_FORCEINLINE CT bl_irem_i##BITS(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to calculate the remainder with a divisor of zero\n"); if (BL_UNLIKELY(a == (MINV) && b == -1)) bl_panic_msg("attempt to calculate the remainder with overflow\n"); return a % b; } \
+BL_FORCEINLINE CT bl_ineg_i##BITS(CT a) { if (BL_UNLIKELY(a == (MINV))) bl_panic_msg("attempt to negate with overflow\n"); return -a; }
+#define BL_DEF_CHECKED_UNSIGNED(SUFFIX, CT, MAXV) \
+BL_FORCEINLINE CT bl_uadd_##SUFFIX(CT a, CT b) { CT r; if (BL_UNLIKELY(BL_ADD_OVF(a, b, &r))) bl_panic_msg("attempt to add with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_usub_##SUFFIX(CT a, CT b) { CT r; if (BL_UNLIKELY(BL_SUB_OVF(a, b, &r))) bl_panic_msg("attempt to subtract with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_umul_##SUFFIX(CT a, CT b) { CT r; if (BL_UNLIKELY(BL_MUL_OVF(a, b, &r))) bl_panic_msg("attempt to multiply with overflow\n"); return r; } \
 BL_FORCEINLINE CT bl_udiv_##SUFFIX(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to divide by zero\n"); return a / b; } \
 BL_FORCEINLINE CT bl_urem_##SUFFIX(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to calculate the remainder with a divisor of zero\n"); return a % b; }
+#else
+#include <intrin.h>
+#define BL_DEF_CHECKED_SIGNED(BITS, CT, MINV, MAXV, UT) \
+BL_FORCEINLINE CT bl_iadd_i##BITS(CT a, CT b) { UT ur = (UT)a + (UT)b; CT r = (CT)ur; if (BL_UNLIKELY(((a ^ r) & (b ^ r)) < 0)) bl_panic_msg("attempt to add with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_isub_i##BITS(CT a, CT b) { UT ur = (UT)a - (UT)b; CT r = (CT)ur; if (BL_UNLIKELY(((a ^ b) & (a ^ r)) < 0)) bl_panic_msg("attempt to subtract with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_imul_i##BITS(CT a, CT b) { if (sizeof(CT) < 8) { int64_t p = (int64_t)a * (int64_t)b; if (BL_UNLIKELY(p < (int64_t)(MINV) || p > (int64_t)(MAXV))) bl_panic_msg("attempt to multiply with overflow\n"); return (CT)p; } else { int64_t hi = 0; int64_t lo = _mul128((int64_t)a, (int64_t)b, &hi); if (BL_UNLIKELY(hi != (lo >> 63))) bl_panic_msg("attempt to multiply with overflow\n"); return (CT)lo; } } \
+BL_FORCEINLINE CT bl_idiv_i##BITS(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to divide by zero\n"); if (BL_UNLIKELY(a == (MINV) && b == -1)) bl_panic_msg("attempt to divide with overflow\n"); return a / b; } \
+BL_FORCEINLINE CT bl_irem_i##BITS(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to calculate the remainder with a divisor of zero\n"); if (BL_UNLIKELY(a == (MINV) && b == -1)) bl_panic_msg("attempt to calculate the remainder with overflow\n"); return a % b; } \
+BL_FORCEINLINE CT bl_ineg_i##BITS(CT a) { if (BL_UNLIKELY(a == (MINV))) bl_panic_msg("attempt to negate with overflow\n"); return -a; }
+#define BL_DEF_CHECKED_UNSIGNED(SUFFIX, CT, MAXV) \
+BL_FORCEINLINE CT bl_uadd_##SUFFIX(CT a, CT b) { CT r = a + b; if (BL_UNLIKELY(r < a)) bl_panic_msg("attempt to add with overflow\n"); return r; } \
+BL_FORCEINLINE CT bl_usub_##SUFFIX(CT a, CT b) { if (BL_UNLIKELY(a < b)) bl_panic_msg("attempt to subtract with overflow\n"); return a - b; } \
+BL_FORCEINLINE CT bl_umul_##SUFFIX(CT a, CT b) { if (sizeof(CT) < 8) { uint64_t p = (uint64_t)a * (uint64_t)b; if (BL_UNLIKELY(p > (uint64_t)(MAXV))) bl_panic_msg("attempt to multiply with overflow\n"); return (CT)p; } else { uint64_t hi = 0; uint64_t lo = _umul128((uint64_t)a, (uint64_t)b, &hi); if (BL_UNLIKELY(hi != 0)) bl_panic_msg("attempt to multiply with overflow\n"); return (CT)lo; } } \
+BL_FORCEINLINE CT bl_udiv_##SUFFIX(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to divide by zero\n"); return a / b; } \
+BL_FORCEINLINE CT bl_urem_##SUFFIX(CT a, CT b) { if (BL_UNLIKELY(b == 0)) bl_panic_msg("attempt to calculate the remainder with a divisor of zero\n"); return a % b; }
+#endif
 
-BL_DEF_CHECKED_UNSIGNED(u8,    uint8_t)
-BL_DEF_CHECKED_UNSIGNED(u16,   uint16_t)
-BL_DEF_CHECKED_UNSIGNED(u32,   uint32_t)
-BL_DEF_CHECKED_UNSIGNED(u64,   uint64_t)
-BL_DEF_CHECKED_UNSIGNED(usize, uintptr_t)
+BL_DEF_CHECKED_SIGNED(8,    int8_t,   INT8_MIN,   INT8_MAX,   uint8_t)
+BL_DEF_CHECKED_SIGNED(16,   int16_t,  INT16_MIN,  INT16_MAX,  uint16_t)
+BL_DEF_CHECKED_SIGNED(32,   int32_t,  INT32_MIN,  INT32_MAX,  uint32_t)
+BL_DEF_CHECKED_SIGNED(64,   int64_t,  INT64_MIN,  INT64_MAX,  uint64_t)
+BL_DEF_CHECKED_SIGNED(size, intptr_t, INTPTR_MIN, INTPTR_MAX, uintptr_t)
 
-#if BL_HAVE_INT128
+BL_DEF_CHECKED_UNSIGNED(u8,    uint8_t,   UINT8_MAX)
+BL_DEF_CHECKED_UNSIGNED(u16,   uint16_t,  UINT16_MAX)
+BL_DEF_CHECKED_UNSIGNED(u32,   uint32_t,  UINT32_MAX)
+BL_DEF_CHECKED_UNSIGNED(u64,   uint64_t,  UINT64_MAX)
+BL_DEF_CHECKED_UNSIGNED(usize, uintptr_t, UINTPTR_MAX)
+
 static Result build_parse_int(BuildString s, int32_t bits, bool is_signed) {
-    __int128 lo = is_signed ? -((__int128)1 << (bits - 1)) : 0;
-    __int128 hi = is_signed ? ((__int128)1 << (bits - 1)) - 1 : ((__int128)1 << bits) - 1;
+    uint64_t max_pos = (bits >= 64)
+        ? (is_signed ? 0x7fffffffffffffffULL : 0xffffffffffffffffULL)
+        : (is_signed ? ((1ULL << (bits - 1)) - 1ULL) : ((1ULL << bits) - 1ULL));
+    uint64_t max_neg = is_signed
+        ? ((bits >= 64) ? 0x8000000000000000ULL : (1ULL << (bits - 1)))
+        : 0ULL;
     size_t i = 0;
     bool neg = false;
     if (s.len == 0) bl_panic_msg("cannot parse integer from empty string\n");
-    if (s.ptr[0] == '+' || s.ptr[0] == '-') { neg = s.ptr[0] == '-'; i = 1; }
-    if (i == s.len || (neg && lo == 0)) bl_panic_msg("invalid digit found in string\n");
-    __int128 v = 0;
+    if (s.ptr[0] == '+' || s.ptr[0] == '-') { neg = (s.ptr[0] == '-'); i = 1; }
+    if (i == s.len || (neg && !is_signed)) bl_panic_msg("invalid digit found in string\n");
+    uint64_t lim = neg ? max_neg : max_pos;
+    uint64_t acc = 0;
     for (; i < s.len; i++) {
         char c = s.ptr[i];
         if (c < '0' || c > '9') bl_panic_msg("invalid digit found in string\n");
-        v = v * 10 + (neg ? -(__int128)(c - '0') : (__int128)(c - '0'));
-        if (v > hi || v < lo) bl_panic_msg("integer overflow in parse_int\n");
+        uint64_t d = (uint64_t)(c - '0');
+        if (acc > (lim - d) / 10ULL) bl_panic_msg("integer overflow in parse_int\n");
+        acc = acc * 10ULL + d;
     }
     Result r;
     memset(&r, 0, sizeof r);
     r.is_ok = true;
-    if (lo == 0) { uint64_t pu = (uint64_t)v; memcpy(&r.ok, &pu, sizeof pu); }
-    else { int64_t pi = (int64_t)v; memcpy(&r.ok, &pi, sizeof pi); }
+    if (!is_signed) {
+        uint64_t pu = acc;
+        memcpy(&r.ok, &pu, sizeof pu);
+    } else {
+        int64_t pi = neg ? (acc == 0x8000000000000000ULL ? INT64_MIN : -(int64_t)acc) : (int64_t)acc;
+        memcpy(&r.ok, &pi, sizeof pi);
+    }
     return r;
 }
-#endif
+
+#if defined(BL_FREESTANDING_LINUX_X86_64)
 
 int main(int argc, char** argv);
 
-__attribute__((used))
-static void bl_c_start(long* sp) {
+BL_USED void __bl_c_start(long* sp) {
     int argc = (int)sp[0];
     char** argv = (char**)(sp + 1);
     int rc = main(argc, argv);
@@ -452,10 +699,198 @@ __asm__(
     "    xorl %ebp, %ebp\n"
     "    movq %rsp, %rdi\n"
     "    andq $-16, %rsp\n"
-    "    call bl_c_start\n"
+    "    call __bl_c_start\n"
     "    ud2\n"
 );
+
+#elif defined(BL_FREESTANDING_LINUX_AARCH64)
+
+int main(int argc, char** argv);
+
+BL_USED void __bl_c_start(long* sp) {
+    int argc = (int)sp[0];
+    char** argv = (char**)(sp + 1);
+    int rc = main(argc, argv);
+    bl_flush_stdout();
+    bl_sys_exit_group(rc);
+}
+
+__asm__(
+    ".text\n"
+    ".globl _start\n"
+    ".type _start, %function\n"
+    "_start:\n"
+    "    mov x29, #0\n"
+    "    mov x30, #0\n"
+    "    mov x0, sp\n"
+    "    and sp, x0, #-16\n"
+    "    bl __bl_c_start\n"
+    "    brk #1\n"
+);
+
+#elif defined(BL_FREESTANDING_WINDOWS_X86_64)
+
+int main(int argc, char** argv);
+
+void __main(void) {}
+
+#if defined(__GNUC__) || defined(__clang__)
+__asm__(
+    ".text\n"
+    ".globl ___chkstk_ms\n"
+    "___chkstk_ms:\n"
+    "    pushq %rcx\n"
+    "    pushq %rax\n"
+    "    cmpq $0x1000, %rax\n"
+    "    leaq 24(%rsp), %rcx\n"
+    "    jb 2f\n"
+    "1:\n"
+    "    subq $0x1000, %rcx\n"
+    "    testq %rcx, (%rcx)\n"
+    "    subq $0x1000, %rax\n"
+    "    cmpq $0x1000, %rax\n"
+    "    ja 1b\n"
+    "2:\n"
+    "    subq %rax, %rcx\n"
+    "    testq %rcx, (%rcx)\n"
+    "    popq %rax\n"
+    "    popq %rcx\n"
+    "    ret\n"
+);
+#endif
+
+static char bl_win_arg_buf[65536];
+static char* bl_win_argv[4096];
+
+static inline size_t bl_utf8_encode_cp(uint32_t cp, char* dst, size_t cap, size_t pos) {
+    if (cp <= 0x7FU) {
+        if (pos + 1 < cap) dst[pos++] = (char)cp;
+    } else if (cp <= 0x7FFU) {
+        if (pos + 2 < cap) {
+            dst[pos++] = (char)(0xC0U | (cp >> 6));
+            dst[pos++] = (char)(0x80U | (cp & 0x3FU));
+        }
+    } else if (cp <= 0xFFFFU) {
+        if (pos + 3 < cap) {
+            dst[pos++] = (char)(0xE0U | (cp >> 12));
+            dst[pos++] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+            dst[pos++] = (char)(0x80U | (cp & 0x3FU));
+        }
+    } else if (cp <= 0x10FFFFU) {
+        if (pos + 4 < cap) {
+            dst[pos++] = (char)(0xF0U | (cp >> 18));
+            dst[pos++] = (char)(0x80U | ((cp >> 12) & 0x3FU));
+            dst[pos++] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+            dst[pos++] = (char)(0x80U | (cp & 0x3FU));
+        }
+    }
+    return pos;
+}
+
+static int bl_parse_win_cmdline(const uint16_t* cmd) {
+    if (!cmd) {
+        bl_win_argv[0] = (char*)"";
+        bl_win_argv[1] = NULL;
+        return 0;
+    }
+    size_t out = 0;
+    int argc = 0;
+    size_t i = 0;
+    while (cmd[i] == ' ' || cmd[i] == '\t') i++;
+    if (cmd[i] == 0) {
+        bl_win_argv[0] = NULL;
+        return 0;
+    }
+    bl_win_argv[argc++] = &bl_win_arg_buf[out];
+    bool in_q = false;
+    if (cmd[i] == '"') { in_q = true; i++; }
+    while (cmd[i] != 0) {
+        uint16_t c = cmd[i];
+        if (in_q) {
+            if (c == '"') { i++; break; }
+        } else {
+            if (c == ' ' || c == '\t') break;
+        }
+        uint32_t cp = c;
+        if (c >= 0xD800U && c <= 0xDBFFU && cmd[i + 1] >= 0xDC00U && cmd[i + 1] <= 0xDFFFU) {
+            cp = 0x10000U + (((uint32_t)(c - 0xD800U) << 10) | (uint32_t)(cmd[i + 1] - 0xDC00U));
+            i++;
+        }
+        out = bl_utf8_encode_cp(cp, bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+        i++;
+    }
+    if (out < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '\0';
+
+    for (;;) {
+        while (cmd[i] == ' ' || cmd[i] == '\t') i++;
+        if (cmd[i] == 0 || argc >= 4095 || out + 2 >= sizeof(bl_win_arg_buf)) break;
+        bl_win_argv[argc++] = &bl_win_arg_buf[out];
+        in_q = false;
+        while (cmd[i] != 0) {
+            size_t bs = 0;
+            while (cmd[i] == '\\') { bs++; i++; }
+            if (cmd[i] == '"') {
+                for (size_t k = 0; k < bs / 2; k++) {
+                    out = bl_utf8_encode_cp('\\', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                }
+                if ((bs & 1U) == 0) {
+                    if (in_q && cmd[i + 1] == '"') {
+                        out = bl_utf8_encode_cp('"', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                        i += 2;
+                    } else {
+                        in_q = !in_q;
+                        i++;
+                    }
+                } else {
+                    out = bl_utf8_encode_cp('"', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                    i++;
+                }
+                continue;
+            }
+            for (size_t k = 0; k < bs; k++) {
+                out = bl_utf8_encode_cp('\\', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+            }
+            if (cmd[i] == 0 || (!in_q && (cmd[i] == ' ' || cmd[i] == '\t'))) break;
+            uint16_t c = cmd[i];
+            uint32_t cp = c;
+            if (c >= 0xD800U && c <= 0xDBFFU && cmd[i + 1] >= 0xDC00U && cmd[i + 1] <= 0xDFFFU) {
+                cp = 0x10000U + (((uint32_t)(c - 0xD800U) << 10) | (uint32_t)(cmd[i + 1] - 0xDC00U));
+                i++;
+            }
+            out = bl_utf8_encode_cp(cp, bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+            i++;
+        }
+        if (out < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '\0';
+    }
+    bl_win_argv[argc] = NULL;
+    return argc;
+}
+
+BL_USED BL_NORETURN void __bl_pe64_start(void) {
+    int argc = bl_parse_win_cmdline(GetCommandLineW());
+    int rc = main(argc, bl_win_argv);
+    bl_flush_stdout();
+    ExitProcess((uint32_t)rc);
+}
+
+#elif defined(BL_FREESTANDING_MACOS_AARCH64)
+
+int __bl_user_main(int argc, char** argv);
+
+int main(int argc, char** argv) {
+    int rc = __bl_user_main(argc, argv);
+    bl_flush_stdout();
+    bl_sys_exit_group(rc);
+}
+
+#define main __bl_user_main
+
+#endif
 "#
+}
+
+pub fn freestanding_linux_x86_64_header() -> &'static str {
+    freestanding_header()
 }
 
 pub fn runtime_header() -> &'static str {

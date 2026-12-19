@@ -564,3 +564,261 @@ fn concise_kernel_syntax_and_freestanding_cli_o3() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "24 2000");
 }
+
+fn tool_in_path(prog: &str) -> bool {
+    Command::new(prog)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn assert_pe64_zero_libc(bytes: &[u8]) {
+    assert!(
+        bytes.len() >= 512 && &bytes[0..2] == b"MZ",
+        "Expected MZ header"
+    );
+    let pe_off = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    assert!(
+        pe_off + 6 < bytes.len() && &bytes[pe_off..pe_off + 4] == b"PE\0\0",
+        "Expected PE\\0\\0 signature"
+    );
+    let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
+    assert_eq!(
+        machine, 0x8664,
+        "Expected IMAGE_FILE_MACHINE_AMD64 (0x8664)"
+    );
+    let lower_ascii: Vec<u8> = bytes.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let hay = String::from_utf8_lossy(&lower_ascii);
+    assert!(
+        hay.contains("kernel32.dll"),
+        "Expected KERNEL32.dll import in freestanding PE64 binary"
+    );
+    for forbidden in ["msvcrt.dll", "ucrtbase.dll", "api-ms-win-crt", "vcruntime"] {
+        assert!(
+            !hay.contains(forbidden),
+            "Freestanding PE64 binary must not import CRT library {forbidden}"
+        );
+    }
+}
+
+fn assert_elf64_static_machine(bytes: &[u8], expected_machine: u16) {
+    assert!(
+        bytes.len() >= 64 && &bytes[0..4] == b"\x7fELF" && bytes[4] == 2 && bytes[5] == 1,
+        "Expected 64-bit little-endian ELF header"
+    );
+    let e_machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    assert_eq!(e_machine, expected_machine, "Unexpected ELF e_machine");
+    let e_phoff = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
+    let e_phentsize = u16::from_le_bytes([bytes[54], bytes[55]]) as usize;
+    let e_phnum = u16::from_le_bytes([bytes[56], bytes[57]]) as usize;
+    for idx in 0..e_phnum {
+        let off = e_phoff + idx * e_phentsize;
+        let p_type = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        // PT_DYNAMIC == 2, PT_INTERP == 3
+        assert!(
+            p_type != 2 && p_type != 3,
+            "Freestanding static ELF64 must not contain PT_DYNAMIC or PT_INTERP (found p_type={p_type})"
+        );
+    }
+}
+
+#[test]
+fn freestanding_o3_multiarch_pe64_and_arm64() {
+    let dir = scratch("freestanding_multiarch");
+    let src = dir.join("kernel.bld");
+    let code = r#"
+fn checksum(&s) {
+    acc := 0
+    i := 0
+    while i < #s {
+        acc = acc * 31 + s[i]
+        i++
+    }
+    acc
+}
+
+fn solve(n) {
+    buf := [0; 64]
+    i := 0
+    while i < 64 {
+        buf[i] = (i + 1) * n
+        i++
+    }
+    buf[0] + buf[63]
+}
+
+fn main() ~ Console + Environment {
+    c := args_count()
+    if c < 3 return;
+    n := args_get(1).parse_int()
+    let tag: String = args_get(2);
+    println!("{}", solve(n) + checksum(&tag))
+}
+"#;
+    fs::write(&src, code.trim_start()).unwrap();
+
+    // 1. Verify C emission at -O 3 embeds all 4 freestanding OS/ISA targets
+    let c_out_path = dir.join("kernel.c");
+    let emit_out = buildc(&[
+        src.to_str().unwrap(),
+        "--target",
+        "c",
+        "-O",
+        "3",
+        "-o",
+        c_out_path.to_str().unwrap(),
+    ]);
+    assert!(
+        emit_out.status.success(),
+        "emit C -O 3 failed: {}",
+        String::from_utf8_lossy(&emit_out.stderr)
+    );
+    let emitted_c = fs::read_to_string(&c_out_path).unwrap();
+    for sym in [
+        "BL_FREESTANDING_LINUX_X86_64",
+        "BL_FREESTANDING_LINUX_AARCH64",
+        "BL_FREESTANDING_WINDOWS_X86_64",
+        "BL_FREESTANDING_MACOS_AARCH64",
+        "__bl_pe64_start",
+        "GetCommandLineW",
+    ] {
+        assert!(
+            emitted_c.contains(sym),
+            "Missing multi-arch freestanding symbol {sym} in -O 3 C output"
+        );
+    }
+
+    // Expected result for n=10, tag="BL":
+    // solve(10) = 1*10 + 64*10 = 650; checksum("BL") = (0*31 + 66)*31 + 76 = 2046 + 76 = 2122 -> 2772
+    let expected_line = "2772";
+
+    // 2. Native host freestanding verification
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        let exe = dir.join("kernel_lx64");
+        let b = buildc(&[
+            src.to_str().unwrap(),
+            "-O",
+            "3",
+            "-o",
+            exe.to_str().unwrap(),
+        ]);
+        assert!(
+            b.status.success(),
+            "Linux x86-64 freestanding build failed: {}",
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let bytes = fs::read(&exe).unwrap();
+        assert_elf64_static_machine(&bytes, 62); // EM_X86_64 == 62
+        let r = Command::new(&exe).args(["10", "BL"]).output().unwrap();
+        assert!(r.status.success());
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), expected_line);
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        let exe = dir.join("kernel_win64.exe");
+        let b = buildc(&[
+            src.to_str().unwrap(),
+            "-O",
+            "3",
+            "-o",
+            exe.to_str().unwrap(),
+        ]);
+        assert!(
+            b.status.success(),
+            "Windows PE64 freestanding build failed: {}",
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let bytes = fs::read(&exe).unwrap();
+        assert_pe64_zero_libc(&bytes);
+        let r = Command::new(&exe).args(["10", "BL"]).output().unwrap();
+        assert!(r.status.success());
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), expected_line);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let exe = dir.join("kernel_mac_arm64");
+        let b = buildc(&[
+            src.to_str().unwrap(),
+            "-O",
+            "3",
+            "-o",
+            exe.to_str().unwrap(),
+        ]);
+        assert!(
+            b.status.success(),
+            "macOS ARM64 freestanding build failed: {}",
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let r = Command::new(&exe).args(["10", "BL"]).output().unwrap();
+        assert!(r.status.success());
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), expected_line);
+    }
+
+    // 3. Cross-target Linux ARM64 freestanding ELF64 + QEMU execution when available
+    if tool_in_path("aarch64-linux-gnu-gcc") {
+        let arm_exe = dir.join("kernel_arm64");
+        let b = Command::new(env!("CARGO_BIN_EXE_buildc"))
+            .env("BUILDC_CC", "aarch64-linux-gnu-gcc")
+            .args([
+                src.to_str().unwrap(),
+                "-O",
+                "3",
+                "-o",
+                arm_exe.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            b.status.success(),
+            "Linux ARM64 cross freestanding build failed: {}",
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let arm_bytes = fs::read(&arm_exe).unwrap();
+        assert_elf64_static_machine(&arm_bytes, 183); // EM_AARCH64 == 183
+        if tool_in_path("qemu-aarch64") {
+            let r = Command::new("qemu-aarch64")
+                .arg(&arm_exe)
+                .args(["10", "BL"])
+                .output()
+                .unwrap();
+            assert!(
+                r.status.success(),
+                "qemu-aarch64 run failed: {}",
+                String::from_utf8_lossy(&r.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), expected_line);
+        }
+    }
+
+    // 4. Cross-target Windows x64 PE64 freestanding build + zero-CRT import verification when available
+    if tool_in_path("x86_64-w64-mingw32-gcc") {
+        let win_exe = dir.join("kernel_cross_pe64.exe");
+        let b = Command::new(env!("CARGO_BIN_EXE_buildc"))
+            .env("BUILDC_CC", "x86_64-w64-mingw32-gcc")
+            .args([
+                src.to_str().unwrap(),
+                "-O",
+                "3",
+                "-o",
+                win_exe.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            b.status.success(),
+            "Windows PE64 cross freestanding build failed: {}",
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let win_bytes = fs::read(&win_exe).unwrap();
+        assert!(
+            win_bytes.len() <= 32_768,
+            "Expected compact freestanding PE64 binary (<= 32 KiB), got {} bytes",
+            win_bytes.len()
+        );
+        assert_pe64_zero_libc(&win_bytes);
+    }
+}
