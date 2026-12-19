@@ -866,7 +866,9 @@ mod errors {
 
     #[test]
     fn test_missing_type() {
-        assert!(fails("fn main(x) { }")); // missing type annotation
+        assert!(fails("fn main(x:) { }")); // missing type after colon
+        assert!(fails("struct S { x }")); // missing field type annotation
+        assert!(parses("fn f(x) { x }")); // v2.11.0 concise i64 parameter syntax
     }
 }
 
