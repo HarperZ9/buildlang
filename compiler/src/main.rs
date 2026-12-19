@@ -26,6 +26,7 @@ mod w105_tensorlean_nacra_world_cli;
 // `receipt verify` works on a gpu receipt in the default build.
 mod build_hash_cli;
 mod check_dir_cli;
+mod eject_cli;
 mod gpu_receipt;
 mod lsp_dispatch;
 mod mcp;
@@ -388,6 +389,28 @@ enum Commands {
         /// Resume idempotently from existing adopt_checkpoint.tsv in output workspace
         #[arg(long)]
         resume: bool,
+    },
+
+    /// Export BuildLang sources and tabular datasets into standalone zero-lock-in ISO C11, Rust, Go, Python, TypeScript, WIT, OpenAPI 3.1, and ANSI SQL bundles
+    Eject {
+        /// Input file or directory containing .bld modules and/or .tsv/.csv datasets
+        input: PathBuf,
+
+        /// Output bundle directory (defaults to <input>/eject_bundle or <file>.eject_bundle)
+        #[arg(short, long, value_name = "DIR")]
+        output: Option<PathBuf>,
+
+        /// Comma-separated target languages to emit (c,rust,go,python,ts,zig,odin,lua)
+        #[arg(long, default_value = "c,rust,go,python,ts", value_name = "LANGS")]
+        targets: String,
+
+        /// Compile and execute native C11 and Rust differential parity harnesses before sealing eject_receipt.json
+        #[arg(long)]
+        verify_compile: bool,
+
+        /// Emit machine-readable buildlang.eject-receipt/v1 JSON receipt to stdout
+        #[arg(long)]
+        json: bool,
     },
 
     /// Virtual Hardware GPU Simulator with Symbolic Folding (predict warp occupancy, roofline latency & tile schedules without a GPU)
@@ -1681,6 +1704,22 @@ fn run_cli(cli: Cli) -> Result<(), i32> {
                     }
                 }
             }
+            Ok(())
+        }
+        Some(Commands::Eject {
+            input,
+            output,
+            targets,
+            verify_compile,
+            json,
+        }) => {
+            let _ = eject_cli::run_eject_command(
+                &input,
+                output.as_deref(),
+                &targets,
+                verify_compile,
+                json,
+            )?;
             Ok(())
         }
         Some(Commands::VgpuSim {
