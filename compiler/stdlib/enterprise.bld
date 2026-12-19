@@ -1,7 +1,8 @@
 // BuildLang First-Party Zero-Lock-In Enterprise Wire & Data Lake Standard Library (mod enterprise;)
 // Zero-dependency RESP3 (Redis/Valkey) wire codecs, Apache Arrow 64-byte SIMD buffer alignment
 // & null-validity bitmaps, W3C traceparent OpenTelemetry validation, Jump Consistent Shard
-// Routing, RFC 4648 Base64URL token encoding, and portable ANSI SQL byte quoting.
+// Routing, RFC 4648 Base64URL token encoding, ANSI SQL quoting, zero-copy PostgreSQL pgwire v3.0
+// frontend/backend framing, and zero-copy Apache Kafka Produce/Fetch + RecordBatch v2 (CRC-32C) codecs.
 
 fn ent_align64(n: usize) -> usize {
     let rem: usize = n & 63;
@@ -252,4 +253,580 @@ fn ent_sql_quote_bytes(out: &mut Vec<u8>, raw: &Vec<u8>) {
         i = i + 1;
     }
     out.push(39 as u8);
+}
+
+// ============================================================================
+// Big-Endian Wire Primitives (Shared across PostgreSQL pgwire v3 & Kafka)
+// ============================================================================
+
+fn ent_be_put_u16(out: &mut Vec<u8>, v: i64) {
+    out.push(((v >> 8) & 255) as u8);
+    out.push((v & 255) as u8);
+}
+
+fn ent_be_put_u32(out: &mut Vec<u8>, v: i64) {
+    out.push(((v >> 24) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push((v & 255) as u8);
+}
+
+fn ent_be_put_i64(out: &mut Vec<u8>, v: i64) {
+    out.push(((v >> 56) & 255) as u8);
+    out.push(((v >> 48) & 255) as u8);
+    out.push(((v >> 40) & 255) as u8);
+    out.push(((v >> 32) & 255) as u8);
+    out.push(((v >> 24) & 255) as u8);
+    out.push(((v >> 16) & 255) as u8);
+    out.push(((v >> 8) & 255) as u8);
+    out.push((v & 255) as u8);
+}
+
+fn ent_be_push_slice(out: &mut Vec<u8>, data: &Vec<u8>) {
+    let mut i: usize = 0;
+    while i < data.len() {
+        out.push(data[i]);
+        i = i + 1;
+    }
+}
+
+fn ent_be_get_u16(buf: &Vec<u8>, at: usize) -> i64 {
+    if at + 2 > buf.len() {
+        return -1;
+    }
+    return ((buf[at] as i64) << 8) | (buf[at + 1] as i64);
+}
+
+fn ent_be_get_u32(buf: &Vec<u8>, at: usize) -> i64 {
+    if at + 4 > buf.len() {
+        return -1;
+    }
+    return ((buf[at] as i64) << 24)
+        | ((buf[at + 1] as i64) << 16)
+        | ((buf[at + 2] as i64) << 8)
+        | (buf[at + 3] as i64);
+}
+
+fn ent_be_get_i32(buf: &Vec<u8>, at: usize) -> i64 {
+    let u: i64 = ent_be_get_u32(buf, at);
+    if u < 0 {
+        return -1;
+    }
+    if u >= 2147483648 {
+        return u - 4294967296;
+    }
+    return u;
+}
+
+fn ent_be_get_i64(buf: &Vec<u8>, at: usize) -> i64 {
+    if at + 8 > buf.len() {
+        return -1;
+    }
+    let mut acc: i64 = 0;
+    let mut i: usize = 0;
+    while i < 8 {
+        acc = (acc << 8) | (buf[at + i] as i64);
+        i = i + 1;
+    }
+    return acc;
+}
+
+// ============================================================================
+// Zero-Copy PostgreSQL Wire Protocol v3.0 (pgwire v3, protocol 196608)
+// ============================================================================
+
+fn ent_pg_startup_v3(out: &mut Vec<u8>, user: &Vec<u8>, database: &Vec<u8>) {
+    // [int32 len][int32 196608]["user\0"][user\0]["database\0"][database\0][\0]
+    let total_len: i64 = (25 + user.len() + database.len()) as i64;
+    ent_be_put_u32(out, total_len);
+    ent_be_put_u32(out, 196608);
+    out.push(117 as u8);
+    out.push(115 as u8);
+    out.push(101 as u8);
+    out.push(114 as u8);
+    out.push(0 as u8);
+    ent_be_push_slice(out, user);
+    out.push(0 as u8);
+    out.push(100 as u8);
+    out.push(97 as u8);
+    out.push(116 as u8);
+    out.push(97 as u8);
+    out.push(98 as u8);
+    out.push(97 as u8);
+    out.push(115 as u8);
+    out.push(101 as u8);
+    out.push(0 as u8);
+    ent_be_push_slice(out, database);
+    out.push(0 as u8);
+    out.push(0 as u8);
+}
+
+fn ent_pg_simple_query(out: &mut Vec<u8>, sql: &Vec<u8>) {
+    out.push(81 as u8);
+    ent_be_put_u32(out, (5 + sql.len()) as i64);
+    ent_be_push_slice(out, sql);
+    out.push(0 as u8);
+}
+
+fn ent_pg_parse_v3(out: &mut Vec<u8>, stmt_name: &Vec<u8>, sql: &Vec<u8>) {
+    let body_len: i64 = (8 + stmt_name.len() + sql.len()) as i64;
+    out.push(80 as u8);
+    ent_be_put_u32(out, body_len);
+    ent_be_push_slice(out, stmt_name);
+    out.push(0 as u8);
+    ent_be_push_slice(out, sql);
+    out.push(0 as u8);
+    ent_be_put_u16(out, 0);
+}
+
+fn ent_pg_bind_i64_v3(out: &mut Vec<u8>, portal: &Vec<u8>, stmt_name: &Vec<u8>, param_val: i64) {
+    let body_len: i64 = (28 + portal.len() + stmt_name.len()) as i64;
+    out.push(66 as u8);
+    ent_be_put_u32(out, body_len);
+    ent_be_push_slice(out, portal);
+    out.push(0 as u8);
+    ent_be_push_slice(out, stmt_name);
+    out.push(0 as u8);
+    ent_be_put_u16(out, 1);
+    ent_be_put_u16(out, 1);
+    ent_be_put_u16(out, 1);
+    ent_be_put_u32(out, 8);
+    ent_be_put_i64(out, param_val);
+    ent_be_put_u16(out, 1);
+    ent_be_put_u16(out, 0);
+}
+
+fn ent_pg_execute_v3(out: &mut Vec<u8>, portal: &Vec<u8>, max_rows: i64) {
+    let body_len: i64 = (9 + portal.len()) as i64;
+    out.push(69 as u8);
+    ent_be_put_u32(out, body_len);
+    ent_be_push_slice(out, portal);
+    out.push(0 as u8);
+    ent_be_put_u32(out, max_rows);
+}
+
+fn ent_pg_sync_v3(out: &mut Vec<u8>) {
+    out.push(83 as u8);
+    ent_be_put_u32(out, 4);
+}
+
+fn ent_pg_datarow_2col(out: &mut Vec<u8>, col0: &Vec<u8>, col1_is_null: bool, col1: &Vec<u8>) {
+    let c1_len: usize = if col1_is_null { 0 } else { col1.len() };
+    let body_len: i64 = (14 + col0.len() + c1_len) as i64;
+    out.push(68 as u8);
+    ent_be_put_u32(out, body_len);
+    ent_be_put_u16(out, 2);
+    ent_be_put_u32(out, col0.len() as i64);
+    ent_be_push_slice(out, col0);
+    if col1_is_null {
+        ent_be_put_u32(out, 4294967295);
+    } else {
+        ent_be_put_u32(out, col1.len() as i64);
+        ent_be_push_slice(out, col1);
+    }
+}
+
+fn ent_pg_ready_for_query(out: &mut Vec<u8>, tx_status: u8) {
+    out.push(90 as u8);
+    ent_be_put_u32(out, 5);
+    out.push(tx_status);
+}
+
+fn ent_pg_frame_valid(buf: &Vec<u8>, at: usize) -> bool {
+    if at + 5 > buf.len() {
+        return false;
+    }
+    let body_len: i64 = ent_be_get_i32(buf, at + 1);
+    if body_len < 4 {
+        return false;
+    }
+    return at + 1 + (body_len as usize) <= buf.len();
+}
+
+fn ent_pg_frame_tag(buf: &Vec<u8>, at: usize) -> u8 {
+    if at >= buf.len() {
+        return 0 as u8;
+    }
+    return buf[at];
+}
+
+fn ent_pg_frame_next(buf: &Vec<u8>, at: usize) -> usize {
+    if !ent_pg_frame_valid(buf, at) {
+        return buf.len();
+    }
+    let body_len: usize = ent_be_get_i32(buf, at + 1) as usize;
+    return at + 1 + body_len;
+}
+
+fn ent_pg_datarow_cols(buf: &Vec<u8>, at: usize) -> i64 {
+    if !ent_pg_frame_valid(buf, at) || buf[at] != (68 as u8) || at + 7 > buf.len() {
+        return -1;
+    }
+    return ent_be_get_u16(buf, at + 5);
+}
+
+fn ent_pg_datarow_col_len(buf: &Vec<u8>, at: usize, target_col: usize) -> i64 {
+    let ncols: i64 = ent_pg_datarow_cols(buf, at);
+    if ncols <= 0 || (target_col as i64) >= ncols {
+        return -2;
+    }
+    let frame_end: usize = ent_pg_frame_next(buf, at);
+    let mut pos: usize = at + 7;
+    let mut c: usize = 0;
+    while c <= target_col {
+        if pos + 4 > frame_end {
+            return -2;
+        }
+        let clen: i64 = ent_be_get_i32(buf, pos);
+        if c == target_col {
+            return clen;
+        }
+        pos = pos + 4;
+        if clen > 0 {
+            pos = pos + (clen as usize);
+        }
+        c = c + 1;
+    }
+    return -2;
+}
+
+fn ent_pg_datarow_col_offset(buf: &Vec<u8>, at: usize, target_col: usize) -> usize {
+    let ncols: i64 = ent_pg_datarow_cols(buf, at);
+    if ncols <= 0 || (target_col as i64) >= ncols {
+        return 0;
+    }
+    let frame_end: usize = ent_pg_frame_next(buf, at);
+    let mut pos: usize = at + 7;
+    let mut c: usize = 0;
+    while c <= target_col {
+        if pos + 4 > frame_end {
+            return 0;
+        }
+        let clen: i64 = ent_be_get_i32(buf, pos);
+        if c == target_col {
+            if clen < 0 {
+                return 0;
+            }
+            return pos + 4;
+        }
+        pos = pos + 4;
+        if clen > 0 {
+            pos = pos + (clen as usize);
+        }
+        c = c + 1;
+    }
+    return 0;
+}
+
+// ============================================================================
+// Zero-Copy Apache Kafka Binary Wire Protocol (Produce v3, Fetch v4, RecordBatch v2 + CRC-32C)
+// ============================================================================
+
+fn ent_crc32c_slice(buf: &Vec<u8>, start: usize, len: usize) -> i64 {
+    // Castagnoli CRC-32C (reflected polynomial 0x82F63B78 = 2197175160, RFC 3720 / Kafka v2)
+    let mask32: i64 = 4294967295;
+    let poly: i64 = 2197175160;
+    let mut crc: i64 = mask32;
+    let mut end: usize = start + len;
+    if end > buf.len() {
+        end = buf.len();
+    }
+    let mut i: usize = start;
+    while i < end {
+        crc = (crc ^ (buf[i] as i64)) & mask32;
+        let mut bit: usize = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = ((crc >> 1) ^ poly) & mask32;
+            } else {
+                crc = (crc >> 1) & mask32;
+            }
+            bit = bit + 1;
+        }
+        i = i + 1;
+    }
+    return (crc ^ mask32) & mask32;
+}
+
+fn ent_kafka_varint_size(val: i64) -> usize {
+    let mut zz: i64 = if val >= 0 { val * 2 } else { (0 - val) * 2 - 1 };
+    let mut n: usize = 1;
+    while zz >= 128 {
+        zz = zz >> 7;
+        n = n + 1;
+    }
+    return n;
+}
+
+fn ent_kafka_put_varint(out: &mut Vec<u8>, val: i64) {
+    let mut zz: i64 = if val >= 0 { val * 2 } else { (0 - val) * 2 - 1 };
+    while zz >= 128 {
+        out.push(((zz & 127) | 128) as u8);
+        zz = zz >> 7;
+    }
+    out.push((zz & 127) as u8);
+}
+
+fn ent_kafka_get_varint_len(buf: &Vec<u8>, at: usize) -> usize {
+    let mut i: usize = at;
+    let mut steps: usize = 0;
+    while i < buf.len() && steps < 10 {
+        let b: u8 = buf[i];
+        steps = steps + 1;
+        i = i + 1;
+        if (b & (128 as u8)) == (0 as u8) {
+            return steps;
+        }
+    }
+    return 0;
+}
+
+fn ent_kafka_get_varint_val(buf: &Vec<u8>, at: usize) -> i64 {
+    let n: usize = ent_kafka_get_varint_len(buf, at);
+    if n == 0 {
+        return 0;
+    }
+    let mut zz: i64 = 0;
+    let mut shift: i64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        zz = zz | (((buf[at + i] & (127 as u8)) as i64) << shift);
+        shift = shift + 7;
+        i = i + 1;
+    }
+    if (zz & 1) == 0 {
+        return zz / 2;
+    }
+    return 0 - ((zz + 1) / 2);
+}
+
+fn ent_kafka_record_batch_v2(
+    out: &mut Vec<u8>,
+    base_offset: i64,
+    timestamp_ms: i64,
+    producer_id: i64,
+    key: &Vec<u8>,
+    value: &Vec<u8>
+) {
+    // Zero-intermediate-allocation 61-byte Kafka RecordBatch v2 (magic=2) + 1 Record + in-place CRC-32C
+    let base: usize = out.len();
+    let key_len_i64: i64 = key.len() as i64;
+    let val_len_i64: i64 = value.len() as i64;
+    let rec_body_len: i64 = (4
+        + ent_kafka_varint_size(key_len_i64)
+        + key.len()
+        + ent_kafka_varint_size(val_len_i64)
+        + value.len()) as i64;
+    let rec_total: usize = ent_kafka_varint_size(rec_body_len) + (rec_body_len as usize);
+    let batch_len: i64 = (49 + rec_total) as i64;
+
+    ent_be_put_i64(out, base_offset);
+    ent_be_put_u32(out, batch_len);
+    ent_be_put_u32(out, 0);
+    out.push(2 as u8);
+    ent_be_put_u32(out, 0);
+    ent_be_put_u16(out, 0);
+    ent_be_put_u32(out, 0);
+    ent_be_put_i64(out, timestamp_ms);
+    ent_be_put_i64(out, timestamp_ms);
+    ent_be_put_i64(out, producer_id);
+    ent_be_put_u16(out, 0);
+    ent_be_put_u32(out, 0);
+    ent_be_put_u32(out, 1);
+
+    ent_kafka_put_varint(out, rec_body_len);
+    out.push(0 as u8);
+    ent_kafka_put_varint(out, 0);
+    ent_kafka_put_varint(out, 0);
+    ent_kafka_put_varint(out, key_len_i64);
+    ent_be_push_slice(out, key);
+    ent_kafka_put_varint(out, val_len_i64);
+    ent_be_push_slice(out, value);
+    ent_kafka_put_varint(out, 0);
+
+    let crc_span: usize = out.len() - (base + 21);
+    let crc: i64 = ent_crc32c_slice(out, base + 21, crc_span);
+    out[base + 17] = ((crc >> 24) & 255) as u8;
+    out[base + 18] = ((crc >> 16) & 255) as u8;
+    out[base + 19] = ((crc >> 8) & 255) as u8;
+    out[base + 20] = (crc & 255) as u8;
+}
+
+fn ent_kafka_batch_verify(buf: &Vec<u8>, at: usize) -> bool {
+    if at + 61 > buf.len() {
+        return false;
+    }
+    let batch_len: i64 = ent_be_get_i32(buf, at + 8);
+    if batch_len < 49 {
+        return false;
+    }
+    let total_end: usize = at + 12 + (batch_len as usize);
+    if total_end > buf.len() || buf[at + 16] != (2 as u8) {
+        return false;
+    }
+    let stored_crc: i64 = ent_be_get_u32(buf, at + 17);
+    let calc_crc: i64 = ent_crc32c_slice(buf, at + 21, total_end - (at + 21));
+    return stored_crc == calc_crc;
+}
+
+fn ent_kafka_batch_first_val_offset(buf: &Vec<u8>, at: usize) -> usize {
+    if !ent_kafka_batch_verify(buf, at) {
+        return 0;
+    }
+    let mut pos: usize = at + 61;
+    let rlen_v: usize = ent_kafka_get_varint_len(buf, pos);
+    if rlen_v == 0 {
+        return 0;
+    }
+    pos = pos + rlen_v + 1;
+    let ts_v: usize = ent_kafka_get_varint_len(buf, pos);
+    if ts_v == 0 {
+        return 0;
+    }
+    pos = pos + ts_v;
+    let off_v: usize = ent_kafka_get_varint_len(buf, pos);
+    if off_v == 0 {
+        return 0;
+    }
+    pos = pos + off_v;
+    let klen_v: usize = ent_kafka_get_varint_len(buf, pos);
+    if klen_v == 0 {
+        return 0;
+    }
+    let klen: i64 = ent_kafka_get_varint_val(buf, pos);
+    pos = pos + klen_v;
+    if klen > 0 {
+        pos = pos + (klen as usize);
+    }
+    let vlen_v: usize = ent_kafka_get_varint_len(buf, pos);
+    if vlen_v == 0 {
+        return 0;
+    }
+    return pos + vlen_v;
+}
+
+fn ent_kafka_batch_first_val_len(buf: &Vec<u8>, at: usize) -> i64 {
+    if !ent_kafka_batch_verify(buf, at) {
+        return -1;
+    }
+    let mut pos: usize = at + 61;
+    let rlen_v: usize = ent_kafka_get_varint_len(buf, pos);
+    if rlen_v == 0 {
+        return -1;
+    }
+    pos = pos + rlen_v + 1;
+    let ts_v: usize = ent_kafka_get_varint_len(buf, pos);
+    pos = pos + ts_v;
+    let off_v: usize = ent_kafka_get_varint_len(buf, pos);
+    pos = pos + off_v;
+    let klen_v: usize = ent_kafka_get_varint_len(buf, pos);
+    let klen: i64 = ent_kafka_get_varint_val(buf, pos);
+    pos = pos + klen_v;
+    if klen > 0 {
+        pos = pos + (klen as usize);
+    }
+    return ent_kafka_get_varint_val(buf, pos);
+}
+
+fn ent_kafka_frame_valid(buf: &Vec<u8>, at: usize) -> bool {
+    if at + 12 > buf.len() {
+        return false;
+    }
+    let flen: i64 = ent_be_get_i32(buf, at);
+    if flen < 8 {
+        return false;
+    }
+    return at + 4 + (flen as usize) <= buf.len();
+}
+
+fn ent_kafka_produce_req_v3(
+    out: &mut Vec<u8>,
+    correlation_id: i64,
+    client_id: &Vec<u8>,
+    topic: &Vec<u8>,
+    partition: i64,
+    acks: i64,
+    timeout_ms: i64,
+    record_batch: &Vec<u8>
+) {
+    // Length-prefixed Kafka ProduceRequest (API Key 0, Version 3): 36 fixed bytes after 4-byte length prefix
+    let frame_len: i64 = (36 + client_id.len() + topic.len() + record_batch.len()) as i64;
+    ent_be_put_u32(out, frame_len);
+    ent_be_put_u16(out, 0);
+    ent_be_put_u16(out, 3);
+    ent_be_put_u32(out, correlation_id);
+    ent_be_put_u16(out, client_id.len() as i64);
+    ent_be_push_slice(out, client_id);
+    ent_be_put_u16(out, 65535);
+    ent_be_put_u16(out, acks);
+    ent_be_put_u32(out, timeout_ms);
+    ent_be_put_u32(out, 1);
+    ent_be_put_u16(out, topic.len() as i64);
+    ent_be_push_slice(out, topic);
+    ent_be_put_u32(out, 1);
+    ent_be_put_u32(out, partition);
+    ent_be_put_u32(out, record_batch.len() as i64);
+    ent_be_push_slice(out, record_batch);
+}
+
+fn ent_kafka_produce_batch_offset(buf: &Vec<u8>, at: usize) -> usize {
+    if !ent_kafka_frame_valid(buf, at) || ent_be_get_u16(buf, at + 4) != 0 {
+        return 0;
+    }
+    let cid_len: usize = ent_be_get_u16(buf, at + 12) as usize;
+    let topic_len_at: usize = at + 14 + cid_len + 12;
+    if topic_len_at + 2 > buf.len() {
+        return 0;
+    }
+    let tlen: usize = ent_be_get_u16(buf, topic_len_at) as usize;
+    let batch_at: usize = topic_len_at + 2 + tlen + 12;
+    if batch_at > buf.len() {
+        return 0;
+    }
+    return batch_at;
+}
+
+fn ent_kafka_fetch_req_v4(
+    out: &mut Vec<u8>,
+    correlation_id: i64,
+    client_id: &Vec<u8>,
+    topic: &Vec<u8>,
+    partition: i64,
+    fetch_offset: i64,
+    max_bytes: i64
+) {
+    // Length-prefixed Kafka FetchRequest (API Key 1, Version 4): 53 fixed bytes after 4-byte length prefix
+    let frame_len: i64 = (53 + client_id.len() + topic.len()) as i64;
+    ent_be_put_u32(out, frame_len);
+    ent_be_put_u16(out, 1);
+    ent_be_put_u16(out, 4);
+    ent_be_put_u32(out, correlation_id);
+    ent_be_put_u16(out, client_id.len() as i64);
+    ent_be_push_slice(out, client_id);
+    ent_be_put_u32(out, 4294967295);
+    ent_be_put_u32(out, 100);
+    ent_be_put_u32(out, 1);
+    ent_be_put_u32(out, max_bytes);
+    out.push(0 as u8);
+    ent_be_put_u32(out, 1);
+    ent_be_put_u16(out, topic.len() as i64);
+    ent_be_push_slice(out, topic);
+    ent_be_put_u32(out, 1);
+    ent_be_put_u32(out, partition);
+    ent_be_put_i64(out, fetch_offset);
+    ent_be_put_u32(out, max_bytes);
+}
+
+fn ent_kafka_frame_api_key(buf: &Vec<u8>, at: usize) -> i64 {
+    if !ent_kafka_frame_valid(buf, at) {
+        return -1;
+    }
+    return ent_be_get_u16(buf, at + 4);
+}
+
+fn ent_kafka_frame_correlation_id(buf: &Vec<u8>, at: usize) -> i64 {
+    if !ent_kafka_frame_valid(buf, at) {
+        return -1;
+    }
+    return ent_be_get_i32(buf, at + 8);
 }
