@@ -246,10 +246,30 @@ fn binary_cache_cold_and_warm_produce_identical_execution() {
     let exe1 = dir.join(if cfg!(windows) { "out1.exe" } else { "out1" });
     let exe2 = dir.join(if cfg!(windows) { "out2.exe" } else { "out2" });
 
-    let c1 = buildc(&[src.to_str().unwrap(), "-O", "2", "-o", exe1.to_str().unwrap()]);
-    assert!(c1.status.success(), "{}", String::from_utf8_lossy(&c1.stderr));
-    let c2 = buildc(&[src.to_str().unwrap(), "-O", "2", "-o", exe2.to_str().unwrap()]);
-    assert!(c2.status.success(), "{}", String::from_utf8_lossy(&c2.stderr));
+    let c1 = buildc(&[
+        src.to_str().unwrap(),
+        "-O",
+        "2",
+        "-o",
+        exe1.to_str().unwrap(),
+    ]);
+    assert!(
+        c1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c1.stderr)
+    );
+    let c2 = buildc(&[
+        src.to_str().unwrap(),
+        "-O",
+        "2",
+        "-o",
+        exe2.to_str().unwrap(),
+    ]);
+    assert!(
+        c2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c2.stderr)
+    );
 
     let r1 = Command::new(&exe1).output().unwrap();
     let r2 = Command::new(&exe2).output().unwrap();
