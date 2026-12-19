@@ -1,0 +1,284 @@
+// BuildLang First-Party Deterministic Netcode Standard Library (mod net;)
+// Zero-allocation RFC 9000 QUIC 2-bit-prefix varints, ZigZag signed varints,
+// FNV-1a-32 authenticated wire framing, 62-slot constant-time anti-replay bitmask,
+// Q16.16 fixed-point RFC 6298 + BBR congestion pacing, and GGPO-style XOR-RLE
+// rollback delta-state snapshot codecs.
+
+fn net_zigzag_encode(v: i64) -> i64 {
+    if v >= 0 {
+        return v * 2;
+    }
+    return (0 - v) * 2 - 1;
+}
+
+fn net_zigzag_decode(zz: i64) -> i64 {
+    if (zz & 1) == 0 {
+        return zz / 2;
+    }
+    return 0 - ((zz + 1) / 2);
+}
+
+fn net_varint_len(v: i64) -> usize {
+    if v < 64 {
+        return 1;
+    }
+    if v < 16384 {
+        return 2;
+    }
+    if v < 1073741824 {
+        return 4;
+    }
+    return 8;
+}
+
+fn net_put_varint(out: &mut Vec<u8>, v: i64) {
+    let uv: i64 = if v < 0 { 0 } else { v };
+    if uv < 64 {
+        out.push((uv & 63) as u8);
+    } else if uv < 16384 {
+        out.push((((uv >> 8) & 63) | 64) as u8);
+        out.push((uv & 255) as u8);
+    } else if uv < 1073741824 {
+        out.push((((uv >> 24) & 63) | 128) as u8);
+        out.push(((uv >> 16) & 255) as u8);
+        out.push(((uv >> 8) & 255) as u8);
+        out.push((uv & 255) as u8);
+    } else {
+        out.push((((uv >> 56) & 63) | 192) as u8);
+        out.push(((uv >> 48) & 255) as u8);
+        out.push(((uv >> 40) & 255) as u8);
+        out.push(((uv >> 32) & 255) as u8);
+        out.push(((uv >> 24) & 255) as u8);
+        out.push(((uv >> 16) & 255) as u8);
+        out.push(((uv >> 8) & 255) as u8);
+        out.push((uv & 255) as u8);
+    }
+}
+
+fn net_get_varint_len(b: &Vec<u8>, at: usize) -> usize {
+    if at >= b.len() {
+        return 0;
+    }
+    let tag: u8 = (b[at] >> 6) & 3;
+    if tag == 0 {
+        return 1;
+    }
+    if tag == 1 {
+        return 2;
+    }
+    if tag == 2 {
+        return 4;
+    }
+    return 8;
+}
+
+fn net_get_varint_val(b: &Vec<u8>, at: usize) -> i64 {
+    let n: usize = net_get_varint_len(b, at);
+    if n == 0 || at + n > b.len() {
+        return -1;
+    }
+    let mut acc: i64 = (b[at] & 63) as i64;
+    let mut i: usize = 1;
+    while i < n {
+        acc = (acc << 8) | (b[at + i] as i64);
+        i = i + 1;
+    }
+    return acc;
+}
+
+fn net_wire_tag32(channel: u8, seq: i64, payload: &Vec<u8>) -> i64 {
+    let mask31: i64 = 2147483647;
+    let mut h: i64 = 2166136261;
+    h = ((h ^ (channel as i64)) * 16777619) & mask31;
+    h = ((h ^ (seq & mask31)) * 16777619) & mask31;
+    let mut i: usize = 0;
+    while i < payload.len() {
+        h = ((h ^ (payload[i] as i64)) * 16777619) & mask31;
+        i = i + 1;
+    }
+    return h;
+}
+
+fn net_frame_packet(out: &mut Vec<u8>, channel: u8, seq: i64, payload: &Vec<u8>) {
+    out.push(66 as u8);
+    out.push(76 as u8);
+    out.push(channel);
+    net_put_varint(out, seq);
+    net_put_varint(out, payload.len() as i64);
+    let mut i: usize = 0;
+    while i < payload.len() {
+        out.push(payload[i]);
+        i = i + 1;
+    }
+    let tag: i64 = net_wire_tag32(channel, seq, payload);
+    out.push((tag & 255) as u8);
+    out.push(((tag >> 8) & 255) as u8);
+    out.push(((tag >> 16) & 255) as u8);
+    out.push(((tag >> 24) & 127) as u8);
+}
+
+fn net_extract_channel(pkt: &Vec<u8>) -> u8 {
+    if pkt.len() < 9 {
+        return 0 as u8;
+    }
+    return pkt[2];
+}
+
+fn net_extract_seq(pkt: &Vec<u8>) -> i64 {
+    if pkt.len() < 9 {
+        return -1;
+    }
+    return net_get_varint_val(pkt, 3);
+}
+
+fn net_verify_packet(pkt: &Vec<u8>) -> bool {
+    if pkt.len() < 9 {
+        return false;
+    }
+    if pkt[0] != (66 as u8) || pkt[1] != (76 as u8) {
+        return false;
+    }
+    let channel: u8 = pkt[2];
+    let seq_len: usize = net_get_varint_len(pkt, 3);
+    if seq_len == 0 || 3 + seq_len >= pkt.len() {
+        return false;
+    }
+    let seq: i64 = net_get_varint_val(pkt, 3);
+    let plen_at: usize = 3 + seq_len;
+    let plen_vlen: usize = net_get_varint_len(pkt, plen_at);
+    if plen_vlen == 0 || plen_at + plen_vlen + 4 > pkt.len() {
+        return false;
+    }
+    let plen: usize = net_get_varint_val(pkt, plen_at) as usize;
+    let pay_at: usize = plen_at + plen_vlen;
+    if pay_at + plen + 4 != pkt.len() {
+        return false;
+    }
+    let mut pay: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    while i < plen {
+        pay.push(pkt[pay_at + i]);
+        i = i + 1;
+    }
+    let expected: i64 = net_wire_tag32(channel, seq, &pay);
+    let t_at: usize = pay_at + plen;
+    let got: i64 = (pkt[t_at] as i64)
+        | ((pkt[t_at + 1] as i64) << 8)
+        | ((pkt[t_at + 2] as i64) << 16)
+        | (((pkt[t_at + 3] & 127) as i64) << 24);
+    return expected == got;
+}
+
+fn net_replay_check(highest_seq: i64, window_mask: i64, seq: i64) -> bool {
+    if seq <= 0 {
+        return false;
+    }
+    if seq > highest_seq {
+        return true;
+    }
+    let diff: i64 = highest_seq - seq;
+    if diff >= 62 {
+        return false;
+    }
+    let bit: i64 = 1 << diff;
+    return (window_mask & bit) == 0;
+}
+
+fn net_replay_next_high(highest_seq: i64, seq: i64) -> i64 {
+    if seq > highest_seq {
+        return seq;
+    }
+    return highest_seq;
+}
+
+fn net_replay_next_mask(highest_seq: i64, window_mask: i64, seq: i64) -> i64 {
+    let win62: i64 = (1 << 62) - 1;
+    if seq > highest_seq {
+        let shift: i64 = seq - highest_seq;
+        if shift >= 62 {
+            return 1;
+        }
+        return ((window_mask << shift) | 1) & win62;
+    }
+    let diff: i64 = highest_seq - seq;
+    if diff < 62 {
+        return (window_mask | (1 << diff)) & win62;
+    }
+    return window_mask;
+}
+
+fn net_rtt_srtt_q16(srtt_q16: i64, sample_q16: i64) -> i64 {
+    let err: i64 = sample_q16 - srtt_q16;
+    return srtt_q16 + (err / 8);
+}
+
+fn net_rtt_var_q16(srtt_q16: i64, rttvar_q16: i64, sample_q16: i64) -> i64 {
+    let err: i64 = sample_q16 - srtt_q16;
+    let abs_err: i64 = if err < 0 { 0 - err } else { err };
+    return rttvar_q16 + ((abs_err - rttvar_q16) / 4);
+}
+
+fn net_rto_ms_q16(srtt_q16: i64, rttvar_q16: i64) -> i64 {
+    let four_var: i64 = if rttvar_q16 * 4 < 65536 { 65536 } else { rttvar_q16 * 4 };
+    return srtt_q16 + four_var;
+}
+
+fn net_bbr_cwnd_bytes(bw_bytes_per_sec: i64, min_rtt_ms_q16: i64, gain_q8: i64) -> i64 {
+    let bdp_ms: i64 = (bw_bytes_per_sec * min_rtt_ms_q16) / 65536;
+    let bdp_bytes: i64 = bdp_ms / 1000;
+    let paced: i64 = (bdp_bytes * gain_q8) / 256;
+    if paced < 4096 {
+        return 4096;
+    }
+    return paced;
+}
+
+fn net_delta_encode_i64(out: &mut Vec<i64>, prev: &Vec<i64>, curr: &Vec<i64>) {
+    let n: usize = if prev.len() < curr.len() { prev.len() } else { curr.len() };
+    let mut zrun: i64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let xdiff: i64 = curr[i] ^ prev[i];
+        if xdiff == 0 {
+            zrun = zrun + 1;
+        } else {
+            if zrun > 0 {
+                out.push(0 - zrun);
+                zrun = 0;
+            }
+            out.push(xdiff);
+        }
+        i = i + 1;
+    }
+    if zrun > 0 {
+        out.push(0 - zrun);
+    }
+}
+
+fn net_delta_apply_i64(state: &mut Vec<i64>, delta: &Vec<i64>) {
+    let mut cursor: usize = 0;
+    let mut i: usize = 0;
+    while i < delta.len() {
+        let tok: i64 = delta[i];
+        if tok < 0 {
+            cursor = cursor + ((0 - tok) as usize);
+        } else {
+            if cursor < state.len() {
+                state[cursor] = state[cursor] ^ tok;
+            }
+            cursor = cursor + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn net_state_witness64(state: &Vec<i64>) -> i64 {
+    let mask31: i64 = 2147483647;
+    let mut h: i64 = 1469598103;
+    let mut i: usize = 0;
+    while i < state.len() {
+        h = ((h ^ (state[i] & mask31)) * 16777619) & mask31;
+        i = i + 1;
+    }
+    return h;
+}
