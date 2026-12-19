@@ -154,7 +154,7 @@ fn eject_cli_emits_verified_zero_lock_in_polyglot_and_sql_bundle() {
 
     let bld_code = r#"
 fn compute_fee_bps(notional: i64, tier_bps: i64) -> i64 {
-    let raw: i64 = (notional * tier_bps) / 10000;
+    let raw: i64 = notional * tier_bps / 10000;
     if raw < 25 {
         return 25;
     }
@@ -243,8 +243,8 @@ fn binary_cache_cold_and_warm_produce_identical_execution() {
     )
     .unwrap();
 
-    let exe1 = dir.join(if cfg!(windows) { "out1.exe" } else { "out1" });
-    let exe2 = dir.join(if cfg!(windows) { "out2.exe" } else { "out2" });
+    let exe1 = dir.join("out1.exe");
+    let exe2 = dir.join("out2.exe");
 
     let c1 = buildc(&[
         src.to_str().unwrap(),
