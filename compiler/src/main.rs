@@ -27,6 +27,7 @@ mod w105_tensorlean_nacra_world_cli;
 mod build_hash_cli;
 mod check_dir_cli;
 mod eject_cli;
+mod eject_graph;
 mod gpu_receipt;
 mod lsp_dispatch;
 mod mcp;
