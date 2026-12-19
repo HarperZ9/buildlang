@@ -25230,9 +25230,16 @@ impl<'ctx> MirLowerer<'ctx> {
 
         let idx_val = self.lower_expr(index)?;
         {
-            let str_base = self.deref_if_pointer(arr_val.clone())?;
-            if matches!(self.type_of_value(&str_base), MirType::Struct(ref n) if n.as_ref() == "BuildString")
-            {
+            let cur_ty = self.type_of_value(&arr_val);
+            let is_build_string = match &cur_ty {
+                MirType::Struct(n) => n.as_ref() == "BuildString",
+                MirType::Ptr(inner) => {
+                    matches!(inner.as_ref(), MirType::Struct(n) if n.as_ref() == "BuildString")
+                }
+                _ => false,
+            };
+            if is_build_string {
+                let str_base = self.deref_if_pointer(arr_val.clone())?;
                 let builder = self
                     .current_fn
                     .as_mut()
