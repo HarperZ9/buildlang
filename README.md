@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/media/banner-buildlang.png" alt="BuildLang (buildc v2.9.0): Self-hosted deterministic systems, OS, DB, WASM, GPU, and RTL language with 0 open gaps, certified omniverse kernels, Ozaki-II 8.29x FP64, HyperSym-SDM 1.799 BPB, 5-backend Shader IR, BuildDB Roaring OLAP, and Debuild 192K funcs/s." width="100%">
+  <img src="docs/media/banner-buildlang.png" alt="BuildLang (buildc v2.10.0): Self-hosted deterministic systems, OS, DB, WASM, GPU, and RTL language with 0 open gaps, certified omniverse kernels, Ozaki-II 8.29x FP64, HyperSym-SDM 1.799 BPB, 5-backend Shader IR, BuildDB Roaring OLAP, and Debuild 192K funcs/s." width="100%">
 </p>
 
 # buildlang
 
 **Tools are philosophy:** software and silicon that govern public records, scientific discovery, physical machines, and creative expression should state every capability they touch, compute the exact same bit-level answer on every machine, and carry a mathematical proof anyone can check offline.
 
-**BuildLang (`v2.9.0`, `buildc`)** is a self-hosted deterministic systems, OS microkernel, columnar DB, GPU, WebAssembly, and Ring -1 hardware RTL language (`0` open language gaps, `131+` certified omniverse and workstation kernels, `296` unified author ideas across `universe/selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the Stage-0 production host compiler crate in Rust while `universe/selfhost/` holds the verified Stage-2/Stage-3 fixed-point zero-C self-hosted compiler). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, `stdlib/web_surface.bld` compiles zero-JS WebGL2/WebGPU/DOM apps via `extern "wasm"`, and the V5/V7 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
+**BuildLang (`v2.10.0`, `buildc`)** is a self-hosted deterministic systems, OS microkernel, columnar DB, GPU, WebAssembly, and Ring -1 hardware RTL language (`0` open language gaps, `131+` certified omniverse and workstation kernels, `296` unified author ideas across `universe/selfhost/`, `port/`, `stdlib/domains/`, `universe/`, `suite/`, `BuildDB` and `BuildQL`, `40/40` `superframe/native/bld/` renderer modules, and `28/28` native workstation auditors; `compiler/` holds the Stage-0 production host compiler crate in Rust while `universe/selfhost/` holds the verified Stage-2/Stage-3 fixed-point zero-C self-hosted compiler). Every function signature declares its side effects (`~ Console`, `~ FileSystem`, `~ Network`, `~ Foreign`), Polonius CFG plus Austral linear ownership (`--strict-ownership`, `#435`) enforces memory and resource linearity with zero garbage collector, `stdlib/web_surface.bld` compiles zero-JS WebGL2/WebGPU/DOM apps via `extern "wasm"`, and the V5/V7 e-graph superoptimizer (`--emit-cert`, `verify-cert`) seals machine-checkable rewrite proofs (`buildlang.superopt-cert/v1` and `buildlang.gpu-tv-cert/v1`).
 
 ```powershell
 # Windows (PowerShell): installs prebuilt buildc, qdb, and port with fail-closed SHA-256 verification
@@ -21,11 +21,11 @@ curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh 
 cargo install buildlang --locked
 ```
 
-[![version: 2.9.0](https://img.shields.io/badge/version-2.9.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
-[![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
-[![Independent Reproduction](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml/badge.svg)](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml)
+[![version: 2.10.0](https://img.shields.io/badge/version-2.10.0-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/releases/latest)
+[![CI](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/HarperZ9/buildlang/actions/workflows/ci.yml)
+[![Independent Reproduction](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml/badge.svg?branch=main)](https://github.com/HarperZ9/buildlang/actions/workflows/independent-reproduction.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--only-e6e1d6?style=flat-square&labelColor=1a1712)](https://github.com/HarperZ9/buildlang/blob/main/LICENSE)
-![self-hosted: BuildLang v2.9.0](https://img.shields.io/badge/self--hosted-BuildLang%20v2.9.0-e6e1d6?style=flat-square&labelColor=1a1712)
+![self-hosted: BuildLang v2.10.0](https://img.shields.io/badge/self--hosted-BuildLang%20v2.10.0-e6e1d6?style=flat-square&labelColor=1a1712)
 
 Explore: [**Independent Reproduction Suite (`reproduce/`)**](reproduce/), [**Verified Baseline Results**](reproduce/LATEST_VERIFIED_RESULTS.md), [**Getting Started Walkthrough**](docs/GETTING-STARTED.md), [**`46 x 46` Rosetta, `Lua <-> Odin` & `buildc prove` Guide**](docs/MIGRATION-AND-TRANSPILER-GUIDE.md), [**Open-Source Torture-Test Migration Showcase (`LZ4`/`ChaCha20`/`SQLite`/`Box2D`/`zlib`)**](docs/OSS-MIGRATION-SHOWCASE.md), [**Landing Page**](https://harperz9.github.io/buildlang.html), [**Build Universe**](universe/), [**Editor Support**](editors/).
 
