@@ -491,11 +491,9 @@ impl<'a> Parser<'a> {
     fn parse_outer_attrs(&mut self) -> ParseResult<Vec<Attribute>> {
         let mut attrs = Vec::new();
         loop {
-            if self.check(&TokenKind::Pound) && !self.is_eof() {
-                // Check if it's an outer attribute (not #!)
-                if matches!(self.peek().kind, TokenKind::Not) {
-                    break;
-                }
+            if self.check(&TokenKind::Pound)
+                && matches!(self.peek().kind, TokenKind::OpenDelim(Delimiter::Bracket))
+            {
                 attrs.push(self.parse_attribute(false)?);
             } else if self.check(&TokenKind::At) && !self.is_eof() {
                 // BuildLang ecosystem `@` attribute syntax

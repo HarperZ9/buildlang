@@ -5472,7 +5472,10 @@ impl<'ctx> TypeInfer<'ctx> {
         // Check that index type is usize (or can be unified with usize)
         // Skip for range expressions which have their own type
         if !is_range {
-            let _ = self.unify(&index_ty, &Ty::int(IntTy::Usize), span);
+            let resolved_idx = self.apply(&index_ty);
+            if !matches!(resolved_idx.kind, TyKind::Int(_)) {
+                let _ = self.unify(&index_ty, &Ty::int(IntTy::Usize), span);
+            }
         }
 
         let mut base_ty = expr_ty.clone();
@@ -5492,7 +5495,7 @@ impl<'ctx> TypeInfer<'ctx> {
                 if is_range {
                     Ty::str()
                 } else {
-                    Ty::int(IntTy::U8)
+                    Ty::int(IntTy::I64)
                 }
             }
             // ADT types (Vec, HashMap, etc.)

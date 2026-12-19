@@ -28,7 +28,10 @@ pub(crate) enum EjectType {
     Str,
     Unit,
     Vec(Box<EjectType>),
-    Ref { mutable: bool, inner: Box<EjectType> },
+    Ref {
+        mutable: bool,
+        inner: Box<EjectType>,
+    },
     Struct(String),
 }
 
@@ -774,7 +777,7 @@ pub(crate) fn topo_sort_structs(structs: &[LiftedStruct]) -> Vec<LiftedStruct> {
     ordered
 }
 
-pub(crate) fn compute_transitive_effects(fns: &mut [LiftedFnMeta]) {
+pub(crate) fn compute_transitive_effects(fns: &mut [LiftedFnMeta], rfns: &mut Vec<RosettaFn>) {
     let known_names: BTreeSet<String> = fns.iter().map(|f| f.name.clone()).collect();
     for f in fns.iter_mut() {
         f.calls = discover_calls_in_body(&f.raw_body, &known_names, &f.name);
@@ -782,12 +785,7 @@ pub(crate) fn compute_transitive_effects(fns: &mut [LiftedFnMeta]) {
     }
     let mut eff_map: BTreeMap<String, BTreeSet<String>> = fns
         .iter()
-        .map(|f| {
-            (
-                f.name.clone(),
-                f.declared_effects.iter().cloned().collect(),
-            )
-        })
+        .map(|f| (f.name.clone(), f.declared_effects.iter().cloned().collect()))
         .collect();
     let call_map: BTreeMap<String, Vec<String>> = fns
         .iter()
@@ -813,7 +811,7 @@ pub(crate) fn compute_transitive_effects(fns: &mut [LiftedFnMeta]) {
             }
         }
     }
-
+    rfns.retain(|r| fns.iter().all(|f| f.name != r.name || f.is_scalar_i64));
     for f in fns.iter_mut() {
         if let Some(set) = eff_map.get(&f.name) {
             f.transitive_effects = set.iter().cloned().collect();
@@ -885,10 +883,7 @@ pub(crate) fn emit_c_header(
     for elem in prim_vecs {
         let slug = elem.c_vec_slug();
         let cty = elem.to_c();
-        let _ = writeln!(
-            h,
-            "BL_EJECT_DEF_VEC(bl_vec_{slug}_t, bl_vec_{slug}, {cty})"
-        );
+        let _ = writeln!(h, "BL_EJECT_DEF_VEC(bl_vec_{slug}_t, bl_vec_{slug}, {cty})");
     }
     if !vec_elems.is_empty() {
         h.push('\n');
@@ -927,10 +922,7 @@ pub(crate) fn emit_c_header(
         if matches!(elem, EjectType::Vec(_)) {
             let slug = elem.c_vec_slug();
             let cty = elem.to_c();
-            let _ = writeln!(
-                h,
-                "BL_EJECT_DEF_VEC(bl_vec_{slug}_t, bl_vec_{slug}, {cty})"
-            );
+            let _ = writeln!(h, "BL_EJECT_DEF_VEC(bl_vec_{slug}_t, bl_vec_{slug}, {cty})");
         }
     }
 

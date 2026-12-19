@@ -119,6 +119,56 @@ impl<'a> Parser<'a> {
     /// before any operator binds -- can resume the ordinary Pratt loop.
     fn continue_expr_with_bp(&mut self, mut lhs: Expr, min_bp: u8) -> ParseResult<Expr> {
         loop {
+            if self.check(&TokenKind::Plus)
+                && matches!(self.peek().kind, TokenKind::Plus)
+                && self.current_span().end == self.peek().span.start
+            {
+                self.advance();
+                let end = self.advance().span;
+                let span = lhs.span.merge(&end);
+                let one = Expr::new(
+                    ExprKind::Literal(Literal::Int {
+                        value: 1,
+                        suffix: None,
+                        base: crate::lexer::IntBase::Decimal,
+                    }),
+                    end,
+                );
+                lhs = Expr::new(
+                    ExprKind::Assign {
+                        op: AssignOp::AddAssign,
+                        target: Box::new(lhs),
+                        value: Box::new(one),
+                    },
+                    span,
+                );
+                continue;
+            }
+            if self.check(&TokenKind::Minus)
+                && matches!(self.peek().kind, TokenKind::Minus)
+                && self.current_span().end == self.peek().span.start
+            {
+                self.advance();
+                let end = self.advance().span;
+                let span = lhs.span.merge(&end);
+                let one = Expr::new(
+                    ExprKind::Literal(Literal::Int {
+                        value: 1,
+                        suffix: None,
+                        base: crate::lexer::IntBase::Decimal,
+                    }),
+                    end,
+                );
+                lhs = Expr::new(
+                    ExprKind::Assign {
+                        op: AssignOp::SubAssign,
+                        target: Box::new(lhs),
+                        value: Box::new(one),
+                    },
+                    span,
+                );
+                continue;
+            }
             // Try postfix operators first (highest precedence)
             if let Some(postfix_bp) = self.postfix_binding_power() {
                 if postfix_bp >= min_bp {
@@ -594,6 +644,32 @@ impl<'a> Parser<'a> {
                         tokens: Vec::new(),
                     },
                     start,
+                ))
+            }
+
+            TokenKind::Pound => {
+                self.advance();
+                let inner = self.parse_expr_with_bp(25)?;
+                let span = start.merge(&inner.span);
+                let len_call = Expr::new(
+                    ExprKind::MethodCall {
+                        receiver: Box::new(inner),
+                        method: Ident::new("len", start),
+                        generics: Vec::new(),
+                        args: Vec::new(),
+                    },
+                    span,
+                );
+                let i64_ty = Type::new(
+                    TypeKind::Path(Path::from_ident(Ident::new("i64", start))),
+                    start,
+                );
+                Ok(Expr::new(
+                    ExprKind::Cast {
+                        expr: Box::new(len_call),
+                        ty: Box::new(i64_ty),
+                    },
+                    span,
                 ))
             }
 
@@ -1408,13 +1484,13 @@ impl<'a> Parser<'a> {
         let condition = self.parse_expr()?;
         self.restrictions = old_restrictions;
 
-        let then_branch = self.parse_block()?;
+        let then_branch = self.parse_inline_control_stmt()?;
 
         let else_branch = if self.eat_keyword(Keyword::Else) {
             if self.check_keyword(Keyword::If) {
                 Some(Box::new(self.parse_if_expr()?))
             } else {
-                let block = self.parse_block()?;
+                let block = self.parse_inline_control_stmt()?;
                 Some(Box::new(Expr::new(
                     ExprKind::Block(Box::new(block.clone())),
                     block.span,
@@ -1603,7 +1679,7 @@ impl<'a> Parser<'a> {
         let condition = self.parse_expr()?;
         self.restrictions = old_restrictions;
 
-        let body = self.parse_block()?;
+        let body = self.parse_inline_control_stmt()?;
         let span = start.merge(&body.span);
 
         Ok(Expr::new(

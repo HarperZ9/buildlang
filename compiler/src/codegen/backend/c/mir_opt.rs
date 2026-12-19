@@ -2473,13 +2473,19 @@ fn compute_function_attributes(module: &MirModule, info: &mut ModuleOpt3Info) {
         if has_loops && f.shader_stage.is_none() {
             info.hot_fns.insert(fname.to_string());
         }
+        let has_large_stack_array = f
+            .locals
+            .iter()
+            .any(|l| matches!(l.ty, MirType::Array(_, n) if n >= 32));
+        let max_inline_blocks = if module.functions.len() > 32 { 3 } else { 72 };
         if f.linkage == Linkage::Internal
             && !f.is_c_export
             && f.shader_stage.is_none()
             && !f.sig.is_variadic
             && fname != "main"
             && !addr_taken.contains(fname)
-            && blocks.len() <= 72
+            && !has_large_stack_array
+            && blocks.len() <= max_inline_blocks
             && !is_recursive(fname)
         {
             info.always_inline_fns.insert(fname.to_string());

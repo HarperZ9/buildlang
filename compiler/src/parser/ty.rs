@@ -246,6 +246,15 @@ impl<'a> Parser<'a> {
             // Interception before the general path-types arm: only fires for
             // an `f64`/`f32` head immediately followed by `<`, so plain `f64`
             // and every other path type are unaffected.
+            TokenKind::Ident if self.at_scalar_primitive_type() => {
+                let span = self.advance().span;
+                let name = self.source.slice(span);
+                Ok(Type::new(
+                    TypeKind::Path(Path::from_ident(Ident::new(name, span))),
+                    span,
+                ))
+            }
+
             TokenKind::Ident if self.at_unit_float_head() => self.parse_unit_annotated_float(),
 
             // =================================================================
@@ -291,6 +300,32 @@ impl<'a> Parser<'a> {
     /// token kind, since both are ordinary `Ident` tokens; a user type that
     /// merely starts with `f` never matches unless its full spelling is
     /// exactly `f64`/`f32` and the very next token is `<`.
+    fn at_scalar_primitive_type(&self) -> bool {
+        if !matches!(self.current_kind(), TokenKind::Ident) {
+            return false;
+        }
+        if matches!(self.peek().kind, TokenKind::ColonColon) {
+            return false;
+        }
+        matches!(
+            self.source.slice(self.current_span()),
+            "i8" | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "bool"
+                | "char"
+                | "str"
+        )
+    }
+
     fn at_unit_float_head(&self) -> bool {
         if !matches!(self.current_kind(), TokenKind::Ident) {
             return false;

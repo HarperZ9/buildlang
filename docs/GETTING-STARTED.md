@@ -1,8 +1,8 @@
-# Getting Started with BuildLang v2.1.0
+# Getting Started with BuildLang v2.11.0
 
 BuildLang exists for one human reason: **software and hardware that shape public truth, physical machines, and creative work should state what they touch, compute the exact same answer on every machine, and carry a proof anyone can check offline.**
 
-Modern toolchains force an artificial split. You write fast code in C or C++ and inherit silent undefined behavior; you write numerical or ML code in Python and pay a `16x` to `155x` interpreter tax alongside cross-platform floating-point drift; you write GPU shaders in HLSL, GLSL, WGSL, or Metal and pray your host-side struct padding matches `std140` or `cbuffer` rules. BuildLang (`v2.1.0`, `buildc`, self-hosted with `0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas) unifies systems code, `0`-ULP scientific math, 5-target GPU compute, WebAssembly, BuildDB (`qdb`), and synthesizable Ring -1 Verilog RTL inside one capability-typed language.
+Modern toolchains force an artificial split. You write fast code in C or C++ and inherit silent undefined behavior; you write numerical or ML code in Python and pay a `16x` to `155x` interpreter tax alongside cross-platform floating-point drift; you write GPU shaders in HLSL, GLSL, WGSL, or Metal and pray your host-side struct padding matches `std140` or `cbuffer` rules. BuildLang (`v2.11.0`, `buildc`, self-hosted with `0` open language gaps, `117` certified omniverse kernels, `274+` built author ideas) unifies systems code, `0`-ULP scientific math, 5-target GPU compute, WebAssembly, BuildDB (`qdb`), and synthesizable Ring -1 Verilog RTL inside one capability-typed language.
 
 This guide walks first through **everyday user workflows** (installing in one command, running programs, checking capability policies, and verifying receipts) and then through **developer compilation workflows** (proving contracts, enforcing linear ownership, certifying e-graph superoptimizer rewrites, and targeting native CPUs, GPUs, WASM, and Verilog RTL).
 
@@ -49,7 +49,7 @@ Create `hello.bld`:
 
 ```build
 fn greet(name: String) ~ Console {
-    println!("Hello, {}! Welcome to BuildLang v2.1.0.", name);
+    println!("Hello, {}! Welcome to BuildLang v2.11.0.", name);
 }
 
 fn main() ~ Console {
@@ -130,6 +130,9 @@ What each flag guarantees at compile time:
 To compile a standalone optimized native executable tuned for your host CPU while preserving strict `0`-ULP floating-point determinism (`DETMATH`: `-ffp-contract=off -fno-fast-math`, preventing rogue FMA contractions from altering results across x86-64 and ARM64):
 
 ```bash
+# Recommended release build (emits a freestanding zero-libc static ELF64 on Linux x86-64 for pure integer/slice/CLI modules)
+buildc ledger_transfer.bld -O 3 -o ledger_transfer
+
 # Compile at -O 3 with host SIMD/ISA tuning and emit an e-graph superoptimizer proof certificate
 buildc ledger_transfer.bld -O 3 --native-cpu --emit-cert ledger_transfer.superopt.cert.json -o ledger_transfer
 
@@ -205,7 +208,7 @@ You write, test, and prove the state machine once in BuildLang, verify `0`-ULP t
 
 ## Part 3: Using the 7-Domain Standard Library (`stdlib/domains/`) & BuildDB (`qdb`)
 
-BuildLang v2.1.0 ships seven domain-specialized, `0`-ULP deterministic modules inside `stdlib/domains/` (`N105`, `#440`):
+BuildLang v2.11.0 ships seven domain-specialized, `0`-ULP deterministic modules inside `stdlib/domains/` (`N105`, `#440`):
 
 | Module | Domain Capabilities |
 |---|---|

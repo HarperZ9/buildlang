@@ -8974,6 +8974,59 @@ fn invoke_c_compiler_with(
             .collect();
         all_link_libs.extend(user_link_flags(user_libs, false));
 
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if opt_level >= 3 && user_libs.is_empty() {
+            if let Ok(c_src) = std::fs::read_to_string(c_file) {
+                let user_body = c_src
+                    .split("#endif /* BL_FREESTANDING_LINUX_X86_64 */")
+                    .nth(1)
+                    .unwrap_or("");
+                let uses_hosted = [
+                    "build_vec_",
+                    "build_hvec_",
+                    "map_",
+                    "build_read_",
+                    "build_string_concat",
+                    "fopen(",
+                    "pthread_",
+                    "malloc(",
+                    "realloc(",
+                    "double ",
+                    "float ",
+                ]
+                .iter()
+                .any(|sym| user_body.contains(sym));
+                if !uses_hosted {
+                    let mut fs_cmd = std::process::Command::new(compiler);
+                    fs_cmd.args([
+                        "-pipe",
+                        "-DBL_FREESTANDING_LINUX_X86_64=1",
+                        "-nostdlib",
+                        "-static",
+                        "-fno-pie",
+                        "-no-pie",
+                        "-fno-stack-protector",
+                        "-fno-unwind-tables",
+                        "-fno-asynchronous-unwind-tables",
+                        "-ffunction-sections",
+                        "-fdata-sections",
+                        "-Wl,--gc-sections",
+                        "-Wl,--build-id=none",
+                        "-s",
+                    ]);
+                    fs_cmd.arg(c_file);
+                    fs_cmd.arg("-o");
+                    fs_cmd.arg(exe_file);
+                    fs_cmd.args(&c_flags);
+                    if let Ok(fs_out) = fs_cmd.output() {
+                        if fs_out.status.success() && exe_file.exists() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+
         if pch_cache::try_fast_pch_compile(compiler, c_file, exe_file, &c_flags, &all_link_libs) {
             return Ok(());
         }
@@ -13376,6 +13429,7 @@ fn cmd_compile(
             p.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                || (cfg!(unix) && p.extension().is_none())
         }) {
             let CompiledProgram { temp_dir, exe_file } = compile_program_to_exe_with(
                 input,

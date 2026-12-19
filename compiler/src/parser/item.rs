@@ -472,13 +472,16 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::OpenDelim(Delimiter::Paren))?;
         let mut params = Vec::new();
         let mut is_variadic = false;
+        let mut has_concise_param = false;
         while !self.check(&TokenKind::CloseDelim(Delimiter::Paren)) {
             if self.check(&TokenKind::DotDotDot) {
                 self.advance(); // consume `...`
                 is_variadic = true;
                 break;
             }
-            params.push(self.parse_fn_param()?);
+            let (param, is_concise) = self.parse_fn_param_ext()?;
+            has_concise_param |= is_concise;
+            params.push(param);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -487,6 +490,11 @@ impl<'a> Parser<'a> {
 
         let return_ty = if self.eat(&TokenKind::Arrow) {
             Some(Box::new(self.parse_type()?))
+        } else if has_concise_param {
+            Some(Box::new(Type::new(
+                TypeKind::Path(Path::from_ident(Ident::new("i64", name.span))),
+                name.span,
+            )))
         } else {
             None
         };
@@ -550,17 +558,80 @@ impl<'a> Parser<'a> {
 
     /// Parse a function parameter.
     fn parse_fn_param(&mut self) -> ParseResult<Param> {
+        Ok(self.parse_fn_param_ext()?.0)
+    }
+
+    /// Parse a function parameter, returning `(param, used_concise_default)`.
+    fn parse_fn_param_ext(&mut self) -> ParseResult<(Param, bool)> {
         let attrs = self.parse_outer_attrs()?;
         let start = self.current_span();
 
-        // Check for self parameter variants: self, &self, &mut self, mut self
         if let Some(param) = self.try_parse_self_param(&attrs, start)? {
-            return Ok(param);
+            return Ok((param, false));
+        }
+
+        if self.check(&TokenKind::And)
+            && matches!(self.peek().kind, TokenKind::Ident | TokenKind::RawIdent)
+            && matches!(
+                self.peek_n(2).kind,
+                TokenKind::Comma | TokenKind::CloseDelim(Delimiter::Paren)
+            )
+        {
+            self.advance();
+            let ident = self.expect_ident()?;
+            let span = start.merge(&ident.span);
+            let pattern = Pattern::new(
+                PatternKind::Ident {
+                    mutability: Mutability::Immutable,
+                    name: ident,
+                    subpattern: None,
+                },
+                span,
+            );
+            let str_ty = Type::new(
+                TypeKind::Path(Path::from_ident(Ident::new("str", span))),
+                span,
+            );
+            let ref_ty = Type::new(
+                TypeKind::Ref {
+                    lifetime: None,
+                    mutability: Mutability::Immutable,
+                    ty: Box::new(str_ty),
+                },
+                span,
+            );
+            return Ok((
+                Param {
+                    attrs,
+                    pattern,
+                    ty: Box::new(ref_ty),
+                    default: None,
+                    span,
+                },
+                true,
+            ));
         }
 
         let pattern = self.parse_pattern()?;
-        self.expect(&TokenKind::Colon)?;
-        let ty = self.parse_type()?;
+        let (ty, is_concise) = if self.eat(&TokenKind::Colon) {
+            (self.parse_type()?, false)
+        } else if matches!(pattern.kind, PatternKind::Ident { .. })
+            && matches!(
+                self.current_kind(),
+                TokenKind::Comma | TokenKind::CloseDelim(Delimiter::Paren) | TokenKind::Eq
+            )
+        {
+            (
+                Type::new(
+                    TypeKind::Path(Path::from_ident(Ident::new("i64", pattern.span))),
+                    pattern.span,
+                ),
+                true,
+            )
+        } else {
+            self.expect(&TokenKind::Colon)?;
+            (self.parse_type()?, false)
+        };
 
         let default = if self.eat(&TokenKind::Eq) {
             Some(Box::new(self.parse_expr()?))
@@ -570,13 +641,16 @@ impl<'a> Parser<'a> {
 
         let span = start.merge(&self.tokens[self.pos.saturating_sub(1)].span);
 
-        Ok(Param {
-            attrs,
-            pattern,
-            ty: Box::new(ty),
-            default,
-            span,
-        })
+        Ok((
+            Param {
+                attrs,
+                pattern,
+                ty: Box::new(ty),
+                default,
+                span,
+            },
+            is_concise,
+        ))
     }
 
     /// Try to parse a self parameter (self, &self, &mut self, mut self).

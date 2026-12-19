@@ -25229,6 +25229,26 @@ impl<'ctx> MirLowerer<'ctx> {
         }
 
         let idx_val = self.lower_expr(index)?;
+        {
+            let str_base = self.deref_if_pointer(arr_val.clone())?;
+            if matches!(self.type_of_value(&str_base), MirType::Struct(ref n) if n.as_ref() == "BuildString")
+            {
+                let builder = self
+                    .current_fn
+                    .as_mut()
+                    .ok_or_else(|| CodegenError::Internal("No current function".to_string()))?;
+                let result = builder.create_local(MirType::i64());
+                builder.assign(
+                    result,
+                    MirRValue::IndexAccess {
+                        base: str_base,
+                        index: idx_val,
+                        elem_ty: MirType::i64(),
+                    },
+                );
+                return Ok(values::local(result));
+            }
+        }
         let elem_is_char =
             matches!(&arr_val, MirValue::Local(id) if self.char_vec_locals.contains(id));
 

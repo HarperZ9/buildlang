@@ -197,6 +197,16 @@ impl Formatter {
         let mut output = String::new();
         let line = lines[start].trim();
 
+        if line.contains('{') && line.ends_with('}') {
+            let opens = line.bytes().filter(|&b| b == b'{').count();
+            let closes = line.bytes().filter(|&b| b == b'}').count();
+            if opens == closes {
+                output.push_str(line);
+                output.push_str(self.config.newline_str());
+                return Ok((output, 1));
+            }
+        }
+
         // Find the signature parts
         let sig_end = if let Some(brace_pos) = line.find('{') {
             brace_pos
@@ -259,11 +269,13 @@ impl Formatter {
             output.push_str(&self.format_params(params)?);
             output.push(')');
 
-            // Return type
             if let Some(arrow_pos) = after_params.find("->") {
                 output.push_str(" -> ");
                 let ret_type = after_params[arrow_pos + 2..].trim();
                 output.push_str(ret_type);
+            } else if let Some(tilde_pos) = after_params.find('~') {
+                output.push_str(" ~ ");
+                output.push_str(after_params[tilde_pos + 1..].trim());
             }
 
             // Where clause
@@ -554,11 +566,11 @@ impl Formatter {
         start: usize,
     ) -> Result<(String, usize), FormatError> {
         let mut output = String::new();
-        let mut depth = 0;
+        let mut depth: usize = 0;
         let mut end_line = start;
 
-        for i in start..lines.len() {
-            let line = lines[i];
+        for (i, &line) in lines.iter().enumerate().skip(start) {
+            let depth_before = depth;
             let mut in_string = false;
 
             for c in line.chars() {
@@ -568,7 +580,7 @@ impl Formatter {
                     if c == '{' {
                         depth += 1;
                     } else if c == '}' {
-                        depth -= 1;
+                        depth = depth.saturating_sub(1);
                         if depth == 0 {
                             end_line = i;
                             return Ok((output, end_line));
@@ -579,8 +591,15 @@ impl Formatter {
 
             if i > start {
                 let trimmed = line.trim();
-                if !trimmed.is_empty() && !trimmed.starts_with('}') {
-                    output.push_str(&self.config.indent_str());
+                if !trimmed.is_empty() {
+                    let indent_depth = if trimmed.starts_with('}') {
+                        depth_before.saturating_sub(1).max(1)
+                    } else {
+                        depth_before.max(1)
+                    };
+                    for _ in 0..indent_depth {
+                        output.push_str(&self.config.indent_str());
+                    }
                     output.push_str(&self.format_statement(trimmed)?);
                     output.push_str(self.config.newline_str());
                 }

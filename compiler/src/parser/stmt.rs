@@ -67,10 +67,126 @@ impl<'a> Parser<'a> {
             }
 
             // =================================================================
+            // SHORT MUTABLE LOCAL BINDING: `x := expr`
+            // =================================================================
+            TokenKind::Ident | TokenKind::RawIdent
+                if matches!(self.peek().kind, TokenKind::Colon)
+                    && matches!(self.peek_n(2).kind, TokenKind::Eq)
+                    && self.peek().span.end == self.peek_n(2).span.start =>
+            {
+                self.parse_walrus_stmt(attrs)
+            }
+
+            // =================================================================
             // EXPRESSION STATEMENT
             // =================================================================
             _ => self.parse_expr_stmt(attrs),
         }
+    }
+
+    pub(super) fn parse_walrus_stmt(&mut self, attrs: Vec<Attribute>) -> ParseResult<Stmt> {
+        let start = self.current_span();
+        let ident = self.expect_ident()?;
+        self.expect(&TokenKind::Colon)?;
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+        let end_span = if self.eat(&TokenKind::Semi) {
+            self.tokens[self.pos - 1].span
+        } else {
+            value.span
+        };
+        let span = start.merge(&end_span);
+        let i64_ty = || {
+            Type::new(
+                TypeKind::Path(Path::from_ident(Ident::new("i64", span))),
+                span,
+            )
+        };
+        let ty = match &value.kind {
+            ExprKind::ArrayRepeat { element, count } => {
+                if matches!(
+                    &element.kind,
+                    ExprKind::Literal(Literal::Int { suffix: None, .. })
+                ) {
+                    Some(Box::new(Type::new(
+                        TypeKind::Array {
+                            elem: Box::new(i64_ty()),
+                            len: count.clone(),
+                        },
+                        span,
+                    )))
+                } else {
+                    None
+                }
+            }
+            _ if Self::walrus_defaults_to_i64(&value) => Some(Box::new(i64_ty())),
+            _ => None,
+        };
+        let pattern = Pattern::new(
+            PatternKind::Ident {
+                mutability: Mutability::Mutable,
+                name: ident,
+                subpattern: None,
+            },
+            start,
+        );
+        let local = Local {
+            attrs,
+            pattern,
+            ty,
+            init: Some(LocalInit {
+                expr: Box::new(value),
+                diverge: None,
+            }),
+            span,
+            id: NodeId::DUMMY,
+        };
+        Ok(Stmt::new(StmtKind::Local(Box::new(local)), span))
+    }
+
+    fn walrus_defaults_to_i64(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Literal(Literal::Int { suffix: None, .. }) => true,
+            ExprKind::Unary {
+                op: UnaryOp::Neg | UnaryOp::BitNot,
+                expr: inner,
+            } => Self::walrus_defaults_to_i64(inner),
+            ExprKind::Binary { op, left, right } => {
+                matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Rem
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Shl
+                        | BinOp::Shr
+                ) && (Self::walrus_defaults_to_i64(left) || Self::walrus_defaults_to_i64(right))
+            }
+            ExprKind::Paren(inner) => Self::walrus_defaults_to_i64(inner),
+            ExprKind::MethodCall { method, .. } => method.name.as_ref() == "parse_int",
+            _ => false,
+        }
+    }
+
+    pub(super) fn parse_inline_control_stmt(&mut self) -> ParseResult<Block> {
+        if self.check(&TokenKind::OpenDelim(Delimiter::Brace)) {
+            return self.parse_block();
+        }
+        let stmt = self.parse_stmt()?;
+        let span = stmt.span;
+        let stmt = match stmt.kind {
+            StmtKind::Expr(e) if !self.expr_is_complete(&e) => Stmt::new(StmtKind::Semi(e), span),
+            other => Stmt::new(other, span),
+        };
+        Ok(Block {
+            stmts: vec![stmt],
+            span,
+            id: NodeId::DUMMY,
+        })
     }
 
     /// Parse a let statement: `let pattern: type = expr;`
@@ -135,8 +251,14 @@ impl<'a> Parser<'a> {
         let expr = self.parse_stmt_expr()?;
         let start = expr.span;
 
-        // Check if this is a block expression that doesn't need semicolon
-        let needs_semi = !self.expr_is_complete(&expr);
+        let self_delimited_stmt = matches!(
+            expr.kind,
+            ExprKind::Assign { .. }
+                | ExprKind::Return(_)
+                | ExprKind::Break { .. }
+                | ExprKind::Continue { .. }
+        );
+        let needs_semi = !self.expr_is_complete(&expr) && !self_delimited_stmt;
 
         if self.eat(&TokenKind::Semi) {
             // Expression with semicolon - value is discarded
@@ -162,6 +284,8 @@ impl<'a> Parser<'a> {
                         )),
                 )
             }
+        } else if self_delimited_stmt {
+            Ok(Stmt::new(StmtKind::Semi(Box::new(expr)), start))
         } else {
             // Block expression, no semicolon needed
             Ok(Stmt::new(StmtKind::Expr(Box::new(expr)), start))
@@ -192,9 +316,9 @@ impl<'a> Parser<'a> {
             return true;
         }
 
-        // Check for outer attributes
-        if self.check(&TokenKind::Pound) && !matches!(self.peek().kind, TokenKind::Not) {
-            // Could be item with attributes
+        if self.check(&TokenKind::Pound)
+            && matches!(self.peek().kind, TokenKind::OpenDelim(Delimiter::Bracket))
+        {
             return true;
         }
 

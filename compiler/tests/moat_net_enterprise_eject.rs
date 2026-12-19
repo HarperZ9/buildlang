@@ -508,3 +508,59 @@ fn binary_cache_cold_and_warm_produce_identical_execution() {
     assert_eq!(r1.stdout, r2.stdout);
     assert_eq!(String::from_utf8_lossy(&r1.stdout).trim(), "83810205");
 }
+
+#[test]
+fn concise_kernel_syntax_and_freestanding_cli_o3() {
+    let dir = scratch("concise_freestanding_o3");
+    let src = dir.join("concise_suite.bld");
+    let code = concat!(
+        "fn q0(n){x:=n v:=0 while x>0 {x/=5 v+=x} v}\n",
+        "fn q1(&s){size:=#s table:=[0;257] v:=0 i:=0 ",
+        "while i<size {b:=s[i] table[b]++ if i>0 v+=b-s[i-1] i++} ",
+        "v+table[97]*1000}\n",
+        "fn main() ~ Console + Environment {\n",
+        "    c := args_count()\n",
+        "    if c < 3 {\n",
+        "        return;\n",
+        "    }\n",
+        "    n := args_get(1).parse_int()\n",
+        "    let s: String = args_get(2);\n",
+        "    println!(\"{} {}\", q0(n), q1(&s));\n",
+        "}\n",
+    );
+    fs::write(&src, code).unwrap();
+
+    let fmt_chk = buildc(&["fmt", "--check", src.to_str().unwrap()]);
+    assert!(
+        fmt_chk.status.success(),
+        "fmt --check failed: {}",
+        String::from_utf8_lossy(&fmt_chk.stderr)
+    );
+
+    let bin_name = if cfg!(windows) {
+        "concise_suite.exe"
+    } else {
+        "concise_suite"
+    };
+    let exe = dir.join(bin_name);
+    let comp = buildc(&[
+        src.to_str().unwrap(),
+        "-O",
+        "3",
+        "-o",
+        exe.to_str().unwrap(),
+    ]);
+    assert!(
+        comp.status.success(),
+        "O3 compile failed: {}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe).args(["100", "aza"]).output().unwrap();
+    assert!(
+        run.status.success(),
+        "binary failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "24 2000");
+}
