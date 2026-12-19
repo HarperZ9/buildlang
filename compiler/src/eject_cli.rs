@@ -266,9 +266,9 @@ fn verify_ejected_c_parity(
     harness.push_str("    return 0;\n}\n");
 
     let pid = std::process::id();
-    let test_c = bundle_dir.join(format!(".eject_verify_{pid}.c"));
+    let test_c = bundle_dir.join(format!("eject_verify_c_{pid}.c"));
     let exe_ext = if cfg!(windows) { "exe" } else { "bin" };
-    let test_exe = bundle_dir.join(format!(".eject_verify_{pid}.{exe_ext}"));
+    let test_exe = bundle_dir.join(format!("eject_verify_c_{pid}.{exe_ext}"));
     fs::write(&test_c, &harness).map_err(|e| format!("Failed writing C parity harness: {e}"))?;
 
     let compilers = if cfg!(windows) {
@@ -330,13 +330,15 @@ fn verify_ejected_rust_parity(
     harness.push_str("}\n");
 
     let pid = std::process::id();
-    let test_rs = bundle_dir.join(format!(".eject_verify_{pid}.rs"));
+    let test_rs = bundle_dir.join(format!("eject_verify_rs_{pid}.rs"));
     let exe_ext = if cfg!(windows) { "exe" } else { "bin" };
-    let test_exe = bundle_dir.join(format!(".eject_verify_rs_{pid}.{exe_ext}"));
+    let test_exe = bundle_dir.join(format!("eject_verify_rs_{pid}.{exe_ext}"));
     fs::write(&test_rs, &harness)
         .map_err(|e| format!("Failed writing Rust parity harness: {e}"))?;
 
     let compiled = Command::new("rustc")
+        .arg("--crate-name")
+        .arg("eject_verify_harness")
         .arg("-C")
         .arg("opt-level=2")
         .arg(&test_rs)
