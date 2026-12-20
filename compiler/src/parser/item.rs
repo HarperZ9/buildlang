@@ -69,6 +69,17 @@ impl<'a> Parser<'a> {
             return self.parse_law(attrs, vis, start);
         }
 
+        if !is_unsafe && !is_async && !is_const && self.at_colon_fn_item() {
+            let fn_def = self.parse_colon_fn()?;
+            let span = start.merge(&self.tokens[self.pos.saturating_sub(1)].span);
+            return Ok(Item::new(
+                ItemKind::Function(Box::new(fn_def)),
+                vis,
+                attrs,
+                span,
+            ));
+        }
+
         match self.current_kind().clone() {
             // =================================================================
             // FUNCTION
@@ -554,6 +565,217 @@ impl<'a> Parser<'a> {
             self.queue_contract_items(&fn_def, clauses);
         }
         Ok(fn_def)
+    }
+
+    fn at_colon_fn_item(&self) -> bool {
+        if !matches!(self.current_kind(), TokenKind::Ident | TokenKind::RawIdent) {
+            return false;
+        }
+        let Some(t1) = self.tokens.get(self.pos + 1) else {
+            return false;
+        };
+        if !matches!(t1.kind, TokenKind::OpenDelim(Delimiter::Paren)) {
+            return false;
+        }
+        let mut idx = self.pos + 1;
+        let mut depth: usize = 0;
+        while let Some(tok) = self.tokens.get(idx) {
+            match tok.kind {
+                TokenKind::OpenDelim(Delimiter::Paren) => depth += 1,
+                TokenKind::CloseDelim(Delimiter::Paren) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        idx += 1;
+                        break;
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            idx += 1;
+        }
+        if depth != 0 {
+            return false;
+        }
+        if let Some(tok) = self.tokens.get(idx) {
+            if matches!(tok.kind, TokenKind::Colon) {
+                return true;
+            }
+            if matches!(tok.kind, TokenKind::Arrow) {
+                idx += 1;
+                while let Some(rt) = self.tokens.get(idx) {
+                    if matches!(rt.kind, TokenKind::Colon) {
+                        return true;
+                    }
+                    if matches!(
+                        rt.kind,
+                        TokenKind::OpenDelim(Delimiter::Brace) | TokenKind::Semi | TokenKind::Eof
+                    ) || self.crossed_newline(tok.span.end, rt.span.start)
+                    {
+                        return false;
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        false
+    }
+
+    fn colon_body_uses_param_as_str(&self, body_start_idx: usize, param_name: &str) -> bool {
+        let mut idx = body_start_idx;
+        let mut depth: usize = 0;
+        let mut prev_end = self
+            .tokens
+            .get(body_start_idx.saturating_sub(1))
+            .map(|t| t.span.end)
+            .unwrap_or(crate::lexer::BytePos::new(0));
+        while let Some(tok) = self.tokens.get(idx) {
+            if matches!(tok.kind, TokenKind::Eof) {
+                break;
+            }
+            if depth == 0 && idx > body_start_idx && self.crossed_newline(prev_end, tok.span.start)
+            {
+                break;
+            }
+            match tok.kind {
+                TokenKind::OpenDelim(_) => depth += 1,
+                TokenKind::CloseDelim(_) => depth = depth.saturating_sub(1),
+                TokenKind::Pound => {
+                    if let Some(nxt) = self.tokens.get(idx + 1) {
+                        if matches!(nxt.kind, TokenKind::Ident | TokenKind::RawIdent)
+                            && self.token_text(nxt.span).trim_start_matches("r#") == param_name
+                        {
+                            return true;
+                        }
+                    }
+                }
+                TokenKind::Ident | TokenKind::RawIdent => {
+                    if self.token_text(tok.span).trim_start_matches("r#") == param_name {
+                        if let Some(nxt) = self.tokens.get(idx + 1) {
+                            if matches!(nxt.kind, TokenKind::OpenDelim(Delimiter::Bracket)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            prev_end = tok.span.end;
+            idx += 1;
+        }
+        false
+    }
+
+    fn parse_colon_fn(&mut self) -> ParseResult<FnDef> {
+        let name = self.expect_ident()?;
+        let generics = Generics::default();
+        self.expect(&TokenKind::OpenDelim(Delimiter::Paren))?;
+        let mut params = Vec::new();
+        let mut untyped_indices: Vec<(usize, String, crate::lexer::Span)> = Vec::new();
+        while !self.check(&TokenKind::CloseDelim(Delimiter::Paren)) {
+            let had_amp = self.check(&TokenKind::And);
+            let (param, is_concise) = self.parse_fn_param_ext()?;
+            if is_concise && !had_amp {
+                if let PatternKind::Ident {
+                    name: ref p_ident, ..
+                } = param.pattern.kind
+                {
+                    untyped_indices.push((
+                        params.len(),
+                        p_ident.name.as_ref().to_string(),
+                        param.span,
+                    ));
+                }
+            }
+            params.push(param);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::CloseDelim(Delimiter::Paren))?;
+
+        let return_ty = if self.eat(&TokenKind::Arrow) {
+            Some(Box::new(self.parse_type()?))
+        } else {
+            Some(Box::new(Type::new(
+                TypeKind::Path(Path::from_ident(Ident::new("i64", name.span))),
+                name.span,
+            )))
+        };
+
+        let colon_span = self.expect(&TokenKind::Colon)?.span;
+
+        for (p_idx, p_name, p_span) in untyped_indices {
+            if self.colon_body_uses_param_as_str(self.pos, &p_name) {
+                let str_ty = Type::new(
+                    TypeKind::Path(Path::from_ident(Ident::new("str", p_span))),
+                    p_span,
+                );
+                let ref_ty = Type::new(
+                    TypeKind::Ref {
+                        lifetime: None,
+                        mutability: Mutability::Immutable,
+                        ty: Box::new(str_ty),
+                    },
+                    p_span,
+                );
+                params[p_idx].ty = Box::new(ref_ty);
+            }
+        }
+
+        let mut base_scope = std::collections::HashSet::new();
+        for p in &params {
+            if let PatternKind::Ident {
+                name: ref p_ident, ..
+            } = p.pattern.kind
+            {
+                base_scope.insert(p_ident.name.as_ref().to_string());
+            }
+        }
+
+        self.colon_fn_scopes.push(base_scope);
+        let mut stmts = Vec::new();
+        let mut prev_end = colon_span.end;
+        let mut parse_err: Option<ParseError> = None;
+        while !self.at_colon_fn_end(prev_end) {
+            match self.parse_stmt() {
+                Ok(stmt) => {
+                    prev_end = stmt.span.end;
+                    stmts.push(stmt);
+                }
+                Err(e) => {
+                    parse_err = Some(e);
+                    break;
+                }
+            }
+        }
+        self.colon_fn_scopes.pop();
+        if let Some(e) = parse_err {
+            return Err(e);
+        }
+
+        let body_span = colon_span.merge(&stmts.last().map(|s| s.span).unwrap_or(colon_span));
+        let block = Block {
+            stmts,
+            span: body_span,
+            id: NodeId::DUMMY,
+        };
+
+        Ok(FnDef {
+            name,
+            generics,
+            sig: FnSig {
+                is_unsafe: false,
+                is_async: false,
+                is_const: false,
+                abi: None,
+                params,
+                is_variadic: false,
+                return_ty,
+                effects: Vec::new(),
+            },
+            body: Some(Box::new(block)),
+        })
     }
 
     /// Parse a function parameter.

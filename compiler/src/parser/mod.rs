@@ -61,6 +61,8 @@ pub struct Parser<'a> {
     /// Items made by the parser itself (the hidden spec functions of a
     /// `requires`/`ensures` contract), emitted after the item that made them.
     pending_items: Vec<Item>,
+    /// Lexical local-variable scopes active inside a colon-equation function (`f(x): ...`).
+    colon_fn_scopes: Vec<std::collections::HashSet<String>>,
 }
 
 /// Restrictions on expression parsing.
@@ -80,6 +82,43 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             restrictions: Restrictions::default(),
             pending_items: Vec::new(),
+            colon_fn_scopes: Vec::new(),
+        }
+    }
+
+    pub(super) fn token_text(&self, span: Span) -> &str {
+        self.source
+            .source
+            .get(span.start.to_usize()..span.end.to_usize())
+            .unwrap_or("")
+    }
+
+    pub(super) fn crossed_newline(
+        &self,
+        from_byte: crate::lexer::BytePos,
+        to_byte: crate::lexer::BytePos,
+    ) -> bool {
+        if to_byte.0 <= from_byte.0 {
+            return false;
+        }
+        self.source
+            .source
+            .as_bytes()
+            .get(from_byte.to_usize()..to_byte.to_usize())
+            .is_some_and(|slice| slice.contains(&b'\n'))
+    }
+
+    pub(super) fn at_colon_fn_end(&self, prev_end: crate::lexer::BytePos) -> bool {
+        self.is_eof() || self.crossed_newline(prev_end, self.current_span().start)
+    }
+
+    pub(super) fn is_colon_local_declared(&self, name: &str) -> bool {
+        self.colon_fn_scopes.iter().any(|sc| sc.contains(name))
+    }
+
+    pub(super) fn declare_colon_local(&mut self, name: &str) {
+        if let Some(sc) = self.colon_fn_scopes.last_mut() {
+            sc.insert(name.to_string());
         }
     }
 

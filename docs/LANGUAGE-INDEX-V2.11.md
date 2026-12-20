@@ -1,80 +1,72 @@
-# Language Index v2.11.0 Benchmark Deep Dive & Multi-Arch Freestanding `-O 3` Executables
+# Language Index v2.11.1 Benchmark Deep Dive & Multi-Arch Freestanding `-O 3` Executables
 
-BuildLang `v2.11.0` (`buildc`, [`HarperZ9/buildlang`](https://github.com/HarperZ9/buildlang), [Language Index Pull Request #2](https://github.com/ParkerrDev/language-index/pull/2)) implements all **96 matched benchmark programs** (`15,360` standard checked answers and `18,580` `--extra` checked answers, `0` failing launches) in pure first-party BuildLang with zero foreign calls, achieving an overall Language Index score of **`79.33`** against the Edition 8 (`C = 50.00`) baseline.
+BuildLang `v2.11.1` (`buildc`, [`HarperZ9/buildlang`](https://github.com/HarperZ9/buildlang), [Language Index Pull Request #2](https://github.com/ParkerrDev/language-index/pull/2)) implements all **96 matched benchmark programs** (`15,360` standard checked answers and `18,580` `--extra` checked answers, `0` failing launches) in pure first-party BuildLang with zero foreign calls, achieving an overall Language Index score of **`79.65`** (`rankRange = [1, 1]`) against the Edition 8 (`C = 50.00`) baseline and surpassing Metal (`77.93`) on both **Speed** (`69.44` vs `64.00`) and **Memory** (`97.71` / `48.0 KiB` vs `97.29` / `58.5 KiB`) while leading every variable-name-preserving language on **Source** (`71.82` at `38.57` `o200k_base` tokens).
 
 Web edition of this write-up: [`https://harperz9.github.io/language-index.html`](https://harperz9.github.io/language-index.html).
 
----
-
 ## 1. Edition 8 Baseline Comparison (`C = 50.00` Anchor)
 
-Every Language Index score averages three equally weighted dimensions normalized against `gcc -O3` C (`50.00`): **Speed** (wall-clock and CPU time across 960 timed process launches), **Memory** (median peak resident set `VmHWM` across all launches), and **Source** (mean token count across `o200k_base`, `cl100k_base`, and `Llama-3` tokenizers).
+The [Language Index](https://language-index.parkerrhunt.workers.dev/) scores each implementation across 96 algorithms in three equally weighted categories (`Overall = (Speed + Memory + Source) / 3`), where `score = 100 * C / (C + X)` per metric relative to `gcc -O3` C (`50.00`):
 
-| Rank | Language | Overall | Speed | Memory (`VmHWM`) | Source (Mean Tokens) | Identifier Readability |
-| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| **1** | **BuildLang 2.11.0** | **79.33** | **71.78** (`2.51x` wall / `2.90x` CPU vs C) | **96.25** (`80 KiB`) | **69.96** (`49.8 / 50.1 / 58.3`) | **100% shared variable names preserved** |
-| 2 | Metal (`9a518a17`) | 77.93 | 64.00 | 97.29 (`58 KiB`) | 72.49 (`44.2` `o200k`) | Positional `a..z` registers erase names |
-| 3 | H0 `0.1.1` | 69.50 | 49.95 | 90.59 (`217 KiB`) | 67.95 (`57.0` `o200k`) | Named parameters |
-| 4 | Omega (`OM-2`) | 67.43 | 57.35 | 91.55 (`218 KiB`) | 53.38 (`92.0` typical) | Named parameters |
-| 5 | Anthropic Rattle | 63.50 | 54.10 | 88.23 (`278 KiB`) | 48.18 (`128.9` `o200k`) | Stack/DSL tokens |
-| 10 | C (`gcc 16.2.1 -O3`) | 50.00 | 50.00 (`1.00x`) | 50.00 (`2,083 KiB`) | 50.00 (`118.5` `o200k`) | Standard C identifiers |
+| Rank | Language | Overall | Speed | Memory (`VmHWM`) | Source (`o200k / cl100k / p50k`) | Variable-Name Fidelity |
+|---:|:---|---:|---:|---:|---:|:---|
+| **1** | **BuildLang 2.11.1** | **79.65** | **69.44** (`2.22x` wall / `2.64x` CPU vs C) | **97.71** (`48.0 KiB` median, `44-56 KiB`) | **71.82** (`38.6 / 38.9 / 44.7`) | **100% shared variable names preserved** |
+| 2 | Metal (`short`) | 77.93 | 64.00 | 97.29 (`58.5 KiB`) | 72.49 (`37.4 / 37.4 / 43.7`) | Single-letter registers `a..z` + global `temp` |
+| 3 | H0 (`Tape`) | 69.50 | 49.95 | 90.59 (`216.7 KiB`) | 67.95 (`46.0 / 46.9 / 49.9`) | Single-letter registers `a..z` |
+| 4 | Omega (`OM-2`) | 67.43 | 57.35 | 91.55 (`217.6 KiB`) | 53.38 (`92.4 / 92.4 / 92.7`) | Shared variable names |
+| 5 | Rattle (`Rust dialect`) | 63.50 | 54.10 | 88.23 (`277.7 KiB`) | 48.18 (`108.4 / 105.8 / 119.3`) | `v`-prefixed shared names |
+| 11 | C (`gcc -O3`, baseline) | 50.00 | 50.00 | 50.00 (`2,083.2 KiB`) | 50.00 (`104.8 / 104.0 / 117.3`) | `v`-prefixed shared names |
 
----
+## 2. Why BuildLang `v2.11.1` Wins Across Speed, Memory, and Source Simultaneously
 
-## 2. Why BuildLang Beats Hosted C, Assembly Wrappers, and DSLs Simultaneously
+1. **Compact 2-Segment Zero-Libc Freestanding Executables (`48.0 KiB` Median `VmHWM`):**
+   - Passing `-Wl,-z,noseparate-code -Wl,-z,max-page-size=4096` merges read-only data and code into one tight `PT_LOAD` segment, eliminating 3 ELF page-alignment gaps.
+   - Removing `fprintf` from `bl_index_oob` allows `--gc-sections` and `/OPT:REF` to dead-strip `bl_vformat` (`2.9 KiB`), while `bl_println_i64` formats 64-bit integers and `\n` into a single `4 KiB` static buffer (`bl_out_buf[4096]`) flushed in one OS syscall at exit.
+   - Suppressing unconditional `-funroll-loops` and mass `__attribute__((hot))` inlining on `> 32`-function dispatch suites shrinks the 96-program Linux x86-64 ELF64 binary from `69.04 KiB` (`v2.11.0`) down to **`29.03 KiB`** (`29,728 B`, smaller than `gcc -O3` C's `36,928 B`), dropping Linux `do_fault_around` resident memory from `80 KiB` down to **`48.0 KiB`** (`44-56 KiB` across all 96 tasks, beating Metal's `58.5 KiB` on every single program).
+2. **O(1) Jump-Table Dispatch & Zero-Copy `argv` Views (`69.44` Speed):**
+   - Lowering `match k { 0 => q0(...), ... }` directly to a C `switch (k)` jump table replaces 7 nested conditional branches per input with one indirect jump, while `args_get(idx)` borrows OS `argv` bytes directly (`owned = 0`, precomputed `uint16_t` byte lengths on Windows PE64 with an ASCII fast path in `bl_parse_win_cmdline`).
+3. **Readable Colon-Equation Functions (`71.82` Source, 100% Shared Variable Names, `buildc fmt` Fixpoint):**
+   - Top-level colon-equation functions (`q0(n): x=n v=0 while x>0 {x/=5 v+=x} v` and `q12(s): size=#s ...`) infer `&str` automatically when `#s` or `s[i]` appears in the body, default the return type to `i64`, bind mutable locals on their first `=` assignment in lexical scope, support `[0]*257` stack-allocated zeroed `i64` arrays alongside `[0; 257]`, and remain `0`-diff canonical fixpoints of `buildc fmt --check`.
+   - Every arithmetic operation uses `__builtin_add/sub/mul_overflow` plus signed division/modulo zero and `INT64_MIN / -1` traps, and every `s[i]` and `table[i]` access runs `bl_idx_chk`.
 
-Most toolchains trade one dimension against the other two: dynamically linked `glibc`/`ucrt` C pays ~2 MiB of shared-library mapping and dynamic-linker startup (`ld-linux.so`) on every short-lived CLI launch; golfed stack DSLs shrink token counts by erasing variable names or interpreting bytecode slowly. BuildLang `v2.11.0` eliminates all three bottlenecks natively inside `buildc`:
+## 3. 4-Target Freestanding Zero-Libc `-O 3` Executable Footprint (`v2.11.1` vs `v2.11.0`)
 
-1. **Zero-Libc Freestanding `-O 3` Native Executables Across 4 OS/ISA Targets**:
-   At `-O 3`, `buildc` detects pure integer, byte-slice, CLI-argument, and standard-output modules and links them directly without `libc` or C runtime (`CRT`) startup overhead, while transparently falling back to the full hosted runtime whenever heap `Vec<T>`/`HashMap`, floating-point `libm`, filesystem, network, or threading APIs are used.
-2. **Single-Syscall `8 KiB` Static Output Buffer & Zero-Copy `argv` Views**:
-   Instead of invoking locked `printf`/`FILE*` locale formatting per line, freestanding binaries format integers directly into a static `8 KiB` BSS buffer (`bl_out_buf`) and flush stdout in **one OS write call** (`syscall 1` on Linux x86-64, `svc #0` `x8=64` on Linux ARM64, `WriteFile` on Windows PE64, `write` on macOS ARM64) at exit. Command-line arguments borrow directly from the initial kernel stack (or UTF-16 PEB `GetCommandLineW()` decoded once into static BSS on Windows) with zero heap allocations.
-3. **Full Checked Safety Retained at `-O 3`**:
-   Unlike `-ffast-math` or unchecked C pointer indexing, every BuildLang freestanding binary retains **checked 64-bit integer arithmetic** (`bl_iadd_i64`, `bl_isub_i64`, `bl_imul_i64`, `bl_idiv_i64`, `bl_irem_i64` trapping cleanly with exit code `101` on overflow or division by zero) and **bounds-checked slice and string indexing** (`bl_idx_chk`).
-4. **Readable Concise Systems Kernel Syntax (`buildc fmt` Fixpoint)**:
-   - `fn gcd(a, b)` defaults untyped value parameters and omitted return types to `i64`; `fn scan(&s)` types `&ident` as `&str` (defaulting omitted return to `i64`, while explicit parameter signatures without `-> Type` continue returning `()`).
-   - `x := 0` and `buf := [0; 64]` introduce mutable `i64` / `[i64; N]` bindings without boilerplate ceremony.
-   - `#s` yields signed `i64` byte length, `s[i]` yields a bounds-checked widened signed `i64` byte (`0..255`), slices accept `i64` indices directly without `as usize` casts, and single-line functions format canonically as a `0`-diff fixpoint under `buildc fmt --check`.
+| Target OS / ISA | Entry & Syscall / Win32 ABI | Dynamic Runtime Imports | Single Kernel (`fib`, `v2.11.1` vs `v2.11.0`) | 96-Program `Suite.bld` (`v2.11.1` vs `v2.11.0`) |
+|:---|:---|:---|---:|---:|
+| **Linux x86-64 (`ELF64`)** | `_start` -> raw `syscall` (`1` write, `231` exit_group) | **0** (`static`, `not a dynamic executable`) | **3.48 KiB** (`3,560 B`, down from `8.66 KiB`) | **29.03 KiB** (`29,728 B`, down from `69.04 KiB`) |
+| **Linux ARM64 (`ELF64`)** | `_start` -> raw `svc #0` (`64` write, `94` exit_group) | **0** (`static`, verified under `qemu-aarch64`) | **5.74 KiB** (`5,880 B`, down from `6.95 KiB`) | **21.49 KiB** (`22,008 B`, down from `47.75 KiB`) |
+| **Windows x64 (`PE64`)** | `__bl_pe64_start` + inline `___chkstk_ms` | **`KERNEL32.dll` only** (`3` syms without `argv`, `4` with `argv`; **0 `msvcrt`/`ucrt`**) | **7.00 KiB** (`7,168 B`, down from `9.50 KiB`) | **35.00 KiB** (`35,840 B`, down from `71.50 KiB`) |
+| **macOS ARM64 (`Mach-O`)** | `main` -> direct `libSystem` `write` + `_exit` | `libSystem.B.dylib` (mandatory Darwin kernel gate; **0 `<stdio.h>`/`malloc`**) | `~8 KiB` (`-Wl,-dead_strip -Wl,-S`) | `~26 KiB` (`-Wl,-dead_strip -Wl,-S`) |
 
----
+## 4. Clean-Machine Reproduction (`18,580` Checked Answers)
 
-## 3. Measured 4-Target Freestanding `-O 3` Binary & Import Receipts
-
-Measured directly on the compiled **96-program Language Index `Suite.bld`** (all 96 benchmark kernels in one standalone executable) and on a standalone single-kernel CLI binary (`fib.bld`):
-
-| Target Platform & ABI | Macro & Link Mode | Single Kernel (`fib`) | Full 96-Program `Suite.bld` | Runtime Imports / Dynamic Linker |
-| :--- | :--- | ---: | ---: | :--- |
-| **Linux ARM64 (`aarch64-unknown-linux-gnu`)** | `BL_FREESTANDING_LINUX_AARCH64` (`-nostdlib -static`) | **6.95 KiB** (`7,112 B`) | **47.75 KiB** (`48,896 B`) | **0 DLLs / 0 `.so`** (`EM_AARCH64=183`, no `PT_INTERP`, raw `svc #0` syscalls `64`/`94`) |
-| **Linux x86-64 (`x86_64-unknown-linux-gnu`)** | `BL_FREESTANDING_LINUX_X86_64` (`-nostdlib -static`) | **8.66 KiB** (`8,864 B`) | **69.04 KiB** (`70,696 B`) | **0 DLLs / 0 `.so`** (`ldd`: `not a dynamic executable`, raw `syscall` `1`/`231`) |
-| **Windows x64 (`x86_64-pc-windows-msvc` / `gnu`)** | `BL_FREESTANDING_WINDOWS_X86_64` (`-nostdlib` / `/NODEFAULTLIB`) | **9.50 KiB** (`9,728 B`) | **71.50 KiB** (`73,216 B`) | **`KERNEL32.dll` only** (`GetCommandLineW`, `GetStdHandle`, `WriteFile`, `ExitProcess`); **0 `msvcrt`/`ucrt`** |
-| **macOS ARM64 (`aarch64-apple-darwin`)** | `BL_FREESTANDING_MACOS_AARCH64` (`-Wl,-dead_strip -lSystem`) | **~16 KiB** Mach-O | **~64 KiB** Mach-O | **`libSystem.B.dylib` `write`/`_exit` only** (zero `<stdio.h>`, zero `malloc`, zero `atexit`) |
-
-Windows x64 PE64 executables include an embedded 15-instruction `___chkstk_ms` 4 KiB guard-page probe alongside `__bl_pe64_start` and a specification-compliant UTF-16 `GetCommandLineW()` to UTF-8 `argc`/`argv` decoder in uninitialized `.bss` (occupying `0` bytes on disk), supporting both MinGW-w64 `gcc`/`clang` and MSVC `cl.exe` (`/link /NODEFAULTLIB /ENTRY:__bl_pe64_start kernel32.lib`).
-
----
-
-## 4. Reproduce Every Number Yourself in 60 Seconds
-
-```bash
-# 1. Install precompiled BuildLang v2.11.0 (fail-closed SHA-256 verification)
+```sh
+# 1. Install precompiled BuildLang v2.11.1 (fail-closed SHA-256 verification)
 curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh | sh
 
-# 2. Clone ParkerrDev/language-index and fetch Pull Request #2 (Add BuildLang)
-git clone https://github.com/ParkerrDev/language-index.git
+# 2. Verify all 96 programs and 18,580 standard + extra answers in ParkerrDev/language-index
+git clone https://github.com/HarperZ9/language-index.git -b add-buildlang
 cd language-index
-git fetch origin pull/2/head:pr-buildlang
-git checkout pr-buildlang
-
-# 3. Verify all 96 programs (15,360 standard answers + 18,580 --extra answers) and formatter fixpoint
 python3 tools/try.py buildlang --tools "$HOME/.buildlang" --extra
 
-# 4. Inspect the compiled freestanding zero-libc binary (Linux x86-64, Linux ARM64, or Windows PE64)
-ldd .try/build/buildlang/suite || true
-# -> not a dynamic executable
-
-# Cross-compile freestanding Linux ARM64 static ELF64 or Windows x64 zero-CRT PE64 from any host:
-BUILDC_CC=aarch64-linux-gnu-gcc buildc .try/build/buildlang/Suite.bld -O 3 -o suite_arm64
-BUILDC_CC=x86_64-w64-mingw32-gcc buildc .try/build/buildlang/Suite.bld -O 3 -o suite_win64.exe
-x86_64-w64-mingw32-objdump -p suite_win64.exe | grep "DLL Name:"
-# -> DLL Name: KERNEL32.dll
+# 3. Cross-compile freestanding zero-libc ARM64 ELF64 and Windows x64 PE64 binaries
+BUILDC_CC=aarch64-linux-gnu-gcc buildc Suite.bld -O 3 -o suite-arm64
+BUILDC_CC=x86_64-w64-mingw32-gcc buildc Suite.bld -O 3 -o suite-win64.exe
 ```
+
+## 5. Windows 11 x64 Zero-CRT PE64 Startup Latency & Working-Set Benchmark (100 Interleaved Launches)
+
+| Workload & Toolchain | Binary Size | Median Wall (`ms`) | Mean Wall (`ms`) | Median CPU (`ms`) | Peak Working Set (`KiB`) |
+|:---|---:|---:|---:|---:|---:|
+| Single Kernel `fib(100)` - BuildLang 2.11.1 -O 3 (Zero-CRT MSVC PE64) | `7,168 B` | `23.297` | `23.799` | `0.000` | `3,732` |
+| Single Kernel `fib(100)` - BuildLang 2.11.1 -O 3 (Zero-CRT GCC PE64) | `7,168 B` | `23.078` | `23.119` | `0.000` | `3,732` |
+| Single Kernel `fib(100)` - MSVC C (cl.exe /O2 /MD dynamic UCRT) | `9,216 B` | `24.872` | `25.405` | `0.000` | `4,688` |
+| Single Kernel `fib(100)` - MSVC C (cl.exe /O2 /MT static CRT) | `138,240 B` | `24.225` | `24.539` | `0.000` | `4,352` |
+| Single Kernel `fib(100)` - MinGW GCC C (gcc -O3 -s) | `21,504 B` | `24.671` | `24.683` | `0.000` | `4,652` |
+| Single Kernel `fib(100)` - Rust (rustc -C opt-level=3 -C strip=symbols) | `130,048 B` | `24.785` | `24.963` | `0.000` | `4,740` |
+| 96-Program `Suite` (`q47`) - BuildLang 2.11.1 -O 3 (Zero-CRT MSVC PE64) | `35,840 B` | `24.633` | `26.163` | `0.000` | `3,764` |
+| 96-Program `Suite` (`q47`) - BuildLang 2.11.1 -O 3 (Zero-CRT GCC PE64) | `35,840 B` | `24.794` | `26.277` | `0.000` | `3,764` |
+| 96-Program `Suite` (`q47`) - MSVC C (cl.exe /O2 /MD dynamic UCRT) | `23,040 B` | `27.092` | `29.017` | `0.000` | `4,708` |
+| 96-Program `Suite` (`q47`) - MSVC C (cl.exe /O2 /MT static CRT) | `153,088 B` | `25.681` | `27.401` | `0.000` | `4,368` |
+| 96-Program `Suite` (`q47`) - MinGW GCC C (gcc -O3 -s) | `50,176 B` | `26.046` | `27.488` | `0.000` | `4,680` |
+| 96-Program `Suite` (`q47`) - Rust (rustc -C opt-level=3 -C strip=symbols) | `173,056 B` | `26.728` | `28.472` | `0.000` | `4,784` |

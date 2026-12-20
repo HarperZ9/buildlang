@@ -6954,7 +6954,7 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                     self.write_indent();
                     write!(
                         self.output,
-                        "{{ bl_out_i64(1, (int64_t)({})); bl_out_write(1, \"\\n\", 1); }}\n",
+                        "bl_println_i64((int64_t)({}));\n",
                         rendered_args[0]
                     )
                     .unwrap();

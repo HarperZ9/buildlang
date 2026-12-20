@@ -118,6 +118,14 @@ impl Formatter {
             return self.format_function(lines, start);
         }
 
+        // Single-line colon-equation function definition (`name(params): body`)
+        if Self::is_colon_function_line(trimmed) {
+            let mut out = String::with_capacity(trimmed.len() + 2);
+            out.push_str(trimmed);
+            out.push_str(self.config.newline_str());
+            return Ok((out, 1));
+        }
+
         // Struct definition
         if trimmed.starts_with("struct ") || trimmed.starts_with("pub struct ") {
             return self.format_struct(lines, start);
@@ -186,6 +194,73 @@ impl Formatter {
         output.push_str(&normalized);
         output.push_str(self.config.newline_str());
         Ok(output)
+    }
+
+    fn is_colon_function_line(trimmed: &str) -> bool {
+        let bytes = trimmed.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        if !(first.is_ascii_alphabetic() || first == b'_') {
+            return false;
+        }
+        let mut i = 1;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let ident = &trimmed[..i];
+        if matches!(
+            ident,
+            "fn" | "if"
+                | "while"
+                | "for"
+                | "match"
+                | "return"
+                | "let"
+                | "struct"
+                | "enum"
+                | "trait"
+                | "impl"
+                | "const"
+                | "static"
+                | "type"
+                | "mod"
+                | "use"
+                | "pub"
+        ) {
+            return false;
+        }
+        if bytes.get(i) != Some(&b'(') {
+            return false;
+        }
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'(' {
+                depth += 1;
+            } else if bytes[i] == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if depth != 0 {
+            return false;
+        }
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b':')
+            || bytes.get(i + 1) == Some(&b':')
+            || bytes.get(i + 1) == Some(&b'=')
+        {
+            return false;
+        }
+        let opens = bytes.iter().filter(|&&b| b == b'{').count();
+        let closes = bytes.iter().filter(|&&b| b == b'}').count();
+        opens == closes
     }
 
     /// Format a function.

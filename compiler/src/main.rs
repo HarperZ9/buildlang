@@ -8965,6 +8965,18 @@ fn c_file_supports_freestanding(c_file: &std::path::Path) -> bool {
     .any(|sym| user_body.contains(sym))
 }
 
+fn c_file_info_for_freestanding(c_file: &std::path::Path) -> (bool, bool) {
+    let Ok(c_src) = std::fs::read_to_string(c_file) else {
+        return (false, false);
+    };
+    let Some(user_body) = c_src.split("#endif /* BL_FREESTANDING */").nth(1) else {
+        return (false, false);
+    };
+    let uses_argv = user_body.contains("build_args_count") || user_body.contains("build_args_get");
+    let multi_fn = user_body.len() > 48_000;
+    (uses_argv, multi_fn)
+}
+
 fn invoke_c_compiler_with(
     compiler: &str,
     c_file: &std::path::Path,
@@ -8986,6 +8998,12 @@ fn invoke_c_compiler_with(
                 == Some((FreestandingTarget::WindowsX86_64Msvc, false))
             && c_file_supports_freestanding(c_file)
         {
+            let (uses_argv, _) = c_file_info_for_freestanding(c_file);
+            let no_argv_def = if uses_argv {
+                ""
+            } else {
+                " /DBL_FREESTANDING_NO_ARGV=1"
+            };
             let c_path = c_file.to_string_lossy().replace('/', "\\");
             let exe_path = exe_file.to_string_lossy().replace('/', "\\");
             let fs_ok = if let (Ok(inc), Ok(lib), Ok(bin)) = (
@@ -8995,8 +9013,8 @@ fn invoke_c_compiler_with(
             ) {
                 let bat_path = c_file.with_extension("fs.bat");
                 let bat_content = format!(
-                    "set \"INCLUDE={}\"\r\nset \"LIB={}\"\r\nset \"PATH={};%PATH%\"\r\ncl.exe /nologo /W0 /std:c11 /fp:precise /O2 /GS- /Gs1048576 /Zl /Gy /DBL_FREESTANDING_WINDOWS_X86_64=1 \"{}\" /Fe\"{}\" /link /NODEFAULTLIB /SUBSYSTEM:CONSOLE /ENTRY:__bl_pe64_start /OPT:REF /OPT:ICF kernel32.lib 1>&2\r\n",
-                    inc, lib, bin, c_path, exe_path
+                    "set \"INCLUDE={}\"\r\nset \"LIB={}\"\r\nset \"PATH={};%PATH%\"\r\ncl.exe /nologo /W0 /std:c11 /fp:precise /O2 /GS- /Gs1048576 /Zl /Gy /Gw /DBL_FREESTANDING_WINDOWS_X86_64=1{} \"{}\" /Fe\"{}\" /link /NODEFAULTLIB /SUBSYSTEM:CONSOLE /ENTRY:__bl_pe64_start /OPT:REF /OPT:ICF /INCREMENTAL:NO /MANIFEST:NO kernel32.lib 1>&2\r\n",
+                    inc, lib, bin, no_argv_def, c_path, exe_path
                 );
                 std::fs::write(&bat_path, &bat_content).is_ok()
                     && std::process::Command::new("cmd.exe")
@@ -9005,19 +9023,24 @@ fn invoke_c_compiler_with(
                         .is_ok_and(|o| o.status.success())
                     && exe_file.exists()
             } else {
-                std::process::Command::new(compiler)
-                    .args([
-                        "/nologo",
-                        "/W0",
-                        "/std:c11",
-                        "/fp:precise",
-                        "/O2",
-                        "/GS-",
-                        "/Gs1048576",
-                        "/Zl",
-                        "/Gy",
-                        "/DBL_FREESTANDING_WINDOWS_X86_64=1",
-                    ])
+                let mut msvc_cmd = std::process::Command::new(compiler);
+                msvc_cmd.args([
+                    "/nologo",
+                    "/W0",
+                    "/std:c11",
+                    "/fp:precise",
+                    "/O2",
+                    "/GS-",
+                    "/Gs1048576",
+                    "/Zl",
+                    "/Gy",
+                    "/Gw",
+                    "/DBL_FREESTANDING_WINDOWS_X86_64=1",
+                ]);
+                if !uses_argv {
+                    msvc_cmd.arg("/DBL_FREESTANDING_NO_ARGV=1");
+                }
+                msvc_cmd
                     .arg(c_file)
                     .arg(format!("/Fe:{}", exe_file.display()))
                     .args([
@@ -9027,6 +9050,8 @@ fn invoke_c_compiler_with(
                         "/ENTRY:__bl_pe64_start",
                         "/OPT:REF",
                         "/OPT:ICF",
+                        "/INCREMENTAL:NO",
+                        "/MANIFEST:NO",
                         "kernel32.lib",
                     ])
                     .output()
@@ -9127,6 +9152,7 @@ fn invoke_c_compiler_with(
 
         if opt_level >= 3 && user_libs.is_empty() && c_file_supports_freestanding(c_file) {
             if let Some((fs_target, is_cross)) = detect_freestanding_target(compiler, false) {
+                let (uses_argv, multi_fn) = c_file_info_for_freestanding(c_file);
                 let mut fs_cmd = std::process::Command::new(compiler);
                 fs_cmd.arg("-pipe");
                 match fs_target {
@@ -9144,6 +9170,8 @@ fn invoke_c_compiler_with(
                             "-fdata-sections",
                             "-Wl,--gc-sections",
                             "-Wl,--build-id=none",
+                            "-Wl,-z,noseparate-code",
+                            "-Wl,-z,max-page-size=4096",
                             "-s",
                         ]);
                     }
@@ -9161,11 +9189,13 @@ fn invoke_c_compiler_with(
                             "-fdata-sections",
                             "-Wl,--gc-sections",
                             "-Wl,--build-id=none",
+                            "-Wl,-z,noseparate-code",
+                            "-Wl,-z,max-page-size=4096",
                             "-s",
                         ]);
                     }
                     FreestandingTarget::WindowsX86_64Gnu => {
-                        // Omit `-fdata-sections` on COFF/PE64 so `.bss` remains virtual on disk (~8 KiB `.exe`).
+                        // Omit `-fdata-sections` on COFF/PE64 so `.bss` remains virtual on disk (~6-8 KiB `.exe`).
                         fs_cmd.args([
                             "-DBL_FREESTANDING_WINDOWS_X86_64=1",
                             "-nostdlib",
@@ -9179,6 +9209,9 @@ fn invoke_c_compiler_with(
                             "-Wl,--subsystem,console",
                             "-s",
                         ]);
+                        if !uses_argv {
+                            fs_cmd.arg("-DBL_FREESTANDING_NO_ARGV=1");
+                        }
                     }
                     FreestandingTarget::MacosAarch64 => {
                         fs_cmd.args([
@@ -9198,6 +9231,9 @@ fn invoke_c_compiler_with(
                 fs_cmd.arg("-o");
                 fs_cmd.arg(exe_file);
                 for &flag in &c_flags {
+                    if multi_fn && flag == "-funroll-loops" {
+                        continue;
+                    }
                     if is_cross
                         && (flag.starts_with("-march=native")
                             || flag.starts_with("-mcpu=native")

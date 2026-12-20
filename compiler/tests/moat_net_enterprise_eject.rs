@@ -822,3 +822,65 @@ fn main() ~ Console + Environment {
         assert_pe64_zero_libc(&win_bytes);
     }
 }
+
+#[test]
+fn v2111_colon_fn_array_repeat_and_compact_freestanding() {
+    let dir = std::env::temp_dir().join(format!("bl_v2111_colon_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("colon_suite.bld");
+    let code = concat!(
+        "zeros(n): x=n v=0 while x>0 {x/=5 v+=x} v\n",
+        "unique(s): table=[0]*257 i=0 while i<10 {table[i]=0 i++} i=0 v=0 while i<#s {x=s[i]-48 if table[x]==0 {v++ table[x]=1} i++} v\n",
+        "fn main() ~ Console {\n",
+        "    println!(\"{}\", zeros(125));\n",
+        "    println!(\"{}\", unique(\"0120129\"));\n",
+        "}\n",
+    );
+    fs::write(&src, code).unwrap();
+
+    let fmt_out = Command::new(env!("CARGO_BIN_EXE_buildc"))
+        .args(["fmt", "--check", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "buildc fmt --check failed: {}",
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    let exe_name = if cfg!(windows) {
+        "colon_suite.exe"
+    } else {
+        "colon_suite"
+    };
+    let exe = dir.join(exe_name);
+    let b = Command::new(env!("CARGO_BIN_EXE_buildc"))
+        .args([
+            src.to_str().unwrap(),
+            "-O",
+            "3",
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b.status.success(),
+        "buildc -O 3 failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let exe_bytes = fs::read(&exe).unwrap();
+    assert!(
+        exe_bytes.len() <= 16_384,
+        "Expected ultra-compact freestanding executable (<= 16 KiB), got {} bytes",
+        exe_bytes.len()
+    );
+
+    let run_out = Command::new(&exe).output().unwrap();
+    assert!(run_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).replace("\r\n", "\n"),
+        "31\n4\n"
+    );
+}

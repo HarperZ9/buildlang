@@ -119,6 +119,9 @@ impl<'a> Parser<'a> {
     /// before any operator binds -- can resume the ordinary Pratt loop.
     fn continue_expr_with_bp(&mut self, mut lhs: Expr, min_bp: u8) -> ParseResult<Expr> {
         loop {
+            if self.colon_fn_scopes.len() == 1 && self.at_colon_fn_end(lhs.span.end) {
+                break;
+            }
             if self.check(&TokenKind::Plus)
                 && matches!(self.peek().kind, TokenKind::Plus)
                 && self.current_span().end == self.peek().span.start
@@ -882,6 +885,22 @@ impl<'a> Parser<'a> {
         let op = self.parse_binary_op()?;
         let rhs = self.parse_expr_with_bp(right_bp)?;
         let span = start.merge(&rhs.span);
+
+        if op == BinOp::Mul
+            && matches!(&lhs.kind, ExprKind::Array(elems) if elems.len() == 1)
+            && matches!(&rhs.kind, ExprKind::Literal(Literal::Int { .. }))
+        {
+            if let ExprKind::Array(mut elems) = lhs.kind {
+                let element = elems.pop().unwrap();
+                return Ok(Expr::new(
+                    ExprKind::ArrayRepeat {
+                        element: Box::new(element),
+                        count: Box::new(rhs),
+                    },
+                    span,
+                ));
+            }
+        }
 
         Ok(Expr::new(
             ExprKind::Binary {

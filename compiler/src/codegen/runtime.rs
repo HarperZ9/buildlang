@@ -139,7 +139,9 @@ int _fltused = 0;
 
 BL_WINIMPORT void* BL_STDCALL GetStdHandle(uint32_t nStdHandle);
 BL_WINIMPORT int BL_STDCALL WriteFile(void* hFile, const void* lpBuffer, uint32_t nBytes, uint32_t* lpWritten, void* lpOverlapped);
+#if !defined(BL_FREESTANDING_NO_ARGV)
 BL_WINIMPORT const uint16_t* BL_STDCALL GetCommandLineW(void);
+#endif
 BL_WINIMPORT BL_NORETURN void BL_STDCALL ExitProcess(uint32_t uExitCode);
 
 static inline long bl_sys_write(int fd, const void* buf, size_t count) {
@@ -187,7 +189,7 @@ BL_NORETURN static void bl_sys_exit_group(int code) {
 
 #endif
 
-static char bl_out_buf[8192];
+static char bl_out_buf[4096];
 static size_t bl_out_len = 0;
 
 static inline void bl_flush_stdout(void) {
@@ -338,6 +340,19 @@ static inline void bl_out_i64(int fd, int64_t v) {
     } else {
         bl_out_u64(fd, (uint64_t)v, false);
     }
+}
+
+static inline void bl_println_i64(int64_t v) {
+    char tmp[24];
+    size_t pos = 23;
+    tmp[pos] = '\n';
+    uint64_t u = (v < 0) ? ((uint64_t)(-(v + 1)) + 1ULL) : (uint64_t)v;
+    do {
+        tmp[--pos] = (char)('0' + (u % 10ULL));
+        u /= 10ULL;
+    } while (u != 0ULL);
+    if (v < 0) tmp[--pos] = '-';
+    bl_out_write(1, tmp + pos, 24 - pos);
 }
 
 static int bl_vformat(int fd, const char* fmt, va_list ap) {
@@ -560,6 +575,7 @@ static inline int64_t build_str_parse_int(BuildString s) {
 
 static int BUILD_ARGC = 0;
 static char** BUILD_ARGV = NULL;
+static uint16_t* BUILD_ARGLEN = NULL;
 
 static inline void build_args_init(int argc, char** argv) {
     BUILD_ARGC = argc;
@@ -576,7 +592,8 @@ static inline BuildString build_args_get(int64_t index) {
         return empty;
     }
     const char* p = BUILD_ARGV[index];
-    BuildString s = { p, strlen(p), 0 };
+    size_t n = BUILD_ARGLEN ? (size_t)BUILD_ARGLEN[index] : strlen(p);
+    BuildString s = { p, n, 0 };
     return s;
 }
 
@@ -587,9 +604,13 @@ BL_NORETURN static void bl_panic_msg(const char* msg) {
 }
 
 BL_NORETURN static void bl_index_oob(long long index, size_t len) {
-    fprintf(stderr, "index out of bounds: the len is %llu but the index is %lld\n",
-            (unsigned long long)len, index);
-    exit(101);
+    bl_flush_stdout();
+    bl_out_write(2, "index out of bounds: the len is ", 32);
+    bl_out_u64(2, (uint64_t)len, false);
+    bl_out_write(2, " but the index is ", 18);
+    bl_out_i64(2, (int64_t)index);
+    bl_out_write(2, "\n", 1);
+    bl_sys_exit_group(101);
 }
 
 BL_FORCEINLINE size_t bl_idx_chk(long long index, size_t len) {
@@ -759,8 +780,10 @@ __asm__(
 );
 #endif
 
-static char bl_win_arg_buf[65536];
-static char* bl_win_argv[4096];
+#if !defined(BL_FREESTANDING_NO_ARGV)
+static char bl_win_arg_buf[32768];
+static char* bl_win_argv[2048];
+static uint16_t bl_win_arg_len[2048];
 
 static inline size_t bl_utf8_encode_cp(uint32_t cp, char* dst, size_t cap, size_t pos) {
     if (cp <= 0x7FU) {
@@ -790,6 +813,7 @@ static inline size_t bl_utf8_encode_cp(uint32_t cp, char* dst, size_t cap, size_
 static int bl_parse_win_cmdline(const uint16_t* cmd) {
     if (!cmd) {
         bl_win_argv[0] = (char*)"";
+        bl_win_arg_len[0] = 0;
         bl_win_argv[1] = NULL;
         return 0;
     }
@@ -801,7 +825,8 @@ static int bl_parse_win_cmdline(const uint16_t* cmd) {
         bl_win_argv[0] = NULL;
         return 0;
     }
-    bl_win_argv[argc++] = &bl_win_arg_buf[out];
+    size_t arg0_start = out;
+    bl_win_argv[argc] = &bl_win_arg_buf[out];
     bool in_q = false;
     if (cmd[i] == '"') { in_q = true; i++; }
     while (cmd[i] != 0) {
@@ -811,44 +836,66 @@ static int bl_parse_win_cmdline(const uint16_t* cmd) {
         } else {
             if (c == ' ' || c == '\t') break;
         }
-        uint32_t cp = c;
-        if (c >= 0xD800U && c <= 0xDBFFU && cmd[i + 1] >= 0xDC00U && cmd[i + 1] <= 0xDFFFU) {
-            cp = 0x10000U + (((uint32_t)(c - 0xD800U) << 10) | (uint32_t)(cmd[i + 1] - 0xDC00U));
-            i++;
+        if (BL_LIKELY(c < 0x80U && out + 1 < sizeof(bl_win_arg_buf))) {
+            bl_win_arg_buf[out++] = (char)c;
+        } else {
+            uint32_t cp = c;
+            if (c >= 0xD800U && c <= 0xDBFFU && cmd[i + 1] >= 0xDC00U && cmd[i + 1] <= 0xDFFFU) {
+                cp = 0x10000U + (((uint32_t)(c - 0xD800U) << 10) | (uint32_t)(cmd[i + 1] - 0xDC00U));
+                i++;
+            }
+            out = bl_utf8_encode_cp(cp, bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
         }
-        out = bl_utf8_encode_cp(cp, bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
         i++;
     }
+    bl_win_arg_len[argc++] = (uint16_t)(out - arg0_start);
     if (out < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '\0';
 
     for (;;) {
         while (cmd[i] == ' ' || cmd[i] == '\t') i++;
-        if (cmd[i] == 0 || argc >= 4095 || out + 2 >= sizeof(bl_win_arg_buf)) break;
-        bl_win_argv[argc++] = &bl_win_arg_buf[out];
+        if (cmd[i] == 0 || argc >= 2047 || out + 2 >= sizeof(bl_win_arg_buf)) break;
+        size_t arg_start = out;
+        bl_win_argv[argc] = &bl_win_arg_buf[out];
         in_q = false;
         while (cmd[i] != 0) {
+            uint16_t c0 = cmd[i];
+            if (BL_LIKELY(c0 != '\\' && c0 != '"')) {
+                if (!in_q && (c0 == ' ' || c0 == '\t')) break;
+                if (BL_LIKELY(c0 < 0x80U && out + 1 < sizeof(bl_win_arg_buf))) {
+                    bl_win_arg_buf[out++] = (char)c0;
+                } else {
+                    uint32_t cp = c0;
+                    if (c0 >= 0xD800U && c0 <= 0xDBFFU && cmd[i + 1] >= 0xDC00U && cmd[i + 1] <= 0xDFFFU) {
+                        cp = 0x10000U + (((uint32_t)(c0 - 0xD800U) << 10) | (uint32_t)(cmd[i + 1] - 0xDC00U));
+                        i++;
+                    }
+                    out = bl_utf8_encode_cp(cp, bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                }
+                i++;
+                continue;
+            }
             size_t bs = 0;
             while (cmd[i] == '\\') { bs++; i++; }
             if (cmd[i] == '"') {
                 for (size_t k = 0; k < bs / 2; k++) {
-                    out = bl_utf8_encode_cp('\\', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                    if (out + 1 < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '\\';
                 }
                 if ((bs & 1U) == 0) {
                     if (in_q && cmd[i + 1] == '"') {
-                        out = bl_utf8_encode_cp('"', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                        if (out + 1 < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '"';
                         i += 2;
                     } else {
                         in_q = !in_q;
                         i++;
                     }
                 } else {
-                    out = bl_utf8_encode_cp('"', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                    if (out + 1 < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '"';
                     i++;
                 }
                 continue;
             }
             for (size_t k = 0; k < bs; k++) {
-                out = bl_utf8_encode_cp('\\', bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
+                if (out + 1 < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '\\';
             }
             if (cmd[i] == 0 || (!in_q && (cmd[i] == ' ' || cmd[i] == '\t'))) break;
             uint16_t c = cmd[i];
@@ -860,15 +907,22 @@ static int bl_parse_win_cmdline(const uint16_t* cmd) {
             out = bl_utf8_encode_cp(cp, bl_win_arg_buf, sizeof(bl_win_arg_buf), out);
             i++;
         }
+        bl_win_arg_len[argc++] = (uint16_t)(out - arg_start);
         if (out < sizeof(bl_win_arg_buf)) bl_win_arg_buf[out++] = '\0';
     }
     bl_win_argv[argc] = NULL;
+    BUILD_ARGLEN = bl_win_arg_len;
     return argc;
 }
+#endif /* !BL_FREESTANDING_NO_ARGV */
 
 BL_USED BL_NORETURN void __bl_pe64_start(void) {
+#if defined(BL_FREESTANDING_NO_ARGV)
+    int rc = main(0, NULL);
+#else
     int argc = bl_parse_win_cmdline(GetCommandLineW());
     int rc = main(argc, bl_win_argv);
+#endif
     bl_flush_stdout();
     ExitProcess((uint32_t)rc);
 }

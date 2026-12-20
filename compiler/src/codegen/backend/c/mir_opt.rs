@@ -2470,14 +2470,14 @@ fn compute_function_attributes(module: &MirModule, info: &mut ModuleOpt3Info) {
         };
         let fname = f.name.as_ref();
         let has_loops = !compute_backedges_simple(blocks).is_empty();
-        if has_loops && f.shader_stage.is_none() {
+        if has_loops && f.shader_stage.is_none() && module.functions.len() <= 32 {
             info.hot_fns.insert(fname.to_string());
         }
         let has_large_stack_array = f
             .locals
             .iter()
             .any(|l| matches!(l.ty, MirType::Array(_, n) if n >= 32));
-        let max_inline_blocks = if module.functions.len() > 32 { 3 } else { 72 };
+        let max_inline_blocks = if module.functions.len() > 32 { 1 } else { 72 };
         if f.linkage == Linkage::Internal
             && !f.is_c_export
             && f.shader_stage.is_none()

@@ -17,6 +17,10 @@ impl<'a> Parser<'a> {
     /// Parse a block: `{ statements... }`
     pub fn parse_block(&mut self) -> ParseResult<Block> {
         let start = self.expect(&TokenKind::OpenDelim(Delimiter::Brace))?.span;
+        let pushed_colon_scope = !self.colon_fn_scopes.is_empty();
+        if pushed_colon_scope {
+            self.colon_fn_scopes.push(std::collections::HashSet::new());
+        }
 
         let mut stmts = Vec::new();
 
@@ -30,6 +34,9 @@ impl<'a> Parser<'a> {
             }
         }
 
+        if pushed_colon_scope {
+            self.colon_fn_scopes.pop();
+        }
         let end = self.expect(&TokenKind::CloseDelim(Delimiter::Brace))?.span;
         let span = start.merge(&end);
 
@@ -78,6 +85,20 @@ impl<'a> Parser<'a> {
             }
 
             // =================================================================
+            // COLON-FUNCTION FIRST-ASSIGNMENT BINDING: `x = expr`
+            // =================================================================
+            TokenKind::Ident | TokenKind::RawIdent
+                if !self.colon_fn_scopes.is_empty()
+                    && matches!(self.peek().kind, TokenKind::Eq)
+                    && !self.is_colon_local_declared(
+                        self.token_text(self.current_span())
+                            .trim_start_matches("r#"),
+                    ) =>
+            {
+                self.parse_colon_first_assign_stmt(attrs)
+            }
+
+            // =================================================================
             // EXPRESSION STATEMENT
             // =================================================================
             _ => self.parse_expr_stmt(attrs),
@@ -96,6 +117,74 @@ impl<'a> Parser<'a> {
             value.span
         };
         let span = start.merge(&end_span);
+        let i64_ty = || {
+            Type::new(
+                TypeKind::Path(Path::from_ident(Ident::new("i64", span))),
+                span,
+            )
+        };
+        let ty = match &value.kind {
+            ExprKind::ArrayRepeat { element, count } => {
+                if matches!(
+                    &element.kind,
+                    ExprKind::Literal(Literal::Int { suffix: None, .. })
+                ) {
+                    Some(Box::new(Type::new(
+                        TypeKind::Array {
+                            elem: Box::new(i64_ty()),
+                            len: count.clone(),
+                        },
+                        span,
+                    )))
+                } else {
+                    None
+                }
+            }
+            _ if Self::walrus_defaults_to_i64(&value) => Some(Box::new(i64_ty())),
+            _ => None,
+        };
+        let pattern = Pattern::new(
+            PatternKind::Ident {
+                mutability: Mutability::Mutable,
+                name: ident,
+                subpattern: None,
+            },
+            start,
+        );
+        if !self.colon_fn_scopes.is_empty() {
+            if let PatternKind::Ident { ref name, .. } = pattern.kind {
+                self.declare_colon_local(name.name.as_ref());
+            }
+        }
+        let local = Local {
+            attrs,
+            pattern,
+            ty,
+            init: Some(LocalInit {
+                expr: Box::new(value),
+                diverge: None,
+            }),
+            span,
+            id: NodeId::DUMMY,
+        };
+        Ok(Stmt::new(StmtKind::Local(Box::new(local)), span))
+    }
+
+    pub(super) fn parse_colon_first_assign_stmt(
+        &mut self,
+        attrs: Vec<Attribute>,
+    ) -> ParseResult<Stmt> {
+        let start = self.current_span();
+        let ident = self.expect_ident()?;
+        self.expect(&TokenKind::Eq)?;
+        let value = self.parse_expr()?;
+        let end_span = if self.eat(&TokenKind::Semi) {
+            self.tokens[self.pos - 1].span
+        } else {
+            value.span
+        };
+        let span = start.merge(&end_span);
+        self.declare_colon_local(ident.name.as_ref());
         let i64_ty = || {
             Type::new(
                 TypeKind::Path(Path::from_ident(Ident::new("i64", span))),
@@ -176,7 +265,15 @@ impl<'a> Parser<'a> {
         if self.check(&TokenKind::OpenDelim(Delimiter::Brace)) {
             return self.parse_block();
         }
-        let stmt = self.parse_stmt()?;
+        let pushed_colon_scope = !self.colon_fn_scopes.is_empty();
+        if pushed_colon_scope {
+            self.colon_fn_scopes.push(std::collections::HashSet::new());
+        }
+        let stmt_res = self.parse_stmt();
+        if pushed_colon_scope {
+            self.colon_fn_scopes.pop();
+        }
+        let stmt = stmt_res?;
         let span = stmt.span;
         let stmt = match stmt.kind {
             StmtKind::Expr(e) if !self.expr_is_complete(&e) => Stmt::new(StmtKind::Semi(e), span),
@@ -265,8 +362,10 @@ impl<'a> Parser<'a> {
             let span = start.merge(&self.tokens[self.pos - 1].span);
             Ok(Stmt::new(StmtKind::Semi(Box::new(expr)), span))
         } else if needs_semi {
-            // Check if we're at the end of a block
-            if self.check(&TokenKind::CloseDelim(Delimiter::Brace)) {
+            // Check if we're at the end of a block or end of a top-level colon function
+            if self.check(&TokenKind::CloseDelim(Delimiter::Brace))
+                || (self.colon_fn_scopes.len() == 1 && self.at_colon_fn_end(expr.span.end))
+            {
                 // Expression is the final expression of the block
                 Ok(Stmt::new(StmtKind::Expr(Box::new(expr)), start))
             } else {
