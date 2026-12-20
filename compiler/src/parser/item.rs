@@ -571,9 +571,30 @@ impl<'a> Parser<'a> {
         if !matches!(self.current_kind(), TokenKind::Ident | TokenKind::RawIdent) {
             return false;
         }
+        let Some(t0) = self.tokens.get(self.pos) else {
+            return false;
+        };
         let Some(t1) = self.tokens.get(self.pos + 1) else {
             return false;
         };
+        // Form A: ML-style single-parameter `name param: body` on one header line
+        if matches!(t1.kind, TokenKind::Ident | TokenKind::RawIdent)
+            && !self.crossed_newline(t0.span.end, t1.span.start)
+        {
+            if let Some(t2) = self.tokens.get(self.pos + 2) {
+                if matches!(t2.kind, TokenKind::Colon)
+                    && !self.crossed_newline(t1.span.end, t2.span.start)
+                {
+                    let is_walrus = self.tokens.get(self.pos + 3).is_some_and(|t3| {
+                        matches!(t3.kind, TokenKind::Eq) && t2.span.end == t3.span.start
+                    });
+                    if !is_walrus {
+                        return true;
+                    }
+                }
+            }
+        }
+        // Form B: Parenthesized `name(params) [-> Ret]: body`
         if !matches!(t1.kind, TokenKind::OpenDelim(Delimiter::Paren)) {
             return false;
         }
@@ -599,7 +620,10 @@ impl<'a> Parser<'a> {
         }
         if let Some(tok) = self.tokens.get(idx) {
             if matches!(tok.kind, TokenKind::Colon) {
-                return true;
+                let is_walrus = self.tokens.get(idx + 1).is_some_and(|t3| {
+                    matches!(t3.kind, TokenKind::Eq) && tok.span.end == t3.span.start
+                });
+                return !is_walrus;
             }
             if matches!(tok.kind, TokenKind::Arrow) {
                 idx += 1;
@@ -640,7 +664,7 @@ impl<'a> Parser<'a> {
             match tok.kind {
                 TokenKind::OpenDelim(_) => depth += 1,
                 TokenKind::CloseDelim(_) => depth = depth.saturating_sub(1),
-                TokenKind::Pound => {
+                TokenKind::Pound | TokenKind::Dollar => {
                     if let Some(nxt) = self.tokens.get(idx + 1) {
                         if matches!(nxt.kind, TokenKind::Ident | TokenKind::RawIdent)
                             && self.token_text(nxt.span).trim_start_matches("r#") == param_name
@@ -669,30 +693,56 @@ impl<'a> Parser<'a> {
     fn parse_colon_fn(&mut self) -> ParseResult<FnDef> {
         let name = self.expect_ident()?;
         let generics = Generics::default();
-        self.expect(&TokenKind::OpenDelim(Delimiter::Paren))?;
         let mut params = Vec::new();
         let mut untyped_indices: Vec<(usize, String, crate::lexer::Span)> = Vec::new();
-        while !self.check(&TokenKind::CloseDelim(Delimiter::Paren)) {
-            let had_amp = self.check(&TokenKind::And);
-            let (param, is_concise) = self.parse_fn_param_ext()?;
-            if is_concise && !had_amp {
-                if let PatternKind::Ident {
-                    name: ref p_ident, ..
-                } = param.pattern.kind
-                {
-                    untyped_indices.push((
-                        params.len(),
-                        p_ident.name.as_ref().to_string(),
-                        param.span,
-                    ));
+
+        if self.eat(&TokenKind::OpenDelim(Delimiter::Paren)) {
+            while !self.check(&TokenKind::CloseDelim(Delimiter::Paren)) {
+                let had_amp = self.check(&TokenKind::And);
+                let (param, is_concise) = self.parse_fn_param_ext()?;
+                if is_concise && !had_amp {
+                    if let PatternKind::Ident {
+                        name: ref p_ident, ..
+                    } = param.pattern.kind
+                    {
+                        untyped_indices.push((
+                            params.len(),
+                            p_ident.name.as_ref().to_string(),
+                            param.span,
+                        ));
+                    }
+                }
+                params.push(param);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
                 }
             }
-            params.push(param);
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
+            self.expect(&TokenKind::CloseDelim(Delimiter::Paren))?;
+        } else {
+            let p_ident = self.expect_ident()?;
+            let p_span = p_ident.span;
+            let p_name = p_ident.name.as_ref().to_string();
+            let pattern = Pattern::new(
+                PatternKind::Ident {
+                    mutability: Mutability::Immutable,
+                    name: p_ident,
+                    subpattern: None,
+                },
+                p_span,
+            );
+            let i64_ty = Type::new(
+                TypeKind::Path(Path::from_ident(Ident::new("i64", p_span))),
+                p_span,
+            );
+            untyped_indices.push((0, p_name, p_span));
+            params.push(Param {
+                attrs: Vec::new(),
+                pattern,
+                ty: Box::new(i64_ty),
+                default: None,
+                span: p_span,
+            });
         }
-        self.expect(&TokenKind::CloseDelim(Delimiter::Paren))?;
 
         let return_ty = if self.eat(&TokenKind::Arrow) {
             Some(Box::new(self.parse_type()?))

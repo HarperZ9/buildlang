@@ -61,7 +61,7 @@ pub struct Parser<'a> {
     /// Items made by the parser itself (the hidden spec functions of a
     /// `requires`/`ensures` contract), emitted after the item that made them.
     pending_items: Vec<Item>,
-    /// Lexical local-variable scopes active inside a colon-equation function (`f(x): ...`).
+    /// Lexical local-variable scopes active inside a colon-equation function (`f(x): ...` or `f x: ...`).
     colon_fn_scopes: Vec<std::collections::HashSet<String>>,
 }
 

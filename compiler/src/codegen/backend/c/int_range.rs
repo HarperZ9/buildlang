@@ -2116,13 +2116,20 @@ fn step_stmt(
         ),
         MirRValue::IndexAccess { base, .. } => {
             let iv = if let MirValue::Local(vid) = base {
-                let root = resolve_vec_root(*vid, vec_aliases);
-                vec_elems
-                    .get(&root)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(dest_top)
-                    .clamp(dest_top)
+                let is_bstr = func.locals.get(vid.0 as usize).is_some_and(
+                    |l| matches!(&l.ty, MirType::Struct(s) if s.as_ref() == "BuildString"),
+                );
+                if is_bstr {
+                    Interval { lo: 0, hi: 255 }.clamp(dest_top)
+                } else {
+                    let root = resolve_vec_root(*vid, vec_aliases);
+                    vec_elems
+                        .get(&root)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(dest_top)
+                        .clamp(dest_top)
+                }
             } else {
                 dest_top
             };
@@ -3098,9 +3105,13 @@ fn collect_vec_aliases(func: &MirFunction) -> HashMap<LocalId, LocalId> {
     for block in blocks {
         for stmt in &block.stmts {
             if let MirStmtKind::Assign { dest, value } = &stmt.kind {
+                let is_bstr =
+                    |ty: &MirType| matches!(ty, MirType::Struct(s) if s.as_ref() == "BuildString");
                 let is_vec_like = func.locals.get(dest.0 as usize).is_some_and(|l| {
                     matches!(l.ty, MirType::Vec(_))
                         || matches!(&l.ty, MirType::Ptr(inner) if matches!(inner.as_ref(), MirType::Vec(_)))
+                        || is_bstr(&l.ty)
+                        || matches!(&l.ty, MirType::Ptr(inner) if is_bstr(inner.as_ref()))
                 });
                 if !is_vec_like {
                     continue;
@@ -5753,6 +5764,52 @@ fn compute_monotonic_vec_relations(
         }
     }
 
+    // Enroll immutable `BuildString` / `&str` (`Ptr(BuildString)`) roots into `non_shrinking`
+    // so `build_string_len(*s)` feeds the relational `i < len(s)` / binary-search bounds prover!
+    let is_bstr = |ty: &MirType| matches!(ty, MirType::Struct(s) if s.as_ref() == "BuildString");
+    let mut str_def_counts: HashMap<LocalId, usize> = HashMap::new();
+    let mut str_mutated: HashSet<LocalId> = HashSet::new();
+    for b in blocks {
+        for st in &b.stmts {
+            match &st.kind {
+                MirStmtKind::Assign { dest, value } => {
+                    *str_def_counts.entry(*dest).or_insert(0) += 1;
+                    if let MirRValue::Ref {
+                        is_mut: true,
+                        place,
+                    }
+                    | MirRValue::AddressOf {
+                        is_mut: true,
+                        place,
+                    } = value
+                    {
+                        str_mutated.insert(resolve_vec_root(place.local, vec_aliases));
+                    }
+                }
+                MirStmtKind::DerefAssign { ptr, .. }
+                | MirStmtKind::FieldDerefAssign { ptr, .. } => {
+                    str_mutated.insert(resolve_vec_root(*ptr, vec_aliases));
+                }
+                _ => {}
+            }
+        }
+    }
+    for (li, loc) in func.locals.iter().enumerate() {
+        let lid = LocalId(li as u32);
+        if resolve_vec_root(lid, vec_aliases) != lid {
+            continue;
+        }
+        let is_str_root =
+            is_bstr(&loc.ty) || matches!(&loc.ty, MirType::Ptr(inner) if is_bstr(inner.as_ref()));
+        if !is_str_root || str_mutated.contains(&lid) {
+            continue;
+        }
+        let defs = str_def_counts.get(&lid).copied().unwrap_or(0);
+        if (loc.is_param && defs == 0) || (!loc.is_param && defs == 1) {
+            non_shrinking.insert(lid);
+        }
+    }
+
     (non_shrinking, eq_len_pairs, vec_max_lens)
 }
 
@@ -6176,8 +6233,11 @@ fn analyze_function_with(
                                     }
                                 });
                             }
-                        } else if name.starts_with("build_hvec_get_") || name == "build_hvec_len" {
-                            // Read-only Vec op; handled below for dest.
+                        } else if name.starts_with("build_hvec_get_")
+                            || name == "build_hvec_len"
+                            || name == "build_string_len"
+                        {
+                            // Read-only Vec/String op; handled below for dest.
                         } else if closed_fns.contains(name) {
                             // Propagate any mutated Vec element bounds from callee summary.
                             if let Some(v_outs) = vec_param_out_summaries.get(name) {
@@ -6246,6 +6306,11 @@ fn analyze_function_with(
                                             return Some(Interval { lo: 0, hi: max_l });
                                         }
                                     }
+                                } else if n == "build_string_len" {
+                                    return Some(Interval {
+                                        lo: 0,
+                                        hi: i64::MAX as i128,
+                                    });
                                 }
                                 None
                             });
@@ -6314,7 +6379,7 @@ fn analyze_function_with(
                         state.clear_local_rels(*d);
                         if !escaped.contains(d) {
                             if let Some(n) = cname {
-                                if n == "build_hvec_len" {
+                                if n == "build_hvec_len" || n == "build_string_len" {
                                     if let Some(MirValue::Local(vid)) = args.first() {
                                         let root = resolve_vec_root(*vid, &vec_aliases);
                                         if non_shrinking_vecs.contains(&root) {
@@ -6474,33 +6539,96 @@ fn analyze_function_with(
 
         for (si, stmt) in block.stmts.iter().enumerate() {
             if collect_safe {
-                // Check if Vec IndexAccess / IndexStore is proven in-bounds (`0 <= idx < len`).
+                // Check if Vec / fixed-Array / BuildString IndexAccess or IndexStore is proven in-bounds (`0 <= idx < len`).
                 let vec_access: Option<(&MirValue, &MirValue)> = match &stmt.kind {
                     MirStmtKind::Assign {
                         value: MirRValue::IndexAccess { base, index, .. },
                         ..
                     } => Some((base, index)),
-                    MirStmtKind::IndexStore { base, index, .. } => Some((base, index)),
+                    MirStmtKind::IndexStore {
+                        base, index, value, ..
+                    } if !matches!(value, MirRValue::IndexAccess { .. }) => Some((base, index)),
                     _ => None,
                 };
                 if let Some((MirValue::Local(vid), idx_val)) = vec_access {
-                    let root = resolve_vec_root(*vid, &vec_aliases);
-                    if let Some(idx_iv) = eval_value(idx_val, &state, &tops) {
-                        let min_ok = blk_vec_lens
-                            .get(&root)
-                            .is_some_and(|&min_l| idx_iv.hi < (min_l as i128));
-                        let rel_ok = matches!(
-                            idx_val,
-                            MirValue::Local(ix) if state.has_lt_vec_len(*ix, root)
-                        );
-                        if idx_iv.lo >= 0 && (min_ok || rel_ok) {
-                            safe_vec_stmts.insert((block.id.0, si));
+                    if let Some(MirType::Array(_, arr_len)) =
+                        func.locals.get(vid.0 as usize).map(|l| &l.ty)
+                    {
+                        if let Some(idx_iv) = eval_value(idx_val, &state, &tops) {
+                            if idx_iv.lo >= 0 && idx_iv.hi < (*arr_len as i128) {
+                                safe_vec_stmts.insert((block.id.0, si));
+                            }
                         }
-                    }
-                    if let (Some(sst), Some(&min_l)) = (&spec_state, blk_vec_lens.get(&root)) {
-                        if let Some(s_iv) = eval_value(idx_val, sst, &tops) {
-                            if s_iv.lo >= 0 && s_iv.hi < (min_l as i128) {
-                                speculatable_vec_stmts.insert((block.id.0, si));
+                    } else {
+                        let root = resolve_vec_root(*vid, &vec_aliases);
+                        if let Some(idx_iv) = eval_value(idx_val, &state, &tops) {
+                            let min_ok = blk_vec_lens
+                                .get(&root)
+                                .is_some_and(|&min_l| idx_iv.hi < (min_l as i128));
+                            let le_lb_ok = state.le_vec_len.iter().any(|&(x, vr)| {
+                                vr == root
+                                    && state
+                                        .vars
+                                        .get(x.0 as usize)
+                                        .copied()
+                                        .flatten()
+                                        .is_some_and(|xiv| idx_iv.hi < xiv.lo)
+                            });
+                            let lt_lb_ok = state.lt_vec_len.iter().any(|&(x, vr)| {
+                                vr == root
+                                    && state
+                                        .vars
+                                        .get(x.0 as usize)
+                                        .copied()
+                                        .flatten()
+                                        .is_some_and(|xiv| idx_iv.hi <= xiv.lo)
+                            });
+                            let rel_ok = match idx_val {
+                                MirValue::Local(ix) => {
+                                    if state.has_lt_vec_len(*ix, root) {
+                                        true
+                                    } else {
+                                        let (ix_b, ix_c) = state
+                                            .add_const_src
+                                            .get(ix)
+                                            .copied()
+                                            .unwrap_or_else(|| (state.resolve_copy(*ix), 0));
+                                        let via_lt = state.lt_vec_len.iter().any(|&(t, vr)| {
+                                            if vr != root {
+                                                return false;
+                                            }
+                                            let (tb, tc) = state
+                                                .add_const_src
+                                                .get(&t)
+                                                .copied()
+                                                .unwrap_or_else(|| (state.resolve_copy(t), 0));
+                                            tb == ix_b && ix_c <= tc
+                                        });
+                                        let via_le = state.le_vec_len.iter().any(|&(t, vr)| {
+                                            if vr != root {
+                                                return false;
+                                            }
+                                            let (tb, tc) = state
+                                                .add_const_src
+                                                .get(&t)
+                                                .copied()
+                                                .unwrap_or_else(|| (state.resolve_copy(t), 0));
+                                            tb == ix_b && ix_c < tc
+                                        });
+                                        via_lt || via_le
+                                    }
+                                }
+                                _ => false,
+                            };
+                            if idx_iv.lo >= 0 && (min_ok || le_lb_ok || lt_lb_ok || rel_ok) {
+                                safe_vec_stmts.insert((block.id.0, si));
+                            }
+                        }
+                        if let (Some(sst), Some(&min_l)) = (&spec_state, blk_vec_lens.get(&root)) {
+                            if let Some(s_iv) = eval_value(idx_val, sst, &tops) {
+                                if s_iv.lo >= 0 && s_iv.hi < (min_l as i128) {
+                                    speculatable_vec_stmts.insert((block.id.0, si));
+                                }
                             }
                         }
                     }
@@ -7255,7 +7383,7 @@ pub(super) fn analyze_module(module: &MirModule) -> ModuleRangeInfo {
         let Some(ref f_blocks) = f.blocks else {
             continue;
         };
-        if is_massive && f_blocks.len() > 200 {
+        if is_massive && f_blocks.len() > 800 {
             continue;
         }
         let summary = if converged {

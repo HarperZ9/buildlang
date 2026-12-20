@@ -202,8 +202,9 @@ pub(super) fn optimize_module_o3(module: &mut MirModule) -> ModuleOpt3Info {
             continue;
         }
         fold_trivial_ref_deref(func);
+        fold_single_use_array_aggregates(func);
         strip_void_and_nop_stmts(func);
-        let fn_large = is_massive && func.blocks.as_ref().is_some_and(|b| b.len() > 160);
+        let fn_large = is_massive && func.blocks.as_ref().is_some_and(|b| b.len() > 800);
         for _round in 0..max_cfg_rounds {
             let changed_tr = thread_empty_goto_blocks(func);
             let changed_mg = if fn_large {
@@ -1066,6 +1067,195 @@ fn compact_and_renumber_blocks(func: &mut MirFunction) {
 /// Forward `*(&vec_local)` (`Deref(Ref(vec_local))`) directly to `Use(vec_local)` for
 /// `Ptr(Vec)` reference temporaries created by inlining `fn(&Vec<T>)` / `fn(&mut Vec<T>)`,
 /// and remove dead `Ref` assignments so `vec_local` is no longer marked address-taken.
+/// Eliminate redundant stack-array temporaries created by `[elem; N]` (`ArrayRepeat`):
+/// `_tmp = Aggregate(Array, ...); dest = Use(Local(_tmp));` -> `dest = Aggregate(Array, ...);`
+/// when `_tmp` is a non-param local with exactly 1 def and 1 use in the function.
+fn fold_single_use_array_aggregates(func: &mut MirFunction) {
+    let Some(blocks) = &mut func.blocks else {
+        return;
+    };
+    let array_locals: HashSet<LocalId> = func
+        .locals
+        .iter()
+        .filter(|l| !l.is_param && matches!(l.ty, MirType::Array(_, _)))
+        .map(|l| l.id)
+        .collect();
+    if array_locals.is_empty() {
+        return;
+    }
+
+    let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
+    let mut use_counts: HashMap<LocalId, usize> = HashMap::new();
+    let bump_val = |v: &MirValue, map: &mut HashMap<LocalId, usize>| {
+        if let MirValue::Local(id) = v {
+            if array_locals.contains(id) {
+                *map.entry(*id).or_insert(0) += 1;
+            }
+        }
+    };
+    let bump_rval = |rv: &MirRValue, map: &mut HashMap<LocalId, usize>| match rv {
+        MirRValue::Use(v)
+        | MirRValue::UnaryOp { operand: v, .. }
+        | MirRValue::Cast { value: v, .. }
+        | MirRValue::Deref { ptr: v, .. }
+        | MirRValue::FieldAccess { base: v, .. }
+        | MirRValue::VariantField { base: v, .. }
+        | MirRValue::Repeat { value: v, .. } => bump_val(v, map),
+        MirRValue::BinaryOp { left, right, .. } => {
+            bump_val(left, map);
+            bump_val(right, map);
+        }
+        MirRValue::Ref { place, .. }
+        | MirRValue::AddressOf { place, .. }
+        | MirRValue::Len(place)
+        | MirRValue::Discriminant(place) => {
+            if array_locals.contains(&place.local) {
+                *map.entry(place.local).or_insert(0) += 10;
+            }
+        }
+        MirRValue::Aggregate { operands, .. } => {
+            for op in operands {
+                bump_val(op, map);
+            }
+        }
+        MirRValue::IndexAccess { base, index, .. } => {
+            bump_val(base, map);
+            bump_val(index, map);
+        }
+        MirRValue::TextureSample {
+            texture,
+            sampler,
+            coords,
+        } => {
+            bump_val(texture, map);
+            bump_val(sampler, map);
+            bump_val(coords, map);
+        }
+        MirRValue::AddressOfGlobal { .. } | MirRValue::NullaryOp(..) => {}
+    };
+
+    for b in blocks.iter() {
+        for st in &b.stmts {
+            match &st.kind {
+                MirStmtKind::Assign { dest, value } => {
+                    if array_locals.contains(dest) {
+                        *def_counts.entry(*dest).or_insert(0) += 1;
+                    }
+                    bump_rval(value, &mut use_counts);
+                }
+                MirStmtKind::DerefAssign { ptr, value } => {
+                    if array_locals.contains(ptr) {
+                        *use_counts.entry(*ptr).or_insert(0) += 10;
+                    }
+                    bump_rval(value, &mut use_counts);
+                }
+                MirStmtKind::FieldDerefAssign { ptr, value, .. } => {
+                    if array_locals.contains(ptr) {
+                        *use_counts.entry(*ptr).or_insert(0) += 10;
+                    }
+                    bump_rval(value, &mut use_counts);
+                }
+                MirStmtKind::FieldAssign { base, value, .. } => {
+                    if array_locals.contains(base) {
+                        *use_counts.entry(*base).or_insert(0) += 10;
+                    }
+                    bump_rval(value, &mut use_counts);
+                }
+                MirStmtKind::GlobalStore { value, .. } => {
+                    bump_rval(value, &mut use_counts);
+                }
+                MirStmtKind::IndexStore {
+                    base, index, value, ..
+                } => {
+                    bump_val(base, &mut use_counts);
+                    bump_val(index, &mut use_counts);
+                    bump_rval(value, &mut use_counts);
+                }
+                MirStmtKind::StorageLive(_)
+                | MirStmtKind::StorageDead(_)
+                | MirStmtKind::WorkgroupBarrier
+                | MirStmtKind::Nop => {}
+            }
+        }
+        if let Some(term) = &b.terminator {
+            match term {
+                MirTerminator::Return(Some(v)) => bump_val(v, &mut use_counts),
+                MirTerminator::If { cond, .. } => bump_val(cond, &mut use_counts),
+                MirTerminator::Switch { value, .. } => bump_val(value, &mut use_counts),
+                MirTerminator::Call {
+                    func: f,
+                    args,
+                    dest,
+                    ..
+                } => {
+                    bump_val(f, &mut use_counts);
+                    for a in args {
+                        bump_val(a, &mut use_counts);
+                    }
+                    if let Some(d) = dest {
+                        if array_locals.contains(d) {
+                            *def_counts.entry(*d).or_insert(0) += 10;
+                        }
+                    }
+                }
+                MirTerminator::Drop { place, .. } => {
+                    if array_locals.contains(&place.local) {
+                        *use_counts.entry(place.local).or_insert(0) += 10;
+                    }
+                }
+                MirTerminator::Assert { cond, .. } => bump_val(cond, &mut use_counts),
+                _ => {}
+            }
+        }
+    }
+
+    for b in blocks.iter_mut() {
+        let mut i = 0;
+        while i + 1 < b.stmts.len() {
+            let can_fold = match (&b.stmts[i].kind, &b.stmts[i + 1].kind) {
+                (
+                    MirStmtKind::Assign {
+                        dest: tmp,
+                        value:
+                            MirRValue::Aggregate {
+                                kind: crate::codegen::ir::AggregateKind::Array(_),
+                                ..
+                            },
+                    },
+                    MirStmtKind::Assign {
+                        dest: dst,
+                        value: MirRValue::Use(MirValue::Local(tmp2)),
+                    },
+                ) => {
+                    tmp == tmp2
+                        && tmp != dst
+                        && array_locals.contains(tmp)
+                        && def_counts.get(tmp) == Some(&1)
+                        && use_counts.get(tmp) == Some(&1)
+                }
+                _ => false,
+            };
+            if can_fold {
+                let old_first = std::mem::replace(&mut b.stmts[i].kind, MirStmtKind::Nop);
+                if let (
+                    MirStmtKind::Assign { value: agg_val, .. },
+                    MirStmtKind::Assign { dest: dst_id, .. },
+                ) = (old_first, &b.stmts[i + 1].kind)
+                {
+                    let dst = *dst_id;
+                    b.stmts[i + 1].kind = MirStmtKind::Assign {
+                        dest: dst,
+                        value: agg_val,
+                    };
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
 fn fold_trivial_ref_deref(func: &mut MirFunction) {
     let Some(blocks) = &mut func.blocks else {
         return;

@@ -122,6 +122,25 @@ impl<'a> Parser<'a> {
             if self.colon_fn_scopes.len() == 1 && self.at_colon_fn_end(lhs.span.end) {
                 break;
             }
+            if !self.colon_fn_scopes.is_empty()
+                && self.current_span().start.0 > lhs.span.end.0
+                && self.check(&TokenKind::OpenDelim(Delimiter::Bracket))
+                && matches!(
+                    self.peek().kind,
+                    TokenKind::Literal {
+                        kind: crate::lexer::LiteralKind::Int { .. },
+                        ..
+                    }
+                )
+                && matches!(
+                    self.peek_n(2).kind,
+                    TokenKind::CloseDelim(Delimiter::Bracket)
+                )
+                && matches!(self.peek_n(3).kind, TokenKind::Ident | TokenKind::RawIdent)
+                && self.peek_n(2).span.end == self.peek_n(3).span.start
+            {
+                break;
+            }
             if self.check(&TokenKind::Plus)
                 && matches!(self.peek().kind, TokenKind::Plus)
                 && self.current_span().end == self.peek().span.start
@@ -650,7 +669,7 @@ impl<'a> Parser<'a> {
                 ))
             }
 
-            TokenKind::Pound => {
+            TokenKind::Pound | TokenKind::Dollar => {
                 self.advance();
                 let inner = self.parse_expr_with_bp(25)?;
                 let span = start.merge(&inner.span);

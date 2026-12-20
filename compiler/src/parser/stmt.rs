@@ -85,6 +85,27 @@ impl<'a> Parser<'a> {
             }
 
             // =================================================================
+            // COLON-FUNCTION GO-STYLE ZEROED ARRAY LOCAL: `[257]table`
+            // =================================================================
+            TokenKind::OpenDelim(Delimiter::Bracket)
+                if !self.colon_fn_scopes.is_empty()
+                    && matches!(
+                        self.peek().kind,
+                        TokenKind::Literal {
+                            kind: crate::lexer::LiteralKind::Int { .. },
+                            ..
+                        }
+                    )
+                    && matches!(
+                        self.peek_n(2).kind,
+                        TokenKind::CloseDelim(Delimiter::Bracket)
+                    )
+                    && matches!(self.peek_n(3).kind, TokenKind::Ident | TokenKind::RawIdent) =>
+            {
+                self.parse_colon_prefix_array_stmt(attrs)
+            }
+
+            // =================================================================
             // COLON-FUNCTION FIRST-ASSIGNMENT BINDING: `x = expr`
             // =================================================================
             TokenKind::Ident | TokenKind::RawIdent
@@ -162,6 +183,71 @@ impl<'a> Parser<'a> {
             ty,
             init: Some(LocalInit {
                 expr: Box::new(value),
+                diverge: None,
+            }),
+            span,
+            id: NodeId::DUMMY,
+        };
+        Ok(Stmt::new(StmtKind::Local(Box::new(local)), span))
+    }
+
+    pub(super) fn parse_colon_prefix_array_stmt(
+        &mut self,
+        attrs: Vec<Attribute>,
+    ) -> ParseResult<Stmt> {
+        let start = self.current_span();
+        self.expect(&TokenKind::OpenDelim(Delimiter::Bracket))?;
+        let count = self.parse_expr()?;
+        self.expect(&TokenKind::CloseDelim(Delimiter::Bracket))?;
+        let ident = self.expect_ident()?;
+        let end_span = if self.eat(&TokenKind::Semi) {
+            self.tokens[self.pos - 1].span
+        } else {
+            ident.span
+        };
+        let span = start.merge(&end_span);
+        self.declare_colon_local(ident.name.as_ref());
+        let i64_ty = Type::new(
+            TypeKind::Path(Path::from_ident(Ident::new("i64", span))),
+            span,
+        );
+        let arr_ty = Type::new(
+            TypeKind::Array {
+                elem: Box::new(i64_ty),
+                len: Box::new(count.clone()),
+            },
+            span,
+        );
+        let zero_elem = Expr::new(
+            ExprKind::Literal(Literal::Int {
+                value: 0,
+                suffix: None,
+                base: crate::lexer::IntBase::Decimal,
+            }),
+            start,
+        );
+        let init_val = Expr::new(
+            ExprKind::ArrayRepeat {
+                element: Box::new(zero_elem),
+                count: Box::new(count),
+            },
+            span,
+        );
+        let ident_span = ident.span;
+        let pattern = Pattern::new(
+            PatternKind::Ident {
+                mutability: Mutability::Mutable,
+                name: ident,
+                subpattern: None,
+            },
+            ident_span,
+        );
+        let local = Local {
+            attrs,
+            pattern,
+            ty: Some(Box::new(arr_ty)),
+            init: Some(LocalInit {
+                expr: Box::new(init_val),
                 diverge: None,
             }),
             span,

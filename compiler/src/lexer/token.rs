@@ -57,6 +57,7 @@ impl Token {
     pub fn can_begin_expr(&self) -> bool {
         match &self.kind {
             TokenKind::Ident
+            | TokenKind::RawIdent
             | TokenKind::Literal { .. }
             | TokenKind::OpenDelim(_)
             | TokenKind::Not
@@ -65,7 +66,9 @@ impl Token {
             | TokenKind::And
             | TokenKind::AndAnd
             | TokenKind::Or
-            | TokenKind::OrOr => true,
+            | TokenKind::OrOr
+            | TokenKind::Pound
+            | TokenKind::Dollar => true,
 
             TokenKind::Keyword(kw) => matches!(
                 kw,

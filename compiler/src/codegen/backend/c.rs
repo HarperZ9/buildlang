@@ -3981,30 +3981,52 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
 
                 if is_array_dest {
                     if let MirRValue::Aggregate { operands, .. } = value {
-                        // Emit element-by-element assignment for array initialization.
-                        // If elements are arrays themselves (nested arrays like [[f64; 4]; 4]),
-                        // use memcpy since C doesn't allow direct array assignment.
-                        for (i, op) in operands.iter().enumerate() {
+                        let all_zero_scalars = self.opt_level >= 1
+                            && operands.len() >= 8
+                            && operands.iter().all(|op| match op {
+                                MirValue::Const(MirConst::Int(0, _))
+                                | MirValue::Const(MirConst::Uint(0, _))
+                                | MirValue::Const(MirConst::Bool(false)) => true,
+                                MirValue::Const(MirConst::Float(v, _)) => {
+                                    *v == 0.0 && !v.is_sign_negative()
+                                }
+                                _ => false,
+                            });
+                        if all_zero_scalars {
                             self.write_indent();
-                            let val = self.value_to_c(op, locals);
-                            // Check if the operand is a local with array type
-                            let is_array_elem = if let MirValue::Local(local_id) = op {
-                                locals
-                                    .get(local_id.0 as usize)
-                                    .map(|l| matches!(l.ty, MirType::Array(_, _)))
-                                    .unwrap_or(false)
-                            } else {
-                                false
-                            };
-                            if is_array_elem {
-                                write!(
-                                    self.output,
-                                    "memcpy({}[{}], {}, sizeof({}));\n",
-                                    dest_name, i, val, val
-                                )
-                                .unwrap();
-                            } else {
-                                write!(self.output, "{}[{}] = {};\n", dest_name, i, val).unwrap();
+                            write!(
+                                self.output,
+                                "memset({}, 0, sizeof({}));\n",
+                                dest_name, dest_name
+                            )
+                            .unwrap();
+                        } else {
+                            // Emit element-by-element assignment for array initialization.
+                            // If elements are arrays themselves (nested arrays like [[f64; 4]; 4]),
+                            // use memcpy since C doesn't allow direct array assignment.
+                            for (i, op) in operands.iter().enumerate() {
+                                self.write_indent();
+                                let val = self.value_to_c(op, locals);
+                                // Check if the operand is a local with array type
+                                let is_array_elem = if let MirValue::Local(local_id) = op {
+                                    locals
+                                        .get(local_id.0 as usize)
+                                        .map(|l| matches!(l.ty, MirType::Array(_, _)))
+                                        .unwrap_or(false)
+                                } else {
+                                    false
+                                };
+                                if is_array_elem {
+                                    write!(
+                                        self.output,
+                                        "memcpy({}[{}], {}, sizeof({}));\n",
+                                        dest_name, i, val, val
+                                    )
+                                    .unwrap();
+                                } else {
+                                    write!(self.output, "{}[{}] = {};\n", dest_name, i, val)
+                                        .unwrap();
+                                }
                             }
                         }
                     } else if let MirRValue::Use(src_val) = value {
@@ -4251,7 +4273,13 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                 if matches!(elem_ty, MirType::Array(..)) {
                     let target = Self::slice_element_access(base, &base_str, &index_str, locals)
                         .or_else(|| {
-                            Self::array_element_access(base, &base_str, &index_str, locals)
+                            Self::array_element_access(
+                                base,
+                                &base_str,
+                                &index_str,
+                                locals,
+                                self.opt_level >= 1 && self.current_vec_bounds_safe,
+                            )
                         });
                     if let Some(target) = target {
                         if self.emit_array_element_store(&target, elem_ty, value, locals)? {
@@ -4312,9 +4340,14 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                     // Slice / pointer-to-slice store: `base->ptr[i] = value`,
                     // bounds-checked against the slice length.
                     write!(self.output, "{} = {};\n", target, rvalue).unwrap();
-                } else if let Some(target) =
-                    Self::array_element_access(base, &base_str, &index_str, locals)
-                        .or_else(|| self.global_array_element_access(base, &base_str, &index_str))
+                } else if let Some(target) = Self::array_element_access(
+                    base,
+                    &base_str,
+                    &index_str,
+                    locals,
+                    self.opt_level >= 1 && self.current_vec_bounds_safe,
+                )
+                .or_else(|| self.global_array_element_access(base, &base_str, &index_str))
                 {
                     // Fixed-array store: `base[bl_idx_chk(i, N)] = value`.
                     write!(self.output, "{} = {};\n", target, rvalue).unwrap();
@@ -5760,15 +5793,18 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
         base_str: &str,
         index_str: &str,
         locals: &[MirLocal],
+        bounds_safe: bool,
     ) -> Option<String> {
         let ty = match base {
             MirValue::Local(id) => &locals.get(id.0 as usize)?.ty,
             _ => return None,
         };
         match ty {
-            MirType::Array(_, len) => Some(format!(
-                "{base_str}[bl_idx_chk((long long)({index_str}), {len}ULL)]"
-            )),
+            MirType::Array(_, len) => Some(if bounds_safe {
+                format!("{base_str}[(size_t)({index_str})]")
+            } else {
+                format!("{base_str}[bl_idx_chk((long long)({index_str}), {len}ULL)]")
+            }),
             _ => None,
         }
     }
@@ -6478,6 +6514,11 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                         if sname.as_ref() == "BuildString" {
                             let base_str = self.value_to_c(base, locals);
                             let index_str = self.value_to_c(index, locals);
+                            if self.opt_level >= 1 && self.current_vec_bounds_safe {
+                                return Ok(format!(
+                                    "((int64_t)(uint8_t){base_str}.ptr[(size_t)({index_str})])"
+                                ));
+                            }
                             return Ok(format!(
                                 "((int64_t)(uint8_t){base_str}.ptr[bl_idx_chk((long long)({index_str}), {base_str}.len)])"
                             ));
@@ -6547,9 +6588,13 @@ static inline BuildVecHandle build_hvec_with_cap(size_t elem_size, size_t cap) {
                         Self::slice_element_access(base, &base_str, &index_str, locals)
                     {
                         access
-                    } else if let Some(access) =
-                        Self::array_element_access(base, &base_str, &index_str, locals)
-                    {
+                    } else if let Some(access) = Self::array_element_access(
+                        base,
+                        &base_str,
+                        &index_str,
+                        locals,
+                        self.opt_level >= 1 && self.current_vec_bounds_safe,
+                    ) {
                         access
                     } else if let Some(access) =
                         self.global_array_element_access(base, &base_str, &index_str)

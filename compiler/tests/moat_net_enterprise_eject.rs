@@ -830,11 +830,13 @@ fn v2111_colon_fn_array_repeat_and_compact_freestanding() {
     fs::create_dir_all(&dir).unwrap();
     let src = dir.join("colon_suite.bld");
     let code = concat!(
-        "zeros(n): x=n v=0 while x>0 {x/=5 v+=x} v\n",
-        "unique(s): table=[0]*257 i=0 while i<10 {table[i]=0 i++} i=0 v=0 while i<#s {x=s[i]-48 if table[x]==0 {v++ table[x]=1} i++} v\n",
+        "zeros n:x=n v=0 while x>0{x/=5 v+=x} v\n",
+        "unique s:size=$s [257]table i=0 while i<10{table[i]=0 i++} diag=table[0] table[0]=diag i=0 v=0 while i<size{x=s[i]-48 if table[x]==0{v++ table[x]=1} i++} v\n",
+        "legacy(n): a=[0]*8 a[0]=n a[0]\n",
         "fn main() ~ Console {\n",
         "    println!(\"{}\", zeros(125));\n",
         "    println!(\"{}\", unique(\"0120129\"));\n",
+        "    println!(\"{}\", legacy(42));\n",
         "}\n",
     );
     fs::write(&src, code).unwrap();
@@ -881,6 +883,6 @@ fn v2111_colon_fn_array_repeat_and_compact_freestanding() {
     assert!(run_out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run_out.stdout).replace("\r\n", "\n"),
-        "31\n4\n"
+        "31\n4\n42\n"
     );
 }

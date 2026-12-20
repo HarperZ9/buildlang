@@ -8973,7 +8973,13 @@ fn c_file_info_for_freestanding(c_file: &std::path::Path) -> (bool, bool) {
         return (false, false);
     };
     let uses_argv = user_body.contains("build_args_count") || user_body.contains("build_args_get");
-    let multi_fn = user_body.len() > 48_000;
+    let fn_defs = user_body
+        .matches(
+            "
+static ",
+        )
+        .count();
+    let multi_fn = fn_defs > 32 || user_body.len() > 48_000;
     (uses_argv, multi_fn)
 }
 
@@ -9172,6 +9178,7 @@ fn invoke_c_compiler_with(
                             "-Wl,--build-id=none",
                             "-Wl,-z,noseparate-code",
                             "-Wl,-z,max-page-size=4096",
+                            "-Wl,-N",
                             "-s",
                         ]);
                     }
@@ -9191,6 +9198,7 @@ fn invoke_c_compiler_with(
                             "-Wl,--build-id=none",
                             "-Wl,-z,noseparate-code",
                             "-Wl,-z,max-page-size=4096",
+                            "-Wl,-N",
                             "-s",
                         ]);
                     }
@@ -9231,8 +9239,21 @@ fn invoke_c_compiler_with(
                 fs_cmd.arg("-o");
                 fs_cmd.arg(exe_file);
                 for &flag in &c_flags {
-                    if multi_fn && flag == "-funroll-loops" {
-                        continue;
+                    if multi_fn {
+                        if flag == "-funroll-loops" {
+                            continue;
+                        }
+                        if flag == "-O3" {
+                            fs_cmd.args([
+                                "-Os",
+                                "-fno-tree-vectorize",
+                                "-fno-align-functions",
+                                "-fno-align-loops",
+                                "-fno-align-jumps",
+                                "-fno-align-labels",
+                            ]);
+                            continue;
+                        }
                     }
                     if is_cross
                         && (flag.starts_with("-march=native")

@@ -118,7 +118,7 @@ impl Formatter {
             return self.format_function(lines, start);
         }
 
-        // Single-line colon-equation function definition (`name(params): body`)
+        // Single-line colon-equation function definition (`name(params): body` or `name param:body`)
         if Self::is_colon_function_line(trimmed) {
             let mut out = String::with_capacity(trimmed.len() + 2);
             out.push_str(trimmed);
@@ -197,6 +197,32 @@ impl Formatter {
     }
 
     fn is_colon_function_line(trimmed: &str) -> bool {
+        let is_kw = |s: &str| {
+            matches!(
+                s,
+                "fn" | "if"
+                    | "while"
+                    | "for"
+                    | "match"
+                    | "return"
+                    | "let"
+                    | "struct"
+                    | "enum"
+                    | "trait"
+                    | "impl"
+                    | "const"
+                    | "static"
+                    | "type"
+                    | "mod"
+                    | "use"
+                    | "pub"
+                    | "law"
+                    | "effect"
+                    | "async"
+                    | "unsafe"
+                    | "extern"
+            )
+        };
         let bytes = trimmed.as_bytes();
         let Some(&first) = bytes.first() else {
             return false;
@@ -209,44 +235,42 @@ impl Formatter {
             i += 1;
         }
         let ident = &trimmed[..i];
-        if matches!(
-            ident,
-            "fn" | "if"
-                | "while"
-                | "for"
-                | "match"
-                | "return"
-                | "let"
-                | "struct"
-                | "enum"
-                | "trait"
-                | "impl"
-                | "const"
-                | "static"
-                | "type"
-                | "mod"
-                | "use"
-                | "pub"
-        ) {
+        if is_kw(ident) {
             return false;
         }
-        if bytes.get(i) != Some(&b'(') {
-            return false;
-        }
-        let mut depth = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'(' {
-                depth += 1;
-            } else if bytes[i] == b')' {
-                depth -= 1;
-                if depth == 0 {
-                    i += 1;
-                    break;
+        if bytes.get(i) == Some(&b'(') {
+            let mut depth = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'(' {
+                    depth += 1;
+                } else if bytes[i] == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        i += 1;
+                        break;
+                    }
                 }
+                i += 1;
+            }
+            if depth != 0 {
+                return false;
+            }
+        } else if bytes.get(i) == Some(&b' ') {
+            while i < bytes.len() && bytes[i] == b' ' {
+                i += 1;
+            }
+            let p_start = i;
+            if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+                return false;
             }
             i += 1;
-        }
-        if depth != 0 {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if is_kw(&trimmed[p_start..i]) {
+                return false;
+            }
+        } else {
             return false;
         }
         while i < bytes.len() && bytes[i] == b' ' {

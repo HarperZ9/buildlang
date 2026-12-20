@@ -189,7 +189,13 @@ BL_NORETURN static void bl_sys_exit_group(int code) {
 
 #endif
 
+#if defined(BL_FREESTANDING_LINUX_X86_64) || defined(BL_FREESTANDING_LINUX_AARCH64)
+static char* bl_out_buf = NULL;
+static size_t bl_out_cap = 0;
+#else
 static char bl_out_buf[4096];
+#define bl_out_cap sizeof(bl_out_buf)
+#endif
 static size_t bl_out_len = 0;
 
 static inline void bl_flush_stdout(void) {
@@ -278,12 +284,12 @@ static inline void bl_out_write(int fd, const char* data, size_t n) {
         (void)bl_sys_write(fd, data, n);
         return;
     }
-    if (n >= sizeof(bl_out_buf)) {
+    if (n >= bl_out_cap) {
         bl_flush_stdout();
         (void)bl_sys_write(1, data, n);
         return;
     }
-    if (bl_out_len + n > sizeof(bl_out_buf)) {
+    if (bl_out_len + n > bl_out_cap) {
         bl_flush_stdout();
     }
     memcpy(bl_out_buf + bl_out_len, data, n);
@@ -705,6 +711,9 @@ static Result build_parse_int(BuildString s, int32_t bits, bool is_signed) {
 int main(int argc, char** argv);
 
 BL_USED void __bl_c_start(long* sp) {
+    char stack_out_buf[2048];
+    bl_out_buf = stack_out_buf;
+    bl_out_cap = sizeof(stack_out_buf);
     int argc = (int)sp[0];
     char** argv = (char**)(sp + 1);
     int rc = main(argc, argv);
@@ -729,6 +738,9 @@ __asm__(
 int main(int argc, char** argv);
 
 BL_USED void __bl_c_start(long* sp) {
+    char stack_out_buf[2048];
+    bl_out_buf = stack_out_buf;
+    bl_out_cap = sizeof(stack_out_buf);
     int argc = (int)sp[0];
     char** argv = (char**)(sp + 1);
     int rc = main(argc, argv);
