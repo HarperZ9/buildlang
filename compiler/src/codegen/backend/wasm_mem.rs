@@ -165,7 +165,7 @@ impl WasmBackend {
         func: &MirFunction,
     ) -> CodegenResult<()> {
         if self.array_of(base).is_none() {
-            if self.gen_str_index(base, index, func)? {
+            if self.gen_str_index(base, index, elem_ty, func)? {
                 return Ok(());
             }
             if let MirType::Vec(_) = self.infer_value_type(base, func)? {

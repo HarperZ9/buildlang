@@ -489,6 +489,7 @@ impl WasmBackend {
         &mut self,
         base: &MirValue,
         index: &MirValue,
+        elem_ty: &MirType,
         func: &MirFunction,
     ) -> CodegenResult<bool> {
         if !is_build_string(&self.infer_value_type(base, func)?) {
@@ -500,6 +501,9 @@ impl WasmBackend {
             self.emit_line("i64.extend_i32_u");
         }
         self.emit_line("call $__str_byte_at");
+        if self.emit_type(elem_ty) == "i64" {
+            self.emit_line("i64.extend_i32_u");
+        }
         Ok(true)
     }
 

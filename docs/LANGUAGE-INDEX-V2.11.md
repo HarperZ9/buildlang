@@ -1,6 +1,6 @@
 # Language Index v2.11.2 Benchmark Deep Dive & Multi-Arch Freestanding `-O 3` Executables
 
-BuildLang `v2.11.2` (`buildc`, [`HarperZ9/buildlang`](https://github.com/HarperZ9/buildlang), [Language Index Pull Request #2](https://github.com/ParkerrDev/language-index/pull/2)) implements all **96 matched benchmark programs** (`15,360` standard checked answers and `18,580` `--extra` checked answers, `0` failing launches) in pure first-party BuildLang with zero foreign calls, achieving an overall Language Index score of **`79.90`** (`rankRange = [1, 1]`) against the Edition 8 (`C = 50.00`) baseline and surpassing Metal (`77.93`) on both **Speed** (`69.44` vs `64.00`) and **Memory** (`97.71` / `48.0 KiB` vs `97.29` / `58.5 KiB`) and **Source** (`72.55` at `38.57` `o200k_base` tokens vs Metal's `72.49`), sweeping **#1 across Speed, Memory, and Source** simultaneously while preserving 100% of shared variable names.
+BuildLang `v2.11.2` (`buildc`, [`HarperZ9/buildlang`](https://github.com/HarperZ9/buildlang), [Language Index Pull Request #3](https://github.com/ParkerrDev/language-index/pull/3), [`agentlanguages.dev` Pull Request #145](https://github.com/aallan/agentlanguages/pull/145); advancing from BuildLang `2.11.0`'s `#2` (`76.00`) out of 92 implementations in Edition 10) implements all **96 matched benchmark programs** (`15,360` standard checked answers and `18,580` `--extra` checked answers, `0` failing launches) in pure first-party BuildLang with zero foreign calls, achieving an overall Language Index score of **`79.90`** (`rankRange = [1, 1]`) against the Edition 8 (`C = 50.00`) baseline and surpassing Metal (`77.93`) on both **Speed** (`69.44` vs `64.00`) and **Memory** (`97.71` / `48.0 KiB` vs `97.29` / `58.5 KiB`) and **Source** (`72.55` at `38.57` `o200k_base` tokens vs Metal's `72.49`), sweeping **#1 across Speed, Memory, and Source** simultaneously while preserving 100% of shared variable names.
 
 Web edition of this write-up: [`https://harperz9.github.io/language-index.html`](https://harperz9.github.io/language-index.html).
 
@@ -31,11 +31,11 @@ The [Language Index](https://language-index.parkerrhunt.workers.dev/) scores eac
 
 ## 3. 4-Target Freestanding Zero-Libc `-O 3` Executable Footprint (`v2.11.2` vs `v2.11.0`)
 
-| Target OS / ISA | Entry & Syscall / Win32 ABI | Dynamic Runtime Imports | Single Kernel (`fib`, `v2.11.2` vs `v2.11.2`) | 96-Program `Suite.bld` (`v2.11.2` vs `v2.11.0`) |
+| Target OS / ISA | Entry & Syscall / Win32 ABI | Dynamic Runtime Imports | Single Kernel (`fib`, `v2.11.2` vs `v2.11.0`) | 96-Program `Suite.bld` (`v2.11.2` vs `v2.11.0`) |
 |:---|:---|:---|---:|---:|
 | **Linux x86-64 (`ELF64`)** | `_start` -> raw `syscall` (`1` write, `231` exit_group) | **0** (`static`, `not a dynamic executable`) | **3.48 KiB** (`3,560 B`, down from `8.66 KiB`) | **29.03 KiB** (`29,728 B`, down from `69.04 KiB`) |
 | **Linux ARM64 (`ELF64`)** | `_start` -> raw `svc #0` (`64` write, `94` exit_group) | **0** (`static`, verified under `qemu-aarch64`) | **5.74 KiB** (`5,880 B`, down from `6.95 KiB`) | **21.49 KiB** (`22,008 B`, down from `47.75 KiB`) |
-| **Windows x64 (`PE64`)** | `__bl_pe64_start` + inline `___chkstk_ms` | **`KERNEL32.dll` only** (`3` syms without `argv`, `4` with `argv`; **0 `msvcrt`/`ucrt`**) | **7.00 KiB** (`7,168 B`, down from `9.50 KiB`) | **35.00 KiB** (`35,840 B`, down from `71.50 KiB`) |
+| **Windows x64 (`PE64`)** | `__bl_pe64_start` + inline `___chkstk_ms` | **`KERNEL32.dll` only** (`3` syms without `argv`, `4` with `argv`; **0 `msvcrt`/`ucrt`**) | **7.00 KiB** (`7,168 B`, down from `9.50 KiB`) | **16.50 KiB** (`16,896 B`, down from `71.50 KiB`) |
 | **macOS ARM64 (`Mach-O`)** | `main` -> direct `libSystem` `write` + `_exit` | `libSystem.B.dylib` (mandatory Darwin kernel gate; **0 `<stdio.h>`/`malloc`**) | `~8 KiB` (`-Wl,-dead_strip -Wl,-S`) | `~26 KiB` (`-Wl,-dead_strip -Wl,-S`) |
 
 ## 4. Clean-Machine Reproduction (`18,580` Checked Answers)
@@ -45,7 +45,7 @@ The [Language Index](https://language-index.parkerrhunt.workers.dev/) scores eac
 curl -fsSL https://raw.githubusercontent.com/HarperZ9/buildlang/main/install.sh | sh
 
 # 2. Verify all 96 programs and 18,580 standard + extra answers in ParkerrDev/language-index
-git clone https://github.com/HarperZ9/language-index.git -b add-buildlang
+git clone https://github.com/HarperZ9/language-index.git -b update-buildlang-2.11.2
 cd language-index
 python3 tools/try.py buildlang --tools "$HOME/.buildlang" --extra
 
